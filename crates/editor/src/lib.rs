@@ -511,6 +511,16 @@ impl Editor {
     /// The new paragraph `id` split from `from`: a heading split in the
     /// middle stays a heading; at the end, the next style takes over.
     fn after_split(&mut self, from: &Para, id: &str, at_end: bool) {
+        // A page break or a new page style belongs to the paragraph that
+        // starts the page, not to the one split off it (as in LibreOffice).
+        for k in [
+            "Δ@style:master-page-name",
+            "Δstyle:paragraph-properties|fo:break-before",
+        ] {
+            if from.props.contains_key(k) {
+                self.crdt.set_para_prop(id, k, None);
+            }
+        }
         let heading = from.props.contains_key("@h");
         let style = format::style_of(&from.props).map(str::to_owned);
         let next = style

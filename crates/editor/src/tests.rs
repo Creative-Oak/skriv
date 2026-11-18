@@ -1280,3 +1280,34 @@ fn replace_is_one_undo_step() {
     assert!(!ed.replace((flat, 0), (flat + 1, 2), "x", 200.0).ok);
     assert!(!ed.replace((flat, 0), (flat, 0), "x", 200.0).ok);
 }
+
+/// Enter in a paragraph that starts a page (a page break, a new page
+/// style) doesn't start another page with the new paragraph.
+#[test]
+fn enter_does_not_copy_a_page_break() {
+    let mut checked = 0;
+    for (name, bytes) in corpus() {
+        let mut ed = open(&bytes);
+        let Some(flat) = (0..ed.input().paras().len()).skip(1).find(|f| {
+            let p = &ed.input().paras()[*f];
+            ed.editable(*f)
+                && ed.place(*f).is_none()
+                && (p.style.page_break_before || p.master.is_some())
+                && p.text.chars().count() > 4
+        }) else {
+            continue;
+        };
+        let pages = ed.pages().pages.len();
+        let len = ed.para_len(flat);
+        let out = ed.split((flat, len), 0.0);
+        assert!(out.ok, "{name}: {:?}", out.error);
+        let p = &ed.input().paras()[flat + 1];
+        assert!(
+            !p.style.page_break_before && p.master.is_none(),
+            "{name}: the new paragraph starts no page"
+        );
+        assert!(ed.pages().pages.len() <= pages + 1, "{name}");
+        checked += 1;
+    }
+    assert!(checked > 0, "a sample with a page-starting paragraph");
+}
