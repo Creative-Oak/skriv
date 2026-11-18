@@ -165,6 +165,71 @@ pub struct Editor {
     moved: HashMap<String, String>,
     /// Styles were added to the document (a list style) since opening.
     styles_added: bool,
+    /// Hash of the ODT's source parts: ties a snapshot to its file.
+    source_hash: u64,
+}
+
+const SNAP_MAGIC: &[u8; 4] = b"SKS1";
+/// Magic plus the 8-byte source hash.
+const SNAP_HEAD: usize = 12;
+
+/// FNV-1a over the source parts (a stable hash: snapshots outlive builds).
+fn source_hash(odt: &skriv_odf::Odt) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut eat = |b: &[u8]| {
+        for &x in b {
+            h ^= u64::from(x);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    for part in [
+        skriv_model::PartKind::Content,
+        skriv_model::PartKind::Styles,
+        skriv_model::PartKind::Meta,
+    ] {
+        match odt.source(part) {
+            Some(t) => {
+                eat(&[1]);
+                eat(&(t.len() as u64).to_le_bytes());
+                eat(t.as_bytes());
+            }
+            None => eat(&[0]),
+        }
+    }
+    h
+}
+
+fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<&[u8], String> {
+    if snap.len() < SNAP_HEAD || &snap[..4] != SNAP_MAGIC {
+        return Err("this is not a skriv snapshot".into());
+    }
+    let got = u64::from_le_bytes(snap[4..SNAP_HEAD].try_into().expect("8 bytes"));
+    if got != want {
+        return Err("this snapshot belongs to another file".into());
+    }
+    Ok(&snap[SNAP_HEAD..])
+}
+
+/// A peer ID for this session of the CRDT.
+fn fresh_peer() -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    NodeId::mint().0.hash(&mut h);
+    // Loro reserves u64::MAX.
+    h.finish() & (u64::MAX >> 1)
+}
+
+/// Everything derived from the CRDT: where paragraphs sit, the resolved
+/// styles and the layout input.
+fn derive(
+    crdt: &LoroFlowDocument,
+    base: &Baseline,
+    masters: &[skriv_model::MasterPage],
+) -> (Places, Styles, input::Doc, Omissions) {
+    let l = crdt.read();
+    let places = Places::of(&l);
+    let ex = codec::export(&l, base);
+    let (input, omitted) = from_model::build_with(&ex.doc, masters);
+    (places, ex.doc.styles, input, omitted)
 }
 
 /// A cell's value attributes: a cell that has them shows its value, not
@@ -187,6 +252,36 @@ impl Editor {
         I: IntoIterator,
         I::Item: Into<Vec<u8>>,
     {
+        Self::start(bytes, None, fonts)
+    }
+
+    /// Open an ODT, but take the document's state from `snapshot` (see
+    /// [`Editor::snapshot`]): every edit made before the snapshot is there,
+    /// and saving still copies every untouched element of `bytes` byte for
+    /// byte, because the ODT is read exactly as [`Editor::open`] reads it
+    /// (its source parts and the codec baseline) and only the CRDT state
+    /// comes from the snapshot.
+    ///
+    /// The snapshot must come from this file: it carries a hash of the ODT's
+    /// source parts and is refused for any other file. **Undo history does
+    /// not survive**: the CRDT's history does, but the editor's undo steps
+    /// (with their carets) are not in the snapshot, so a reopened document
+    /// starts with a fresh undo stack. The caret starts at the beginning.
+    /// The document counts as [`edited`](Editor::edited): a snapshot is kept
+    /// because it holds edits the file doesn't.
+    pub fn open_with<I>(bytes: Vec<u8>, snapshot: &[u8], fonts: I) -> Result<Editor, String>
+    where
+        I: IntoIterator,
+        I::Item: Into<Vec<u8>>,
+    {
+        Self::start(bytes, Some(snapshot), fonts)
+    }
+
+    fn start<I>(bytes: Vec<u8>, snapshot: Option<&[u8]>, fonts: I) -> Result<Editor, String>
+    where
+        I: IntoIterator,
+        I::Item: Into<Vec<u8>>,
+    {
         let odt = skriv_odf::read(bytes).map_err(|e| e.to_string())?;
         let title = odt
             .doc
@@ -195,14 +290,32 @@ impl Editor {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_owned);
+        let source_hash = source_hash(&odt);
         let (l, base) = codec::import(&odt.doc);
-        let crdt = LoroFlowDocument::create(&l, 1);
-        let places = Places::of(&l);
+        // Page styles, headers and footers: read from styles.xml, not edited.
+        let masters = odt.masters();
+        let (crdt, places, styles, input, omitted) = match snapshot {
+            None => {
+                let (input, omitted) = from_model::build_with(&odt.doc, &masters);
+                (
+                    LoroFlowDocument::create(&l, 1),
+                    Places::of(&l),
+                    odt.doc.styles.clone(),
+                    input,
+                    omitted,
+                )
+            }
+            Some(snap) => {
+                let loro_bytes = unwrap_snapshot(snap, source_hash)?;
+                // A peer of its own: ops made now must not collide with an
+                // earlier session's (or another tab's) under the same ID.
+                let crdt = LoroFlowDocument::load(loro_bytes, fresh_peer());
+                let (places, styles, input, omitted) = derive(&crdt, &base, &masters);
+                (crdt, places, styles, input, omitted)
+            }
+        };
         let mut undo = UndoManager::new(&crdt.doc);
         undo.set_merge_interval(0);
-        let masters = odt.masters();
-        let (input, omitted) = from_model::build_with(&odt.doc, &masters);
-        let styles = odt.doc.styles.clone();
         let mut engine = Paginator::new(fonts);
         // Greedy breaking everywhere: LibreOffice's own (ADR 0007).
         engine.breaker = Breaker::Greedy;
@@ -228,11 +341,28 @@ impl Editor {
             locked: HashSet::new(),
             moved: HashMap::new(),
             styles_added: false,
+            source_hash,
         };
         ed.find_locked();
         ed.count_missing_images();
         ed.relayout(&EditHint::Full);
+        // A snapshot exists because the document has edits the file lacks.
+        ed.edited = snapshot.is_some();
         Ok(ed)
+    }
+
+    /// The document's full state (the CRDT, history included), for
+    /// [`Editor::open_with`]. It is tied to the ODT this editor was opened
+    /// from (its source parts, by hash), and is only meaningful with it.
+    /// Taking one commits any open transaction; it does not touch the undo
+    /// stack or the saved/edited flag.
+    pub fn snapshot(&mut self) -> Vec<u8> {
+        let body = self.crdt.save();
+        let mut out = Vec::with_capacity(body.len() + SNAP_HEAD);
+        out.extend_from_slice(SNAP_MAGIC);
+        out.extend_from_slice(&self.source_hash.to_le_bytes());
+        out.extend_from_slice(&body);
+        out
     }
 
     pub fn input(&self) -> &input::Doc {
@@ -1355,11 +1485,9 @@ impl Editor {
 
     /// Re-derive everything from the CRDT.
     fn rebuild(&mut self) {
-        let l = self.crdt.read();
-        self.places = Places::of(&l);
-        let ex = codec::export(&l, &self.base);
-        let (input, omitted) = from_model::build_with(&ex.doc, &self.masters);
-        self.styles = ex.doc.styles;
+        let (places, styles, input, omitted) = derive(&self.crdt, &self.base, &self.masters);
+        self.places = places;
+        self.styles = styles;
         self.exporter = ParaExporter::new(&self.styles);
         self.input = input;
         self.omitted = omitted;

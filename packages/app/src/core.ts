@@ -274,8 +274,10 @@ export class Doc {
   constructor(
     readonly s: Session,
     bytes: Uint8Array,
+    /** The state saved by `Session.snapshot` for this same file: edits made since. */
+    snapshot?: Uint8Array,
   ) {
-    this.summary = JSON.parse(s.open(bytes))
+    this.summary = JSON.parse(snapshot ? s.open_with(bytes, snapshot) : s.open(bytes))
     this.spec = JSON.parse(s.page_spec())
     this.readStructure()
     this.readSizes()

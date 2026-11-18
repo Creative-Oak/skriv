@@ -21,6 +21,17 @@ impl NodeId {
         NodeId(format!("{}{}", Self::PREFIX, uuid::Uuid::now_v7()))
     }
 
+    /// The ID of an imported node that has no `xml:id`: stable for a given
+    /// file (part and byte offset), a valid NCName, and in the `sk-` space.
+    pub fn of_origin(o: &Origin) -> Self {
+        let p = match o.part {
+            PartKind::Content => 'c',
+            PartKind::Styles => 's',
+            PartKind::Meta => 'm',
+        };
+        NodeId(format!("{}{}{}", Self::PREFIX, p, o.start))
+    }
+
     pub fn is_minted(&self) -> bool {
         self.0.starts_with(Self::PREFIX)
     }
@@ -99,7 +110,11 @@ impl NodeMeta {
                 children_changed: false,
             },
             None => NodeMeta {
-                id: NodeId::mint(),
+                // Derived from where the node sits in its part, not
+                // random: opening the same file twice gives the same IDs,
+                // which is what lets a saved CRDT snapshot be reopened
+                // against a fresh import of its file.
+                id: NodeId::of_origin(&origin),
                 id_from_source: false,
                 origin: Some(origin),
                 dirty: false,
