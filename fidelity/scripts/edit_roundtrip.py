@@ -99,7 +99,9 @@ def main():
         f" {sum(r['joined'] for r in edited)} joins, {sum(r.get('bold', 0) for r in edited)}"
         f" made bold, {sum(r.get('items', 0) for r in edited)} new list items",
         f"- Reopened by skriv: {sum(r.get('reopened') or 0 for r in edited)} of {typed}"
-        f" insertions found, {sum(r.get('reopened_bold', 0) for r in edited)} of them bold",
+        f" insertions found, {sum(r.get('reopened_bold', 0) for r in edited)} of them bold,"
+        f" {sum(r.get('reopened_styled', 0) for r in edited)} of {sum(r.get('styled', 0) for r in edited)}"
+        f" underlined, red and centred",
         f"- **Untouched elements preserved byte for byte: {untouched[0]} of {untouched[1]}**",
         f"- Offset maps that disagree with the CRDT: {sum(r['maps'] for r in edited)};"
         f" paragraphs not editable (held as opaque blocks):"

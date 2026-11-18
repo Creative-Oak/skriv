@@ -11,9 +11,22 @@ import init, { Session } from '@skriv/core'
 
 /**
  * A run on a line: x, width, text, start offset, font, size, bold, italic,
- * and the width added to each space (justified lines), all in points.
+ * the width added to each space (justified lines), all in points, then
+ * underline and the colour (`#rrggbb`, null: automatic).
  */
-export type Run = [number, number, string, number, string, number, boolean, boolean, number]
+export type Run = [
+  number,
+  number,
+  string,
+  number,
+  string,
+  number,
+  boolean,
+  boolean,
+  number,
+  boolean,
+  string | null,
+]
 
 export interface Line {
   id: string
@@ -108,7 +121,31 @@ export interface StyleInfo {
 export interface Pending {
   bold?: boolean
   italic?: boolean
+  underline?: boolean
+  /** Points; null: no direct size. */
+  size?: number | null
+  /** `#rrggbb`; null: automatic. */
+  color?: string | null
 }
+
+/** The formatting at a caret or over a selection. */
+export interface CharValues {
+  bold: boolean
+  italic: boolean
+  underline: boolean
+  /** Points; null where the selection has several sizes. */
+  size: number | null
+  mixed_size: boolean
+  /** Set directly, not just by the style. */
+  direct_size: boolean
+  /** `#rrggbb`; null is automatic (or several: see `mixed_color`). */
+  color: string | null
+  mixed_color: boolean
+  direct_color: boolean
+  align: 'start' | 'center' | 'end' | 'justify' | null
+}
+
+export type Align = 'start' | 'center' | 'end' | 'justify'
 
 export interface Outcome {
   ok: boolean
@@ -280,23 +317,29 @@ export class Doc {
 
   // Edits: `now` groups typing into undo steps (ms).
   insert(at: Pos, text: string, now: number, pending: Pending = {}): Outcome {
-    if (pending.bold === undefined && pending.italic === undefined)
-      return JSON.parse(this.s.insert(at[0], at[1], text, now))
-    const v = (b?: boolean) => (b === undefined ? -1 : b ? 1 : 0)
-    return JSON.parse(
-      this.s.insert_formatted(at[0], at[1], text, v(pending.bold), v(pending.italic), now),
-    )
+    if (Object.keys(pending).length === 0) return JSON.parse(this.s.insert(at[0], at[1], text, now))
+    return JSON.parse(this.s.insert_formatted(at[0], at[1], text, JSON.stringify(pending), now))
   }
 
-  /** Bold (0) or italic (1) on or off over a range. */
-  format(a: Pos, b: Pos, prop: 0 | 1, on: boolean, now: number): Outcome {
+  /** Bold (0), italic (1) or underline (2) on or off over a range. */
+  format(a: Pos, b: Pos, prop: 0 | 1 | 2, on: boolean, now: number): Outcome {
     return JSON.parse(this.s.format(a[0], a[1], b[0], b[1], prop, on, now))
   }
 
-  /** Bold and italic over a range (all of it) or at a caret. */
-  charState(a: Pos, b: Pos): { bold: boolean; italic: boolean } {
-    const [bold, italic] = this.s.char_state(a[0], a[1], b[0], b[1])
-    return { bold: bold === 1, italic: italic === 1 }
+  /** Font size in points (0) or text colour (1) over a range; null removes it. */
+  formatValue(a: Pos, b: Pos, prop: 0 | 1, value: number | string | null, now: number): Outcome {
+    const v = value === null ? '' : `${value}`
+    return JSON.parse(this.s.format_value(a[0], a[1], b[0], b[1], prop, v, now))
+  }
+
+  /** Align paragraphs `a` to `b`. */
+  setAlign(a: number, b: number, align: Align, now: number): Outcome {
+    return JSON.parse(this.s.set_align(a, b, align, now))
+  }
+
+  /** Character formatting over a range (all of it) or at a caret. */
+  charValues(a: Pos, b: Pos): CharValues {
+    return JSON.parse(this.s.char_values(a[0], a[1], b[0], b[1]))
   }
 
   paraStyle(flat: number): ParaStyle | null {

@@ -8,7 +8,7 @@
 // part of the file byte for byte (milestone 2).
 
 import './style.css'
-import { Doc, type Omissions, type Outcome, start } from './core'
+import { type Align, Doc, type Omissions, type Outcome, start } from './core'
 import { Editing } from './editing'
 import { Flow } from './flow'
 import { GAP, PX, PX_100, pageTop, setScale } from './geometry'
@@ -50,6 +50,9 @@ const ui = {
   styleMenu: $('style-menu'),
   bold: $<HTMLButtonElement>('bold'),
   italic: $<HTMLButtonElement>('italic'),
+  underline: $<HTMLButtonElement>('underline'),
+  formatBtn: $<HTMLButtonElement>('format-btn'),
+  formatMenu: $('format-menu'),
   bullets: $<HTMLButtonElement>('bullets'),
   numbers: $<HTMLButtonElement>('numbers'),
 }
@@ -169,7 +172,9 @@ function open(bytes: Uint8Array, name: string): boolean {
   ui.doc.hidden = false
   ui.save.hidden = false
   ui.pill.hidden = false
+  ui.formatBtn.disabled = false
   closeMenu(false)
+  closeFormat(false)
   const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
   ui.title.textContent = title
   document.title = `${title} — skriv`
@@ -312,6 +317,8 @@ const PROPS: Record<string, string> = {
   color: 'farve',
   'background-color': 'baggrund',
   'text-underline-style': 'understregning',
+  'text-underline-width': 'understregning',
+  'text-underline-color': 'understregning',
   'text-line-through-style': 'gennemstregning',
   'text-align': 'justering',
   'margin-left': 'indrykning',
@@ -348,16 +355,26 @@ function updatePill(): void {
   const s = editing.state()
   ui.bold.setAttribute('aria-pressed', `${s.bold}`)
   ui.italic.setAttribute('aria-pressed', `${s.italic}`)
+  ui.underline.setAttribute('aria-pressed', `${s.underline}`)
   const list = current.listKind(editing.head[0])
   ui.bullets.setAttribute('aria-pressed', `${list === 'bullet'}`)
   ui.numbers.setAttribute('aria-pressed', `${list === 'number'}`)
 }
 
 // The pill's buttons act on the document without taking focus from it.
-for (const b of [ui.bold, ui.italic, ui.bullets, ui.numbers, ui.styleBtn])
+for (const b of [
+  ui.bold,
+  ui.italic,
+  ui.underline,
+  ui.bullets,
+  ui.numbers,
+  ui.styleBtn,
+  ui.formatBtn,
+])
   b.addEventListener('mousedown', (e) => e.preventDefault())
 ui.bold.addEventListener('click', () => editing?.toggle('bold', performance.now()))
 ui.italic.addEventListener('click', () => editing?.toggle('italic', performance.now()))
+ui.underline.addEventListener('click', () => editing?.toggle('underline', performance.now()))
 ui.bullets.addEventListener('click', () => editing?.toggleList(false, performance.now()))
 ui.numbers.addEventListener('click', () => editing?.toggleList(true, performance.now()))
 
@@ -368,6 +385,7 @@ ui.styleBtn.addEventListener('click', () => {
 
 function openMenu(): void {
   if (!current || !editing) return
+  closeFormat(false)
   const st = current.paraStyle(editing.head[0])
   const items: HTMLElement[] = []
   const direct = [...new Set((st?.direct ?? []).map(propName))]
@@ -434,6 +452,143 @@ ui.styleMenu.addEventListener('keydown', (e) => {
 })
 addEventListener('pointerdown', (e) => {
   if (!ui.pill.contains(e.target as Node)) closeMenu(false)
+  if (!ui.formatBtn.parentElement?.contains(e.target as Node)) closeFormat(false)
+})
+
+// ------------------------------------------------------------- Formatér menu
+
+const SIZES = [9, 10, 11, 12, 14, 16, 18, 24, 28, 36]
+/** Dark enough for 4.5:1 or better on white. */
+const COLOURS: [string, string][] = [
+  ['Rød', '#c9211e'],
+  ['Orange', '#a64b00'],
+  ['Gul', '#7a5a00'],
+  ['Grøn', '#1d7a3a'],
+  ['Blågrøn', '#0b6e75'],
+  ['Blå', '#1f4f7a'],
+  ['Violet', '#6b3fa0'],
+  ['Grå', '#5a6270'],
+]
+const ALIGNS: [Align, string][] = [
+  ['start', 'Venstre'],
+  ['center', 'Centreret'],
+  ['end', 'Højre'],
+  ['justify', 'Lige margener'],
+]
+const TICK =
+  '<svg class="tick" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>'
+
+ui.formatBtn.addEventListener('click', () => {
+  if (ui.formatMenu.hidden) openFormat()
+  else closeFormat(true)
+})
+
+function openFormat(): void {
+  if (!editing) return
+  closeMenu(false)
+  const s = editing.state()
+  const ed = editing
+  const apply = (f: () => void) => () => {
+    closeFormat(false)
+    f()
+    ed.focus()
+  }
+  const item = (checked: boolean, cls: string, click: () => void) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = cls
+    b.setAttribute('role', 'menuitemradio')
+    b.setAttribute('aria-checked', `${checked}`)
+    b.addEventListener('click', apply(click))
+    return b
+  }
+  const group = (name: string, id: string, items: HTMLElement[], row = false) => {
+    const g = document.createElement('div')
+    g.className = 'group'
+    g.setAttribute('role', 'group')
+    g.setAttribute('aria-labelledby', id)
+    const h = document.createElement('div')
+    h.className = 'heading'
+    h.id = id
+    h.textContent = name
+    const box = document.createElement('div')
+    if (row) box.className = 'items'
+    box.append(...items)
+    g.append(h, box)
+    return g
+  }
+
+  const sizes = SIZES.map((n) => {
+    const b = item(s.direct_size && !s.mixed_size && s.size === n, 'size', () =>
+      ed.setValue('size', n, performance.now()),
+    )
+    b.append(`${n}`)
+    b.setAttribute('aria-label', `${n} punkt`)
+    return b
+  })
+  const asStyle = item(!s.direct_size, '', () => ed.setValue('size', null, performance.now()))
+  asStyle.append('Som typografien')
+  asStyle.insertAdjacentHTML('beforeend', TICK)
+
+  const colours = [
+    ['Automatisk', null] as [string, string | null],
+    ...COLOURS.map(([n, c]) => [n, c] as [string, string | null]),
+  ].map(([name, c]) => {
+    const on = c === null ? !s.direct_color : s.direct_color && !s.mixed_color && s.color === c
+    const b = item(on, '', () => ed.setValue('color', c, performance.now()))
+    const sw = document.createElement('span')
+    sw.className = c === null ? 'swatch auto' : 'swatch'
+    if (c) sw.style.setProperty('--c', c)
+    sw.setAttribute('aria-hidden', 'true')
+    b.append(sw, name)
+    b.insertAdjacentHTML('beforeend', TICK)
+    return b
+  })
+
+  const aligns = ALIGNS.map(([a, name]) => {
+    const b = item(s.align === a, '', () => ed.align(a, performance.now()))
+    b.append(name)
+    b.insertAdjacentHTML('beforeend', TICK)
+    return b
+  })
+
+  ui.formatMenu.replaceChildren(
+    group('Skriftstørrelse', 'fmt-size', [...sizes, asStyle], true),
+    group('Farve', 'fmt-color', colours),
+    group('Justering', 'fmt-align', aligns),
+  )
+  ui.formatMenu.hidden = false
+  ui.formatBtn.setAttribute('aria-expanded', 'true')
+  const checked = ui.formatMenu.querySelector<HTMLElement>('[aria-checked="true"]')
+  const first = ui.formatMenu.querySelector<HTMLElement>('button')
+  ;(checked ?? first)?.focus()
+}
+
+function closeFormat(refocus: boolean): void {
+  if (ui.formatMenu.hidden) return
+  ui.formatMenu.hidden = true
+  ui.formatBtn.setAttribute('aria-expanded', 'false')
+  if (refocus) ui.formatBtn.focus()
+}
+
+ui.formatMenu.addEventListener('keydown', (e) => {
+  const buttons = [...ui.formatMenu.querySelectorAll<HTMLElement>('button')]
+  const i = buttons.indexOf(document.activeElement as HTMLElement)
+  const n = buttons.length
+  const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
+  if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    e.preventDefault()
+    buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
+  } else if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault()
+    buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    closeFormat(false)
+    editing?.focus()
+  } else if (e.key === 'Tab') {
+    closeFormat(false)
+  }
 })
 
 ui.undo.addEventListener('click', () => {

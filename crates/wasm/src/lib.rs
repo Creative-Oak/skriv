@@ -19,7 +19,7 @@
 //! rendering and input handling the app reuses.
 
 use serde::Serialize;
-use skriv_editor::{CharProp, Editor, ListKind, Outcome};
+use skriv_editor::{CharProp, CharSet, Editor, ListKind, Outcome, ValueProp};
 use skriv_layout::from_model::Omissions;
 use skriv_layout::input::Block;
 use skriv_layout::{Line, Pages};
@@ -230,7 +230,9 @@ impl Session {
                             r.size,
                             r.bold,
                             r.italic,
-                            r.word_spacing
+                            r.word_spacing,
+                            r.underline,
+                            r.color
                         ])
                     })
                     .collect();
@@ -354,27 +356,46 @@ impl Session {
         self.edit(|e| e.delete((fa, oa), (fb, ob), now))
     }
 
-    /// Type `text` with formatting chosen at the caret: `bold` and
-    /// `italic` are 1 (on), 0 (off) or -1 (as the text around it).
+    /// Type `text` with formatting chosen at the caret. `pending` is JSON:
+    /// `{bold?, italic?, underline?: bool, size?: number|null, color?:
+    /// string|null}`; what it leaves out is as the text around it (null
+    /// size or colour: no direct formatting).
     pub fn insert_formatted(
         &mut self,
         flat: usize,
         offset: usize,
         text: &str,
-        bold: i32,
-        italic: i32,
+        pending: &str,
         now: f64,
     ) -> String {
+        let v: serde_json::Value = serde_json::from_str(pending).unwrap_or_default();
         let mut props = Vec::new();
-        for (v, p) in [(bold, CharProp::Bold), (italic, CharProp::Italic)] {
-            if v >= 0 {
-                props.push((p, v == 1));
+        for (k, p) in [
+            ("bold", CharProp::Bold),
+            ("italic", CharProp::Italic),
+            ("underline", CharProp::Underline),
+        ] {
+            if let Some(on) = v.get(k).and_then(|x| x.as_bool()) {
+                props.push(CharSet::Flag(p, on));
             }
+        }
+        if let Some(x) = v.get("size") {
+            props.push(CharSet::Value(
+                ValueProp::Size,
+                x.as_f64().map(|n| n.to_string()),
+            ));
+        }
+        if let Some(x) = v.get("color") {
+            props.push(CharSet::Value(
+                ValueProp::Color,
+                x.as_str().map(str::to_owned),
+            ));
         }
         self.edit(|e| e.insert_formatted((flat, offset), text, &props, now))
     }
 
-    /// Switch bold (`prop` 0) or italic (1) on or off from (fa, oa) to (fb, ob).
+    /// Switch bold (`prop` 0), italic (1) or underline (2) on or off from
+    /// (fa, oa) to (fb, ob).
     #[allow(clippy::too_many_arguments)]
     pub fn format(
         &mut self,
@@ -386,24 +407,49 @@ impl Session {
         on: bool,
         now: f64,
     ) -> String {
-        let p = if prop == 0 {
-            CharProp::Bold
-        } else {
-            CharProp::Italic
+        let p = match prop {
+            0 => CharProp::Bold,
+            1 => CharProp::Italic,
+            _ => CharProp::Underline,
         };
         self.edit(|e| e.format((fa, oa), (fb, ob), p, on, now))
     }
 
-    /// Bold and italic from (fa, oa) to (fb, ob) (all of it), or at a
-    /// caret: `[bold, italic]`.
-    pub fn char_state(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> Vec<u8> {
-        let Some(e) = &self.ed else {
-            return vec![0, 0];
+    /// Set font size (`prop` 0, `value` in points, "14") or text colour (1,
+    /// "#rrggbb") from (fa, oa) to (fb, ob); an empty `value` removes it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn format_value(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        prop: u8,
+        value: &str,
+        now: f64,
+    ) -> String {
+        let p = if prop == 0 {
+            ValueProp::Size
+        } else {
+            ValueProp::Color
         };
-        [CharProp::Bold, CharProp::Italic]
-            .iter()
-            .map(|p| u8::from(e.has((fa, oa), (fb, ob), *p)))
-            .collect()
+        let v = (!value.is_empty()).then_some(value);
+        self.edit(|e| e.format_value((fa, oa), (fb, ob), p, v, now))
+    }
+
+    /// Align paragraphs `a` to `b`: `start`, `center`, `end` or `justify`.
+    pub fn set_align(&mut self, a: usize, b: usize, align: &str, now: f64) -> String {
+        self.edit(|e| e.set_align(a, b, align, now))
+    }
+
+    /// The formatting from (fa, oa) to (fb, ob), or at a caret (JSON):
+    /// `{bold, italic, underline, size, mixed_size, direct_size, color,
+    /// mixed_color, direct_color, align}`.
+    pub fn char_values(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.char_values((fa, oa), (fb, ob))))
+            .unwrap_or_else(|| "null".into())
     }
 
     /// Paragraph `flat`'s style (JSON): `{name, display, direct: [..]}`.
@@ -567,5 +613,54 @@ mod tests {
         let mut again = session();
         again.open(bytes).unwrap();
         assert!(again.para_text(flat).starts_with("Hej "));
+    }
+
+    /// Underline, size, colour and alignment through the session's API,
+    /// and what `page()` tells the view about them.
+    #[test]
+    fn formatting_reaches_the_runs_the_view_draws() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flat = (0..s.para_count())
+            .find(|f| s.editable(*f) && s.para_text(*f).chars().count() > 40)
+            .unwrap();
+        let ok = |r: String| {
+            let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+            assert_eq!(v["ok"], true, "{v}");
+        };
+        ok(s.format(flat, 0, flat, 8, 2, true, 0.0));
+        ok(s.format_value(flat, 0, flat, 8, 1, "#c9211e", 0.0));
+        ok(s.format_value(flat, 0, flat, 8, 0, "19", 0.0));
+        ok(s.set_align(flat, flat, "center", 0.0));
+        let v: serde_json::Value = serde_json::from_str(&s.char_values(flat, 0, flat, 8)).unwrap();
+        assert_eq!(v["underline"], true);
+        assert_eq!(v["size"], 19.0);
+        assert_eq!(v["color"], "#c9211e");
+        assert_eq!(v["align"], "center");
+        // The first run on the paragraph's first line carries all of it.
+        let mut found = false;
+        for p in 0..s.page_count() {
+            let page: serde_json::Value = serde_json::from_str(&s.page(p)).unwrap();
+            for l in page.as_array().unwrap() {
+                if l["p"] == flat && l["s"] == 0 {
+                    let r = &l["runs"][0];
+                    assert_eq!(r.as_array().unwrap().len(), 11);
+                    assert_eq!((&r[9], &r[10]), (&true.into(), &"#c9211e".into()));
+                    found = true;
+                }
+            }
+        }
+        assert!(found);
+        // Typing at a caret with the formatting chosen, as the app sends it.
+        let pending = r##"{"underline":true,"size":null,"color":"#1f4f7a"}"##;
+        ok(s.insert_formatted(flat, 20, "ab", pending, 5000.0));
+        let v: serde_json::Value =
+            serde_json::from_str(&s.char_values(flat, 20, flat, 22)).unwrap();
+        assert_eq!(v["color"], "#1f4f7a");
+        assert_eq!(v["underline"], true);
     }
 }

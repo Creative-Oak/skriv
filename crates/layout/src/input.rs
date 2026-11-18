@@ -211,6 +211,11 @@ pub struct Span {
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    /// Text colour as `#rrggbb`; none is the automatic colour.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -311,6 +316,8 @@ impl Para {
                 size: self.style.size,
                 bold: false,
                 italic: false,
+                underline: false,
+                color: None,
             });
         }
     }

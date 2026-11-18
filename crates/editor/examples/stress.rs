@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use skriv_editor::{CharProp, Editor, ListKind};
+use skriv_editor::{CharProp, Editor, ListKind, ValueProp};
 use skriv_model::PartKind;
 
 const MARK: &str = "ÆØÅskriv";
@@ -72,6 +72,7 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
     let n = ed.input().paras().len();
     let mut now = 0.0;
     let (mut typed, mut split, mut joined, mut bold, mut items) = (0, 0, 0, 0, 0);
+    let mut styled = 0;
     // Type into every fifth paragraph, in the middle, and make it bold.
     let mut flat = 0;
     let marks = MARK.chars().count();
@@ -85,6 +86,14 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
             let start = (flat, out.caret.1 - marks);
             if ed.format(start, out.caret, CharProp::Bold, true, now).ok {
                 bold += 1;
+                // Underlined, red and centred too: what survives saving.
+                now += 2000.0;
+                let u = ed.format(start, out.caret, CharProp::Underline, true, now);
+                let c = ed.format_value(start, out.caret, ValueProp::Color, Some("#c9211e"), now);
+                let a = ed.set_align(flat, flat, "center", now);
+                if u.ok && c.ok && a.ok {
+                    styled += 1;
+                }
             }
         }
         flat += 5;
@@ -167,9 +176,10 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
     std::fs::write(out.join(name(f)), &s.bytes).unwrap();
     let reopened = Editor::open(s.bytes.clone(), fonts.iter().cloned()).map_err(|e| e.to_string());
     // Every marker in the saved file, and how many of them are bold.
-    let (found, found_bold) = reopened.as_ref().map_or((0, 0), |e| {
+    let (found, found_bold, found_styled) = reopened.as_ref().map_or((0, 0, 0), |e| {
         let mut n = 0;
         let mut b = 0;
+        let mut st = 0;
         for (f, p) in e.input().paras().iter().enumerate() {
             let chars: Vec<char> = p.text.chars().collect();
             let m: Vec<char> = MARK.chars().collect();
@@ -179,10 +189,17 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
                     if e.has((f, i), (f, i + m.len()), CharProp::Bold) {
                         b += 1;
                     }
+                    let v = e.char_values((f, i), (f, i + m.len()));
+                    if v.underline
+                        && v.color.as_deref() == Some("#c9211e")
+                        && v.align == Some("center")
+                    {
+                        st += 1;
+                    }
                 }
             }
         }
-        (n, b)
+        (n, b, st)
     });
     serde_json::json!({
         "file": name(f),
@@ -195,10 +212,12 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
         "untouched": [ok, total],
         "notes": r.notes.iter().take(3).collect::<Vec<_>>(),
         "bold": bold,
+        "styled": styled,
         "listed": listed,
         "items": items,
         "reopened": reopened.is_ok().then_some(found),
         "reopened_bold": found_bold,
+        "reopened_styled": found_styled,
         "reopen_error": reopened.err(),
     })
 }

@@ -99,6 +99,16 @@ struct CharStyle {
     size: f32,
     bold: bool,
     italic: bool,
+    underline: bool,
+    color: Option<String>,
+}
+
+/// `fo:color` as `#rrggbb` (lower case); "transparent" and anything
+/// else is the automatic colour.
+fn colour(v: &str) -> Option<String> {
+    let h = v.strip_prefix('#')?;
+    (h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("#{}", h.to_ascii_lowercase()))
 }
 
 fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
@@ -111,11 +121,19 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
     });
     let italic = get(chain, "style:text-properties", "fo:font-style")
         .map_or(parent.italic, |s| s == "italic" || s == "oblique");
+    let underline = get(chain, "style:text-properties", "style:text-underline-style")
+        .map_or(parent.underline, |u| u != "none");
+    let color = match get(chain, "style:text-properties", "fo:color") {
+        Some(c) => colour(c),
+        None => parent.color.clone(),
+    };
     CharStyle {
         font,
         size,
         bold,
         italic,
+        underline,
+        color,
     }
 }
 
@@ -495,6 +513,8 @@ impl Builder<'_> {
                 size: 12.0,
                 bold: false,
                 italic: false,
+                underline: false,
+                color: None,
             },
         );
         let align = match pp("fo:text-align") {
@@ -559,6 +579,8 @@ impl Builder<'_> {
             && last.size == cs.size
             && last.bold == cs.bold
             && last.italic == cs.italic
+            && last.underline == cs.underline
+            && last.color == cs.color
             && last.range.end == start
         {
             last.range.end = end;
@@ -570,6 +592,8 @@ impl Builder<'_> {
             size: cs.size,
             bold: cs.bold,
             italic: cs.italic,
+            underline: cs.underline,
+            color: cs.color.clone(),
         });
     }
 

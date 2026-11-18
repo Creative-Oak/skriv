@@ -19,7 +19,7 @@
 // paragraph's start, deleting a selection) are handled here. Every edit
 // goes to the core, which answers with the pages to redraw.
 
-import type { Doc, Outcome, Pending, Pos } from './core'
+import type { Align, CharValues, Doc, Outcome, Pending, Pos } from './core'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
 
@@ -238,31 +238,65 @@ export class Editing {
   }
 
   /**
-   * Bold or italic. Over a selection: on unless all of it has it already.
-   * At a caret inside a word: the word. Elsewhere: what is typed next.
+   * Bold, italic or underline. Over a selection: on unless all of it has it
+   * already. At a caret inside a word: the word. Elsewhere: what is typed
+   * next.
    */
-  toggle(prop: 'bold' | 'italic', now: number): void {
-    const idx = prop === 'bold' ? 0 : 1
-    if (this.collapsed()) {
-      const [p, o] = this.head
-      const text = [...this.doc.text(p)]
-      let s = o
-      let t = o
-      while (s > 0 && /[\p{L}\p{N}]/u.test(text[s - 1] ?? '')) s--
-      while (t < text.length && /[\p{L}\p{N}]/u.test(text[t] ?? '')) t++
-      if (s < o && o < t) {
-        const on = !this.doc.charState([p, s], [p, t])[prop]
-        this.keep(() => this.doc.format([p, s], [p, t], idx, on, now), this.anchor, this.head)
-        return
-      }
-      const current = this.pending[prop] ?? this.doc.charState(this.head, this.head)[prop]
+  toggle(prop: 'bold' | 'italic' | 'underline', now: number): void {
+    const idx = prop === 'bold' ? 0 : prop === 'italic' ? 1 : 2
+    const at = this.wordAtCaret()
+    if (this.collapsed() && !at) {
+      const current = this.pending[prop] ?? this.doc.charValues(this.head, this.head)[prop]
       this.pending = { ...this.pending, [prop]: !current }
       this.host.selection()
       return
     }
-    const [a, b] = this.ordered()
-    const on = !this.doc.charState(a, b)[prop]
+    const [a, b] = at ?? this.ordered()
+    const on = !this.doc.charValues(a, b)[prop]
     this.keep(() => this.doc.format(a, b, idx, on, now), this.anchor, this.head)
+  }
+
+  /** The word the caret is inside (not at its edge), if it is collapsed. */
+  private wordAtCaret(): [Pos, Pos] | null {
+    if (!this.collapsed()) return null
+    const [p, o] = this.head
+    const text = [...this.doc.text(p)]
+    let s = o
+    let t = o
+    while (s > 0 && /[\p{L}\p{N}]/u.test(text[s - 1] ?? '')) s--
+    while (t < text.length && /[\p{L}\p{N}]/u.test(text[t] ?? '')) t++
+    return s < o && o < t
+      ? [
+          [p, s],
+          [p, t],
+        ]
+      : null
+  }
+
+  /**
+   * Font size in points (0) or text colour (1), or null to take the direct
+   * formatting away. Same ranges as `toggle`: selection, word, or what is
+   * typed next.
+   */
+  setValue(prop: 'size' | 'color', value: number | string | null, now: number): void {
+    const at = this.wordAtCaret()
+    if (this.collapsed() && !at) {
+      this.pending = { ...this.pending, [prop]: value }
+      this.host.selection()
+      return
+    }
+    const [a, b] = at ?? this.ordered()
+    this.keep(
+      () => this.doc.formatValue(a, b, prop === 'size' ? 0 : 1, value, now),
+      this.anchor,
+      this.head,
+    )
+  }
+
+  /** Align the selected paragraphs. */
+  align(align: Align, now: number): void {
+    const [a, b] = this.ordered()
+    this.keep(() => this.doc.setAlign(a[0], b[0], align, now), this.anchor, this.head)
   }
 
   /** Bulleted or numbered list on the selected paragraphs. */
@@ -278,10 +312,22 @@ export class Editing {
   }
 
   /** The formatting at the caret or over the selection (pending included). */
-  state(): { bold: boolean; italic: boolean } {
+  state(): CharValues {
     const [a, b] = this.ordered()
-    const s = this.doc.charState(a, b)
-    return { bold: this.pending.bold ?? s.bold, italic: this.pending.italic ?? s.italic }
+    const s = this.doc.charValues(a, b)
+    const p = this.pending
+    return {
+      ...s,
+      bold: p.bold ?? s.bold,
+      italic: p.italic ?? s.italic,
+      underline: p.underline ?? s.underline,
+      ...(p.size === undefined
+        ? {}
+        : { size: p.size, mixed_size: false, direct_size: p.size !== null }),
+      ...(p.color === undefined
+        ? {}
+        : { color: p.color, mixed_color: false, direct_color: p.color !== null }),
+    }
   }
 
   /** An edit that keeps the selection where it was (formatting). */
@@ -453,9 +499,14 @@ export class Editing {
       e.preventDefault()
       return this.host.save()
     }
-    if (mod && (k === 'b' || k === 'i') && !e.altKey) {
+    if (mod && (k === 'b' || k === 'i' || k === 'u') && !e.altKey) {
       e.preventDefault()
-      return this.toggle(k === 'b' ? 'bold' : 'italic', now)
+      return this.toggle(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline', now)
+    }
+    const aligns: Record<string, Align> = { l: 'start', e: 'center', r: 'end', j: 'justify' }
+    if (mod && !e.altKey && !e.shiftKey && aligns[k]) {
+      e.preventDefault()
+      return this.align(aligns[k] as Align, now)
     }
     // Typing over a selection that spans paragraphs: the surface only
     // holds one, so delete it here first and let the key through.

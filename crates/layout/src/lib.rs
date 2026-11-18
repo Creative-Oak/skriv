@@ -100,6 +100,11 @@ pub struct Run {
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    /// `#rrggbb`, or none for the automatic colour.
+    #[serde(default)]
+    pub color: Option<String>,
     /// Width added to each space in the run, in points: non-zero on
     /// justified lines. A view draws it as CSS `word-spacing`.
     #[serde(default)]

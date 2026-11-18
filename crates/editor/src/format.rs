@@ -19,38 +19,110 @@ use skriv_model::{StyleEntry, Styles};
 pub enum CharProp {
     Bold,
     Italic,
+    Underline,
 }
 
 impl CharProp {
     /// The ODF attributes that carry it (Western, Asian and complex
     /// scripts, set together as LibreOffice does).
-    pub fn attrs(self) -> [&'static str; 3] {
+    pub fn attrs(self) -> &'static [&'static str] {
         match self {
-            CharProp::Bold => [
+            CharProp::Bold => &[
                 "fo:font-weight",
                 "style:font-weight-asian",
                 "style:font-weight-complex",
             ],
-            CharProp::Italic => [
+            CharProp::Italic => &[
                 "fo:font-style",
                 "style:font-style-asian",
                 "style:font-style-complex",
             ],
+            CharProp::Underline => &[
+                "style:text-underline-style",
+                "style:text-underline-width",
+                "style:text-underline-color",
+            ],
         }
     }
 
-    pub fn keys(self) -> [String; 3] {
-        self.attrs().map(|a| format!("Δstyle:text-properties|{a}"))
+    pub fn keys(self) -> Vec<String> {
+        self.attrs()
+            .iter()
+            .map(|a| format!("Δstyle:text-properties|{a}"))
+            .collect()
     }
 
-    pub fn value(self, on: bool) -> &'static str {
-        match (self, on) {
-            (CharProp::Bold, true) => "bold",
-            (CharProp::Italic, true) => "italic",
-            _ => "normal",
+    /// The marks that switch it on, or, to override a style that sets it,
+    /// off: key and value.
+    pub fn marks(self, on: bool) -> Vec<(String, &'static str)> {
+        let keys = self.keys();
+        let vals: &[&str] = match (self, on) {
+            (CharProp::Bold, true) => &["bold"; 3],
+            (CharProp::Italic, true) => &["italic"; 3],
+            (CharProp::Bold | CharProp::Italic, false) => &["normal"; 3],
+            (CharProp::Underline, true) => &["solid", "auto", "font-color"],
+            // Width and colour mean nothing without a line.
+            (CharProp::Underline, false) => &["none"],
+        };
+        keys.into_iter().zip(vals.iter().copied()).collect()
+    }
+}
+
+/// A character property with a value: font size or text colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueProp {
+    Size,
+    Color,
+}
+
+impl ValueProp {
+    pub fn keys(self) -> Vec<String> {
+        let attrs: &[&str] = match self {
+            ValueProp::Size => &[
+                "fo:font-size",
+                "style:font-size-asian",
+                "style:font-size-complex",
+            ],
+            ValueProp::Color => &["fo:color"],
+        };
+        attrs
+            .iter()
+            .map(|a| format!("Δstyle:text-properties|{a}"))
+            .collect()
+    }
+
+    /// `value` as ODF writes it, or none if it isn't one: a size in points
+    /// ("14pt", 1 to 400), a colour as "#rrggbb".
+    pub fn parse(self, value: &str) -> Option<String> {
+        match self {
+            ValueProp::Size => {
+                let n: f32 = value.trim_end_matches("pt").parse().ok()?;
+                (n.is_finite() && (1.0..=400.0).contains(&n)).then(|| {
+                    let r = (n * 10.0).round() / 10.0;
+                    format!("{r}pt")
+                })
+            }
+            ValueProp::Color => {
+                let h = value.strip_prefix('#')?;
+                (h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()))
+                    .then(|| format!("#{}", h.to_ascii_lowercase()))
+            }
         }
     }
 }
+
+/// One character formatting choice, for text typed at a caret.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CharSet {
+    Flag(CharProp, bool),
+    /// A value, or none to remove the direct formatting.
+    Value(ValueProp, Option<String>),
+}
+
+/// The alignments a paragraph can be given, as ODF spells them.
+pub const ALIGNS: [&str; 4] = ["start", "center", "end", "justify"];
+
+pub const ALIGN_KEY: &str = "Δstyle:paragraph-properties|fo:text-align";
 
 /// Property keys that are bookkeeping, not formatting anyone chose.
 fn noise(key: &str) -> bool {

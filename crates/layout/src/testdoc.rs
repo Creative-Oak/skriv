@@ -46,6 +46,8 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
             size,
             bold: heading,
             italic: false,
+            underline: false,
+            color: None,
         }],
         text,
         style: ParaStyle {

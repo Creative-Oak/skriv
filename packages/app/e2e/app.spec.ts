@@ -276,9 +276,13 @@ test.describe('formatting', () => {
       .poll(() => app.charState([SIGN, 0], [SIGN, 5]))
       .toEqual({ bold: true, italic: true })
     await expect(app.italic).toHaveAttribute('aria-pressed', 'true')
-    // Formatting is its own undo step.
+    // Each formatting command is its own undo step.
     await page.keyboard.press(`${MOD}+z`)
-    await expect.poll(async () => (await app.charState([SIGN, 0], [SIGN, 5])).italic).toBe(false)
+    await expect
+      .poll(() => app.charState([SIGN, 0], [SIGN, 5]))
+      .toEqual({ bold: true, italic: false })
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(async () => (await app.charState([SIGN, 0], [SIGN, 5])).bold).toBe(false)
   })
 
   test('the style menu applies "Overskrift 2" and the outline gains the heading', async ({
@@ -472,7 +476,7 @@ test.describe('saving', () => {
     expect(reopened[SIGN]).toBe('Byggesagsafdelingen – gemt med æøå')
     expect(reopened[SIGN + 1]).toBe('Ny linje')
     const bold = await again.evaluate(
-      (i) => window.skriv.doc.charState([i, 0], [i, 3]).bold,
+      (i) => window.skriv.doc.charValues([i, 0], [i, 3]).bold,
       SIGN - 1,
     )
     expect(bold).toBe(true)

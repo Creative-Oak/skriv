@@ -389,10 +389,216 @@ fn unbolding_a_bold_heading_overrides_the_style() {
 fn typing_with_formatting_chosen_at_the_caret() {
     let mut ed = open(&letter());
     let flat = long_para(&ed, 40);
-    let out = ed.insert_formatted((flat, 3), "fed", &[(CharProp::Bold, true)], 0.0);
+    let out = ed.insert_formatted(
+        (flat, 3),
+        "fed",
+        &[CharSet::Flag(CharProp::Bold, true)],
+        0.0,
+    );
     assert!(out.ok);
     assert!(ed.has((flat, 3), (flat, 6), CharProp::Bold));
     assert!(!ed.has((flat, 6), (flat, 7), CharProp::Bold));
+}
+
+#[test]
+fn underline_on_and_off_survives_saving() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    assert!(!ed.has((flat, 0), (flat, 8), CharProp::Underline));
+    assert!(
+        ed.format((flat, 0), (flat, 8), CharProp::Underline, true, 0.0)
+            .ok
+    );
+    assert!(ed.has((flat, 0), (flat, 8), CharProp::Underline));
+    assert!(!ed.has((flat, 0), (flat, 9), CharProp::Underline));
+    assert!(ed.char_values((flat, 0), (flat, 8)).underline);
+    assert!(
+        ed.para_style(flat)
+            .direct
+            .contains(&"text-underline-style".to_owned())
+    );
+    let mut back = save_and_reopen(&mut ed);
+    assert!(back.has((flat, 0), (flat, 8), CharProp::Underline));
+    assert!(!back.has((flat, 0), (flat, 12), CharProp::Underline));
+    // Off removes the marks; undo brings the line back.
+    assert!(
+        back.format((flat, 0), (flat, 8), CharProp::Underline, false, 3000.0)
+            .ok
+    );
+    assert!(!back.has((flat, 0), (flat, 8), CharProp::Underline));
+    back.undo();
+    assert!(back.has((flat, 0), (flat, 8), CharProp::Underline));
+    // Typing with underline chosen at the caret.
+    assert!(
+        ed.insert_formatted(
+            (flat, 3),
+            "xx",
+            &[CharSet::Flag(CharProp::Underline, true)],
+            9000.0
+        )
+        .ok
+    );
+    assert!(ed.has((flat, 3), (flat, 5), CharProp::Underline));
+    // And switched off inside underlined text.
+    assert!(
+        ed.insert_formatted(
+            (flat, 4),
+            "zz",
+            &[CharSet::Flag(CharProp::Underline, false)],
+            12000.0
+        )
+        .ok
+    );
+    assert!(!ed.has((flat, 4), (flat, 6), CharProp::Underline));
+    assert!(ed.has((flat, 6), (flat, 8), CharProp::Underline));
+}
+
+#[test]
+fn taking_underline_off_part_of_a_line_leaves_the_rest() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    ed.format((flat, 0), (flat, 12), CharProp::Underline, true, 0.0);
+    ed.format((flat, 4), (flat, 8), CharProp::Underline, false, 3000.0);
+    let back = save_and_reopen(&mut ed);
+    assert!(back.has((flat, 0), (flat, 4), CharProp::Underline));
+    assert!(!back.has((flat, 4), (flat, 8), CharProp::Underline));
+    assert!(back.has((flat, 8), (flat, 12), CharProp::Underline));
+}
+
+#[test]
+fn font_size_set_and_removed_survives_saving() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    let before = ed.char_values((flat, 0), (flat, 8)).size.unwrap();
+    assert!(!ed.char_values((flat, 0), (flat, 8)).direct_size);
+    assert!(
+        ed.format_value((flat, 0), (flat, 8), ValueProp::Size, Some("19"), 0.0)
+            .ok
+    );
+    let v = ed.char_values((flat, 0), (flat, 8));
+    assert_eq!(v.size, Some(19.0));
+    assert!(v.direct_size);
+    assert!(ed.char_values((flat, 0), (flat, 12)).mixed_size);
+    assert!(
+        ed.para_style(flat).direct.contains(&"font-size".to_owned()),
+        "counts as direct formatting"
+    );
+    let mut back = save_and_reopen(&mut ed);
+    assert_eq!(back.char_values((flat, 0), (flat, 8)).size, Some(19.0));
+    assert_eq!(back.char_values((flat, 8), (flat, 12)).size, Some(before));
+    // Remove: the style's size shows again; undo restores.
+    assert!(
+        back.format_value((flat, 0), (flat, 8), ValueProp::Size, None, 3000.0)
+            .ok
+    );
+    assert_eq!(back.char_values((flat, 0), (flat, 8)).size, Some(before));
+    back.undo();
+    assert_eq!(back.char_values((flat, 0), (flat, 8)).size, Some(19.0));
+    // Nonsense is refused, and leaves nothing on the undo stack.
+    assert!(
+        !back
+            .format_value((flat, 0), (flat, 8), ValueProp::Size, Some("huge"), 4000.0)
+            .ok
+    );
+    assert!(
+        !back
+            .format_value((flat, 0), (flat, 8), ValueProp::Size, Some("0"), 4000.0)
+            .ok
+    );
+    // Typing at the caret in a chosen size.
+    assert!(
+        ed.insert_formatted(
+            (flat, 3),
+            "yy",
+            &[CharSet::Value(ValueProp::Size, Some("30".into()))],
+            9000.0
+        )
+        .ok
+    );
+    assert_eq!(ed.char_values((flat, 3), (flat, 5)).size, Some(30.0));
+}
+
+#[test]
+fn text_colour_set_and_removed_survives_saving() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    assert!(
+        ed.format_value((flat, 2), (flat, 9), ValueProp::Color, Some("#C9211E"), 0.0)
+            .ok
+    );
+    let v = ed.char_values((flat, 2), (flat, 9));
+    assert_eq!(v.color.as_deref(), Some("#c9211e"));
+    assert!(v.direct_color);
+    let spans = &ed.input().paras()[flat].spans;
+    assert!(spans.iter().any(|s| s.color.as_deref() == Some("#c9211e")));
+    let mut back = save_and_reopen(&mut ed);
+    assert_eq!(
+        back.char_values((flat, 2), (flat, 9)).color.as_deref(),
+        Some("#c9211e")
+    );
+    assert_eq!(back.char_values((flat, 9), (flat, 12)).color, None);
+    assert!(
+        back.format_value((flat, 2), (flat, 9), ValueProp::Color, None, 3000.0)
+            .ok
+    );
+    assert_eq!(back.char_values((flat, 2), (flat, 9)).color, None);
+    back.undo();
+    assert_eq!(
+        back.char_values((flat, 2), (flat, 9)).color.as_deref(),
+        Some("#c9211e")
+    );
+    assert!(
+        !back
+            .format_value((flat, 2), (flat, 9), ValueProp::Color, Some("red"), 5000.0)
+            .ok
+    );
+}
+
+#[test]
+fn paragraph_alignment_survives_saving() {
+    use skriv_layout::input::Align;
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    for (name, want) in [
+        ("center", Align::Center),
+        ("end", Align::End),
+        ("justify", Align::Justify),
+        ("start", Align::Start),
+    ] {
+        let out = ed.set_align(flat, flat, name, 0.0);
+        assert!(out.ok, "{name}: {:?}", out.error);
+        assert_eq!(ed.input().paras()[flat].style.align, want, "{name}");
+        assert_eq!(ed.char_values((flat, 0), (flat, 0)).align, Some(name));
+        let back = save_and_reopen(&mut ed);
+        assert_eq!(
+            back.input().paras()[flat].style.align,
+            want,
+            "{name} reopened"
+        );
+    }
+    assert!(
+        ed.para_style(flat)
+            .direct
+            .contains(&"text-align".to_owned())
+    );
+    // Over two paragraphs, as one undo step.
+    let before: Vec<Align> = ed.input().paras()[flat..=flat + 1]
+        .iter()
+        .map(|p| p.style.align)
+        .collect();
+    assert!(ed.set_align(flat, flat + 1, "center", 5000.0).ok);
+    assert!(
+        ed.input().paras()[flat..=flat + 1]
+            .iter()
+            .all(|p| p.style.align == Align::Center)
+    );
+    ed.undo();
+    let after: Vec<Align> = ed.input().paras()[flat..=flat + 1]
+        .iter()
+        .map(|p| p.style.align)
+        .collect();
+    assert_eq!(before, after);
+    assert!(!ed.set_align(flat, flat, "diagonal", 6000.0).ok);
 }
 
 #[test]
@@ -720,4 +926,21 @@ fn a_nested_bulleted_item_keeps_bullets() {
         "the nested list uses the outer style"
     );
     assert_eq!(ed.list_kind(f + 1), Some(ListKind::Bullet));
+}
+
+/// Each formatting command is its own undo step, however quickly they come.
+#[test]
+fn formatting_commands_undo_one_at_a_time() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    ed.format((flat, 0), (flat, 8), CharProp::Bold, true, 0.0);
+    ed.format((flat, 0), (flat, 8), CharProp::Italic, true, 10.0);
+    ed.undo();
+    assert!(ed.has((flat, 0), (flat, 8), CharProp::Bold), "bold stays");
+    assert!(
+        !ed.has((flat, 0), (flat, 8), CharProp::Italic),
+        "italic undone"
+    );
+    ed.undo();
+    assert!(!ed.has((flat, 0), (flat, 8), CharProp::Bold));
 }

@@ -20,7 +20,7 @@ interface Hook {
     pages: unknown[]
     text(flat: number): string
     listKind(flat: number): 'none' | 'bullet' | 'number'
-    charState(a: [number, number], b: [number, number]): { bold: boolean; italic: boolean }
+    charValues(a: [number, number], b: [number, number]): { bold: boolean; italic: boolean }
     paraStyle(flat: number): { name: string | null; display: string } | null
   }
   editing: {
@@ -149,7 +149,10 @@ export class App {
   }
 
   charState(a: [number, number], b: [number, number]): Promise<{ bold: boolean; italic: boolean }> {
-    return this.page.evaluate(([x, y]) => window.skriv.doc.charState(x, y), [a, b] as const)
+    return this.page.evaluate(([x, y]) => {
+      const v = window.skriv.doc.charValues(x, y)
+      return { bold: v.bold, italic: v.italic }
+    }, [a, b] as const)
   }
 
   /** Screen coordinates of a position in the text, via the caret the view draws. */

@@ -128,6 +128,8 @@ export class Flow {
           false,
           false,
           0,
+          false,
+          null,
         ]
         const box = runBox(spec, page, l, r0)
         Object.assign(lab.style, {
@@ -145,7 +147,9 @@ export class Flow {
         span.textContent = r[2]
         const { x, y } = runBox(spec, page, l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
-        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}`
+        const deco = r[9] ? ';text-decoration:underline' : ''
+        const col = r[10] ? `;color:${r[10]}` : ''
+        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${deco}${col}`
         out.push(span)
       }
       const last = l.runs[l.runs.length - 1]
@@ -155,7 +159,7 @@ export class Flow {
         hy.setAttribute('aria-hidden', 'true')
         hy.textContent = '-'
         const { y } = runBox(spec, page, l, last)
-        hy.style.cssText = `left:${(last[0] + last[1]) * PX}px;top:${y}px;font:${font(last)}`
+        hy.style.cssText = `left:${(last[0] + last[1]) * PX}px;top:${y}px;font:${font(last)}${last[10] ? `;color:${last[10]}` : ''}`
         out.push(hy)
       }
     })

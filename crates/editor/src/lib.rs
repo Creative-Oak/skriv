@@ -42,7 +42,7 @@ use skriv_layout::input::{self, Block, ParaMap, Snap};
 use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
-pub use format::{CharProp, StyleInfo};
+pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lists::ListKind;
 pub use loro::UndoManager;
 use places::Places;
@@ -72,6 +72,25 @@ pub struct ParaStyle {
     pub display: String,
     /// Direct formatting on top of the style, by property (`font-weight`).
     pub direct: Vec<String>,
+}
+
+/// The character formatting at a caret or over a selection, for the UI.
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct CharValues {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    /// Size in points; none where the selection has several.
+    pub size: Option<f32>,
+    pub mixed_size: bool,
+    /// Whether a size is set directly (not just by the style).
+    pub direct_size: bool,
+    /// `#rrggbb`; none is automatic (or several: see `mixed_color`).
+    pub color: Option<String>,
+    pub mixed_color: bool,
+    pub direct_color: bool,
+    /// The first paragraph's alignment: start, center, end or justify.
+    pub align: Option<&'static str>,
 }
 
 struct Group {
@@ -503,10 +522,12 @@ impl Editor {
         }
         self.begin(Kind::Format, b, now);
         for (_, pid, s, e) in &ranges {
-            for k in prop.keys() {
-                if on {
-                    self.crdt.mark(pid, *s, *e, &k, Some(prop.value(true)));
-                } else {
+            if on {
+                for (k, v) in prop.marks(true) {
+                    self.crdt.mark(pid, *s, *e, &k, Some(v));
+                }
+            } else {
+                for k in prop.keys() {
                     self.crdt.mark(pid, *s, *e, &k, None);
                 }
             }
@@ -518,8 +539,8 @@ impl Editor {
         if !on && self.has(a, b, prop) {
             // The style sets it: override.
             for (_, pid, s, e) in &ranges {
-                for k in prop.keys() {
-                    self.crdt.mark(pid, *s, *e, &k, Some(prop.value(false)));
+                for (k, v) in prop.marks(false) {
+                    self.crdt.mark(pid, *s, *e, &k, Some(v));
                 }
             }
             self.crdt.commit();
@@ -541,7 +562,7 @@ impl Editor {
         &mut self,
         at: Pos,
         text: &str,
-        props: &[(CharProp, bool)],
+        props: &[CharSet],
         now: f64,
     ) -> Outcome {
         let n = text.chars().count();
@@ -554,9 +575,26 @@ impl Editor {
         };
         let e = map.to_pos(out.caret.1, false, Snap::After);
         let s = e.saturating_sub(n);
-        for (prop, on) in props {
-            for k in prop.keys() {
-                self.crdt.mark(&pid, s, e, &k, Some(prop.value(*on)));
+        for set in props {
+            match set {
+                CharSet::Flag(prop, on) => {
+                    let marks = prop.marks(*on);
+                    for (k, v) in &marks {
+                        self.crdt.mark(&pid, s, e, k, Some(v));
+                    }
+                    // What the text around passed on and these don't set.
+                    for k in prop.keys() {
+                        if !marks.iter().any(|(m, _)| *m == k) {
+                            self.crdt.mark(&pid, s, e, &k, None);
+                        }
+                    }
+                }
+                CharSet::Value(prop, v) => {
+                    let v = v.as_deref().and_then(|v| prop.parse(v));
+                    for k in prop.keys() {
+                        self.crdt.mark(&pid, s, e, &k, v.as_deref());
+                    }
+                }
             }
         }
         self.crdt.commit();
@@ -572,6 +610,7 @@ impl Editor {
         let test = |s: &input::Span| match prop {
             CharProp::Bold => s.bold,
             CharProp::Italic => s.italic,
+            CharProp::Underline => s.underline,
         };
         if a == b {
             let Some(p) = paras.get(a.0) else {
@@ -600,6 +639,157 @@ impl Editor {
             }
         }
         any
+    }
+
+    /// Set a font size ("14pt" from `value` 14) or colour from `a` to `b`;
+    /// `None` removes the direct formatting (the style's value shows).
+    pub fn format_value(
+        &mut self,
+        a: Pos,
+        b: Pos,
+        prop: ValueProp,
+        value: Option<&str>,
+        now: f64,
+    ) -> Outcome {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if a == b {
+            return self.refuse("nothing selected");
+        }
+        let v = match value {
+            Some(v) => match prop.parse(v) {
+                Some(v) => Some(v),
+                None => return self.refuse("not a valid value"),
+            },
+            None => None,
+        };
+        let ranges = self.ranges(a, b);
+        if ranges.is_empty() {
+            return self.refuse(LOCKED);
+        }
+        self.begin(Kind::Format, b, now);
+        for (_, pid, s, e) in &ranges {
+            for k in prop.keys() {
+                self.crdt.mark(pid, *s, *e, &k, v.as_deref());
+            }
+        }
+        self.crdt.commit();
+        for (flat, ..) in &ranges {
+            self.rederive(*flat);
+        }
+        let hint = if a.0 == b.0 {
+            EditHint::Para(a.0)
+        } else {
+            EditHint::Full
+        };
+        self.finish(hint, false, b)
+    }
+
+    /// Align paragraphs `a` to `b`: `start`, `center`, `end` or `justify`.
+    pub fn set_align(&mut self, a: usize, b: usize, align: &str, now: f64) -> Outcome {
+        let (a, b) = (a.min(b), a.max(b));
+        if !format::ALIGNS.contains(&align) {
+            return self.refuse("no such alignment");
+        }
+        let ids: Vec<(usize, String)> = (a..=b)
+            .filter_map(|f| self.para_at(f).map(|(id, _)| (f, id)))
+            .collect();
+        if ids.is_empty() {
+            return self.refuse(LOCKED);
+        }
+        self.begin(Kind::Format, (a, 0), now);
+        for (_, id) in &ids {
+            self.crdt.set_para_prop(id, format::ALIGN_KEY, Some(align));
+        }
+        self.crdt.commit();
+        for (flat, _) in &ids {
+            self.rederive(*flat);
+        }
+        let hint = if a == b {
+            EditHint::Para(a)
+        } else {
+            EditHint::Full
+        };
+        let caret = self.caret;
+        self.finish(hint, false, caret)
+    }
+
+    /// The formatting from `a` to `b` (at a caret: before it), for the UI.
+    pub fn char_values(&self, a: Pos, b: Pos) -> CharValues {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let paras = self.input.paras();
+        let mut v = CharValues {
+            bold: self.has(a, b, CharProp::Bold),
+            italic: self.has(a, b, CharProp::Italic),
+            underline: self.has(a, b, CharProp::Underline),
+            ..CharValues::default()
+        };
+        // The spans the selection (or the character at the caret) covers.
+        let mut spans: Vec<&input::Span> = Vec::new();
+        for f in a.0..=b.0 {
+            let Some(p) = paras.get(f) else { continue };
+            if a == b {
+                let at = a.1.saturating_sub(1);
+                spans.extend(
+                    p.spans
+                        .iter()
+                        .find(|s| s.range.contains(&at))
+                        .or(p.spans.last()),
+                );
+                continue;
+            }
+            let lo = if f == a.0 { a.1 } else { 0 };
+            let hi = if f == b.0 { b.1 } else { usize::MAX };
+            spans.extend(
+                p.spans
+                    .iter()
+                    .filter(|s| s.range.end > lo && s.range.start < hi && !s.range.is_empty()),
+            );
+        }
+        if let Some(first) = spans.first() {
+            v.size = Some(first.size);
+            v.color = first.color.clone();
+            for s in &spans {
+                v.mixed_size |= s.size != first.size;
+                v.mixed_color |= s.color != first.color;
+            }
+            if v.mixed_size {
+                v.size = None;
+            }
+            if v.mixed_color {
+                v.color = None;
+            }
+        }
+        v.direct_size = self.has_direct(a, b, &ValueProp::Size.keys()[0]);
+        v.direct_color = self.has_direct(a, b, &ValueProp::Color.keys()[0]);
+        v.align = paras.get(a.0).map(|p| match p.style.align {
+            input::Align::Start => "start",
+            input::Align::Center => "center",
+            input::Align::End => "end",
+            input::Align::Justify => "justify",
+        });
+        v
+    }
+
+    /// Whether any character from `a` to `b` (at a caret: the one before
+    /// it) has the direct mark `key`.
+    fn has_direct(&self, a: Pos, b: Pos, key: &str) -> bool {
+        let (a, b) = if a == b {
+            let lo = a.1.saturating_sub(1);
+            ((a.0, lo), (a.0, (lo + 1).min(self.para_len(a.0))))
+        } else {
+            (a, b)
+        };
+        self.ranges(a, b).iter().any(|(_, pid, s, e)| {
+            let Some(p) = self.crdt.para(pid) else {
+                return false;
+            };
+            let mut at = 0;
+            p.runs.iter().any(|r| {
+                let (rs, re) = (at, at + r.text.chars().count());
+                at = re;
+                rs < *e && re > *s && r.marks.contains_key(key)
+            })
+        })
     }
 
     /// The style of paragraph `flat`, and its direct formatting.
@@ -989,7 +1179,9 @@ impl Editor {
     /// or continue the open one.
     fn begin(&mut self, kind: Kind, caret: Pos, now: f64) {
         if let Some(g) = &self.group
-            && (g.kind != kind || kind == Kind::Structure || now - g.last > BURST_MS)
+            && (g.kind != kind
+                || matches!(kind, Kind::Structure | Kind::Format)
+                || now - g.last > BURST_MS)
         {
             self.end_group();
         }

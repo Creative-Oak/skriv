@@ -1,16 +1,22 @@
 # Milestone 3: formatting, styles and lists
 
-**Status: in progress (2026-11-18).** Bold, italic, paragraph styles and
-lists (making, removing, levels, Enter and Backspace in them) work, in the
-core and in the app, through the typography pill from the UI design; Enter
-and Backspace are now fast on long documents. Still to come in milestone 3:
-tables, images, more character formatting.
+**Status: in progress (2026-11-18).** Bold, italic, underline, font size,
+text colour, paragraph alignment, paragraph styles and lists (making,
+removing, levels, Enter and Backspace in them) work, in the core and in the
+app, through the typography pill and a Formatér menu from the UI design;
+Enter and Backspace are fast on long documents. Still to come in milestone
+3: tables, images, font family, background colour, strikethrough.
 
 ## What works
 
 | | How |
 |---|---|
 | **Bold and italic** | Ctrl+B / Ctrl+I, or the pill's buttons. Over a selection: on unless all of it has it already. At a caret inside a word: the word. Elsewhere: what you type next. Switching off removes the direct formatting; where the style itself is bold (a heading), it is overridden. |
+| **Underline** | Ctrl+U, or the pill's Understreget button; the same rules as bold (selection, the word at a caret, or what you type next). ODF `style:text-underline-style="solid"` with width `auto` and colour `font-color`. Off removes the marks; where a style underlines, it writes `none`. |
+| **Font size** | The Formatér menu: 9 to 36 pt, or "Som typografien" (removes the direct size). `fo:font-size` with the Asian and complex variants, as LibreOffice writes it. Same ranges as bold. |
+| **Text colour** | The Formatér menu: eight colours (all 4.5:1 or better on white, shown as swatch and name) or "Automatisk" (removes the direct colour). `fo:color` as `#rrggbb`. Layout reads colour and underline through the style chain, so styles that set them show too; "transparent" counts as automatic. |
+| **Alignment** | Venstre, Centreret, Højre and Lige margener in the Formatér menu, or Ctrl+L, Ctrl+E, Ctrl+R, Ctrl+J (Cmd on a Mac). A paragraph property (`fo:text-align`: `start`, `center`, `end`, `justify`) over all selected paragraphs, one undo step. |
+| **Formatér menu** | A popover in the tray (arrow keys, Home and End, Escape closes and returns to the document); the current values are `aria-checked`. Applying keeps the selection and the document's focus. The pill's "+N" counts the new direct properties (underline, its width and colour count once). |
 | **Paragraph styles** | The pill shows the paragraph's style and how much direct formatting it carries ("Brødtekst +1"); its menu lists the document's paragraph styles (headings first, Danish names for LibreOffice's built-in ones) and explains the direct formatting ("Brødtekst med direkte formatering: fed."). Applying a style keeps direct formatting, as LibreOffice does; heading styles make the paragraph a heading at their outline level. |
 | **Enter after a heading** | The new paragraph takes the style's next style (body text), without the heading's direct formatting. Splitting a heading in the middle gives two headings. |
 | **Lists** | Enter in an item makes a new item (numbering follows); what the item held after the paragraph (a nested list) moves to the new item. Enter in an empty item leaves the list. Backspace at an item's start joins it to the item before, keeping a nested list. |
@@ -25,25 +31,28 @@ bookkeeping doesn't count as formatting.
 
 ## Verification
 
-`cargo test -p skriv-editor`: 17 tests, among them bold and italic through
-save and reopen, unbolding a bold heading, formatting chosen at the caret,
+`cargo test -p skriv-editor`: 27 tests, among them bold and italic through
+save and reopen; underline, size, colour (set, removed, undone, chosen at the
+caret, refused when nonsense) and alignment (all four, over two paragraphs,
+undone) each through save and reopen; `skriv-wasm` checks that the runs the
+view draws carry underline and colour, unbolding a bold heading, formatting chosen at the caret,
 styles and headings through save and reopen, Enter after a heading, list
 Enter and Backspace through save and reopen.
 
 The LibreOffice corpus round trip (`fidelity/scripts/edit_roundtrip.py`,
-LibreOffice 26.8.3.1), now also making every insertion bold and pressing
-Enter in a list item where the file has one:
+LibreOffice 26.8.3.1), now also making every insertion bold, underlined and red, centring its
+paragraph, and pressing Enter in a list item where the file has one:
 
 | Result | |
 |---|---|
 | Files edited and saved | 476 of 480 (4 can't be opened: 3 encrypted, 1 not a text document) |
-| Edits | 3,113 insertions, all made bold; 471 Enters and joins; 33 new list items |
-| **Untouched elements preserved byte for byte** | **146,008 of 146,008** |
-| Insertions found on reopening, and bold | **3,113 of 3,113, all bold** |
+| Edits | 3,113 insertions, all made bold, underlined, red and centred; 471 Enters and joins; 32 new list items |
+| **Untouched elements preserved byte for byte** | **144,188 of 144,188** (the total is smaller than before, 146,008: centring a paragraph changes more of the file than typing in it did, so fewer elements are left untouched; all of those still match) |
+| Insertions found on reopening, and bold | **3,113 of 3,113, all bold**; **3,113 of 3,113 underlined, red and centred** |
 | **LibreOffice opens the saved file and finds every edit** | **475 of 476** (the one it can't open, it can't open unedited either) |
 | **Bulleted lists made by skriv, shown with bullets by LibreOffice** | **26 of 28**; in the other two LibreOffice shows the bullets too, but its text export spells the paragraphs differently (superscript ordinals; tracked changes), so the check can't find them |
 
-Page counts against LibreOffice are unchanged (415 of 475; 9 of 9).
+Page counts against LibreOffice are unchanged (415 of 475 the same; 117 of 121 for the files laid out completely).
 
 In the browser: a word made bold with Cmd+B (the line re-wraps; the pill
 shows "Brødtekst +1"), the paragraph made "Overskrift 2" from the menu (it
@@ -67,8 +76,12 @@ becomes an `<h2>` and joins the outline), and both undone.
 
 ## Not done
 
-- Underline, font, size, colour, alignment: the pill's design has room for
-  them; the core's formatting is per ODF property, so each is a small step.
+- Font family, background colour, strikethrough, super- and subscript; a
+  colour picker beyond the eight (any `#rrggbb` already works in the core),
+  free-form sizes (any 1 to 400 pt works in the core), "bigger" and
+  "smaller" shortcuts.
+- The Formatér menu marks "Som typografien" and "Automatisk" when nothing is
+  set directly, even if the style itself gives a size or colour.
 - The style menu shows every paragraph style in the document; LibreOffice's
   long tail of rarely used styles needs a "more" section.
 - Enter in a list item, joins across list items, multi-paragraph

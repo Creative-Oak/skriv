@@ -182,6 +182,8 @@ impl Paginator {
                 s.size.to_bits(),
                 s.bold,
                 s.italic,
+                s.underline,
+                &s.color,
             )
                 .hash(&mut h);
         }
@@ -408,6 +410,8 @@ impl Paginator {
                                 && r.size == s.size
                                 && r.bold == s.bold
                                 && r.italic == s.italic
+                                && r.underline == s.underline
+                                && r.color == s.color
                         })
                     });
                     if same {
@@ -423,6 +427,8 @@ impl Paginator {
                             size: s.map_or(st.size, |s| s.size),
                             bold: s.is_some_and(|s| s.bold),
                             italic: s.is_some_and(|s| s.italic),
+                            underline: s.is_some_and(|s| s.underline),
+                            color: s.and_then(|s| s.color.clone()),
                             word_spacing: extra,
                         });
                     }
@@ -970,6 +976,8 @@ impl Paginator {
                 size: 10.0,
                 bold: false,
                 italic: false,
+                underline: false,
+                color: None,
             }],
             style,
             notes: Vec::new(),
