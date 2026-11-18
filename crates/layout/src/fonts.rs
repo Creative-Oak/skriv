@@ -24,6 +24,18 @@ pub const FILES: &[&str] = &[
     "LiberationSans-BoldItalic.ttf",
 ];
 
+/// The index in [`FILES`] of the face for a layout family name (as
+/// [`family_for`] gives it), weight and slant.
+pub fn face_index(family: &str, bold: bool, italic: bool) -> usize {
+    let base = if family == "Liberation Sans" { 4 } else { 0 };
+    base + usize::from(bold) + 2 * usize::from(italic)
+}
+
+/// The index in [`FILES`] of a font file by name.
+pub fn face_of_file(name: &str) -> Option<usize> {
+    FILES.iter().position(|f| *f == name)
+}
+
 /// Map an ODF font name to one of our families. Anything sans-serif-looking
 /// (Arial, Helvetica, Calibri, Liberation Sans) gets Liberation Sans; the
 /// rest gets Liberation Serif.

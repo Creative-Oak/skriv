@@ -115,10 +115,11 @@ let zoom: number | null = null
 const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 
 setViewControls(false)
-const session = await start().catch((e: unknown) => {
+const core = await start().catch((e: unknown) => {
   showError(`skriv kunne ikke starte: ${String(e)}`)
   throw e
 })
+const session = core.session
 // The browser copy of the documents (IndexedDB): autosave and the recent list.
 const local = await Local.create(session, { status: showLocal, note })
 
@@ -181,25 +182,25 @@ async function openFile(f: File, h: FileHandle | null): Promise<void> {
     )
     return
   }
-  open(new Uint8Array(await f.arrayBuffer()), f.name, h)
+  await open(new Uint8Array(await f.arrayBuffer()), f.name, h)
 }
 
 /**
  * Open a document: `bytes` is the ODT. A document restored from the browser
  * copy (`restored`) also brings the snapshot with the edits the file lacks.
  */
-function open(
+async function open(
   bytes: Uint8Array,
   name: string,
   h: FileHandle | null = null,
   restored?: Stored,
-): boolean {
+): Promise<boolean> {
   // Whatever the previous document has pending goes to the browser copy
   // before the session is given another.
   local.flush()
   let doc: Doc
   try {
-    doc = new Doc(session, bytes, restored?.snapshot ?? undefined)
+    doc = await Doc.open(core, bytes, restored?.snapshot ?? undefined)
   } catch (e) {
     const why = explain(e instanceof Error ? e.message : String(e))
     showError(
@@ -257,6 +258,8 @@ function open(
   setSaved(!session.edited())
   updateUndo()
   onScroll()
+  // The page is up: now the faces it did not need, then the dictionaries.
+  core.fonts.startBackground()
   return true
 }
 
@@ -282,7 +285,12 @@ async function restore(id: string): Promise<void> {
     await recent()
     return
   }
-  open(stored.odt, stored.meta.name, (stored.meta.handle as FileHandle | undefined) ?? null, stored)
+  await open(
+    stored.odt,
+    stored.meta.name,
+    (stored.meta.handle as FileHandle | undefined) ?? null,
+    stored,
+  )
 }
 
 /** Take a document off the list; with edits the file doesn't have, only after asking. */
@@ -327,7 +335,7 @@ async function samples(): Promise<void> {
     showError(`Kunne ikke hente «${doc}» (${r.status}).`)
     return
   }
-  open(
+  await open(
     new Uint8Array(await r.arrayBuffer()),
     decodeURIComponent(url.pathname.split('/').pop() ?? doc),
   )
@@ -387,6 +395,8 @@ const proofing = new Proofing({
   docEl: ui.doc,
   state: showProofing,
   note,
+  // The dictionaries wait for the page and the rest of the fonts.
+  after: core.fonts.background,
 })
 
 function showProofing(): void {
@@ -439,6 +449,7 @@ function host() {
         onScroll()
       }, 400) as unknown as number
     },
+    fonts: core.fonts,
     refused(why: string) {
       const msg = REFUSALS[why]
       if (msg) note(msg)

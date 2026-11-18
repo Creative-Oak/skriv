@@ -169,6 +169,87 @@ What changed in the app:
   the plain files (GitHub Pages, for one, gzips them but doesn't do brotli)
   gets the "gzip" rows. Unserved `.br` and `.gz` files cost nothing.
 
+## Fonts on demand
+
+The eight faces were 1.38 MB brotli, as much as the wasm, and all of them
+were fetched before the first page. A document uses a few: the generated
+corpus and the municipal letter all use Liberation Serif Regular, most add
+Liberation Sans Regular and Bold (headings, table styles), one uses only
+Regular. Now the first page waits for the faces its text uses, and the rest
+come after it.
+
+**The core says what a document needs.** `Session.begin(bytes, snapshot)`
+reads the file and derives the layout input (styles resolved, paragraphs and
+runs) without laying it out, and returns the font files the text asks for:
+each family's Regular (empty paragraphs, list labels and the strut that sets
+a line's minimum height use it), and every weight and slant any run uses, in
+the body, tables, notes, headers and footers. `Session.add_face(file, bytes)`
+gives the engine a file; `Session.finish()` lays out and opens. (`open` and
+`open_with` are `begin` + `finish` and take whatever has been added.) The
+mapping of the families a document names to the ones we have (Calibri to
+Liberation Sans) is the same `family_for` as before, applied while the
+document is read, so the faces asked for are already the fallback's.
+`needed_faces()` and `missing_faces()` report the same for the open
+document. A layout with only the needed faces is byte-identical to one with
+all eight (tested over the whole corpus, by layout hash).
+
+**The app fetches those, draws, then fetches the rest.** `Doc.open` in
+`packages/app/src/core.ts` calls `begin`, awaits the faces (`Fonts.load`,
+each file fetched once, bytes to the engine and to `document.fonts` from
+the same buffer, so the browser draws the files the engine measured; there
+is no `@font-face` rule and so no second download), then `finish`es.
+`Fonts.startBackground()` runs after the page is drawn (two frames) and
+fetches the other faces. Adding a face the open document does not use
+changes nothing and costs no layout (the engine's cached paragraphs stay).
+
+**Nothing is laid out with a face it lacks.** Bold, italic and a style
+change are the only edits that can bring a face a document did not use
+(paste is plain text; undo and redo only restore what the document had, and
+those faces were loaded). `Editing.toggle` (bold and italic, with a
+selection or at a caret) and `Editing.setStyle` (the style box and the
+heading shortcuts) wait for `Fonts.rest()` while a face is still coming, say
+"Henter skrifttyper ..." and then run; once every face is in (a few seconds
+after the first page) they run at once. If a face were missing anyway,
+`Session.add_face` lays the document out again and returns true, and
+`missing_faces()` says so; no code path in the app depends on that.
+
+**Preload.** `index.html` preloads the wasm and Liberation Serif Regular only
+(`vite.config.ts`): every sample uses it. The other seven are not preloaded,
+so a document that does not use them never pays for them. The network log
+shows each font file fetched once (`load.mjs` lists a duplicate if there is
+one; the end-to-end test counts them).
+
+**The dictionaries** start after the page is drawn *and* the background faces
+are in (`Proofing`'s `after`), so they compete with neither. On a slow link
+spelling marks appear a few seconds later than before; editing never waits
+for a face that is on its way unless the user asks for bold, italic or a
+style in those seconds.
+
+### Load numbers
+
+`load.mjs` as above (Fast 3G, brotli precompressed, cache off, a fresh
+context per load). It now counts a file as before the first page when its
+last byte reached the browser (Resource Timing `responseEnd`) before the first
+text run was drawn; before, it counted what the server had finished writing,
+which under throttling says nothing about the browser. Median of 3 loads per
+run, two runs of each build alternating (the spread inside a run was under
+0.2 s; between runs under 0.15 s). `SKRIV_DOC` picks the document.
+
+| Document | Build | Time to first page | Bytes before it |
+|---|---|---|---|
+| Municipal letter (Serif Regular, Sans Regular and Bold) | Before: eight faces first | 15.0 s | 2.93 MB |
+| | **After: three faces first** | **11.1 s** | **2.06 MB** |
+| `sections-columns` (Serif Regular only) | Before | 15.0 s | 2.92 MB |
+| | **After: one face first** | **9.0 s** | **1.71 MB** |
+
+That is 26% and 40% sooner. The wasm (1.49 MB) and the document are the same
+in both; the saving is the faces left for later: 1.0 MB (seven faces) for
+the regular-only sample, 0.86 MB (five) for the letter. The regular-only
+sample's first page is the wasm plus one face (0.17 MB) plus 0.05 MB of
+script, style and document. Every font file was fetched once in every run.
+The faces the document did not need start after the page is up and are all in
+a few seconds later on this link (about 1 MB at 200 KB/s).
+
 ## Checks
 
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
@@ -178,11 +259,16 @@ the commit.
 
 ## What is left
 
-- **The fonts are now as big as the core** (1.38 MB brotli, eight faces), and
-  a first page needs the ones the document uses, not all eight. Loading
-  only those (or Regular and Bold first) needs the engine to take fonts after
-  it has started (`add_font` already does) and to lay out again when one
-  arrives. The layout depends on the exact bytes, so no re-encoding.
+- **The fonts:** done above for the first page. What remains is that a
+  document that uses Serif and Sans (the letter) fetches the Sans faces only
+  after the document is read and the wasm is running: one more round trip
+  than if Sans Regular were preloaded too (150 ms and its 0.17 MB on this
+  link; not worth it for the documents that never use it). Bold in the first
+  seconds waits for the background faces as a whole, not for the one face
+  it needs; fetching the needed one first would shorten that wait. The
+  fonts themselves (1.38 MB for eight) could still shrink by subsetting
+  Latin and Danish glyphs, but the layout depends on the exact bytes, so
+  that is a change to what the engine lays out with, not a build step.
 - **Loro is still the biggest part** (Spike 3 measured it alone at 0.78 MB
   gzipped, with `opt-level = 3`). `opt-level = "z"` would take
   another 0.13 MB, but costs typing 17%. Splitting the module (the viewer
@@ -193,7 +279,7 @@ the commit.
   Enter by a third; making Enter re-derive only the paragraphs involved (see
   milestone 2) would let them go to `"s"`.
 - **The dictionaries** (da_DK 0.74 MB brotli, en_US 0.17 MB) load in a
-  worker after the first page; they are served precompressed now, but are
-  not preloaded.
+  worker after the first page and the background faces; they are served
+  precompressed, but are not preloaded.
 - `serde_json` and the JSON across the boundary are 0.18 MB; a binary
   encoding for page data would remove it and the parse time too.

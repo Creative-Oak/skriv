@@ -190,6 +190,12 @@ pub struct Editor {
     omitted: Omissions,
     title: Option<String>,
     engine: Paginator,
+    /// Which of the font files ([`skriv_layout::fonts::FILES`]) the engine has.
+    faces: [bool; 8],
+    /// Fonts were given as a whole set ([`Editor::open`]): nothing is tracked.
+    all_faces: bool,
+    /// The document has been laid out (see [`Editor::read`]).
+    laid_out: bool,
     page_hashes: Vec<u64>,
     group: Option<Group>,
     undo_steps: Vec<Step>,
@@ -348,7 +354,106 @@ impl Editor {
         I: IntoIterator,
         I::Item: Into<Vec<u8>>,
     {
-        Self::start(bytes, None, fonts)
+        Self::start(bytes, None, fonts, true)
+    }
+
+    /// Read an ODT and derive everything except the layout, which needs
+    /// fonts: ask [`Editor::needed_faces`], give the files with
+    /// [`Editor::add_face`] (`loaded` are the ones already at hand), then
+    /// [`Editor::lay_out`]. Fonts that arrive later (background loading) go
+    /// through `add_face` as well.
+    pub fn read(
+        bytes: Vec<u8>,
+        snapshot: Option<&[u8]>,
+        loaded: Vec<(usize, Vec<u8>)>,
+    ) -> Result<Editor, String> {
+        let mut ed = Self::start(bytes, snapshot, Vec::<Vec<u8>>::new(), false)?;
+        ed.all_faces = false;
+        for (i, data) in loaded {
+            ed.register(i, data);
+        }
+        Ok(ed)
+    }
+
+    fn register(&mut self, i: usize, data: Vec<u8>) {
+        if let Some(f) = self.faces.get_mut(i)
+            && !*f
+        {
+            *f = true;
+            self.engine.add_font(data);
+        }
+    }
+
+    /// The font files (indices into [`skriv_layout::fonts::FILES`]) the
+    /// document's text asks for: each family's regular (empty paragraphs,
+    /// labels, line heights) and every weight and slant its runs use, in
+    /// the body, notes, headers and footers.
+    pub fn needed_faces(&self) -> Vec<usize> {
+        use skriv_layout::fonts::face_index;
+        use skriv_layout::input::Content;
+        let mut need = [false; 8];
+        fn para(p: &input::Para, need: &mut [bool; 8]) {
+            need[face_index(&p.style.font, false, false)] = true;
+            if !p.text.is_empty() {
+                for s in &p.spans {
+                    need[face_index(&s.font, s.bold, s.italic)] = true;
+                }
+            }
+            for n in &p.notes {
+                for q in &n.paras {
+                    para(q, need);
+                }
+            }
+        }
+        fn blocks(bs: &[Block], need: &mut [bool; 8]) {
+            for b in bs {
+                for p in b.paras() {
+                    para(p, need);
+                }
+            }
+        }
+        blocks(&self.input.blocks, &mut need);
+        for f in &self.input.formats {
+            for a in [&f.header, &f.footer] {
+                for c in [&a.normal, &a.left, &a.first] {
+                    if let Content::Blocks(b) = c {
+                        blocks(b, &mut need);
+                    }
+                }
+            }
+        }
+        (0..8).filter(|&i| need[i]).collect()
+    }
+
+    /// Needed faces the engine does not have yet.
+    pub fn missing_faces(&self) -> Vec<usize> {
+        if self.all_faces {
+            return Vec::new();
+        }
+        let mut v = self.needed_faces();
+        v.retain(|&i| !self.faces[i]);
+        v
+    }
+
+    /// Give the engine font file `i`. When the document is laid out and
+    /// had asked for this face, it is laid out again; true then.
+    pub fn add_face(&mut self, i: usize, data: Vec<u8>) -> bool {
+        if i >= 8 || self.faces[i] {
+            return false;
+        }
+        let was_missing = self.laid_out && !self.all_faces && self.needed_faces().contains(&i);
+        self.register(i, data);
+        if was_missing {
+            self.engine.forget_layouts();
+            self.relayout(&EditHint::Full);
+        }
+        was_missing
+    }
+
+    /// Lay the document out (after [`Editor::read`]).
+    pub fn lay_out(&mut self) {
+        self.relayout(&EditHint::Full);
+        self.laid_out = true;
     }
 
     /// Open an ODT, but take the document's state from `snapshot` (see
@@ -370,10 +475,15 @@ impl Editor {
         I: IntoIterator,
         I::Item: Into<Vec<u8>>,
     {
-        Self::start(bytes, Some(snapshot), fonts)
+        Self::start(bytes, Some(snapshot), fonts, true)
     }
 
-    fn start<I>(bytes: Vec<u8>, snapshot: Option<&[u8]>, fonts: I) -> Result<Editor, String>
+    fn start<I>(
+        bytes: Vec<u8>,
+        snapshot: Option<&[u8]>,
+        fonts: I,
+        lay_out: bool,
+    ) -> Result<Editor, String>
     where
         I: IntoIterator,
         I::Item: Into<Vec<u8>>,
@@ -427,6 +537,9 @@ impl Editor {
             omitted,
             title,
             engine,
+            faces: [lay_out; 8],
+            all_faces: true,
+            laid_out: false,
             page_hashes: Vec::new(),
             group: None,
             undo_steps: Vec::new(),
@@ -446,7 +559,9 @@ impl Editor {
             verify: cfg!(test),
         };
         ed.rebuild();
-        ed.relayout(&EditHint::Full);
+        if lay_out {
+            ed.lay_out();
+        }
         // A snapshot exists because the document has edits the file lacks.
         ed.edited = snapshot.is_some();
         Ok(ed)

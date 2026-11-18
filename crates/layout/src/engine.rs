@@ -227,6 +227,22 @@ impl Paginator {
         }
     }
 
+    /// Register one more font file after construction. Layouts already
+    /// cached stay valid unless they asked for this face (see
+    /// [`Paginator::forget_layouts`]).
+    pub fn add_font(&mut self, data: Vec<u8>) {
+        self.fcx
+            .collection
+            .register_fonts(parley::fontique::Blob::from(data), None);
+    }
+
+    /// Drop every cached paragraph layout, so the next layout shapes them
+    /// again (after a face they needed arrived).
+    pub fn forget_layouts(&mut self) {
+        self.cache.clear();
+        self.struts.clear();
+    }
+
     pub fn pages(&self) -> &Pages {
         &self.pages
     }

@@ -37,6 +37,8 @@ export interface Host {
   openNote(flat: number, k: number): void
   /** The caret or selection moved, or its formatting changed. */
   selection(): void
+  /** The layout fonts: bold, italic and styles may need a face that is still coming. */
+  fonts: { readonly complete: boolean; rest(): Promise<void> }
   /** Something to say to a screen reader: a formatting change, an undo (polite, not every keystroke). */
   announce(msg: string): void
 }
@@ -303,6 +305,8 @@ export class Editing {
    * next.
    */
   toggle(prop: 'bold' | 'italic' | 'underline', now: number): void {
+    if (prop !== 'underline' && this.waitForFaces(() => this.toggle(prop, performance.now())))
+      return
     const idx = prop === 'bold' ? 0 : prop === 'italic' ? 1 : 2
     const name = { bold: 'Fed', italic: 'Kursiv', underline: 'Understreget' }[prop]
     const at = this.wordAtCaret()
@@ -318,6 +322,18 @@ export class Editing {
     this.named(name)
     if (this.keep(() => this.doc.format(a, b, idx, on, now), this.anchor, this.head))
       this.host.announce(`${name} ${on ? 'til' : 'fra'}`)
+  }
+
+  /**
+   * A change that can bring a new face (bold, italic, a style) never lays
+   * out without it: until every face is in, it waits for them and runs then
+   * (true: it was put off).
+   */
+  private waitForFaces(again: () => void): boolean {
+    if (this.host.fonts.complete) return false
+    this.host.announce('Henter skrifttyper …')
+    this.host.fonts.rest().then(again, () => this.host.announce('Skrifttyperne kunne ikke hentes'))
+    return true
   }
 
   /** The word the caret is inside (not at its edge), if it is collapsed. */
@@ -415,6 +431,7 @@ export class Editing {
 
   /** Give the selected paragraphs a style. */
   setStyle(name: string, now: number): void {
+    if (this.waitForFaces(() => this.setStyle(name, performance.now()))) return
     const [a, b] = this.ordered()
     this.named('Typografi')
     if (!this.keep(() => this.doc.setStyle(a[0], b[0], name, now), this.anchor, this.head)) return

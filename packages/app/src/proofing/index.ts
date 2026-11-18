@@ -32,6 +32,8 @@ export interface ProofingHost {
   /** The state or the setting changed (the status row shows it). */
   state(): void
   note(msg: string): void
+  /** The worker (and its dictionaries) starts when this settles: after the first page. */
+  after: Promise<unknown>
 }
 
 interface Drawn {
@@ -136,11 +138,13 @@ export class Proofing {
 
   private begin(): void {
     this.setState(this.worker.loaded ? 'ready' : 'loading')
-    void this.worker.start().then((ok) => {
-      if (!this.enabled) return
-      this.setState(ok ? 'ready' : 'failed')
-      if (ok) this.schedule(0)
-    })
+    void this.h.after
+      .then(() => this.worker.start())
+      .then((ok) => {
+        if (!this.enabled) return
+        this.setState(ok ? 'ready' : 'failed')
+        if (ok) this.schedule(0)
+      })
   }
 
   // ------------------------------------------------------------- scheduling

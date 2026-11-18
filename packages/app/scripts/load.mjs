@@ -10,8 +10,13 @@
 // host: `br` and `gzip` give it the encoding a CDN would (a precompressed
 // `.br` or `.gz` next to the file if there is one, else compressed once and
 // kept in memory), so compression costs no time while measuring. Cache is
-// off. The marker is the first text run drawn on a page of the municipal
-// letter; fonts, wasm and the document are all fetched by then.
+// off. The marker is the first text run drawn on a page of the document
+// (`SKRIV_DOC`, default the municipal letter); the wasm, the document and the
+// font faces its text uses are fetched by then. Bytes before the first page
+// are the resources whose last byte reached the page (Resource Timing's
+// `responseEnd`, in the browser: the server finishing writing says nothing
+// under throttling) before the first run was drawn; files fetched after it
+// (the other faces, the dictionaries) are listed apart.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -39,6 +44,7 @@ const TYPES = {
 const cache = new Map()
 const compressible = new Set(['.html', '.js', '.css', '.wasm', '.ttf', '.json', '.aff', '.dic'])
 let served = []
+const DOC = process.env.SKRIV_DOC ?? 'danish-municipal-letter.odt'
 
 const server = createServer((req, res) => {
   let path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname))
@@ -70,7 +76,7 @@ const server = createServer((req, res) => {
     }
     headers['content-encoding'] = enc === 'br' ? 'br' : 'gzip'
   } else body = readFileSync(file)
-  served.push([path, body.length])
+  res.on('finish', () => served.push([path, body.length, Date.now()]))
   res.writeHead(200, { ...headers, 'content-length': body.length }).end(body)
 })
 await new Promise((r) => server.listen(0, r))
@@ -78,6 +84,7 @@ const url = `http://localhost:${server.address().port}/`
 
 const browser = await chromium.launch()
 const times = []
+const firstRun = []
 let bytes = 0
 for (let i = 0; i < runs + 1; i++) {
   served = []
@@ -92,18 +99,37 @@ for (let i = 0; i < runs + 1; i++) {
     downloadThroughput: (1.6 * 1024 * 1024) / 8,
     uploadThroughput: (750 * 1024) / 8,
   })
+  // When the first run is drawn, in the page's own clock.
+  await page.addInitScript(() => {
+    const look = () => {
+      if (document.querySelector('.flow .r')) window.__firstRun = performance.now()
+      else requestAnimationFrame(look)
+    }
+    document.addEventListener('DOMContentLoaded', look)
+  })
   const t0 = Date.now()
-  await page.goto(`${url}?doc=samples/danish-municipal-letter.odt`, { waitUntil: 'commit' })
+  await page.goto(`${url}?doc=samples/${DOC}`, { waitUntil: 'commit' })
   await page.waitForSelector('.flow .r', { timeout: 120_000 })
   const ms = Date.now() - t0
-  // Anything fetched twice shows up here.
-  const first = served.filter(([p]) => !p.includes('/dicts/'))
+  // Let the background fetches run, so duplicates show up.
+  await page.waitForTimeout(i === 1 ? 25_000 : 0)
+  const seen = await page.evaluate(() => ({
+    first: window.__firstRun,
+    res: performance
+      .getEntriesByType('resource')
+      .map((e) => [new URL(e.name).pathname, e.transferSize, e.responseEnd]),
+  }))
+  const all = seen.res.filter(([p]) => !p.includes('/dicts/'))
+  const first = all.filter(([, , t]) => t <= seen.first)
   if (i > 0) {
     times.push(ms)
+    firstRun.push(Math.round(seen.first))
     bytes = first.reduce((a, [, n]) => a + n, 0)
     if (i === 1) {
-      const dup = first.map(([p]) => p).filter((p, j, a) => a.indexOf(p) !== j)
-      console.error('requests:', first.map(([p, n]) => `${p} ${n}`).join(', '))
+      const dup = served.map(([p]) => p).filter((p, j, a) => a.indexOf(p) !== j)
+      const list = (v) => v.map(([p, n]) => `${p.split('/').pop()} ${n}`).join(', ')
+      console.error('before the first page:', list(first))
+      console.error('after it:', list(all.filter(([, , t]) => t > seen.first)))
       if (dup.length) console.error('FETCHED TWICE:', dup.join(', '))
     }
   }
@@ -116,7 +142,9 @@ console.log(
   JSON.stringify({
     dir,
     enc,
+    doc: DOC,
     medianMs: times[Math.floor(times.length / 2)],
+    firstRunMs: firstRun.sort((a, b) => a - b)[Math.floor(firstRun.length / 2)],
     minMs: times[0],
     maxMs: times[times.length - 1],
     transferredBytesBeforeFirstPage: bytes,

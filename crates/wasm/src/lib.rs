@@ -6,8 +6,13 @@
 //! it out with our own paginator, and save it. The editing itself is
 //! `skriv-editor`; this crate hands the view what it draws.
 //!
-//! - [`Session::add_font`] the font files first (the same files the browser
-//!   draws with; see `skriv_layout::fonts`), then [`Session::open`] a file.
+//! - [`Session::begin`] reads a file and says which font files its text
+//!   needs; [`Session::add_face`] gives the engine those (the same files the
+//!   browser draws with; see `skriv_layout::fonts`), and [`Session::finish`]
+//!   lays the document out. [`Session::open`] is both at once, for when the
+//!   fonts are all there. Further faces can be added at any time (background
+//!   loading); one the open document already needs lays it out again, and
+//!   [`Session::missing_faces`] says what that would be.
 //! - The view asks for the block structure (semantic DOM), each page's
 //!   lines, the outline, and what the layout leaves out.
 //! - Edits take layout positions (flat paragraph index, character offset)
@@ -28,8 +33,12 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Session {
-    fonts: Vec<Vec<u8>>,
+    /// The font files given so far, by index in `skriv_layout::fonts::FILES`.
+    fonts: Vec<(usize, Vec<u8>)>,
     ed: Option<Editor>,
+    /// A document read by [`Session::begin`], not yet laid out; `ed` stays
+    /// the open one until [`Session::finish`].
+    next: Option<Editor>,
     /// The last save became the baseline (see [`Session::rebased`]).
     rebased: bool,
 }
@@ -46,6 +55,12 @@ struct Summary<'a> {
     omitted: &'a Omissions,
 }
 
+fn face_names(v: Vec<usize>) -> Vec<&'static str> {
+    v.into_iter()
+        .map(|i| skriv_layout::fonts::FILES[i])
+        .collect()
+}
+
 fn json<T: Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
@@ -57,17 +72,80 @@ impl Session {
         Session::default()
     }
 
-    /// Register a font file. Fonts must be added before `open`.
-    pub fn add_font(&mut self, data: Vec<u8>) {
-        self.fonts.push(data);
+    /// Give the engine a font file by name (one of
+    /// `skriv_layout::fonts::FILES`), for the open document and the next.
+    /// True when the open document had needed it and was laid out again:
+    /// read every page again.
+    pub fn add_face(&mut self, file: &str, data: Vec<u8>) -> bool {
+        let Some(i) = skriv_layout::fonts::face_of_file(file) else {
+            return false;
+        };
+        if self.fonts.iter().any(|(j, _)| *j == i) {
+            return false;
+        }
+        if let Some(n) = &mut self.next {
+            n.add_face(i, data.clone());
+        }
+        let changed = self
+            .ed
+            .as_mut()
+            .is_some_and(|e| e.add_face(i, data.clone()));
+        self.fonts.push((i, data));
+        changed
     }
 
-    /// Open an ODT (the file's bytes) and lay it out. Returns the summary
-    /// (JSON): `{title, pages, paragraphs, words, locked, omitted}`.
-    pub fn open(&mut self, bytes: Vec<u8>) -> Result<String, JsError> {
-        let ed = Editor::open(bytes, self.fonts.iter().cloned()).map_err(|e| JsError::new(&e))?;
+    /// Read an ODT (the file's bytes, and the snapshot of its edits, empty
+    /// for none) without laying it out. Returns the font files its text
+    /// needs (JSON, file names): give those to [`Session::add_face`], then
+    /// [`Session::finish`]. The open document stays as it was until then.
+    pub fn begin(&mut self, bytes: Vec<u8>, snapshot: Vec<u8>) -> Result<String, JsError> {
+        let snap = (!snapshot.is_empty()).then_some(snapshot.as_slice());
+        let ed = Editor::read(bytes, snap, self.fonts.clone()).map_err(|e| JsError::new(&e))?;
+        let files = face_names(ed.needed_faces());
+        self.next = Some(ed);
+        Ok(json(&files))
+    }
+
+    /// Lay out the document read by [`Session::begin`] and open it. Returns
+    /// the summary (JSON): `{title, pages, paragraphs, words, locked, omitted}`.
+    pub fn finish(&mut self) -> Result<String, JsError> {
+        let mut ed = self
+            .next
+            .take()
+            .ok_or_else(|| JsError::new("no document begun"))?;
+        ed.lay_out();
         self.ed = Some(ed);
         Ok(self.summary())
+    }
+
+    /// The font files the open document needs and the engine lacks (JSON,
+    /// file names). Empty when every edit so far was laid out with the
+    /// right faces.
+    pub fn missing_faces(&self) -> String {
+        json(&face_names(
+            self.ed
+                .as_ref()
+                .map(Editor::missing_faces)
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// The font files the open document's text uses now (JSON, file names).
+    pub fn needed_faces(&self) -> String {
+        json(&face_names(
+            self.ed
+                .as_ref()
+                .map(Editor::needed_faces)
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// Open an ODT (the file's bytes) and lay it out with the faces given so
+    /// far. Returns the summary (JSON): `{title, pages, paragraphs, words,
+    /// locked, omitted}`.
+    pub fn open(&mut self, bytes: Vec<u8>) -> Result<String, JsError> {
+        self.begin(bytes, Vec::new())?;
+        self.finish()
     }
 
     /// Open an ODT with the document's state from `snapshot` (see
@@ -75,10 +153,11 @@ impl Session {
     /// (an error) when the snapshot belongs to another file. Undo history is
     /// not restored. Returns the summary, as [`Session::open`].
     pub fn open_with(&mut self, bytes: Vec<u8>, snapshot: Vec<u8>) -> Result<String, JsError> {
-        let ed = Editor::open_with(bytes, &snapshot, self.fonts.iter().cloned())
-            .map_err(|e| JsError::new(&e))?;
-        self.ed = Some(ed);
-        Ok(self.summary())
+        if snapshot.is_empty() {
+            return Err(JsError::new("empty snapshot"));
+        }
+        self.begin(bytes, snapshot)?;
+        self.finish()
     }
 
     /// The open document's full state, for [`Session::open_with`] together
@@ -814,8 +893,11 @@ mod tests {
 
     fn session() -> Session {
         let mut s = Session::new();
-        for f in skriv_layout::fonts::test_fonts() {
-            s.add_font(f);
+        for (name, f) in skriv_layout::fonts::FILES
+            .iter()
+            .zip(skriv_layout::fonts::test_fonts())
+        {
+            s.add_face(name, f);
         }
         s
     }

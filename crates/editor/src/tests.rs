@@ -1881,3 +1881,58 @@ fn a_snapshot_after_a_save_reopens_against_the_saved_file() {
     assert!(rebased);
     assert_eq!(texts(&open(&third)), want);
 }
+
+// ------------------------------------------------------- fonts on demand
+
+/// An editor that has only the faces its document needs.
+fn open_needed(bytes: &[u8]) -> Editor {
+    let all = skriv_layout::fonts::test_fonts();
+    let mut ed = Editor::read(bytes.to_vec(), None, Vec::new()).unwrap();
+    for i in ed.needed_faces() {
+        ed.add_face(i, all[i].clone());
+    }
+    ed.lay_out();
+    ed
+}
+
+#[test]
+fn layout_with_only_the_needed_faces_is_the_layout_with_all() {
+    for (name, bytes) in corpus() {
+        let few = open_needed(&bytes);
+        let full = open(&bytes);
+        assert_eq!(
+            skriv_layout::layout_hash(few.pages()),
+            skriv_layout::layout_hash(full.pages()),
+            "{name}"
+        );
+        assert!(few.missing_faces().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_face_that_arrives_after_an_edit_lays_the_document_out_again() {
+    let bytes = letter();
+    let all = skriv_layout::fonts::test_fonts();
+    let mut few = open_needed(&bytes);
+    let mut full = open(&bytes);
+    let f = long_para(&full, 40);
+    // An unused face changes nothing.
+    let before = skriv_layout::layout_hash(few.pages());
+    let unused = (0..8)
+        .find(|i| !few.needed_faces().contains(i))
+        .expect("the letter does not use all eight faces");
+    assert!(!few.add_face(unused, all[unused].clone()));
+    assert_eq!(skriv_layout::layout_hash(few.pages()), before);
+    // Bold over part of a paragraph: its face may be missing now.
+    for e in [&mut few, &mut full] {
+        assert!(e.format((f, 0), (f, 30), CharProp::Bold, true, 0.0).ok);
+    }
+    for i in few.missing_faces() {
+        assert!(few.add_face(i, all[i].clone()));
+    }
+    assert!(few.missing_faces().is_empty());
+    assert_eq!(
+        skriv_layout::layout_hash(few.pages()),
+        skriv_layout::layout_hash(full.pages())
+    );
+}

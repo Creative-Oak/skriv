@@ -7,23 +7,20 @@ import { extname, join } from 'node:path'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { defineConfig, type Plugin } from 'vite'
 
-/** The layout fonts `src/core.ts` fetches at start-up. */
-const FONTS = [
-  'LiberationSerif-Regular.ttf',
-  'LiberationSerif-Bold.ttf',
-  'LiberationSerif-Italic.ttf',
-  'LiberationSerif-BoldItalic.ttf',
-  'LiberationSans-Regular.ttf',
-  'LiberationSans-Bold.ttf',
-  'LiberationSans-Italic.ttf',
-  'LiberationSans-BoldItalic.ttf',
-]
+/**
+ * The one layout face (of eight) that virtually every document needs: the
+ * generated corpus and the municipal letter all use Liberation Serif
+ * Regular. The others are fetched when the document turns out to use them
+ * (`Fonts` in `src/core.ts`), so preloading them would be bytes spent on
+ * nothing for most documents.
+ */
+const FONTS = ['LiberationSerif-Regular.ttf']
 
 /**
- * Start the big downloads (the core's wasm, then the fonts) from the HTML
- * itself, before the script that asks for them has been fetched and run.
- * `fetch()` finds the preloaded responses: `crossorigin` makes the preload
- * a same-origin CORS request with credentials like theirs.
+ * Start the big downloads (the core's wasm, then the common font) from the
+ * HTML itself, before the script that asks for them has been fetched and
+ * run. `fetch()` finds the preloaded responses: `crossorigin` makes the
+ * preload a same-origin CORS request with credentials like theirs.
  */
 function preload(): Plugin {
   let base = '/'

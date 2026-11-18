@@ -16,14 +16,14 @@ export interface Options {
 /** The state the dev build exposes; only what the tests read. */
 interface Hook {
   doc: {
-    paras: { label: string | null; indent: number; h: number; locked: boolean }[]
-    pages: unknown[]
+    paras: { id: string; label: string | null; indent: number; h: number; locked: boolean }[]
     sizes: [number, number][]
     flatOf: Map<string, number>
     text(flat: number): string
     listKind(flat: number): 'none' | 'bullet' | 'number'
     charValues(a: [number, number], b: [number, number]): { bold: boolean; italic: boolean }
     paraStyle(flat: number): { name: string | null; display: string } | null
+    pages: { id: string; runs: [number, number, string, number, string, number, boolean][] }[][]
     structure: { t: string; rows?: { paras: { flat: number }[] }[][] }[]
   }
   editing: {
@@ -34,6 +34,7 @@ interface Hook {
     focus(): void
     select(a: [number, number], h?: [number, number], keepGoal?: boolean, scroll?: boolean): void
   }
+  session: { missing_faces(): string; needed_faces(): string }
   local: { state: 'idle' | 'stored' | 'failed' | 'off' }
   print: { pages: number; ms: number; prints: number }
   proofing: {

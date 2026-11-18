@@ -216,33 +216,93 @@ const FONTS: [file: string, family: string, weight: string, style: string][] = [
 ]
 
 /**
- * Start the core: fetch each font once and give the same bytes to the
- * engine and to the browser, so what is drawn is what was measured. The
- * fonts download while the wasm does (and `index.html` has them preloaded,
- * so they start before this script has even run).
+ * The layout fonts, fetched on demand: the document says which faces its
+ * text uses (`Session.begin`), those come first and the page is drawn
+ * with them; the rest follow in the background (`startBackground`).
+ * Each file is fetched once and its bytes go to the engine and to the
+ * browser (`document.fonts`), so what is drawn is what was measured.
  */
-export async function start(): Promise<Session> {
-  const fetched = Promise.all(
-    FONTS.map(async ([file]) => {
-      const r = await fetch(`${import.meta.env.BASE_URL}fonts/${file}`)
-      if (!r.ok) throw new Error(`font ${file}: ${r.status}`)
-      return r.arrayBuffer()
-    }),
-  )
-  // A failure in either must not leave the other's rejection unhandled.
-  fetched.catch(() => {})
+export class Fonts {
+  private done = new Set<string>()
+  private inflight = new Map<string, Promise<void>>()
+  private started = false
+  private release!: () => void
+  /** Settles when the background fetch is over (the proofing worker waits for it). */
+  readonly background = new Promise<void>((r) => {
+    this.release = r
+  })
+  /** The document was laid out again because a face it needed arrived late. */
+  onRelayout: () => void = () => {}
+
+  constructor(private readonly session: Session) {}
+
+  /** Every face is in. */
+  get complete(): boolean {
+    return this.done.size === FONTS.length
+  }
+
+  /** Fetch these face files (by the core's names) into the engine and the browser. */
+  load(files: string[]): Promise<void> {
+    return Promise.all(files.map((f) => this.one(f))).then(() => {})
+  }
+
+  private one(file: string): Promise<void> {
+    if (this.done.has(file)) return Promise.resolve()
+    let p = this.inflight.get(file)
+    if (!p) {
+      const face = FONTS.find((f) => f[0] === file)
+      if (!face) return Promise.reject(new Error(`unknown font ${file}`))
+      p = (async () => {
+        const r = await fetch(`${import.meta.env.BASE_URL}fonts/${file}`)
+        if (!r.ok) throw new Error(`font ${file}: ${r.status}`)
+        const buf = await r.arrayBuffer()
+        if (this.session.add_face(file, new Uint8Array(buf))) this.onRelayout()
+        const f = new FontFace(face[1], buf, { weight: face[2], style: face[3] })
+        document.fonts.add(await f.load())
+        this.done.add(file)
+      })()
+      // A failed fetch can be tried again.
+      p.catch(() => this.inflight.delete(file))
+      this.inflight.set(file, p)
+    }
+    return p
+  }
+
+  /** Every face not here yet. */
+  rest(): Promise<void> {
+    return this.load(FONTS.map((f) => f[0]))
+  }
+
+  /**
+   * After the first page is drawn (two frames, or a second): fetch the
+   * other faces. Edits that could need one wait for `rest()`.
+   */
+  startBackground(): void {
+    if (this.started) return
+    this.started = true
+    let go = () => {
+      go = () => {}
+      this.rest()
+        .catch(() => {})
+        .finally(this.release)
+    }
+    const once = () => go()
+    requestAnimationFrame(() => requestAnimationFrame(once))
+    setTimeout(once, 1000)
+  }
+}
+
+/** The core: the session and its fonts. */
+export interface Core {
+  session: Session
+  fonts: Fonts
+}
+
+/** Start the core (the wasm; the fonts come with the first document). */
+export async function start(): Promise<Core> {
   await init()
   const session = new Session()
-  const bufs = await fetched
-  await Promise.all(
-    FONTS.map(async ([, family, weight, style], i) => {
-      const buf = bufs[i] as ArrayBuffer
-      session.add_font(new Uint8Array(buf))
-      const face = new FontFace(family, buf, { weight, style })
-      document.fonts.add(await face.load())
-    }),
-  )
-  return session
+  return { session, fonts: new Fonts(session) }
 }
 
 /** An open document: what the view reads, kept in step with each edit. */
@@ -282,13 +342,20 @@ export class Doc {
   paras: ParaInfo[] = []
   flatOf = new Map<string, number>()
 
-  constructor(
-    readonly s: Session,
-    bytes: Uint8Array,
-    /** The state saved by `Session.snapshot` for this same file: edits made since. */
-    snapshot?: Uint8Array,
-  ) {
-    this.summary = JSON.parse(snapshot ? s.open_with(bytes, snapshot) : s.open(bytes))
+  /**
+   * Open a document: read it, fetch the font faces its text uses, lay it out
+   * and read the pages. `snapshot` is the state saved by `Session.snapshot`
+   * for this same file: edits made since.
+   */
+  static async open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
+    const files: string[] = JSON.parse(core.session.begin(bytes, snapshot ?? new Uint8Array()))
+    await core.fonts.load(files)
+    return new Doc(core.session)
+  }
+
+  /** The session's document read by `Session.begin`, its fonts in. */
+  private constructor(readonly s: Session) {
+    this.summary = JSON.parse(s.finish())
     this.spec = JSON.parse(s.page_spec())
     this.readStructure()
     this.readSizes()
