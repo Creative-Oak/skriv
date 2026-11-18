@@ -26,6 +26,7 @@
 
 mod format;
 mod lists;
+mod notes;
 mod places;
 mod tables;
 
@@ -1615,6 +1616,18 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
         (&i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
     }
     p.furniture.cells.len().hash(&mut h);
+    // The notes: their lines and what they show.
+    for l in &p.notes.lines {
+        (&l.id, l.range.start, l.range.end).hash(&mut h);
+        (q(l.y), q(l.height)).hash(&mut h);
+        for c in &l.carets {
+            q(*c).hash(&mut h);
+        }
+    }
+    p.notes.texts.hash(&mut h);
+    if let Some(r) = &p.notes.rule {
+        (q(r.x), q(r.y), q(r.w), q(r.h)).hash(&mut h);
+    }
     p.cells.len().hash(&mut h);
     for c in &p.cells {
         (q(c.x), q(c.y), q(c.w), q(c.h), &c.background).hash(&mut h);

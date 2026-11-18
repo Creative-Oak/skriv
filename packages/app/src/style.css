@@ -497,6 +497,11 @@ button.chip:hover {
   position: absolute;
   max-width: none;
 }
+/* The short rule above a page's footnotes. */
+.furniture .note-rule {
+  position: absolute;
+  background: var(--doc-ink);
+}
 /* Each paragraph is its own layout boundary at the document's origin; its
    runs are placed absolutely by the engine. */
 .flow :is(p, h1, h2, h3, h4, h5, h6) {
@@ -813,6 +818,69 @@ button.chip:hover {
   margin: 4px 0;
   border: 0;
   border-top: 1px solid #e6e9ed;
+}
+
+/* The note editor: a panel above the status row. */
+.note-editor {
+  position: fixed;
+  left: 50%;
+  bottom: 56px;
+  z-index: 20;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(560px, calc(100vw - 32px));
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--page);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 8px 24px rgb(25 28 32 / 0.18);
+}
+.note-editor[hidden] {
+  display: none;
+}
+.note-editor label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.note-editor textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
+  border: 1px solid var(--sep);
+  border-radius: 6px;
+}
+.note-editor textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.note-editor .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.note-editor .row button {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 6px;
+  background: var(--chip);
+  color: var(--ink);
+}
+.note-editor .row #note-save {
+  background: var(--accent);
+  color: #fff;
+}
+.note-editor .hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* The Formatér menu: a popover under its button. */

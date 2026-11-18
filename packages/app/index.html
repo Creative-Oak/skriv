@@ -69,6 +69,13 @@
             </button>
             <div class="fmt-menu" id="table-menu" role="menu" aria-label="Tabel" hidden></div>
           </span>
+          <span class="menu-wrap">
+            <button type="button" class="labelled" id="insert-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="insert-menu" disabled>
+              Indsæt
+              <svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+            </button>
+            <div class="fmt-menu" id="insert-menu" role="menu" aria-label="Indsæt" hidden></div>
+          </span>
           <span class="grow"></span>
           <span class="mode">
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg>
@@ -147,6 +154,15 @@
         <span id="st-format"></span>
       </section>
       <section class="omitted-panel" id="omitted-panel" aria-label="Ikke vist" hidden></section>
+      <section class="note-editor" id="note-editor" role="dialog" aria-labelledby="note-title" hidden>
+        <label id="note-title" for="note-text">Fodnote</label>
+        <textarea id="note-text" rows="4" spellcheck="true"></textarea>
+        <div class="row">
+          <button type="button" id="note-save">Gem</button>
+          <button type="button" id="note-cancel">Annullér</button>
+          <span class="hint">Ny linje giver nyt afsnit i noten. Ctrl+Enter gemmer.</span>
+        </div>
+      </section>
       <div class="drop" id="drop" aria-hidden="true" hidden><span>Slip filen for at åbne den</span></div>
     </div>
     <dialog class="keys" id="keys-dialog" aria-labelledby="keys-h">

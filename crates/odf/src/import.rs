@@ -320,9 +320,49 @@ impl<'a> Importer<'a> {
                 Some(a) => Inline::Annotation(a),
                 None => Inline::Opaque(self.slot(i)),
             },
+            "text:note" => match self.note(i) {
+                Some(n) => Inline::Note(n),
+                None => Inline::Opaque(self.slot(i)),
+            },
             "draw:frame" => Inline::Frame(self.frame(i)),
             _ => Inline::Opaque(self.slot(i)),
         }
+    }
+
+    /// Footnotes and endnotes: a `text:note-citation` holding text, then a
+    /// `text:note-body`, with nothing but white space between and around
+    /// them (a pretty-printed file). Anything else (other children,
+    /// another order) keeps the whole note verbatim as a slot.
+    fn note(&self, i: usize) -> Option<Note> {
+        let kids: Vec<usize> = self
+            .children(i)
+            .iter()
+            .copied()
+            .filter(|&k| {
+                let n = self.tree.node(k);
+                !(matches!(n.kind, crate::xml::Kind::Text)
+                    && self.src[n.start..n.end].trim().is_empty())
+            })
+            .collect();
+        let [c, b] = kids[..] else { return None };
+        if self.name(c) != "text:note-citation" || self.name(b) != "text:note-body" {
+            return None;
+        }
+        let text = self.tree.text_only(self.src, c)?;
+        Some(Note {
+            meta: self.meta(i),
+            attrs: self.attrs(i),
+            citation: Leaf {
+                meta: self.meta(c),
+                attrs: self.attrs(c),
+                text,
+            },
+            body: NoteBody {
+                meta: self.meta(b),
+                attrs: self.attrs(b),
+                blocks: self.blocks(b),
+            },
+        })
     }
 
     /// Comments: `dc:creator`, `dc:date`, `meta:creator-initials` (in that

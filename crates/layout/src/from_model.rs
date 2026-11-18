@@ -8,8 +8,8 @@
 //!
 //! Spike scope: what the Danish municipal letter and the generated corpus
 //! use. Not handled: text frames (skipped; pictures are placed, see
-//! `Builder::image`), footnote bodies (only the
-//! citation is shown), tab stops (a tab is a space), multi-column sections.
+//! `Builder::image`), tab stops (a tab is a space), multi-column sections.
+//! Footnote and endnote bodies are built as paragraphs (`input::Note`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -250,7 +250,8 @@ pub struct Omissions {
     pub comments: usize,
     /// The document records tracked changes (deleted text is not shown).
     pub tracked_changes: bool,
-    /// Footnotes: the citation is shown, the note's text is not.
+    /// Footnotes and endnotes the model could not read (kept verbatim): the
+    /// text is shown as one plain paragraph.
     pub footnotes: usize,
     /// Sections or pages set in more than one column (laid out as one).
     pub columns: usize,
@@ -316,6 +317,10 @@ struct Builder<'a> {
     /// Building a header or footer: page number and count fields are
     /// recorded ([`input::Para::fields`]).
     furniture: bool,
+    /// Inside a section that sets up its own endnotes (a notes
+    /// configuration in its style): LibreOffice collects those at the end
+    /// of the section, which we don't place, so they are left out.
+    end_section: std::cell::Cell<usize>,
 }
 
 /// One paragraph's layout input (with its [`input::ParaMap`]), resolved
@@ -333,6 +338,7 @@ pub fn para(
         body_width: 0.0,
         omitted: RefCell::default(),
         furniture: false,
+        end_section: Default::default(),
     };
     b.para(p, label, list_indent)
 }
@@ -368,6 +374,7 @@ pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissi
         body_width: page.body_width(),
         omitted,
         furniture: false,
+        end_section: Default::default(),
     };
     let mut blocks = Vec::new();
     b.blocks(&doc.body, &mut blocks, &mut ListCtx::default());
@@ -429,6 +436,7 @@ fn page_format(doc: &Document, m: &MasterPage, omitted: &RefCell<Omissions>) -> 
         body_width: spec.body_width(),
         omitted: RefCell::new(Omissions::default()),
         furniture: true,
+        end_section: Default::default(),
     };
     let content = |hf: &Option<HeaderFooter>| match hf {
         None => input::Content::Absent,
@@ -487,7 +495,18 @@ impl Builder<'_> {
                     }) {
                         self.omitted.borrow_mut().columns += 1;
                     }
-                    self.blocks(&s.blocks, out, lists)
+                    let own_endnotes = ch.iter().any(|st| {
+                        st.props("style:section-properties").is_some_and(|p| {
+                            p.children
+                                .iter()
+                                .any(|c| c.raw.contains("text:note-class=\"endnote\""))
+                        })
+                    });
+                    self.end_section
+                        .set(self.end_section.get() + usize::from(own_endnotes));
+                    self.blocks(&s.blocks, out, lists);
+                    self.end_section
+                        .set(self.end_section.get() - usize::from(own_endnotes));
                 }
                 Block::List(l) => {
                     let level = lists.stack.len() as u8 + 1;
@@ -880,15 +899,60 @@ impl Builder<'_> {
                         });
                     }
                 }
+                // A note the model understands: its paragraphs go through the
+                // body's own paragraph conversion (their styles, spans and
+                // fields), and the citation shows as a small figure.
+                Inline::Note(n)
+                    if n.class() == NoteClass::Endnote && self.end_section.get() > 0 =>
+                {
+                    *self
+                        .omitted
+                        .borrow_mut()
+                        .other
+                        .entry("text:note (slutnote samlet i afsnit)".into())
+                        .or_default() += 1;
+                    let small = CharStyle {
+                        size: cs.size * 0.58,
+                        ..cs.clone()
+                    };
+                    Self::push(acc, &n.citation.text, &small);
+                }
+                Inline::Note(n) => {
+                    let mut blocks = Vec::new();
+                    self.blocks(&n.body.blocks, &mut blocks, &mut ListCtx::default());
+                    let paras = blocks
+                        .into_iter()
+                        .filter_map(|b| match b {
+                            input::Block::Para(mut p) => {
+                                p.notes.clear();
+                                p.images.clear();
+                                Some(p)
+                            }
+                            input::Block::Table(_) => None,
+                        })
+                        .collect();
+                    acc.notes.push(input::Note {
+                        at: acc.len,
+                        label: n.citation.text.clone(),
+                        id: n.id().unwrap_or_default().to_owned(),
+                        endnote: n.class() == NoteClass::Endnote,
+                        paras,
+                    });
+                    let small = CharStyle {
+                        size: cs.size * 0.58,
+                        ..cs.clone()
+                    };
+                    Self::push(acc, &n.citation.text, &small);
+                }
+                // A note we could not read as one: the citation is shown, and
+                // the note's text, tags removed, stands in for its body.
                 Inline::Opaque(slot) if slot.name.as_deref() == Some("text:note") => {
-                    // The citation, as a small figure.
                     let raw = &slot.raw;
                     let cit = raw
                         .find("<text:note-citation")
                         .and_then(|s| raw[s..].find('>').map(|e| s + e + 1))
                         .and_then(|s| raw[s..].find('<').map(|e| &raw[s..s + e]))
                         .unwrap_or("*");
-                    // The note's own text: everything in note-body, tags removed.
                     let body = raw.find("<text:note-body").map_or("", |s| &raw[s..]);
                     let mut plain = String::new();
                     let mut in_tag = false;
@@ -900,13 +964,23 @@ impl Builder<'_> {
                             _ => {}
                         }
                     }
+                    let text = plain
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">");
+                    let p = Paragraph {
+                        meta: NodeMeta::new(),
+                        heading: false,
+                        attrs: Attrs::from([("text:style-name", "Footnote")]),
+                        content: vec![Inline::Text(Text::new(text))],
+                    };
                     self.omitted.borrow_mut().footnotes += 1;
                     acc.notes.push(input::Note {
                         at: acc.len,
-                        text: plain
-                            .replace("&amp;", "&")
-                            .replace("&lt;", "<")
-                            .replace("&gt;", ">"),
+                        label: cit.to_owned(),
+                        id: String::new(),
+                        endnote: raw.contains("text:note-class=\"endnote\""),
+                        paras: vec![self.para(&p, None, 0.0)],
                     });
                     let small = CharStyle {
                         size: cs.size * 0.58,

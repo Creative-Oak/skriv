@@ -448,6 +448,28 @@ impl<'a> Writer<'a> {
                     self.end(o);
                 }
             }
+            Inline::Note(n) => {
+                if let Some(o) = self.begin("text:note", &n.attrs, &n.meta) {
+                    let c = &n.citation;
+                    if let Some(oc) = self.begin("text:note-citation", &c.attrs, &c.meta) {
+                        match c.meta.origin {
+                            Some(og) if !c.meta.dirty => {
+                                let src = self.src(og.part);
+                                let inner = &src[og.start_tag_end..og.end];
+                                let cut = inner.rfind("</").unwrap_or(inner.len());
+                                self.out.push_str(&inner[..cut]);
+                            }
+                            _ => escape_text(&c.text, self.dialect, &mut self.out),
+                        }
+                        self.end(oc);
+                    }
+                    if let Some(ob) = self.begin("text:note-body", &n.body.attrs, &n.body.meta) {
+                        self.blocks(&n.body.blocks);
+                        self.end(ob);
+                    }
+                    self.end(o);
+                }
+            }
             Inline::Frame(f) => {
                 if let Some(o) = self.begin("draw:frame", &f.attrs, &f.meta) {
                     for c in &f.children {

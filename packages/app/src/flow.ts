@@ -60,10 +60,36 @@ export class Flow {
   private drawFurniture(page: HTMLElement, i: number): void {
     page.querySelector(':scope > .furniture')?.remove()
     const f = this.doc.furniture[i]
-    if (!f || (!f.lines.length && !f.images.length)) return
+    const n = this.doc.notes[i]
+    const hasNotes = !!n && (n.lines.length > 0 || !!n.rule)
+    if ((!f || (!f.lines.length && !f.images.length)) && !hasNotes) return
     const host = document.createElement('div')
     host.className = 'furniture'
-    for (const im of f.images) {
+    // Footnotes (or endnotes): the rule and the notes' lines, drawn as the
+    // header and footer are, in the paper layer.
+    if (n?.rule) {
+      const rule = document.createElement('div')
+      rule.className = 'note-rule'
+      rule.style.cssText = `left:${n.rule.x * PX}px;top:${n.rule.y * PX}px;width:${n.rule.w * PX}px;height:${Math.max(n.rule.h * PX, 1)}px`
+      host.append(rule)
+    }
+    for (const l of n?.lines ?? []) {
+      for (const r of l.runs) {
+        const span = document.createElement('span')
+        span.className = 'r note'
+        span.textContent = r[2]
+        // `fn:{paragraph}.{note}.{n}`: which note this line is part of.
+        const owner = /^fn:(\d+)\.(\d+)\./.exec(l.id)
+        if (owner) span.dataset.note = `${owner[1]}.${owner[2]}`
+        const { x, y } = runPos(l, r)
+        const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
+        const deco = r[9] ? ';text-decoration:underline' : ''
+        const col = r[10] ? `;color:${r[10]}` : ''
+        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${deco}${col}`
+        host.append(span)
+      }
+    }
+    for (const im of f?.images ?? []) {
       const src = this.doc.imageUrl(im.href)
       if (!src) continue
       const el = document.createElement('img')
@@ -73,7 +99,7 @@ export class Flow {
       el.style.cssText = `left:${im.x * PX}px;top:${im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
       host.append(el)
     }
-    for (const l of f.lines) {
+    for (const l of f?.lines ?? []) {
       for (const r of l.runs) {
         const span = document.createElement('span')
         span.className = 'r'

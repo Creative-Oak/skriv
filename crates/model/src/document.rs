@@ -90,6 +90,7 @@ pub enum Feature {
     Frame,
     Field,
     Comment,
+    Note,
     TrackedChange,
     Bookmark,
     Span,
@@ -110,6 +111,7 @@ impl Feature {
             Feature::Frame => "images/frames",
             Feature::Field => "fields",
             Feature::Comment => "comments",
+            Feature::Note => "footnotes and endnotes",
             Feature::TrackedChange => "tracked changes",
             Feature::Bookmark => "bookmarks",
             Feature::Span => "spans/links",
@@ -253,6 +255,12 @@ fn walk_inlines(inlines: &mut [Inline], f: &mut dyn FnMut(Feature, &mut NodeMeta
             Inline::Annotation(a) => {
                 f(Feature::Comment, &mut a.meta);
                 walk_blocks(&mut a.body, f);
+            }
+            Inline::Note(n) => {
+                f(Feature::Note, &mut n.meta);
+                f(Feature::Note, &mut n.citation.meta);
+                f(Feature::Note, &mut n.body.meta);
+                walk_blocks(&mut n.body.blocks, f);
             }
             Inline::Frame(fr) => {
                 f(Feature::Frame, &mut fr.meta);
@@ -468,6 +476,12 @@ fn prop_inlines(inlines: &mut [Inline]) -> bool {
             Inline::Annotation(a) => {
                 let below = prop_blocks(&mut a.body);
                 settle(&mut a.meta, below)
+            }
+            Inline::Note(n) => {
+                let below = prop_blocks(&mut n.body.blocks);
+                let c = settle(&mut n.citation.meta, false);
+                let b = settle(&mut n.body.meta, below);
+                settle(&mut n.meta, b | c)
             }
             Inline::Frame(f) => {
                 let mut below = false;

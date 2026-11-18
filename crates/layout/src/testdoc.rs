@@ -143,3 +143,43 @@ pub fn small(n: usize, justify: bool) -> Doc {
         first_format: 0,
     }
 }
+
+/// A note for tests: `words` words in 10 pt, in a hanging indent as the
+/// "Footnote" style has.
+pub fn note(id: &str, label: &str, at: usize, words: usize) -> Note {
+    let text: Vec<&str> = (0..words)
+        .map(|k| WORDS[(k * 7 + at) % WORDS.len()])
+        .collect();
+    let mut p = para(id, text.join(" "), Align::Start, false);
+    p.style.size = 10.0;
+    p.style.indent_left = 17.0;
+    p.style.first_line = -17.0;
+    p.style.space_after = 0.0;
+    p.style.line_height = LineHeight::Proportional(1.0);
+    for s in &mut p.spans {
+        s.size = 10.0;
+    }
+    Note {
+        at,
+        label: label.into(),
+        id: id.into(),
+        endnote: false,
+        paras: vec![p],
+    }
+}
+
+/// Give every `every`-th body paragraph (headings and table cells left
+/// out) a footnote cited near its start, numbered from 1.
+pub fn add_notes(doc: &mut Doc, every: usize) {
+    let mut k = 0;
+    for (i, b) in doc.blocks.iter_mut().enumerate() {
+        if let Block::Para(p) = b
+            && i % every == 1
+            && p.style.heading.is_none()
+        {
+            k += 1;
+            p.notes
+                .push(note(&format!("n{k}"), &k.to_string(), 3, 8 + k % 11));
+        }
+    }
+}

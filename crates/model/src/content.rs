@@ -329,6 +329,8 @@ pub enum Inline {
     Bookmark(Mark),
     ChangeMark(Mark),
     Annotation(Annotation),
+    /// `text:note`: a footnote or endnote.
+    Note(Note),
     /// `office:annotation-end`.
     AnnotationEnd(Mark),
     Frame(Frame),
@@ -617,6 +619,85 @@ pub struct Annotation {
 impl Annotation {
     pub fn name(&self) -> Option<&str> {
         self.attrs.get("office:name")
+    }
+}
+
+/// `text:note`: a footnote or endnote. `citation` is the stored label
+/// (`text:note-citation`, "1", "vi", "*"); `body` the note's blocks
+/// (`text:note-body`), laid out at the foot of the page or the end of the
+/// document. A note with anything else inside it (or children out of
+/// order) stays an opaque slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub meta: NodeMeta,
+    /// `text:id` and `text:note-class`.
+    pub attrs: Attrs,
+    pub citation: Leaf,
+    pub body: NoteBody,
+}
+
+/// `text:note-body`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoteBody {
+    pub meta: NodeMeta,
+    pub attrs: Attrs,
+    pub blocks: Vec<Block>,
+}
+
+impl Note {
+    /// `text:note-class`: footnote (the default) or endnote.
+    pub fn class(&self) -> NoteClass {
+        match self.attrs.get("text:note-class") {
+            Some("endnote") => NoteClass::Endnote,
+            _ => NoteClass::Footnote,
+        }
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        self.attrs.get("text:id")
+    }
+
+    /// A new, empty note of `class`, cited as `citation`, whose body is one
+    /// paragraph in paragraph style `style` (if the document has one).
+    pub fn new(class: NoteClass, id: &str, citation: &str, style: Option<&str>) -> Note {
+        let mut p_attrs = Attrs::default();
+        if let Some(s) = style {
+            p_attrs.set("text:style-name", s);
+        }
+        Note {
+            meta: NodeMeta::new(),
+            attrs: Attrs::from([("text:id", id), ("text:note-class", class.name())]),
+            citation: Leaf {
+                meta: NodeMeta::new(),
+                attrs: Attrs::default(),
+                text: citation.to_owned(),
+            },
+            body: NoteBody {
+                meta: NodeMeta::new(),
+                attrs: Attrs::default(),
+                blocks: vec![Block::Paragraph(Paragraph {
+                    meta: NodeMeta::new(),
+                    heading: false,
+                    attrs: p_attrs,
+                    content: Vec::new(),
+                })],
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoteClass {
+    Footnote,
+    Endnote,
+}
+
+impl NoteClass {
+    pub fn name(self) -> &'static str {
+        match self {
+            NoteClass::Footnote => "footnote",
+            NoteClass::Endnote => "endnote",
+        }
     }
 }
 

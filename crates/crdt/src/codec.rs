@@ -223,6 +223,16 @@ pub fn style_json(e: &StyleEntry) -> String {
     to_json(e)
 }
 
+/// An inline object as the CRDT holds it (the `obj` mark's value).
+pub fn object_json(i: &Inline) -> String {
+    to_json(i)
+}
+
+/// The inline object an `obj` mark holds.
+pub fn parse_object(json: &str) -> Option<Inline> {
+    from_json(json)
+}
+
 fn to_json<T: serde::Serialize>(t: &T) -> String {
     let mut v = serde_json::to_value(t).expect("model serialises");
     strip(&mut v);
@@ -302,6 +312,10 @@ fn delta_of(p: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
 pub struct Baseline {
     paras: HashMap<String, (Para, Paragraph)>,
     embeds: HashMap<String, (String, Block)>,
+    /// Footnotes and endnotes by node ID: their JSON as the CRDT holds it
+    /// and the note as read, so a note nobody edited is written from its
+    /// source bytes (its origin does not travel in the JSON).
+    notes: HashMap<String, (String, Note)>,
     containers: HashMap<String, (Props, NodeMeta, Vec<Sig1>)>,
     tables: HashMap<String, (LTable, Table)>,
     rows: HashMap<String, (Props, Vec<LCell>, TableRow)>,
@@ -638,7 +652,22 @@ impl Importer<'_> {
         self.base
             .paras
             .insert(para.id.clone(), (para.clone(), p.clone()));
+        self.collect_notes(&p.content);
         para
+    }
+
+    fn collect_notes(&mut self, v: &[Inline]) {
+        for i in v {
+            match i {
+                Inline::Note(n) => {
+                    self.base
+                        .notes
+                        .insert(n.meta.id.0.clone(), (to_json(i), n.clone()));
+                }
+                Inline::Span(s) | Inline::Link(s) => self.collect_notes(&s.content),
+                _ => {}
+            }
+        }
     }
 
     fn inlines(&self, v: &[Inline], marks: &BTreeMap<String, String>, out: &mut Vec<Run>) {
@@ -1230,6 +1259,27 @@ impl Exporter<'_> {
         out
     }
 
+    /// An inline object as it was read, if it is one nobody edited: notes
+    /// carry no origin in the CRDT, so a note whose JSON is the one read at
+    /// import comes back as the source element (copied byte for byte); an
+    /// edited one is regenerated, and its source counts as touched.
+    fn object(&mut self, obj: Inline, json: Option<&String>) -> Inline {
+        let Inline::Note(n) = &obj else { return obj };
+        match self.base.notes.get(&n.meta.id.0) {
+            Some((j, orig)) if Some(j) == json => {
+                self.reused += 1;
+                Inline::Note(orig.clone())
+            }
+            Some((_, orig)) => {
+                if let Some(o) = orig.meta.origin {
+                    self.touched.push(o);
+                }
+                obj
+            }
+            None => obj,
+        }
+    }
+
     fn spans(&mut self, runs: &[Run]) -> Vec<Inline> {
         let key = |r: &Run| -> BTreeMap<String, String> {
             r.marks
@@ -1249,7 +1299,7 @@ impl Exporter<'_> {
             let mut content = Vec::new();
             for r in &runs[i..j] {
                 match r.marks.get("obj").and_then(|o| from_json::<Inline>(o)) {
-                    Some(obj) => content.push(obj),
+                    Some(obj) => content.push(self.object(obj, r.marks.get("obj"))),
                     None => match content.last_mut() {
                         Some(Inline::Text(t)) => t.text.push_str(&r.text),
                         _ => content.push(Inline::Text(Text::new(r.text.clone()))),

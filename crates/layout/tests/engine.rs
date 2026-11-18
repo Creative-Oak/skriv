@@ -800,3 +800,177 @@ fn list_indent_comes_from_the_list_style() {
         first.style.indent_left
     );
 }
+
+/// Every note is placed on the page its citation's line is on, below that
+/// page's body text and above the foot of the body area; each exactly once.
+#[test]
+fn notes_sit_at_the_foot_of_their_page() {
+    let mut doc = small(60, false);
+    skriv_layout::testdoc::add_notes(&mut doc, 3);
+    let cited = doc.paras().iter().map(|p| p.notes.len()).sum::<usize>();
+    assert!(cited > 10);
+    let mut e = Paginator::new(test_fonts());
+    e.breaker = Breaker::Greedy;
+    let pages = e.layout(&doc, &EditHint::Full).clone();
+    let foot = doc.page.height - doc.page.bottom;
+    let (mut shown, mut cites) = (0, 0);
+    let paras = doc.paras();
+    for (i, p) in pages.pages.iter().enumerate() {
+        let on_page: usize = p
+            .lines
+            .iter()
+            .filter_map(|l| paras.get(l.para).map(|q| (l, q)))
+            .map(|(l, q)| q.notes.iter().filter(|n| l.range.contains(&n.at)).count())
+            .sum();
+        cites += on_page;
+        // The citation of each note is a line of its own: one label per note.
+        let labels = p
+            .notes
+            .texts
+            .iter()
+            .filter(|t| t.chars().all(|c| c.is_ascii_digit()))
+            .count();
+        assert_eq!(labels, on_page, "page {i}: notes shown");
+        shown += labels;
+        if on_page == 0 {
+            assert!(p.notes.lines.is_empty() && p.notes.rule.is_none());
+            continue;
+        }
+        let body_bottom = p
+            .lines
+            .iter()
+            .map(|l| l.y + l.height)
+            .fold(0.0f32, f32::max);
+        let rule = p.notes.rule.expect("a rule above the notes");
+        assert!(rule.y >= body_bottom - 0.01, "page {i}: rule over the text");
+        assert!((rule.w - doc.page.body_width() * 0.25).abs() < 0.01);
+        let top = p.notes.lines.iter().map(|l| l.y).fold(f32::MAX, f32::min);
+        assert!(top > rule.y, "page {i}: notes above their rule");
+        let bottom = p
+            .notes
+            .lines
+            .iter()
+            .map(|l| l.y + l.height)
+            .fold(0.0f32, f32::max);
+        assert!(bottom <= foot + 0.01, "page {i}: notes below the body area");
+        assert!(foot - bottom < 20.0, "page {i}: notes end at the foot");
+        // Not body text: the caret and hit testing never see them.
+        assert!(
+            p.notes
+                .lines
+                .iter()
+                .all(|l| l.para == skriv_layout::FURNITURE)
+        );
+    }
+    assert_eq!((shown, cites), (cited, cited));
+}
+
+/// A note that doesn't fit under its citation's line takes the line to
+/// the next page with it (LibreOffice does the same for a note that fits
+/// on a page of its own).
+#[test]
+fn a_note_that_does_not_fit_moves_its_citation_line_to_the_next_page() {
+    let mut doc = small(12, false);
+    let mut e = Paginator::new(test_fonts());
+    e.breaker = Breaker::Greedy;
+    let plain = e.layout(&doc, &EditHint::Full).clone();
+    // The last line on page 0, and the paragraph it belongs to.
+    assert!(plain.pages.len() > 1);
+    let last = plain.pages[0].lines.last().expect("a line").clone();
+    let end = last.range.end.saturating_sub(1);
+    let flat = last.para;
+    let target = skriv_layout::testdoc::note("big", "1", end, 330);
+    doc.para_mut(flat).expect("paragraph").notes.push(target);
+    let pages = e.layout(&doc, &EditHint::Full).clone();
+    let c = locate(&pages, flat, end).expect("caret");
+    assert!(c.page > 0, "the citation's line moved off page 0");
+    assert!(pages.pages[0].notes.lines.is_empty());
+    assert!(!pages.pages[c.page].notes.lines.is_empty());
+    // It still fits: nothing runs out of the body area.
+    let foot = doc.page.height - doc.page.bottom;
+    for l in &pages.pages[c.page].notes.lines {
+        assert!(l.y + l.height <= foot + 0.01);
+    }
+}
+
+/// Incremental and spliced layouts equal a fresh one when paragraphs carry
+/// notes: typing in a paragraph with a note, in one without, and splitting
+/// paragraphs ahead of and between ones with notes.
+#[test]
+fn incremental_and_spliced_layout_with_notes_equals_a_fresh_one() {
+    use skriv_layout::input::Block;
+    let fresh = |doc: &skriv_layout::input::Doc| {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        layout_hash(e.layout(doc, &EditHint::Full))
+    };
+    let mut doc = small(60, false);
+    skriv_layout::testdoc::add_notes(&mut doc, 3);
+    let mut e = Paginator::new(test_fonts());
+    e.breaker = Breaker::Greedy;
+    e.layout(&doc, &EditHint::Full);
+    // Typing: in a paragraph with a note, and in one without.
+    let with = doc
+        .paras()
+        .iter()
+        .position(|p| !p.notes.is_empty())
+        .unwrap();
+    let without = doc
+        .paras()
+        .iter()
+        .position(|p| p.notes.is_empty() && p.style.heading.is_none() && p.text.len() > 200)
+        .unwrap();
+    for para in [with, without] {
+        for i in 0..40 {
+            doc.para_mut(para).unwrap().insert(10 + i, 'æ');
+            e.layout(&doc, &EditHint::Para(para));
+        }
+        assert_eq!(
+            layout_hash(e.pages()),
+            fresh(&doc),
+            "typing in paragraph {para}"
+        );
+    }
+    // Splits of paragraphs without notes, ahead of and between ones with.
+    let mut done = 0;
+    for target in [2usize, 6, 20, 41] {
+        let Some(Block::Para(p)) = doc.blocks.get(target).cloned() else {
+            continue;
+        };
+        if !p.notes.is_empty() || p.style.heading.is_some() {
+            continue;
+        }
+        let cut = p
+            .text
+            .char_indices()
+            .nth(p.char_len() / 2)
+            .map_or(0, |(i, _)| i);
+        let (mut a, mut b) = (p.clone(), p.clone());
+        a.text.truncate(cut);
+        b.text = p.text[cut..].to_owned();
+        b.id = format!("{}-b", p.id);
+        let n = a.text.chars().count();
+        a.spans.retain(|s| s.range.start < n);
+        if let Some(s) = a.spans.last_mut() {
+            s.range.end = n;
+        }
+        b.spans = vec![skriv_layout::input::Span {
+            range: 0..b.text.chars().count(),
+            ..p.spans[0].clone()
+        }];
+        doc.blocks
+            .splice(target..=target, [Block::Para(a), Block::Para(b)]);
+        let pages = e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: target,
+                removed: 1,
+                inserted: 2,
+                flat_delta: 1,
+            },
+        );
+        assert_eq!(layout_hash(pages), fresh(&doc), "split at block {target}");
+        done += 1;
+    }
+    assert!(done >= 2, "{done} splits");
+}

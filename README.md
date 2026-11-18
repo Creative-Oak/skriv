@@ -24,7 +24,10 @@ Enter is fast on long documents; see
 [docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md). Pages now
 follow the document's page styles (size, margins, landscape sections) and
 show their headers and footers with page numbers; see
-[docs/phase1/m3-pages.md](docs/phase1/m3-pages.md).
+[docs/phase1/m3-pages.md](docs/phase1/m3-pages.md). Footnotes are drawn at
+the foot of their page and endnotes after the body; a note can be inserted
+(Indsæt menu) and its text edited in a panel, but not yet in place in the
+page; see [docs/phase1/m3-notes.md](docs/phase1/m3-notes.md).
 Spell checking while typing, Danish and English together (a word is right
 if either dictionary knows it), works in the app, in a worker, with
 suggestions on right-click; see

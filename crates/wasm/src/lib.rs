@@ -250,24 +250,21 @@ impl Session {
     /// paragraphs), the pictures as in [`Session::page_images`], the cells
     /// as in [`Session::page_cells`].
     pub fn page_furniture(&self, index: usize) -> String {
-        let empty = || r#"{"lines":[],"images":[],"cells":[]}"#.to_owned();
-        let (Some(_), Some(page)) = (&self.ed, self.pages().pages.get(index)) else {
-            return empty();
-        };
-        let f = &page.furniture;
-        let lines: Vec<_> = f
-            .lines
-            .iter()
-            .zip(&f.texts)
-            .map(|(l, t)| {
-                let text: Vec<char> = t.chars().collect();
-                let mut v = line_json(l, &text, text.len());
-                v["p"] = (-1).into();
-                v
-            })
-            .collect();
-        let images: Vec<_> = f.images.iter().map(image_json).collect();
-        serde_json::json!({ "lines": lines, "images": images, "cells": f.cells }).to_string()
+        match (&self.ed, self.pages().pages.get(index)) {
+            (Some(_), Some(page)) => furniture_json(&page.furniture),
+            _ => furniture_json(&Default::default()),
+        }
+    }
+
+    /// One page's notes (JSON), in the same form as
+    /// [`Session::page_furniture`] with a `rule` (`{x, y, w, h}` in points,
+    /// or null): the footnotes at the page's foot (the citation is a line
+    /// of its own), or, on the pages after the body, the endnotes.
+    pub fn page_notes(&self, index: usize) -> String {
+        match (&self.ed, self.pages().pages.get(index)) {
+            (Some(_), Some(page)) => furniture_json(&page.notes),
+            _ => furniture_json(&Default::default()),
+        }
     }
 
     /// One page's pictures (JSON): `[{id, p, a, x, y, w, h, href, alt}]`, in
@@ -613,6 +610,43 @@ impl Session {
         self.edit(|e| e.split((flat, offset), now))
     }
 
+    /// Insert a new, empty footnote (or endnote) at (flat, offset): cited
+    /// with the next number, one empty paragraph in its body. The caret is
+    /// after the citation. Which note it is: the paragraph's last one
+    /// before the caret (see [`Session::note_at`]).
+    pub fn insert_note(&mut self, flat: usize, offset: usize, endnote: bool, now: f64) -> String {
+        self.edit(|e| e.insert_note((flat, offset), endnote, now))
+    }
+
+    /// The text of the `k`-th note cited in paragraph `flat`, one note
+    /// paragraph per line.
+    pub fn note_text(&self, flat: usize, k: usize) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.note_text(flat, k))
+            .unwrap_or_default()
+    }
+
+    /// Which note of paragraph `flat` is cited at character `offset`:
+    /// its index among the paragraph's notes, or -1 (the citation's
+    /// characters count, and the position right after it).
+    pub fn note_at(&self, flat: usize, offset: usize) -> i32 {
+        let Some(ed) = &self.ed else { return -1 };
+        let Some(p) = ed.input().paras().get(flat).copied() else {
+            return -1;
+        };
+        p.notes
+            .iter()
+            .position(|n| offset >= n.at && offset <= n.at + n.label.chars().count())
+            .map_or(-1, |k| k as i32)
+    }
+
+    /// Replace the text of the `k`-th note cited in paragraph `flat`, one
+    /// note paragraph per line (one undo step).
+    pub fn set_note_text(&mut self, flat: usize, k: usize, text: &str, now: f64) -> String {
+        self.edit(|e| e.set_note_text(flat, k, text, now))
+    }
+
     pub fn undo(&mut self) -> String {
         self.edit(Editor::undo)
     }
@@ -729,6 +763,25 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
         "s": l.range.start, "e": next.max(l.range.end), "hy": l.hyphen,
         "x0": l.carets.first(), "runs": runs,
     })
+}
+
+fn furniture_json(f: &skriv_layout::Furniture) -> String {
+    let lines: Vec<_> = f
+        .lines
+        .iter()
+        .zip(&f.texts)
+        .map(|(l, t)| {
+            let text: Vec<char> = t.chars().collect();
+            let mut v = line_json(l, &text, text.len());
+            v["p"] = (-1).into();
+            v
+        })
+        .collect();
+    let images: Vec<_> = f.images.iter().map(image_json).collect();
+    serde_json::json!({
+        "lines": lines, "images": images, "cells": f.cells, "rule": f.rule,
+    })
+    .to_string()
 }
 
 fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {

@@ -10,7 +10,11 @@
 //! - `untouched`: elements outside the edits preserved byte for byte, of all;
 //! - `reopened`: the saved file opens again with the edits in it;
 //! - `row_added`, `row_found`: a row inserted into the first plain table (no
-//!   merged cells), with a marker typed into it, and found there on reopening.
+//!   merged cells), with a marker typed into it, and found there on reopening;
+//! - `note_added`, `note_found`: a footnote inserted in the first editable
+//!   paragraph with a marker as its text, and found again on reopening;
+//!   `note_edited`, `note_edit_found`: the text of the first footnote the
+//!   file already had replaced with another marker.
 //!
 //! Saved files go to `<out>/<name>`, for LibreOffice to check
 //! (`fidelity/scripts/edit_roundtrip.py`).
@@ -26,6 +30,8 @@ use skriv_model::PartKind;
 
 const MARK: &str = "ÆØÅskriv";
 const ROW_MARK: &str = "RÆKKEskriv";
+const NOTE_MARK: &str = "FODNOTEskriv";
+const NOTE_EDIT_MARK: &str = "NOTEÆNDRETskriv";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -196,6 +202,31 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
             }
         }
     }
+    // The text of the first footnote the file already has, replaced.
+    let mut note_edited = false;
+    if let Some((f, k)) = (0..ed.input().paras().len()).find_map(|f| {
+        let p = &ed.input().paras()[f];
+        (ed.editable(f) && !p.notes.is_empty()).then_some((f, 0))
+    }) {
+        now += 2000.0;
+        note_edited = ed.set_note_text(f, k, NOTE_EDIT_MARK, now).ok;
+    }
+    // A new footnote in the first editable paragraph with text, its text a
+    // marker.
+    let mut note_added = false;
+    if let Some(f) = (0..ed.input().paras().len()).find(|f| {
+        ed.editable(*f) && ed.para_len(*f) >= 12 && !ed.input().paras()[*f].text.contains(MARK)
+    }) {
+        now += 2000.0;
+        let o = ed.insert_note((f, 6), false, now);
+        if o.ok
+            && let Some(k) = (0..ed.input().paras()[f].notes.len())
+                .find(|k| ed.note_text(f, *k).is_some_and(|t| t.is_empty()))
+        {
+            now += 2000.0;
+            note_added = ed.set_note_text(f, k, NOTE_MARK, now).ok;
+        }
+    }
     let s = match ed.save() {
         Ok(s) => s,
         Err(e) => return serde_json::json!({"file": name(f), "maps": maps, "save_error": e}),
@@ -259,8 +290,22 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
                 })
         })
     });
+    // The notes, in the reopened file.
+    let note_text = |mark: &str| {
+        reopened.as_ref().is_ok_and(|e| {
+            e.input().paras().iter().any(|p| {
+                p.notes
+                    .iter()
+                    .any(|n| n.paras.iter().any(|q| q.text == mark))
+            })
+        })
+    };
     serde_json::json!({
         "file": name(f),
+        "note_added": note_added,
+        "note_found": note_added.then(|| note_text(NOTE_MARK)),
+        "note_edited": note_edited,
+        "note_edit_found": note_edited.then(|| note_text(NOTE_EDIT_MARK)),
         "paras": n,
         "row_attempted": attempted,
         "row_added": row_added.is_some(),

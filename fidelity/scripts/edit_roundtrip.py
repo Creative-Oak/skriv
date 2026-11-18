@@ -7,7 +7,9 @@
 # joins paragraphs in every ODT in a directory and saves it
 # (crates/editor/examples/stress.rs); LibreOffice then opens each saved file
 # and exports its text. Every typed marker must be there, and LibreOffice
-# must open every file.
+# must open every file. Footnote text is not in LibreOffice's text export,
+# so files with an inserted or edited footnote are also exported to PDF and
+# their text read with poppler's `pdftotext`.
 #
 # Usage: python3 -I fidelity/scripts/edit_roundtrip.py <dir> [--out DIR]
 # Needs: LibreOffice ($SKRIV_SOFFICE or `soffice`) and the layout fonts.
@@ -24,6 +26,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "ÆØÅskriv"
 ROW_MARK = "RÆKKEskriv"
+NOTE_MARK = "FODNOTEskriv"
+NOTE_EDIT_MARK = "NOTEÆNDRETskriv"
 
 
 def main():
@@ -56,6 +60,27 @@ def main():
                 capture_output=True, timeout=120 + 10 * len(batch),
             )
             print(f"  LibreOffice: {min(i + 40, len(files))}/{len(files)}", file=sys.stderr)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
+    # Files with a footnote inserted or edited: LibreOffice's PDF has the note.
+    pdfs = out / "pdf"
+    shutil.rmtree(pdfs, ignore_errors=True)
+    pdfs.mkdir(parents=True)
+    with_notes = [
+        saved / r["file"] for r in rows if r.get("note_added") or r.get("note_edited")
+    ]
+    profile = Path(tempfile.mkdtemp(prefix="skriv-lo-profile-"))
+    try:
+        for i in range(0, len(with_notes), 20):
+            batch = with_notes[i : i + 20]
+            subprocess.run(
+                [soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless",
+                 "--convert-to", "pdf", "--outdir", str(pdfs), *map(str, batch)],
+                capture_output=True, timeout=300 + 20 * len(batch),
+            )
+            print(f"  LibreOffice (PDF): {min(i + 20, len(with_notes))}/{len(with_notes)}",
+                  file=sys.stderr)
     finally:
         shutil.rmtree(profile, ignore_errors=True)
 
@@ -97,6 +122,22 @@ def main():
         t = txt / (Path(r["file"]).stem + ".txt")
         if t.exists() and ROW_MARK in t.read_text(encoding="utf-8", errors="replace"):
             rows_lo += 1
+    # Footnotes: one inserted per file with a marker as its text, and the
+    # first existing one's text replaced; skriv finds both again on
+    # reopening and LibreOffice's text export (which includes note text) has them.
+    def lo_has(r, mark):
+        pdf = pdfs / (Path(r["file"]).stem + ".pdf")
+        if not pdf.exists():
+            return False
+        text = subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True).stdout
+        return mark in text
+
+    notes_added = [r for r in edited if r.get("note_added")]
+    notes_found = [r for r in notes_added if r.get("note_found")]
+    notes_lo = [r for r in notes_added if lo_has(r, NOTE_MARK)]
+    notes_edited = [r for r in edited if r.get("note_edited")]
+    notes_edit_found = [r for r in notes_edited if r.get("note_edit_found")]
+    notes_edit_lo = [r for r in notes_edited if lo_has(r, NOTE_EDIT_MARK)]
     typed = sum(r["typed"] for r in edited)
     untouched = [sum(r["untouched"][0] for r in edited), sum(r["untouched"][1] for r in edited)]
     md = [
@@ -116,6 +157,11 @@ def main():
         f"- **Rows inserted into the first plain table of {len(rows_tried)} files:"
         f" {len(rows_added)} made; found again by skriv on reopening: {len(rows_found)};"
         f" found by LibreOffice: {rows_lo}**",
+        f"- **Footnotes inserted with a text: {len(notes_added)}; found again by skriv on"
+        f" reopening: {len(notes_found)}; shown by LibreOffice (PDF): {len(notes_lo)}. First existing"
+        f" footnote's text replaced in {len(notes_edited)} files; found by skriv:"
+        f" {len(notes_edit_found)}; shown by LibreOffice: {len(notes_edit_lo)}**",
+        "  (skriv can't find an edited note it doesn't lay out: endnotes in a section.)",
         f"- **Untouched elements preserved byte for byte: {untouched[0]} of {untouched[1]}**",
         f"- Offset maps that disagree with the CRDT: {sum(r['maps'] for r in edited)};"
         f" paragraphs not editable (held as opaque blocks):"
