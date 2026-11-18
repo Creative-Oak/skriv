@@ -17,6 +17,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -102,7 +103,9 @@ def main():
         t = txt / (Path(r["file"]).stem + ".txt")
         if not r.get("listed") or not t.exists():
             continue
-        norm = lambda x: " ".join(x.split())  # noqa: E731
+        # Digits are dropped: the stress run may insert a footnote in a
+        # listed paragraph, and its citation lands inside the text.
+        norm = lambda x: " ".join(re.sub(r"\d", "", x).split())  # noqa: E731
         lines = [norm(x) for x in t.read_text(encoding="utf-8", errors="replace").splitlines()]
         good = all(
             any(norm(o) in line and line.startswith("•") for line in lines)
