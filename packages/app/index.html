@@ -15,7 +15,7 @@
           <h1 class="title" id="title">skriv</h1>
         </div>
         <span class="grow"></span>
-        <span class="state" id="state" role="status" hidden>
+        <span class="state" id="state" role="status" title="" hidden>
           <svg class="saved" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
           <span class="dot" aria-hidden="true"></span>
           <span id="state-text">Gemt</span>
@@ -76,9 +76,17 @@
         <div class="main-wrap">
         <main class="scroller" id="scroller" aria-label="Dokument">
           <section class="welcome" id="welcome" aria-labelledby="welcome-h">
+            <div class="resume" id="resume" hidden>
+              <p class="resume-text" id="resume-text"></p>
+              <button type="button" class="primary" id="resume-btn">Fortsæt</button>
+            </div>
             <h2 id="welcome-h">Åbn et dokument</h2>
             <p>Vælg en .odt-fil, eller træk den herind. Den bliver på din computer og sendes ikke nogen steder hen.</p>
             <button type="button" class="primary" id="welcome-open">Åbn fil…</button>
+            <div id="recent" hidden>
+              <h3 id="recent-h">Seneste dokumenter</h3>
+              <ul class="recent" id="recent-list" aria-labelledby="recent-h"></ul>
+            </div>
             <h3>Eller prøv et eksempel</h3>
             <ul class="samples" id="samples"></ul>
           </section>
@@ -120,6 +128,7 @@
       <footer class="status" id="status">
         <span id="st-page"></span>
         <span id="st-words"></span>
+        <span class="local" id="st-local"></span>
         <span class="note" id="st-note" role="status" aria-live="polite"></span>
         <span class="grow"></span>
         <button type="button" class="omitted" id="st-omitted" hidden aria-expanded="false" aria-controls="omitted-panel"></button>

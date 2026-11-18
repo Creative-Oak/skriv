@@ -1280,3 +1280,74 @@ fn replace_is_one_undo_step() {
     assert!(!ed.replace((flat, 0), (flat + 1, 2), "x", 200.0).ok);
     assert!(!ed.replace((flat, 0), (flat, 0), "x", 200.0).ok);
 }
+
+fn reopen_with(bytes: &[u8], snap: &[u8]) -> Editor {
+    Editor::open_with(bytes.to_vec(), snap, skriv_layout::fonts::test_fonts()).unwrap()
+}
+
+#[test]
+fn a_snapshot_reopens_with_the_edits_and_saving_keeps_the_rest() {
+    let bytes = letter();
+    let mut ed = open(&bytes);
+    let flat = long_para(&ed, 40);
+    assert!(ed.insert((flat, 3), "SNAPSHOT ", 0.0).ok);
+    // A structural edit too: Enter mints a paragraph the file never had.
+    assert!(ed.split((flat, 20), 2000.0).ok);
+    assert!(
+        ed.format((flat, 0), (flat, 5), CharProp::Bold, true, 4000.0)
+            .ok
+    );
+    let snap = ed.snapshot();
+    let want_texts = texts(&ed);
+    let want_view = layout_view(&ed);
+
+    let mut back = reopen_with(&bytes, &snap);
+    assert_eq!(texts(&back), want_texts);
+    assert_eq!(layout_view(&back), want_view);
+    assert!(back.has((flat, 0), (flat, 5), CharProp::Bold));
+    assert_eq!(back.pages().pages.len(), ed.pages().pages.len());
+    assert_eq!(back.map_mismatches(), 0);
+    // Undo history is not in the snapshot: nothing to undo.
+    assert!(!back.can_undo());
+    // A snapshot is kept for edits the file lacks.
+    assert!(back.edited());
+    // And it edits on: more typing, then a save where every untouched
+    // element is byte for byte (save_and_reopen checks that).
+    assert!(back.insert((flat, 0), "more ", 9000.0).ok);
+    let saved = save_and_reopen(&mut back);
+    assert!(texts(&saved)[flat].contains("SNAPSHOT"));
+    assert!(texts(&saved)[flat].starts_with("more "));
+    assert_eq!(texts(&saved).len(), want_texts.len());
+}
+
+#[test]
+fn a_snapshot_is_refused_for_another_file() {
+    let bytes = letter();
+    let mut ed = open(&bytes);
+    ed.insert((0, 0), "x", 0.0);
+    let snap = ed.snapshot();
+    let other = corpus()
+        .into_iter()
+        .map(|(_, b)| b)
+        .find(|b| *b != bytes)
+        .unwrap();
+    let err = Editor::open_with(other, &snap, skriv_layout::fonts::test_fonts())
+        .err()
+        .expect("refused");
+    assert!(err.contains("another file"), "{err}");
+    let err = Editor::open_with(bytes, b"junk", skriv_layout::fonts::test_fonts())
+        .err()
+        .expect("refused");
+    assert!(err.contains("not a skriv snapshot"), "{err}");
+}
+
+#[test]
+fn every_corpus_file_reopens_from_its_snapshot() {
+    for (name, bytes) in corpus() {
+        let mut ed = open(&bytes);
+        let snap = ed.snapshot();
+        let back = reopen_with(&bytes, &snap);
+        assert_eq!(texts(&back), texts(&ed), "{name}");
+        assert_eq!(back.map_mismatches(), 0, "{name}");
+    }
+}

@@ -68,6 +68,23 @@ impl Session {
         Ok(self.summary())
     }
 
+    /// Open an ODT with the document's state from `snapshot` (see
+    /// [`Session::snapshot`]), so edits made before it are there. Refused
+    /// (an error) when the snapshot belongs to another file. Undo history is
+    /// not restored. Returns the summary, as [`Session::open`].
+    pub fn open_with(&mut self, bytes: Vec<u8>, snapshot: Vec<u8>) -> Result<String, JsError> {
+        let ed = Editor::open_with(bytes, &snapshot, self.fonts.iter().cloned())
+            .map_err(|e| JsError::new(&e))?;
+        self.ed = Some(ed);
+        Ok(self.summary())
+    }
+
+    /// The open document's full state, for [`Session::open_with`] together
+    /// with the ODT it was opened from. Empty when nothing is open.
+    pub fn snapshot(&mut self) -> Vec<u8> {
+        self.ed.as_mut().map(Editor::snapshot).unwrap_or_default()
+    }
+
     /// The summary of the open document (JSON, as [`Session::open`]).
     pub fn summary(&self) -> String {
         let Some(ed) = &self.ed else {

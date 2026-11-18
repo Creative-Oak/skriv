@@ -26,6 +26,10 @@ Spell checking while typing, Danish and English together (a word is right
 if either dictionary knows it), works in the app, in a worker, with
 suggestions on right-click; see
 [docs/phase1/m4-proofing.md](docs/phase1/m4-proofing.md).
+Nothing is lost: open documents are kept in the browser as you edit (IndexedDB),
+survive a reload or a crash, and come back from "Fortsæt" and "Seneste
+dokumenter" on the start screen; "Ikke gemt" still means "not saved to the
+file"; see [docs/phase1/m5-local-first.md](docs/phase1/m5-local-first.md).
 
 ```bash
 crates/layout/fetch-fonts.sh

@@ -33,6 +33,7 @@ interface Hook {
     focus(): void
     select(a: [number, number], h?: [number, number], keepGoal?: boolean, scroll?: boolean): void
   }
+  local: { state: 'idle' | 'stored' | 'failed' | 'off' }
   proofing: {
     state: 'off' | 'loading' | 'ready' | 'failed'
     stats: { checked: number; bulkMs: number | null }
@@ -81,6 +82,11 @@ export class App {
     const q = this.input === 'textarea' ? '&input=textarea' : ''
     await this.page.goto(`/?doc=samples/${name}${q}`)
     await this.ready()
+  }
+
+  /** Wait until the browser copy of the open document is stored (so a reload can find it). */
+  async kept(): Promise<void> {
+    await this.page.waitForFunction(() => window.skriv.local.state === 'stored')
   }
 
   /** The start screen, with the core started and the app's handlers attached. */

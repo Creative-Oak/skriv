@@ -12,7 +12,10 @@ import { type Align, Doc, type Omissions, type Outcome, start } from './core'
 import { Editing, type TableOp } from './editing'
 import { Flow } from './flow'
 import { GAP, PX, PX_100, pageTop, setScale } from './geometry'
+import { Local, type LocalState } from './local'
 import { Proofing } from './proofing'
+import { renderRecent, renderResume, resumeCandidate } from './recent'
+import type { Stored } from './store'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -35,6 +38,12 @@ const ui = {
   scroller: $('scroller'),
   welcome: $('welcome'),
   samples: $('samples'),
+  resume: $('resume'),
+  resumeText: $('resume-text'),
+  resumeBtn: $<HTMLButtonElement>('resume-btn'),
+  recent: $('recent'),
+  recentList: $('recent-list'),
+  stLocal: $('st-local'),
   error: $('error'),
   doc: $('doc'),
   stPage: $('st-page'),
@@ -97,6 +106,8 @@ const session = await start().catch((e: unknown) => {
   showError(`skriv kunne ikke starte: ${String(e)}`)
   throw e
 })
+// The browser copy of the documents (IndexedDB): autosave and the recent list.
+const local = await Local.create(session, { status: showLocal, note })
 
 // ------------------------------------------------------------- opening
 
@@ -157,21 +168,38 @@ async function openFile(f: File, h: FileHandle | null): Promise<void> {
     )
     return
   }
-  if (open(new Uint8Array(await f.arrayBuffer()), f.name)) handle = h
+  open(new Uint8Array(await f.arrayBuffer()), f.name, h)
 }
 
-function open(bytes: Uint8Array, name: string): boolean {
+/**
+ * Open a document: `bytes` is the ODT. A document restored from the browser
+ * copy (`restored`) also brings the snapshot with the edits the file lacks.
+ */
+function open(
+  bytes: Uint8Array,
+  name: string,
+  h: FileHandle | null = null,
+  restored?: Stored,
+): boolean {
+  // Whatever the previous document has pending goes to the browser copy
+  // before the session is given another.
+  local.flush()
   let doc: Doc
   try {
-    doc = new Doc(session, bytes)
+    doc = new Doc(session, bytes, restored?.snapshot ?? undefined)
   } catch (e) {
-    showError(`Kunne ikke åbne «${name}»: ${explain(e instanceof Error ? e.message : String(e))}`)
+    const why = explain(e instanceof Error ? e.message : String(e))
+    showError(
+      restored
+        ? `Kunne ikke gendanne «${name}» med ændringerne: ${why} Dem ligger stadig i browseren.`
+        : `Kunne ikke åbne «${name}»: ${why}`,
+    )
     return false
   }
   const previous = current
   current = doc
   fileName = name
-  handle = null
+  handle = h
   ui.error.hidden = true
   ui.welcome.hidden = true
   ui.doc.hidden = false
@@ -202,12 +230,52 @@ function open(bytes: Uint8Array, name: string): boolean {
   previous?.dispose()
   // For measuring and debugging in development builds only.
   if (import.meta.env.DEV)
-    Object.assign(window, { skriv: { doc, editing, flow, session, proofing } })
+    Object.assign(window, { skriv: { doc, editing, flow, session, proofing, local } })
   editing.focus()
-  setSaved(true)
+  local.begin({ name, title, odt: bytes, handle: h, restored })
+  setSaved(!session.edited())
   updateUndo()
   onScroll()
   return true
+}
+
+/** The start screen's "Fortsæt med …" and "Seneste dokumenter", from the browser copy. */
+async function recent(): Promise<void> {
+  const metas = await local.list()
+  renderResume(ui.resume, ui.resumeBtn, ui.resumeText, resumeCandidate(metas))
+  renderRecent(ui.recent, ui.recentList, metas, {
+    open: (id) => void restore(id),
+    remove: (id) => void forget(id),
+  })
+}
+
+ui.resumeBtn.addEventListener('click', () => {
+  if (ui.resumeBtn.dataset.id) void restore(ui.resumeBtn.dataset.id)
+})
+
+/** Open a document from the browser copy: its ODT, and the edits the file doesn't have. */
+async function restore(id: string): Promise<void> {
+  const stored = await local.load(id)
+  if (!stored) {
+    note('Dokumentet findes ikke længere i browseren.')
+    await recent()
+    return
+  }
+  open(stored.odt, stored.meta.name, (stored.meta.handle as FileHandle | undefined) ?? null, stored)
+}
+
+/** Take a document off the list; with edits the file doesn't have, only after asking. */
+async function forget(id: string): Promise<void> {
+  const m = (await local.list()).find((x) => x.id === id)
+  if (
+    m?.unsaved &&
+    !confirm(
+      `«${m.name}» har ændringer, der ikke er gemt i filen. Fjerner du den fra listen, går de tabt. Fjern alligevel?`,
+    )
+  )
+    return
+  await local.remove(id)
+  await recent()
 }
 
 /** Samples from the generated corpus, and `?doc=` for a same-origin path. */
@@ -328,6 +396,7 @@ function host() {
     scroller: ui.scroller,
     changed(out: Outcome, touched: Set<string>) {
       setSaved(false)
+      local.edited()
       updateUndo()
       const doc = current
       if (!doc) return
@@ -734,21 +803,43 @@ function updateWords(): void {
   if (current) ui.stWords.textContent = `${num.format(current.summary.words)} ord`
 }
 
+/**
+ * "Gemt" / "Ikke gemt" mean saved to the file. Whether the work is safe in
+ * the browser meanwhile is told in the tooltip and the status row.
+ */
 function setSaved(saved: boolean, text?: string): void {
   ui.state.hidden = false
   if (saved) ui.state.dataset.saved = ''
   else delete ui.state.dataset.saved
   ui.stateText.textContent = text ?? (saved ? 'Gemt' : 'Ikke gemt')
+  showLocal(local.state)
 }
 
+function showLocal(s: LocalState): void {
+  const saved = ui.state.dataset.saved !== undefined
+  const failed = !saved && (s === 'failed' || s === 'off')
+  const stored = !saved && s === 'stored'
+  ui.stLocal.textContent = stored ? 'Gemt i browseren' : failed ? 'Ikke gemt i browseren' : ''
+  if (failed) ui.stLocal.dataset.failed = ''
+  else delete ui.stLocal.dataset.failed
+  ui.state.title = saved
+    ? 'Gemt i filen'
+    : failed
+      ? 'Ikke gemt i filen, og kan ikke gemmes i browseren. Gem filen (Ctrl+S) for ikke at miste noget.'
+      : 'Ikke gemt i filen. Dine ændringer gemmes i browseren, så de overlever en genindlæsning.'
+}
+
+/** Leaving or opening another document loses nothing while the browser keeps the edits. */
 function confirmDiscard(): boolean {
   return (
-    !session.edited() || confirm('Dokumentet har ændringer, der ikke er gemt. Fortsæt alligevel?')
+    !session.edited() ||
+    local.safe() ||
+    confirm('Dokumentet har ændringer, der ikke er gemt. Fortsæt alligevel?')
   )
 }
 
 addEventListener('beforeunload', (e) => {
-  if (session.edited()) e.preventDefault()
+  if (session.edited() && !local.safe()) e.preventDefault()
 })
 
 // ------------------------------------------------------------- saving
@@ -771,15 +862,20 @@ async function save(): Promise<void> {
   const blob = new Blob([bytes as BlobPart], { type: 'application/vnd.oasis.opendocument.text' })
   if (handle) {
     try {
+      // A handle restored from the browser copy needs the person's yes
+      // again: asked here, when saving, and not when opening.
       if (handle.requestPermission) {
-        const p = await handle.requestPermission({ mode: 'readwrite' })
-        if (p !== 'granted') throw new Error('permission')
+        const mode = { mode: 'readwrite' }
+        const p = (await handle.queryPermission?.(mode)) ?? 'prompt'
+        if (p !== 'granted' && (await handle.requestPermission(mode)) !== 'granted')
+          throw new Error('permission')
       }
       setSaved(false, 'Gemmer…')
       const w = await handle.createWritable()
       await w.write(blob)
       await w.close()
       setSaved(true)
+      local.saved(bytes, handle)
       return
     } catch {
       // Fall through to a download.
@@ -791,6 +887,7 @@ async function save(): Promise<void> {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
   setSaved(true, 'Gemt som download')
+  local.saved(bytes, null)
 }
 
 // ------------------------------------------------------------- layout and zoom
@@ -1006,4 +1103,5 @@ addEventListener('keydown', (e) => {
   }
 })
 
+await recent()
 await samples()
