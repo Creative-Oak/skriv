@@ -38,3 +38,14 @@ opt-level = 2
 # is compiled into skriv-crdt; unoptimised it is ~80x slower.
 [profile.dev.package.skriv-crdt]
 opt-level = 1
+
+# The browser build of the core (@skriv/core): whole-program optimisation,
+# no unwinding. Speed over size (opt-level 3; "z" saves only 8%): layout
+# runs on every keystroke. Not stripped: wasm-bindgen reads the features
+# section.
+[profile.wasm]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

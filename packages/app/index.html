@@ -15,16 +15,25 @@
           <h1 class="title" id="title">skriv</h1>
         </div>
         <span class="grow"></span>
-        <span class="state" id="state" hidden>
-          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 018 0v4"></path></svg>
-          Skrivebeskyttet
+        <span class="state" id="state" role="status" hidden>
+          <svg class="saved" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
+          <span class="dot" aria-hidden="true"></span>
+          <span id="state-text">Gemt</span>
         </span>
-        <button type="button" class="primary" id="open">Åbn…</button>
+        <button type="button" class="chip" id="open">Åbn…</button>
+        <button type="button" class="primary" id="save" hidden title="Gem (Ctrl+S)">Gem</button>
         <input type="file" id="file" accept=".odt,application/vnd.oasis.opendocument.text" hidden />
       </header>
 
       <div class="tray-wrap">
-        <div class="tray" role="toolbar" aria-label="Visning">
+        <div class="tray" role="toolbar" aria-label="Redigering og visning">
+          <button type="button" class="icon" id="undo" aria-label="Fortryd" title="Fortryd (Ctrl+Z)" disabled>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"></path></svg>
+          </button>
+          <button type="button" class="icon" id="redo" aria-label="Gentag" title="Gentag (Ctrl+Y)" disabled>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3"></path></svg>
+          </button>
+          <span class="sep" aria-hidden="true"></span>
           <button type="button" class="icon" id="zoom-out" aria-label="Zoom ud">
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 12h14"></path></svg>
           </button>
@@ -39,8 +48,8 @@
           </button>
           <span class="grow"></span>
           <span class="mode">
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-            Læser
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg>
+            Redigerer
           </span>
         </div>
       </div>
@@ -62,6 +71,7 @@
           <div class="doc" id="doc" hidden>
             <div class="pages"></div>
             <div class="flow"></div>
+            <div class="overlay" aria-hidden="true"></div>
           </div>
         </main>
       </div>
@@ -69,6 +79,7 @@
       <footer class="status" id="status">
         <span id="st-page"></span>
         <span id="st-words"></span>
+        <span class="note" id="st-note" role="status" aria-live="polite"></span>
         <span class="grow"></span>
         <button type="button" class="omitted" id="st-omitted" hidden aria-expanded="false" aria-controls="omitted-panel"></button>
         <span id="st-format"></span>

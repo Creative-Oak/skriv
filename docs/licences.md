@@ -107,6 +107,12 @@ Tooling: `@biomejs/biome` (MIT OR Apache-2.0), `typescript`
 (Apache-2.0), `vitest` (MIT). `packages/app` adds `vite` 8.3.8 (MIT) for its
 dev server and build; it has no runtime dependency other than `@skriv/core`.
 
+## Phase 1, milestone 2: editing (verified 2026-11-18)
+
+No new third-party licences. `loro` 1.18.0 (MIT, vetted in Spike 3) now
+ships in the browser build through `skriv-editor`; its transitive
+dependencies were already in the workspace through `skriv-crdt`.
+
 ## Phase 1, milestone 1: the viewer (verified 2026-11-18)
 
 | Dependency | Licence | Used by |

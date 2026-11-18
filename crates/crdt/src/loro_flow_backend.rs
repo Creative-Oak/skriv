@@ -642,6 +642,13 @@ impl LoroFlowDocument {
         ok
     }
 
+    /// Rebuild the paragraph and node index after the document changed
+    /// behind this wrapper's back (an undo or redo through Loro's
+    /// `UndoManager`, say).
+    pub fn refresh(&self) {
+        self.reindex();
+    }
+
     /// Delete the paragraph break before `pid`: its text joins the previous
     /// paragraph, keeping its characters (and their authors). Only within one
     /// flow, and only when the previous item is a paragraph.

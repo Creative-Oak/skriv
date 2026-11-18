@@ -1,0 +1,723 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! skriv's editing core: one document, held in Loro (ADR 0008), edited by
+//! paragraph and character offset, laid out by our own engine (ADR 0007),
+//! and saved as ODT by projection with preservation (ADR 0006).
+//!
+//! **One source of truth.** Every edit goes into the CRDT first. What the
+//! paginator lays out is derived from it, never edited on its own:
+//!
+//! - typing and deleting inside one paragraph re-derive that paragraph
+//!   (CRDT paragraph → model paragraph → layout input), well under a
+//!   millisecond;
+//! - Enter, joins, deletions across paragraphs, undo and redo re-derive the
+//!   whole document (about 10 ms for 100 pages, natively).
+//!
+//! Positions in this API are layout positions: a paragraph's flat index
+//! (document order, tables row by row) and a character offset in its layout
+//! text. Each paragraph's [`ParaMap`] turns them into CRDT positions, where
+//! an inline object (a field, a footnote, a bookmark) is one position.
+//!
+//! **Undo** is Loro's `UndoManager`, in steps the editor groups: a burst of
+//! typing (or of deleting) is one step; Enter, a join or a paste is one.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use serde::Serialize;
+use skriv_crdt::CrdtDoc;
+use skriv_crdt::codec::{self, Baseline, ParaExporter};
+use skriv_crdt::logical::{LDoc, LNode};
+use skriv_crdt::loro_flow_backend::LoroFlowDocument;
+use skriv_layout::engine::{Breaker, Paginator};
+use skriv_layout::from_model::{self, Omissions};
+use skriv_layout::input::{self, Block, ParaMap, Snap};
+use skriv_layout::{EditHint, Engine, Pages};
+use skriv_model::{NodeId, Origin, Styles};
+
+pub use loro::UndoManager;
+
+/// A caret: flat paragraph index and character offset.
+pub type Pos = (usize, usize);
+
+const LOCKED: &str = "this part of the document can't be edited yet";
+
+/// Typing bursts longer apart than this (ms) are separate undo steps.
+const BURST_MS: f64 = 1000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Type,
+    Delete,
+    Structure,
+}
+
+struct Group {
+    kind: Kind,
+    last: f64,
+}
+
+/// One undo step's carets: before it, and after it.
+type Step = (Pos, Pos);
+
+/// What an edit did, for the view.
+#[derive(Serialize, Debug, Default, Clone)]
+pub struct Outcome {
+    pub ok: bool,
+    /// Why an edit was refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Pages in the document now.
+    pub pages: usize,
+    /// Pages whose content or geometry changed, in order.
+    pub dirty: Vec<usize>,
+    /// Paragraphs were added or removed: the view must re-read the structure.
+    pub structural: bool,
+    /// Where the caret goes.
+    pub caret: Pos,
+}
+
+/// A saved file, and what changed in it (for fidelity checks).
+pub struct Saved {
+    pub bytes: Vec<u8>,
+    pub content_xml: String,
+    pub styles_xml: Option<String>,
+    pub meta_xml: Option<String>,
+    /// Origins of source elements that were edited, regenerated or
+    /// deleted, plus the automatic-styles container when styles were added.
+    pub touched: Vec<Origin>,
+}
+
+pub struct Editor {
+    odt: skriv_odf::Odt,
+    base: Baseline,
+    crdt: LoroFlowDocument,
+    undo: UndoManager,
+    /// The styles the layout input was resolved against.
+    styles: Styles,
+    exporter: ParaExporter,
+    input: input::Doc,
+    omitted: Omissions,
+    title: Option<String>,
+    engine: Paginator,
+    page_hashes: Vec<u64>,
+    group: Option<Group>,
+    undo_steps: Vec<Step>,
+    redo_steps: Vec<Step>,
+    caret: Pos,
+    /// Edits since the last save.
+    edited: bool,
+    /// Paragraph ID → its table cell, for cells holding a number, currency
+    /// or date (`office:value-type`). Editing the text makes the cell text.
+    valued: HashMap<String, String>,
+}
+
+/// A cell's value attributes: a cell that has them shows its value, not
+/// its text, in LibreOffice.
+const VALUE_ATTRS: &[&str] = &[
+    "office:value-type",
+    "office:value",
+    "office:currency",
+    "office:date-value",
+    "office:time-value",
+    "office:boolean-value",
+    "office:string-value",
+    "calcext:value-type",
+];
+
+/// Paragraphs in cells that hold a value other than a string.
+fn valued_cells(l: &LDoc) -> HashMap<String, String> {
+    fn walk(nodes: &[LNode], out: &mut HashMap<String, String>) {
+        for n in nodes {
+            match n {
+                LNode::Container { children, .. } => walk(children, out),
+                LNode::Table(t) => {
+                    for c in t.cells.iter().flatten() {
+                        if c.props
+                            .get("office:value-type")
+                            .is_some_and(|v| v != "string")
+                        {
+                            for b in &c.blocks {
+                                if let LNode::Para(p) = b {
+                                    out.insert(p.id.clone(), c.id.clone());
+                                }
+                            }
+                        }
+                        walk(&c.blocks, out);
+                    }
+                }
+                LNode::Para(_) | LNode::Embed { .. } => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(&l.body, &mut out);
+    out
+}
+
+impl Editor {
+    /// Open an ODT and lay it out with `fonts` (see `skriv_layout::fonts`).
+    pub fn open<I>(bytes: Vec<u8>, fonts: I) -> Result<Editor, String>
+    where
+        I: IntoIterator,
+        I::Item: Into<Vec<u8>>,
+    {
+        let odt = skriv_odf::read(bytes).map_err(|e| e.to_string())?;
+        let title = odt
+            .doc
+            .meta
+            .get("dc:title")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        let (l, base) = codec::import(&odt.doc);
+        let crdt = LoroFlowDocument::create(&l, 1);
+        let valued = valued_cells(&l);
+        let mut undo = UndoManager::new(&crdt.doc);
+        undo.set_merge_interval(0);
+        let (input, omitted) = from_model::build_reporting(&odt.doc);
+        let styles = odt.doc.styles.clone();
+        let mut engine = Paginator::new(fonts);
+        // Greedy breaking everywhere: LibreOffice's own (ADR 0007).
+        engine.breaker = Breaker::Greedy;
+        let mut ed = Editor {
+            exporter: ParaExporter::new(&styles),
+            odt,
+            base,
+            crdt,
+            undo,
+            styles,
+            input,
+            omitted,
+            title,
+            engine,
+            page_hashes: Vec::new(),
+            group: None,
+            undo_steps: Vec::new(),
+            redo_steps: Vec::new(),
+            caret: (0, 0),
+            edited: false,
+            valued,
+        };
+        ed.relayout(&EditHint::Full);
+        Ok(ed)
+    }
+
+    pub fn input(&self) -> &input::Doc {
+        &self.input
+    }
+
+    pub fn pages(&self) -> &Pages {
+        self.engine.pages()
+    }
+
+    pub fn omitted(&self) -> &Omissions {
+        &self.omitted
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Edited since the last [`Editor::save`].
+    pub fn edited(&self) -> bool {
+        self.edited
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo() || self.group.is_some()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+
+    /// Characters in paragraph `flat`'s layout text.
+    pub fn para_len(&self, flat: usize) -> usize {
+        self.input
+            .paras()
+            .get(flat)
+            .map_or(0, |p| p.text.chars().count())
+    }
+
+    /// Type `text` at `at`. Line breaks in `text` split paragraphs. `now`
+    /// is a clock in milliseconds, for grouping typing into undo steps.
+    pub fn insert(&mut self, at: Pos, text: &str, now: f64) -> Outcome {
+        let clean: String = text
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect::<String>()
+            .replace("\r\n", "\n");
+        if clean.is_empty() {
+            return self.refuse("nothing to insert");
+        }
+        if clean.contains('\n') {
+            return self.paste(at, &clean, now);
+        }
+        let Some((pid, map)) = self.para_at(at.0) else {
+            return self.refuse(LOCKED);
+        };
+        self.begin(Kind::Type, at, now);
+        let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
+        if !self.crdt.insert_text(&pid, pos, &clean) {
+            return self.refuse("the document refused the insertion");
+        }
+        self.textify(&pid);
+        self.crdt.commit();
+        self.rederive(at.0);
+        let caret = (at.0, self.map(at.0).to_offset(pos + clean.chars().count()));
+        self.finish(EditHint::Para(at.0), false, caret)
+    }
+
+    /// Delete from `a` to `b` (in either order). Across paragraphs, the
+    /// first and last are joined where the document allows it (within one
+    /// flow: the body, a section, a list item, a table cell).
+    pub fn delete(&mut self, a: Pos, b: Pos, now: f64) -> Outcome {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if a == b {
+            return self.refuse("nothing to delete");
+        }
+        let (Some((pa, ma)), Some((pb, mb))) = (self.para_at(a.0), self.para_at(b.0)) else {
+            return self.refuse(LOCKED);
+        };
+        if a.0 == b.0 {
+            let s = ma.to_pos(a.1, true, Snap::Before);
+            let e = ma.to_pos(b.1, false, Snap::After);
+            if e <= s {
+                return self.refuse("nothing to delete");
+            }
+            self.begin(Kind::Delete, b, now);
+            self.crdt.delete_text(&pa, s, e - s);
+            self.textify(&pa);
+            self.crdt.commit();
+            self.rederive(a.0);
+            let caret = (a.0, self.map(a.0).to_offset(s));
+            return self.finish(EditHint::Para(a.0), false, caret);
+        }
+        if self.place(a.0) != self.place(b.0) {
+            return self.refuse("a selection that leaves or enters a table can't be deleted yet");
+        }
+        let middle: Vec<String> = ((a.0 + 1)..b.0)
+            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
+            .collect();
+        if ((a.0 + 1)..b.0).any(|f| self.place(f) != self.place(a.0)) {
+            return self.refuse("a selection across a table can't be deleted yet");
+        }
+        self.begin(Kind::Structure, b, now);
+        let s = ma.to_pos(a.1, true, Snap::Before);
+        let len_a = self.crdt.para_len(&pa).unwrap_or(s);
+        if len_a > s {
+            self.crdt.delete_text(&pa, s, len_a - s);
+        }
+        let e = mb.to_pos(b.1, false, Snap::After);
+        if e > 0 {
+            self.crdt.delete_text(&pb, 0, e);
+        }
+        for id in &middle {
+            self.crdt.delete_block(id);
+        }
+        // Join the last paragraph to the first. Across list items this
+        // fails, and the two stay apart.
+        self.crdt.join_para(&pb);
+        self.textify(&pa);
+        self.crdt.commit();
+        self.rebuild();
+        let caret = (a.0, self.map(a.0).to_offset(s));
+        self.finish(EditHint::Full, true, caret)
+    }
+
+    /// Split the paragraph at `at` (Enter).
+    pub fn split(&mut self, at: Pos, now: f64) -> Outcome {
+        let Some((pid, map)) = self.para_at(at.0) else {
+            return self.refuse(LOCKED);
+        };
+        self.begin(Kind::Structure, at, now);
+        let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
+        let id = NodeId::mint().0;
+        if !self.crdt.split_para(&pid, pos, &id) {
+            return self.refuse("the paragraph can't be split here");
+        }
+        self.textify(&pid);
+        self.crdt.commit();
+        self.rebuild();
+        self.finish(EditHint::Full, true, (at.0 + 1, 0))
+    }
+
+    pub fn undo(&mut self) -> Outcome {
+        self.end_group();
+        let before = self.undo.can_undo();
+        if !before || !self.undo.undo().unwrap_or(false) {
+            return self.refuse("nothing to undo");
+        }
+        let step = self.undo_steps.pop();
+        if let Some(s) = step {
+            self.redo_steps.push(s);
+        }
+        self.crdt.refresh();
+        self.rebuild();
+        let caret = step.map_or(self.caret, |s| s.0);
+        self.finish(EditHint::Full, true, caret)
+    }
+
+    pub fn redo(&mut self) -> Outcome {
+        self.end_group();
+        if !self.undo.can_redo() || !self.undo.redo().unwrap_or(false) {
+            return self.refuse("nothing to redo");
+        }
+        let step = self.redo_steps.pop();
+        if let Some(s) = step {
+            self.undo_steps.push(s);
+        }
+        self.crdt.refresh();
+        self.rebuild();
+        let caret = step.map_or(self.caret, |s| s.1);
+        self.finish(EditHint::Full, true, caret)
+    }
+
+    /// The document as ODT: the source file, with every edited node
+    /// regenerated and everything else copied byte for byte.
+    pub fn save(&mut self) -> Result<Saved, String> {
+        self.end_group();
+        let l = self.crdt.read();
+        let ex = codec::export(&l, &self.base);
+        let mut touched = ex.touched;
+        if ex.styles_added > 0
+            && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
+            && let Some(start) = src.find("<office:automatic-styles")
+        {
+            touched.push(Origin {
+                part: skriv_model::PartKind::Content,
+                start,
+                end: start + 1,
+                start_tag_end: start + 1,
+            });
+        }
+        // A block added to the body (Enter in a top-level paragraph that
+        // leaves the original as it was) changes `office:text` without
+        // touching any node: report the body itself, as the codec reports
+        // containers whose children changed.
+        let fresh = |b: &skriv_model::Block| match b {
+            skriv_model::Block::Paragraph(p) => p.meta.origin.is_none(),
+            skriv_model::Block::List(l) => l.meta.origin.is_none(),
+            skriv_model::Block::Table(t) => t.meta.origin.is_none(),
+            skriv_model::Block::Section(x) => x.meta.origin.is_none(),
+            _ => false,
+        };
+        if ex.doc.body.iter().any(fresh)
+            && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
+            && let Some(start) = src.find("<office:text")
+        {
+            touched.push(Origin {
+                part: skriv_model::PartKind::Content,
+                start,
+                end: start + 1,
+                start_tag_end: start + 1,
+            });
+        }
+        self.odt.doc = ex.doc;
+        let w = self.odt.write().map_err(|e| e.to_string())?;
+        self.edited = false;
+        Ok(Saved {
+            bytes: w.bytes,
+            content_xml: w.content_xml,
+            styles_xml: w.styles_xml,
+            meta_xml: w.meta_xml,
+            touched,
+        })
+    }
+
+    /// Paragraphs whose offset map disagrees with the CRDT (a check: the
+    /// answer should be 0).
+    pub fn map_mismatches(&self) -> usize {
+        self.input
+            .paras()
+            .iter()
+            .filter(|p| self.crdt.para_len(&p.id).is_some_and(|n| n != p.map.len()))
+            .count()
+    }
+
+    /// Paragraphs that can't be edited (see [`Editor::editable`]).
+    pub fn locked(&self) -> usize {
+        (0..self.input.paras().len())
+            .filter(|f| !self.editable(*f))
+            .count()
+    }
+
+    /// Each paragraph whose map disagrees with the CRDT: its layout map
+    /// and the CRDT's runs, abbreviated (for diagnosis).
+    pub fn map_report(&self) -> Vec<String> {
+        self.input
+            .paras()
+            .iter()
+            .filter(|p| self.crdt.para_len(&p.id).is_some_and(|n| n != p.map.len()))
+            .map(|p| {
+                let runs: Vec<String> = self
+                    .crdt
+                    .para(&p.id)
+                    .map(|lp| {
+                        lp.runs
+                            .iter()
+                            .map(|r| match r.marks.get("obj") {
+                                Some(o) => {
+                                    format!("OBJ[{}]", o.chars().take(40).collect::<String>())
+                                }
+                                None => format!("{:?}", r.text),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "text {:?}\n  map {:?}\n  crdt {:?}",
+                    p.text, p.map.segs, runs
+                )
+            })
+            .collect()
+    }
+
+    /// The source file's parts, as read (for fidelity checks).
+    pub fn source(&self, kind: skriv_model::PartKind) -> Option<&str> {
+        self.odt.source(kind)
+    }
+
+    // ------------------------------------------------------------- internals
+
+    fn refuse(&self, why: &str) -> Outcome {
+        Outcome {
+            ok: false,
+            error: Some(why.to_owned()),
+            pages: self.pages().pages.len(),
+            caret: self.caret,
+            ..Outcome::default()
+        }
+    }
+
+    /// Paragraph `flat`'s ID and map, if the document store can edit it.
+    /// Some paragraphs are laid out but held as one opaque block (a section
+    /// inside a table, a table the store can't model yet): not editable.
+    fn para_at(&self, flat: usize) -> Option<(String, ParaMap)> {
+        self.input
+            .paras()
+            .get(flat)
+            .filter(|p| self.crdt.para_len(&p.id).is_some())
+            .map(|p| (p.id.clone(), p.map.clone()))
+    }
+
+    /// Whether paragraph `flat` can be edited (see [`Editor::para_at`]).
+    pub fn editable(&self, flat: usize) -> bool {
+        self.para_at(flat).is_some()
+    }
+
+    fn map(&self, flat: usize) -> ParaMap {
+        self.input
+            .paras()
+            .get(flat)
+            .map(|p| p.map.clone())
+            .unwrap_or_default()
+    }
+
+    /// Where a paragraph lives: the body (`None`) or a table cell.
+    fn place(&self, flat: usize) -> Option<(usize, usize, usize)> {
+        let mut i = 0;
+        for (b, blk) in self.input.blocks.iter().enumerate() {
+            match blk {
+                Block::Para(_) => {
+                    if i == flat {
+                        return None;
+                    }
+                    i += 1;
+                }
+                Block::Table(t) => {
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            if flat < i + cell.paras.len() {
+                                return Some((b, r, c));
+                            }
+                            i += cell.paras.len();
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Paste: lines become paragraphs.
+    fn paste(&mut self, at: Pos, text: &str, now: f64) -> Outcome {
+        self.end_group();
+        self.begin(Kind::Structure, at, now);
+        let mut at = at;
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                let Some((pid, map)) = self.para_at(at.0) else {
+                    break;
+                };
+                let pos = map.to_pos(at.1, true, Snap::After);
+                if !self.crdt.split_para(&pid, pos, &NodeId::mint().0) {
+                    break;
+                }
+                self.rebuild();
+                at = (at.0 + 1, 0);
+            }
+            if !line.is_empty()
+                && let Some((pid, map)) = self.para_at(at.0)
+            {
+                let pos = map.to_pos(at.1, true, Snap::After);
+                self.crdt.insert_text(&pid, pos, line);
+                self.textify(&pid);
+                self.rederive(at.0);
+                at = (at.0, self.map(at.0).to_offset(pos + line.chars().count()));
+            }
+        }
+        self.crdt.commit();
+        self.rebuild();
+        self.end_group();
+        self.finish(EditHint::Full, true, at)
+    }
+
+    /// Open an undo step for an edit of `kind` with the caret at `caret`,
+    /// or continue the open one.
+    fn begin(&mut self, kind: Kind, caret: Pos, now: f64) {
+        if let Some(g) = &self.group
+            && (g.kind != kind || kind == Kind::Structure || now - g.last > BURST_MS)
+        {
+            self.end_group();
+        }
+        match &mut self.group {
+            Some(g) => g.last = now,
+            None => {
+                self.crdt.commit();
+                let _ = self.undo.group_start();
+                self.undo_steps.push((caret, caret));
+                self.redo_steps.clear();
+                self.group = Some(Group { kind, last: now });
+            }
+        }
+    }
+
+    fn end_group(&mut self) {
+        if self.group.take().is_some() {
+            self.crdt.commit();
+            self.undo.group_end();
+        }
+    }
+
+    /// Re-derive paragraph `flat` from the CRDT (after an edit inside it).
+    fn rederive(&mut self, flat: usize) {
+        let Some((pid, old)) = self.para_at(flat) else {
+            return;
+        };
+        let Some(lp) = self.crdt.para(&pid) else {
+            return;
+        };
+        let (mp, created) = self.exporter.para(&lp, &self.base);
+        self.styles.content_automatic.extend(created);
+        let np = from_model::para(&self.styles, &mp, old.label, old.list_indent);
+        if let Some(p) = self.input.para_mut(flat) {
+            *p = np;
+        }
+    }
+
+    /// The text of a number-valued cell was edited: it is a text cell now,
+    /// as when someone types text into such a cell in LibreOffice.
+    fn textify(&mut self, pid: &str) {
+        if let Some(cell) = self.valued.remove(pid) {
+            for k in VALUE_ATTRS {
+                self.crdt.set_container_prop(&cell, k, None);
+            }
+            self.valued.retain(|_, c| *c != cell);
+        }
+    }
+
+    /// Re-derive everything from the CRDT.
+    fn rebuild(&mut self) {
+        let l = self.crdt.read();
+        self.valued = valued_cells(&l);
+        let ex = codec::export(&l, &self.base);
+        let (input, omitted) = from_model::build_reporting(&ex.doc);
+        self.styles = ex.doc.styles;
+        self.exporter = ParaExporter::new(&self.styles);
+        self.input = input;
+        self.omitted = omitted;
+    }
+
+    fn finish(&mut self, hint: EditHint, structural: bool, caret: Pos) -> Outcome {
+        let dirty = self.relayout(&hint);
+        let n = self.input.paras().len();
+        let caret = if n == 0 {
+            (0, 0)
+        } else {
+            let f = caret.0.min(n - 1);
+            (f, caret.1.min(self.para_len(f)))
+        };
+        self.caret = caret;
+        if let Some(s) = self.undo_steps.last_mut()
+            && self.group.is_some()
+        {
+            s.1 = caret;
+        }
+        self.edited = true;
+        Outcome {
+            ok: true,
+            error: None,
+            pages: self.pages().pages.len(),
+            dirty,
+            structural,
+            caret,
+        }
+    }
+
+    /// Lay out again and return the pages whose content changed.
+    fn relayout(&mut self, hint: &EditHint) -> Vec<usize> {
+        let old_len = self.page_hashes.len();
+        self.engine.layout(&self.input, hint);
+        let pages = self.engine.pages();
+        let rebuilt = match hint {
+            EditHint::Full => 0..pages.pages.len(),
+            EditHint::Para(_) => self.engine.rebuilt.clone(),
+        };
+        let paras = self.input.paras();
+        self.page_hashes.resize(pages.pages.len(), 0);
+        let mut dirty = Vec::new();
+        for i in 0..pages.pages.len() {
+            if rebuilt.contains(&i) || i >= old_len {
+                let h = page_hash(&pages.pages[i], &paras);
+                if h != self.page_hashes[i] {
+                    self.page_hashes[i] = h;
+                    dirty.push(i);
+                }
+            }
+        }
+        dirty
+    }
+}
+
+/// What a page shows, independent of flat paragraph numbering.
+fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let q = |v: f32| (v * 64.0).round() as i64;
+    p.lines.len().hash(&mut h);
+    for l in &p.lines {
+        (&l.id, l.range.start, l.range.end, l.hyphen).hash(&mut h);
+        if let Some(para) = paras.get(l.para) {
+            para.text
+                .chars()
+                .skip(l.range.start)
+                .take(l.range.len() + 1)
+                .for_each(|c| c.hash(&mut h));
+        }
+        (q(l.y), q(l.height), q(l.baseline)).hash(&mut h);
+        for c in &l.carets {
+            q(*c).hash(&mut h);
+        }
+        for r in &l.runs {
+            (q(r.x), r.bold, r.italic, q(r.size), q(r.word_spacing)).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests;

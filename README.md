@@ -9,14 +9,16 @@ ODT, beautiful by default, versioned, local-first and calm.
 
 **skriv is a working name.** Renaming touches crate and package names only.
 
-## Where we are: Phase 1, milestone 1
+## Where we are: Phase 1, milestone 2
 
-**A read-only viewer works:** open an ODT in the browser and see it
-paginated by skriv's own layout engine, with an outline and an honest list
-of what it doesn't draw yet. Same page count as LibreOffice for 87% of
-LibreOffice's own test documents, 97% of those it lays out completely. See
-[docs/phase1/m1-viewer.md](docs/phase1/m1-viewer.md). Next: edit and save
-(milestone 2), then the editor basics (milestone 3).
+**Open, edit and save an ODT in the browser.** Text editing (typing, Enter,
+Backspace, selection, plain-text clipboard, undo) on skriv's own layout,
+with the document held in Loro. Saving keeps every untouched part of the
+file byte for byte: over 476 of LibreOffice's own test files, edited and
+saved, 147,225 of 147,225 untouched elements survived, and LibreOffice
+found every edit. See [docs/phase1/m2-editing.md](docs/phase1/m2-editing.md)
+and, for the viewer, [docs/phase1/m1-viewer.md](docs/phase1/m1-viewer.md).
+Next: formatting, lists and tables (milestone 3).
 
 ```bash
 crates/layout/fetch-fonts.sh
@@ -58,6 +60,7 @@ Phase 0 retired risk; it didn't build product.
 ```
 crates/model      the semantic document model: ODF-shaped, stable IDs, preservation slots
 crates/layout     layout: the contract, model → layout input, our own paginator on Parley (ADR 0007)
+crates/editor     the editing core: the document in Loro, edits, undo, layout derived from it, ODT out
 crates/wasm       the core for the browser, published as @skriv/core
 crates/odf        ODT reader/writer: projection with preservation
 crates/fidelity   round-trip fidelity harness, with LibreOffice as oracle (CLI: skriv-fidelity)
@@ -65,7 +68,7 @@ crates/crdt       Spike 3: the model in Loro and Automerge behind one trait
 crates/proofing   Spike 6: language per paragraph and spell checking (spellbook, da_DK, en_US)
 prototypes/       spike prototypes outside the workspace (crdt-wasm-size, proofing-wasm)
 packages/core     @skriv/core: crates/wasm built with wasm-bindgen
-packages/app      @skriv/app: skriv in the browser (milestone 1: the viewer)
+packages/app      @skriv/app: skriv in the browser (open, edit, save)
 fidelity/         corpus, scripts, reports
 docs/adr          architecture decision records
 docs/spikes       spike briefs and results

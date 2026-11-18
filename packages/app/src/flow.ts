@@ -2,85 +2,209 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The document's DOM, as in Spike 2's view B: semantic blocks (<h1>–<h6>,
-// <p>, <table>) in reading order, each paragraph's text in absolutely
-// positioned runs placed by the engine. The paper lives in a separate,
-// aria-hidden layer, so a screen reader reads paragraphs continuously
-// across pages. Read only: built once per document (and per zoom).
+// The document's DOM, from Spike 2's view B (`prototypes/view/web/src/b/flow.ts`):
+// semantic blocks (<h1>–<h6>, <p>, <table>) in reading order, each
+// paragraph's text in absolutely positioned runs placed by the engine. The
+// paper lives in a separate, aria-hidden layer, so a screen reader reads
+// paragraphs continuously across pages.
+//
+// Two-phase updates: paragraphs on the pages in view are redrawn at once;
+// the rest (pages pushed down by an edit) are queued and redrawn in idle
+// time.
 
-import type { BlockInfo, Opened, ParaInfo, Run } from './core'
-import { drawPages, font, PX, runBox } from './geometry'
+import type { BlockInfo, Doc, ParaInfo, Run } from './core'
+import { drawPages, font, GAP, PX, pageTop, runBox } from './geometry'
 
-export function render(doc: Opened, pagesEl: HTMLElement, flow: HTMLElement): void {
-  drawPages(pagesEl, doc.spec, doc.pages.length)
-  const els: Element[] = doc.structure.map((b) => (b.t === 'p' ? para(doc, b) : table(doc, b)))
-  flow.replaceChildren(...els)
-}
+export class Flow {
+  readonly paraEls = new Map<string, HTMLElement>()
+  private tableEls = new Map<string, { el: HTMLElement; ids: string }>()
+  private queue = new Set<string>()
+  private idle = 0
 
-function table(doc: Opened, b: Extract<BlockInfo, { t: 'table' }>): HTMLElement {
-  const t = document.createElement('table')
-  for (const row of b.rows) {
-    const tr = t.insertRow()
-    for (const c of row) {
-      const td = tr.insertCell()
-      if (c.span > 1) td.colSpan = c.span
-      for (const p of c.paras) td.append(para(doc, p))
+  constructor(
+    public doc: Doc,
+    readonly docEl: HTMLElement,
+    readonly pagesEl: HTMLElement,
+    readonly flow: HTMLElement,
+  ) {}
+
+  /** Draw everything (a new document, or a new scale). */
+  build(): void {
+    this.queue.clear()
+    drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
+    this.reconcile()
+    for (const id of this.paraEls.keys()) this.renderPara(id)
+  }
+
+  /** Start over with another document. */
+  reset(doc: Doc): void {
+    this.doc = doc
+    this.paraEls.clear()
+    this.tableEls.clear()
+    this.queue.clear()
+    this.flow.replaceChildren()
+    this.build()
+  }
+
+  private makePara(p: ParaInfo): HTMLElement {
+    const el = document.createElement(p.h ? `h${Math.min(p.h, 6)}` : 'p')
+    el.dataset.id = p.id
+    if (p.locked) el.dataset.locked = ''
+    this.paraEls.set(p.id, el)
+    return el
+  }
+
+  private tableEl(b: Extract<BlockInfo, { t: 'table' }>): HTMLElement {
+    const ids = b.rows
+      .map((r) => r.map((c) => c.paras.map((p) => p.id).join(',')).join('|'))
+      .join('/')
+    const old = this.tableEls.get(b.id)
+    if (old && old.ids === ids) return old.el
+    const t = document.createElement('table')
+    for (const row of b.rows) {
+      const tr = t.insertRow()
+      for (const c of row) {
+        const td = tr.insertCell()
+        if (c.span > 1) td.colSpan = c.span
+        for (const p of c.paras) td.append(this.paraEls.get(p.id) ?? this.makePara(p))
+      }
+    }
+    this.tableEls.set(b.id, { el: t, ids })
+    return t
+  }
+
+  /** Bring the block elements in line with the document's structure. */
+  reconcile(): void {
+    const live = new Set(this.doc.paras.map((p) => p.id))
+    for (const id of [...this.paraEls.keys()]) {
+      if (!live.has(id)) {
+        this.paraEls.get(id)?.remove()
+        this.paraEls.delete(id)
+      }
+    }
+    // A paragraph that became a heading, or stopped being one, needs a new element.
+    for (const p of this.doc.paras) {
+      const el = this.paraEls.get(p.id)
+      if (el && el.tagName !== (p.h ? `H${Math.min(p.h, 6)}` : 'P')) {
+        el.replaceWith(this.makePara(p))
+      }
+    }
+    const want: Element[] = this.doc.structure.map((b) =>
+      b.t === 'p' ? (this.paraEls.get(b.id) ?? this.makePara(b)) : this.tableEl(b),
+    )
+    const keep = new Set(want)
+    for (const el of [...this.flow.children]) if (!keep.has(el)) el.remove()
+    let cur = this.flow.firstElementChild as Element | null
+    for (const el of want) {
+      if (cur === el) {
+        cur = cur.nextElementSibling
+        continue
+      }
+      this.flow.insertBefore(el, cur)
     }
   }
-  return t
-}
 
-function para(doc: Opened, p: ParaInfo): HTMLElement {
-  const el = document.createElement(p.h ? `h${Math.min(p.h, 6)}` : 'p')
-  el.dataset.flat = `${p.flat}`
-  const spec = doc.spec
-  const out: HTMLElement[] = []
-  doc.linesOf(p.id).forEach(([l, page], i) => {
-    if (i === 0 && p.label) {
-      const lab = document.createElement('span')
-      lab.className = 'lbl'
-      lab.textContent = `${p.label} `
-      // An empty paragraph has no runs: the label sits on its line box,
-      // in the default body font.
-      const r0: Run = l.runs[0] ?? [
-        l.x0,
-        0,
-        '',
-        l.s,
-        'Liberation Serif',
-        l.h / 1.15,
-        false,
-        false,
-        0,
-      ]
-      const box = runBox(spec, page, l, r0)
-      Object.assign(lab.style, {
-        left: `${box.x - 28 * PX}px`,
-        top: `${box.y}px`,
-        width: `${22 * PX}px`,
-        font: font(r0),
-      })
-      out.push(lab)
+  renderPara(id: string): void {
+    const el = this.paraEls.get(id)
+    if (!el) return
+    const flat = this.doc.flatOf.get(id)
+    const info = flat === undefined ? undefined : this.doc.paras[flat]
+    const spec = this.doc.spec
+    const out: HTMLElement[] = []
+    this.doc.linesOf(id).forEach(([l, page], i) => {
+      if (i === 0 && info?.label) {
+        const lab = document.createElement('span')
+        lab.className = 'lbl'
+        lab.textContent = `${info.label} `
+        // An empty paragraph has no runs: the label sits on its line box,
+        // in the default body font.
+        const r0: Run = l.runs[0] ?? [
+          l.x0,
+          0,
+          '',
+          l.s,
+          'Liberation Serif',
+          l.h / 1.15,
+          false,
+          false,
+          0,
+        ]
+        const box = runBox(spec, page, l, r0)
+        Object.assign(lab.style, {
+          left: `${box.x - 28 * PX}px`,
+          top: `${box.y}px`,
+          width: `${22 * PX}px`,
+          font: font(r0),
+        })
+        out.push(lab)
+      }
+      for (const r of l.runs) {
+        const span = document.createElement('span')
+        span.className = 'r'
+        span.dataset.s = `${r[3]}`
+        span.textContent = r[2]
+        const { x, y } = runBox(spec, page, l, r)
+        const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
+        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}`
+        out.push(span)
+      }
+      const last = l.runs[l.runs.length - 1]
+      if (l.hy && last) {
+        const hy = document.createElement('span')
+        hy.className = 'hy'
+        hy.setAttribute('aria-hidden', 'true')
+        hy.textContent = '-'
+        const { y } = runBox(spec, page, l, last)
+        hy.style.cssText = `left:${(last[0] + last[1]) * PX}px;top:${y}px;font:${font(last)}`
+        out.push(hy)
+      }
+    })
+    el.replaceChildren(...out)
+    this.queue.delete(id)
+  }
+
+  /** Pages (indices) currently on screen, plus one either side. */
+  visiblePages(): [number, number] {
+    const top = -this.docEl.getBoundingClientRect().top
+    const ph = this.doc.spec.height * PX + GAP
+    const a = Math.max(0, Math.floor(top / ph) - 1)
+    const b = Math.floor((top + window.innerHeight) / ph) + 1
+    return [a, b]
+  }
+
+  /** Redraw touched paragraphs: those in view now, the rest when idle. */
+  update(touched: Set<string>, pageCountChanged: boolean): void {
+    if (pageCountChanged) drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
+    const [a, b] = this.visiblePages()
+    for (const id of touched) {
+      const pages = this.doc.paraPages.get(id)
+      const inView = !pages || pages.size === 0 || [...pages].some((p) => p >= a && p <= b)
+      if (inView) this.renderPara(id)
+      else this.queue.add(id)
     }
-    for (const r of l.runs) {
-      const span = document.createElement('span')
-      span.className = 'r'
-      span.textContent = r[2]
-      const { x, y } = runBox(spec, page, l, r)
-      span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${r[8] ? `;word-spacing:${r[8] * PX}px` : ''}`
-      out.push(span)
+    if (this.queue.size && !this.idle) this.scheduleIdle()
+  }
+
+  private scheduleIdle(): void {
+    const run = (deadline?: IdleDeadline) => {
+      this.idle = 0
+      const until = performance.now() + 8
+      for (const id of this.queue) {
+        this.renderPara(id)
+        if (deadline ? deadline.timeRemaining() < 1 : performance.now() > until) break
+      }
+      if (this.queue.size) this.scheduleIdle()
     }
-    const last = l.runs[l.runs.length - 1]
-    if (l.hy && last) {
-      const hy = document.createElement('span')
-      hy.className = 'hy'
-      hy.setAttribute('aria-hidden', 'true')
-      hy.textContent = '-'
-      const { y } = runBox(spec, page, l, last)
-      hy.style.cssText = `left:${(last[0] + last[1]) * PX}px;top:${y}px;font:${font(last)}`
-      out.push(hy)
-    }
-  })
-  el.replaceChildren(...out)
-  return el
+    this.idle =
+      'requestIdleCallback' in window
+        ? requestIdleCallback(run, { timeout: 200 })
+        : (setTimeout(run, 16) as unknown as number)
+  }
+
+  /** Document point (CSS px from the doc's top-left) → page and point in pt. */
+  toPage(xDoc: number, yDoc: number): { page: number; x: number; y: number } {
+    const ph = this.doc.spec.height * PX + GAP
+    const page = Math.max(0, Math.min(this.doc.pages.length - 1, Math.floor(yDoc / ph)))
+    return { page, x: xDoc / PX, y: (yDoc - pageTop(this.doc.spec, page)) / PX }
+  }
 }

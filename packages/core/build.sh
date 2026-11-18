@@ -5,6 +5,6 @@
 set -e
 cd "$(dirname "$0")"
 root=../..
-cargo build -q --release --target wasm32-unknown-unknown -p skriv-wasm --manifest-path "$root/Cargo.toml"
-wasm-bindgen --target web --out-dir pkg "$root/target/wasm32-unknown-unknown/release/skriv_wasm.wasm"
+cargo build -q --profile wasm --target wasm32-unknown-unknown -p skriv-wasm --manifest-path "$root/Cargo.toml"
+wasm-bindgen --target web --out-dir pkg "$root/target/wasm32-unknown-unknown/wasm/skriv_wasm.wasm"
 echo "@skriv/core: $(gzip -9 -c pkg/skriv_wasm_bg.wasm | wc -c | tr -d ' ') bytes gzipped"

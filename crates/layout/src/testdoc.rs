@@ -67,6 +67,13 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
             size,
         },
         notes: Vec::new(),
+        map: crate::input::ParaMap {
+            segs: vec![crate::input::Seg {
+                text: n,
+                atom: false,
+            }],
+            ..Default::default()
+        },
     }
 }
 

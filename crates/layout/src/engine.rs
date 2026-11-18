@@ -924,6 +924,7 @@ impl Paginator {
             }],
             style,
             notes: Vec::new(),
+            map: Default::default(),
         };
         self.para_box(&note, width)
             .lines

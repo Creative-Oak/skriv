@@ -270,6 +270,25 @@ struct Builder<'a> {
     paras_seen: std::cell::Cell<usize>,
 }
 
+/// One paragraph's layout input (with its [`input::ParaMap`]), resolved
+/// against `styles`, as it would be built in place: `label` and
+/// `list_indent` are what its list gave it (see [`input::ParaMap`]). For
+/// re-deriving a paragraph after an edit, without rebuilding the document.
+pub fn para(
+    styles: &Styles,
+    p: &Paragraph,
+    label: Option<String>,
+    list_indent: f32,
+) -> input::Para {
+    let b = Builder {
+        styles,
+        body_width: 0.0,
+        omitted: RefCell::default(),
+        paras_seen: std::cell::Cell::new(1),
+    };
+    b.para(p, label, list_indent)
+}
+
 pub fn build(doc: &Document) -> input::Doc {
     build_reporting(doc).0
 }
@@ -440,6 +459,7 @@ impl Builder<'_> {
     }
 
     fn para(&self, p: &Paragraph, label: Option<String>, list_indent: f32) -> input::Para {
+        let label_for_map = label.clone();
         let ch = chain(self.styles, "paragraph", p.style_name());
         // A page style named on a paragraph starts a new page with it; on
         // the very first paragraph it only names the first page's style.
@@ -497,26 +517,30 @@ impl Builder<'_> {
             font: base.font.clone(),
             size: base.size,
         };
-        let mut text = String::new();
-        let mut spans: Vec<input::Span> = Vec::new();
-        let mut notes = Vec::new();
-        self.inlines(&p.content, &base, &mut text, &mut spans, &mut notes);
+        let mut acc = Acc::default();
+        acc.map.label = label_for_map;
+        acc.map.list_indent = list_indent;
+        self.inlines(&p.content, &base, &mut acc);
         input::Para {
             id: p.meta.id.0.clone(),
-            text,
-            spans,
+            text: acc.text,
+            spans: acc.spans,
             style,
-            notes,
+            notes: acc.notes,
+            map: acc.map,
         }
     }
 
-    fn push(text: &mut String, spans: &mut Vec<input::Span>, s: &str, cs: &CharStyle) {
+    fn push(acc: &mut Acc, s: &str, cs: &CharStyle) {
         if s.is_empty() {
             return;
         }
-        let start = text.chars().count();
-        text.push_str(s);
-        let end = start + s.chars().count();
+        let n = s.chars().count();
+        let start = acc.len;
+        acc.text.push_str(s);
+        acc.len += n;
+        let end = start + n;
+        let spans = &mut acc.spans;
         if let Some(last) = spans.last_mut()
             && last.font == cs.font
             && last.size == cs.size
@@ -536,36 +560,43 @@ impl Builder<'_> {
         });
     }
 
-    fn inlines(
-        &self,
-        v: &[Inline],
-        cs: &CharStyle,
-        text: &mut String,
-        spans: &mut Vec<input::Span>,
-        notes: &mut Vec<input::Note>,
-    ) {
+    /// Convert inlines, recording for each how it counts in the CRDT
+    /// (`skriv-crdt`'s codec): plain text character for character; a span
+    /// or link with content through its content; anything else (and text
+    /// holding a newline or U+FFFC) as one inline object.
+    fn inlines(&self, v: &[Inline], cs: &CharStyle, acc: &mut Acc) {
         for i in v {
+            // Nested content may merge into the last segment: keep it as it was.
+            let (len0, segs0) = (acc.len, acc.map.segs.len());
+            let last0 = acc.map.segs.last().copied();
+            let mut plain = false;
             match i {
                 Inline::Text(t) => {
+                    plain = !t.text.contains(['\n', '\u{FFFC}']);
                     let clean: String = t
                         .text
                         .chars()
                         .map(|c| if c == '\n' { ' ' } else { c })
                         .collect();
-                    Self::push(text, spans, &clean, cs);
+                    Self::push(acc, &clean, cs);
                 }
                 Inline::Control(c) => match c.kind {
-                    ControlKind::Space => Self::push(text, spans, &" ".repeat(c.count()), cs),
-                    ControlKind::Tab => Self::push(text, spans, " ", cs),
-                    ControlKind::LineBreak => Self::push(text, spans, "\n", cs),
+                    ControlKind::Space => Self::push(acc, &" ".repeat(c.count()), cs),
+                    ControlKind::Tab => Self::push(acc, " ", cs),
+                    ControlKind::LineBreak => Self::push(acc, "\n", cs),
                     ControlKind::SoftPageBreak => {}
                 },
                 Inline::Span(s) | Inline::Link(s) => {
                     let ch = chain(self.styles, "text", s.style_name());
                     let inner = char_style(&ch, cs);
-                    self.inlines(&s.content, &inner, text, spans, notes);
+                    self.inlines(&s.content, &inner, acc);
+                    // Its content carries its own map; an empty span is an object.
+                    plain = !s.content.is_empty();
+                    if plain {
+                        continue;
+                    }
                 }
-                Inline::Field(f) => self.inlines(&f.display, cs, text, spans, notes),
+                Inline::Field(f) => self.inlines(&f.display, cs, acc),
                 Inline::Opaque(slot) if slot.name.as_deref() == Some("text:note") => {
                     // The citation, as a small figure.
                     let raw = &slot.raw;
@@ -587,8 +618,8 @@ impl Builder<'_> {
                         }
                     }
                     self.omitted.borrow_mut().footnotes += 1;
-                    notes.push(input::Note {
-                        at: text.chars().count(),
+                    acc.notes.push(input::Note {
+                        at: acc.len,
                         text: plain
                             .replace("&amp;", "&")
                             .replace("&lt;", "<")
@@ -598,7 +629,7 @@ impl Builder<'_> {
                         size: cs.size * 0.58,
                         ..cs.clone()
                     };
-                    Self::push(text, spans, cit, &small);
+                    Self::push(acc, cit, &small);
                 }
                 Inline::Frame(f) => {
                     let mut o = self.omitted.borrow_mut();
@@ -612,6 +643,26 @@ impl Builder<'_> {
                 Inline::Opaque(slot) => self.omitted.borrow_mut().other(slot),
                 Inline::Bookmark(_) | Inline::ChangeMark(_) | Inline::AnnotationEnd(_) => {}
             }
+            acc.map.segs.truncate(segs0);
+            if let (Some(l), Some(s)) = (last0, acc.map.segs.last_mut()) {
+                *s = l;
+            }
+            if plain {
+                acc.map.text(acc.len - len0);
+            } else {
+                acc.map.atom(acc.len - len0);
+            }
         }
     }
+}
+
+/// A paragraph's text, runs, notes and map as they are built.
+#[derive(Default)]
+struct Acc {
+    text: String,
+    /// Characters in `text`.
+    len: usize,
+    spans: Vec<input::Span>,
+    notes: Vec<input::Note>,
+    map: input::ParaMap,
 }

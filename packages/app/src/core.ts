@@ -2,10 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// skriv's core (Rust → wasm, `@skriv/core`) and what the view reads from
-// it: the block structure, each page's lines and the outline.
+// skriv's core (Rust → wasm, `@skriv/core`) and a cache of what the view
+// reads from it: the block structure, each page's lines and the outline.
+// Edits go to the core; their outcome says which pages to read again.
+// From Spike 2's view B (`prototypes/view/web/src/shared/engine.ts`).
 
-import init, { Viewer } from '@skriv/core'
+import init, { Session } from '@skriv/core'
 
 /**
  * A run on a line: x, width, text, start offset, font, size, bold, italic,
@@ -32,6 +34,8 @@ export interface ParaInfo {
   h: number
   label: string | null
   indent: number
+  /** Held as an opaque block by the document store: not editable yet. */
+  locked: boolean
 }
 
 export type BlockInfo =
@@ -79,7 +83,20 @@ export interface Summary {
   pages: number
   paragraphs: number
   words: number
+  locked: number
   omitted: Omissions
+}
+
+/** A caret: flat paragraph index and character offset. */
+export type Pos = [number, number]
+
+export interface Outcome {
+  ok: boolean
+  error?: string
+  pages: number
+  dirty: number[]
+  structural: boolean
+  caret: Pos
 }
 
 /** The layout fonts: the files the engine lays out with, drawn by the browser too. */
@@ -98,9 +115,9 @@ const FONTS: [file: string, family: string, weight: string, style: string][] = [
  * Start the core: fetch each font once and give the same bytes to the
  * engine and to the browser, so what is drawn is what was measured.
  */
-export async function start(): Promise<Viewer> {
+export async function start(): Promise<Session> {
   await init()
-  const viewer = new Viewer()
+  const session = new Session()
   const bufs = await Promise.all(
     FONTS.map(async ([file]) => {
       const r = await fetch(`${import.meta.env.BASE_URL}fonts/${file}`)
@@ -111,64 +128,142 @@ export async function start(): Promise<Viewer> {
   await Promise.all(
     FONTS.map(async ([, family, weight, style], i) => {
       const buf = bufs[i] as ArrayBuffer
-      viewer.add_font(new Uint8Array(buf))
+      session.add_font(new Uint8Array(buf))
       const face = new FontFace(family, buf, { weight, style })
       document.fonts.add(await face.load())
     }),
   )
-  return viewer
+  return session
 }
 
-/** An opened document: its summary, structure and pages, read once. */
-export class Opened {
-  readonly summary: Summary
+/** An open document: what the view reads, kept in step with each edit. */
+export class Doc {
+  summary: Summary
   readonly spec: PageSpec
-  readonly structure: BlockInfo[]
-  readonly outline: Heading[]
+  structure: BlockInfo[] = []
+  outline: Heading[] = []
   /** Lines per page. */
-  readonly pages: Line[][] = []
+  pages: Line[][] = []
   /** Pages each paragraph (by ID) has lines on. */
-  readonly paraPages = new Map<string, number[]>()
-  /** Flat index → paragraph info. */
-  readonly paras: ParaInfo[] = []
+  paraPages = new Map<string, Set<number>>()
+  /** Flat index → paragraph info, and ID → flat index. */
+  paras: ParaInfo[] = []
+  flatOf = new Map<string, number>()
 
   constructor(
-    readonly viewer: Viewer,
+    readonly s: Session,
     bytes: Uint8Array,
   ) {
-    this.summary = JSON.parse(viewer.open(bytes))
-    this.spec = JSON.parse(viewer.page_spec())
-    this.structure = JSON.parse(viewer.structure())
-    this.outline = JSON.parse(viewer.outline())
+    this.summary = JSON.parse(s.open(bytes))
+    this.spec = JSON.parse(s.page_spec())
+    this.readStructure()
+    const n = s.page_count()
+    for (let i = 0; i < n; i++) this.readPage(i)
+  }
+
+  readStructure(): void {
+    this.structure = JSON.parse(this.s.structure())
+    this.outline = JSON.parse(this.s.outline())
+    this.paras = []
     for (const b of this.structure) {
       if (b.t === 'p') this.paras.push(b)
       else for (const row of b.rows) for (const c of row) this.paras.push(...c.paras)
     }
-    const n = viewer.page_count()
-    for (let i = 0; i < n; i++) {
-      const lines: Line[] = JSON.parse(viewer.page(i))
-      this.pages.push(lines)
-      for (const l of lines) {
-        const s = this.paraPages.get(l.id)
-        if (!s) this.paraPages.set(l.id, [i])
-        else if (s[s.length - 1] !== i) s.push(i)
+    this.flatOf = new Map(this.paras.map((p) => [p.id, p.flat]))
+  }
+
+  /** Read the summary again (word count): not on every keystroke. */
+  readSummary(): void {
+    this.summary = JSON.parse(this.s.summary())
+  }
+
+  /**
+   * Re-read page `i`. Paragraphs whose lines on it changed (or that left or
+   * joined it) are added to `touched`.
+   */
+  readPage(i: number, touched?: Set<string>): void {
+    const old = this.pages[i] ?? []
+    const lines: Line[] = JSON.parse(this.s.page(i))
+    if (touched) {
+      const sig = (ls: Line[]) => {
+        const m = new Map<string, string>()
+        for (const l of ls) m.set(l.id, (m.get(l.id) ?? '') + JSON.stringify(l))
+        return m
+      }
+      const a = sig(old)
+      const b = sig(lines)
+      for (const [id, v] of a) if (b.get(id) !== v) touched.add(id)
+      for (const id of b.keys()) if (!a.has(id)) touched.add(id)
+    }
+    for (const l of old) this.paraPages.get(l.id)?.delete(i)
+    this.pages[i] = lines
+    for (const l of lines) {
+      let set = this.paraPages.get(l.id)
+      if (!set) {
+        set = new Set()
+        this.paraPages.set(l.id, set)
+      }
+      set.add(i)
+    }
+  }
+
+  /** Apply an edit's outcome: re-read dirty pages; returns touched paragraph IDs. */
+  absorb(out: Outcome): Set<string> {
+    const touched = new Set<string>()
+    if (!out.ok) return touched
+    if (out.structural) this.readStructure()
+    for (let i = out.pages; i < this.pages.length; i++) {
+      for (const l of this.pages[i] ?? []) {
+        touched.add(l.id)
+        this.paraPages.get(l.id)?.delete(i)
       }
     }
+    this.pages.length = Math.min(this.pages.length, out.pages)
+    for (const i of out.dirty) this.readPage(i, touched)
+    return touched
   }
 
   /** All lines of a paragraph, in order, with the page each is on. */
   linesOf(id: string): [Line, number][] {
     const out: [Line, number][] = []
-    for (const p of this.paraPages.get(id) ?? []) {
-      for (const l of this.pages[p] ?? []) if (l.id === id) out.push([l, p])
-    }
+    const pages = [...(this.paraPages.get(id) ?? [])].sort((a, b) => a - b)
+    for (const p of pages) for (const l of this.pages[p] ?? []) if (l.id === id) out.push([l, p])
     return out
   }
 
   /** Where paragraph `flat` starts: page and y in points. */
   where(flat: number): { page: number; y: number } | null {
-    const c = this.viewer.locate(flat, 0)
+    const c = this.s.locate(flat, 0)
     if (c.length < 5) return null
     return { page: c[0] as number, y: c[3] as number }
+  }
+
+  text(flat: number): string {
+    return this.s.para_text(flat)
+  }
+
+  length(flat: number): number {
+    return [...this.text(flat)].length
+  }
+
+  // Edits: `now` groups typing into undo steps (ms).
+  insert(at: Pos, text: string, now: number): Outcome {
+    return JSON.parse(this.s.insert(at[0], at[1], text, now))
+  }
+
+  delete(a: Pos, b: Pos, now: number): Outcome {
+    return JSON.parse(this.s.delete(a[0], a[1], b[0], b[1], now))
+  }
+
+  split(at: Pos, now: number): Outcome {
+    return JSON.parse(this.s.split(at[0], at[1], now))
+  }
+
+  undo(): Outcome {
+    return JSON.parse(this.s.undo())
+  }
+
+  redo(): Outcome {
+    return JSON.parse(this.s.redo())
   }
 }

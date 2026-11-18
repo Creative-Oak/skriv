@@ -2,12 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Milestone 1: open an ODT and show it paginated by skriv's own engine,
-// read only. Files are read in the browser and never leave it.
+// skriv in the browser. Open an ODT, edit its text, save it: the file is
+// read and written in the browser and never leaves it. Layout is skriv's
+// own engine; the document lives in Loro; saving keeps every untouched
+// part of the file byte for byte (milestone 2).
 
 import './style.css'
-import { type Omissions, Opened, start } from './core'
-import { render } from './flow'
+import { Doc, type Omissions, type Outcome, start } from './core'
+import { Editing } from './editing'
+import { Flow } from './flow'
 import { GAP, PX, PX_100, pageTop, setScale } from './geometry'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -15,9 +18,13 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const ui = {
   title: $('title'),
   state: $('state'),
+  stateText: $('state-text'),
   open: $<HTMLButtonElement>('open'),
+  save: $<HTMLButtonElement>('save'),
   welcomeOpen: $<HTMLButtonElement>('welcome-open'),
   file: $<HTMLInputElement>('file'),
+  undo: $<HTMLButtonElement>('undo'),
+  redo: $<HTMLButtonElement>('redo'),
   zoomOut: $<HTMLButtonElement>('zoom-out'),
   zoomFit: $<HTMLButtonElement>('zoom-fit'),
   zoomIn: $<HTMLButtonElement>('zoom-in'),
@@ -31,6 +38,7 @@ const ui = {
   doc: $('doc'),
   stPage: $('st-page'),
   stWords: $('st-words'),
+  stNote: $('st-note'),
   stOmitted: $<HTMLButtonElement>('st-omitted'),
   stFormat: $('st-format'),
   omittedPanel: $('omitted-panel'),
@@ -38,26 +46,63 @@ const ui = {
 }
 const pagesEl = ui.doc.querySelector('.pages') as HTMLElement
 const flowEl = ui.doc.querySelector('.flow') as HTMLElement
+const overlay = ui.doc.querySelector('.overlay') as HTMLElement
 const num = new Intl.NumberFormat('da-DK')
 
-let current: Opened | null = null
+// The File System Access API (Chrome, Edge): open a file and save back to it.
+interface FileHandle {
+  name: string
+  getFile(): Promise<File>
+  createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>
+  queryPermission?(o: { mode: string }): Promise<string>
+  requestPermission?(o: { mode: string }): Promise<string>
+}
+const fsa = window as unknown as {
+  showOpenFilePicker?: (o: object) => Promise<FileHandle[]>
+}
+const ODT_TYPES = [
+  {
+    description: 'ODF-tekst',
+    accept: { 'application/vnd.oasis.opendocument.text': ['.odt'] },
+  },
+]
+
+let current: Doc | null = null
+let flow: Flow | null = null
+let editing: Editing | null = null
+let fileName = 'dokument.odt'
+let handle: FileHandle | null = null
 /** Zoom as a factor of 100 %; null fits the page to the window's width. */
 let zoom: number | null = null
 const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 
 setViewControls(false)
-const viewer = await start().catch((e: unknown) => {
+const session = await start().catch((e: unknown) => {
   showError(`skriv kunne ikke starte: ${String(e)}`)
   throw e
 })
 
 // ------------------------------------------------------------- opening
 
-ui.open.addEventListener('click', () => ui.file.click())
-ui.welcomeOpen.addEventListener('click', () => ui.file.click())
+async function pick(): Promise<void> {
+  if (!confirmDiscard()) return
+  if (fsa.showOpenFilePicker) {
+    try {
+      const [h] = await fsa.showOpenFilePicker({ types: ODT_TYPES, multiple: false })
+      if (h) await openFile(await h.getFile(), h)
+    } catch {
+      // Cancelled.
+    }
+    return
+  }
+  ui.file.click()
+}
+
+ui.open.addEventListener('click', () => void pick())
+ui.welcomeOpen.addEventListener('click', () => void pick())
 ui.file.addEventListener('change', () => {
   const f = ui.file.files?.[0]
-  if (f) void openFile(f)
+  if (f) void openFile(f, null)
   ui.file.value = ''
 })
 
@@ -79,44 +124,61 @@ addEventListener('drop', (e) => {
   e.preventDefault()
   dragDepth = 0
   ui.drop.hidden = true
+  const item = e.dataTransfer?.items[0] as
+    | (DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileHandle | null> })
+    | undefined
   const f = e.dataTransfer?.files[0]
-  if (f) void openFile(f)
+  if (!f || !confirmDiscard()) return
+  const h = item?.getAsFileSystemHandle?.()
+  if (h) void h.then((fh) => openFile(f, fh)).catch(() => openFile(f, null))
+  else void openFile(f, null)
 })
 
-async function openFile(f: File): Promise<void> {
+async function openFile(f: File, h: FileHandle | null): Promise<void> {
   if (!/\.odt$/i.test(f.name)) {
     showError(
       `«${f.name}» er ikke en .odt-fil. skriv kan endnu kun åbne ODF-tekst (.odt); Word-filer kommer senere.`,
     )
     return
   }
-  open(new Uint8Array(await f.arrayBuffer()), f.name)
+  if (open(new Uint8Array(await f.arrayBuffer()), f.name)) handle = h
 }
 
-function open(bytes: Uint8Array, name: string): void {
-  let doc: Opened
+function open(bytes: Uint8Array, name: string): boolean {
+  let doc: Doc
   try {
-    doc = new Opened(viewer, bytes)
+    doc = new Doc(session, bytes)
   } catch (e) {
     showError(`Kunne ikke åbne «${name}»: ${explain(e instanceof Error ? e.message : String(e))}`)
-    return
+    return false
   }
   current = doc
+  fileName = name
+  handle = null
   ui.error.hidden = true
   ui.welcome.hidden = true
   ui.doc.hidden = false
-  ui.state.hidden = false
+  ui.save.hidden = false
   const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
   ui.title.textContent = title
   document.title = `${title} — skriv`
   setViewControls(true)
-  ui.stWords.textContent = `${num.format(doc.summary.words)} ord`
   ui.stFormat.textContent = 'ODF-tekst (.odt)'
   showOmissions(doc.summary.omitted)
+  updateWords()
   buildOutline()
-  layout()
+  setScale(scaleNow())
+  if (!flow) flow = new Flow(doc, ui.doc, pagesEl, flowEl)
+  flow.reset(doc)
+  showZoom()
   ui.scroller.scrollTop = 0
+  if (!editing) editing = new Editing(host(), doc, flow)
+  editing.reset(doc, flow)
+  editing.focus()
+  setSaved(true)
+  updateUndo()
   onScroll()
+  return true
 }
 
 /** Samples from the generated corpus, and `?doc=` for a same-origin path. */
@@ -169,6 +231,136 @@ function showError(msg: string): void {
   ui.error.hidden = false
 }
 
+// ------------------------------------------------------------- editing
+
+const REFUSALS: Record<string, string> = {
+  "this part of the document can't be edited yet":
+    'Den her del af dokumentet kan ikke redigeres endnu.',
+  "a selection that leaves or enters a table can't be deleted yet":
+    'En markering ind i eller ud af en tabel kan ikke slettes endnu.',
+  "a selection across a table can't be deleted yet":
+    'En markering hen over en tabel kan ikke slettes endnu.',
+}
+
+let noteTimer = 0
+function note(msg: string): void {
+  ui.stNote.textContent = msg
+  clearTimeout(noteTimer)
+  noteTimer = setTimeout(() => {
+    ui.stNote.textContent = ''
+  }, 5000) as unknown as number
+}
+
+let wordsTimer = 0
+function host() {
+  return {
+    docEl: ui.doc,
+    flowEl,
+    overlay,
+    scroller: ui.scroller,
+    changed(out: Outcome) {
+      setSaved(false)
+      updateUndo()
+      const doc = current
+      if (!doc) return
+      // Headings: the outline follows their text.
+      const p = doc.paras[out.caret[0]]
+      if (out.structural || p?.h) {
+        doc.outline = JSON.parse(doc.s.outline())
+        buildOutline()
+      }
+      clearTimeout(wordsTimer)
+      wordsTimer = setTimeout(() => {
+        doc.readSummary()
+        updateWords()
+        onScroll()
+      }, 400) as unknown as number
+    },
+    refused(why: string) {
+      const msg = REFUSALS[why]
+      if (msg) note(msg)
+    },
+    save: () => void save(),
+  }
+}
+
+ui.undo.addEventListener('click', () => {
+  editing?.undo()
+  editing?.focus()
+})
+ui.redo.addEventListener('click', () => {
+  editing?.redo()
+  editing?.focus()
+})
+
+function updateUndo(): void {
+  ui.undo.disabled = !session.can_undo()
+  ui.redo.disabled = !session.can_redo()
+}
+
+function updateWords(): void {
+  if (current) ui.stWords.textContent = `${num.format(current.summary.words)} ord`
+}
+
+function setSaved(saved: boolean, text?: string): void {
+  ui.state.hidden = false
+  if (saved) ui.state.dataset.saved = ''
+  else delete ui.state.dataset.saved
+  ui.stateText.textContent = text ?? (saved ? 'Gemt' : 'Ikke gemt')
+}
+
+function confirmDiscard(): boolean {
+  return (
+    !session.edited() || confirm('Dokumentet har ændringer, der ikke er gemt. Fortsæt alligevel?')
+  )
+}
+
+addEventListener('beforeunload', (e) => {
+  if (session.edited()) e.preventDefault()
+})
+
+// ------------------------------------------------------------- saving
+
+ui.save.addEventListener('click', () => void save())
+
+/**
+ * Save: back to the opened file where the browser allows it (Chrome,
+ * Edge), otherwise as a download.
+ */
+async function save(): Promise<void> {
+  if (!current) return
+  let bytes: Uint8Array
+  try {
+    bytes = session.save()
+  } catch (e) {
+    note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
+    return
+  }
+  const blob = new Blob([bytes as BlobPart], { type: 'application/vnd.oasis.opendocument.text' })
+  if (handle) {
+    try {
+      if (handle.requestPermission) {
+        const p = await handle.requestPermission({ mode: 'readwrite' })
+        if (p !== 'granted') throw new Error('permission')
+      }
+      setSaved(false, 'Gemmer…')
+      const w = await handle.createWritable()
+      await w.write(blob)
+      await w.close()
+      setSaved(true)
+      return
+    } catch {
+      // Fall through to a download.
+    }
+  }
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = fileName
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+  setSaved(true, 'Gemt som download')
+}
+
 // ------------------------------------------------------------- layout and zoom
 
 function scaleNow(): number {
@@ -180,10 +372,7 @@ function scaleNow(): number {
   return Math.min(PX_100, avail / current.spec.width)
 }
 
-function layout(): void {
-  if (!current) return
-  setScale(scaleNow())
-  render(current, pagesEl, flowEl)
+function showZoom(): void {
   ui.zoomFit.textContent = `${Math.round((PX / PX_100) * 100)} %`
   ui.zoomFit.setAttribute(
     'aria-label',
@@ -195,11 +384,15 @@ function layout(): void {
 
 /** Re-render at a new scale, keeping the same spot of the document in view. */
 function rezoom(z: number | null): void {
-  if (!current) return
+  if (!current || !flow) return
   const before = ui.scroller.scrollTop / Math.max(1, ui.doc.offsetHeight)
   zoom = z
-  layout()
+  setScale(scaleNow())
+  flow.build()
+  showZoom()
   ui.scroller.scrollTop = before * ui.doc.offsetHeight
+  editing?.measure()
+  editing?.draw(false)
   onScroll()
 }
 
@@ -249,7 +442,7 @@ function buildOutline(): void {
       const li = document.createElement('li')
       const a = document.createElement('a')
       a.href = '#'
-      a.dataset.flat = `${h.flat}`
+      a.dataset.id = h.id
       a.style.paddingLeft = `${8 + (Math.min(h.level, 4) - 1) * 12}px`
       const n = document.createElement('span')
       n.className = 'num'
@@ -262,25 +455,26 @@ function buildOutline(): void {
       a.append(n, t)
       a.addEventListener('click', (e) => {
         e.preventDefault()
-        goTo(h.flat)
+        goTo(h.id)
       })
       li.append(a)
       return li
     }),
   )
+  onScroll()
 }
 
-/** Scroll to paragraph `flat` and move focus to it. */
-function goTo(flat: number): void {
+/** Scroll to a heading and put the caret at its start. */
+function goTo(id: string): void {
   const doc = current
-  const at = doc?.where(flat)
-  if (!doc || !at) return
+  const flat = doc?.flatOf.get(id)
+  if (!doc || flat === undefined) return
+  const at = doc.where(flat)
+  if (!at) return
   ui.scroller.scrollTop = ui.doc.offsetTop + pageTop(doc.spec, at.page) + at.y * PX - 16
-  const el = flowEl.querySelector<HTMLElement>(`[data-flat="${flat}"]`)
-  if (el) {
-    el.tabIndex = -1
-    el.focus({ preventScroll: true })
-  }
+  editing?.measure()
+  editing?.select([flat, 0], [flat, 0], false, false)
+  editing?.focus()
 }
 
 // ------------------------------------------------------------- status
@@ -297,13 +491,13 @@ function onScroll(): void {
   // The outline marks the last heading above the reading line.
   let active: string | null = null
   for (const h of doc.outline) {
-    const at = h.page === null ? null : doc.where(h.flat)
+    const at = doc.where(h.flat)
     if (!at) continue
-    if (pageTop(doc.spec, at.page) + at.y * PX <= probe) active = `${h.flat}`
+    if (pageTop(doc.spec, at.page) + at.y * PX <= probe) active = h.id
     else break
   }
   for (const a of ui.outlineList.querySelectorAll<HTMLElement>('a')) {
-    if (a.dataset.flat === active) a.setAttribute('aria-current', 'true')
+    if (a.dataset.id === active) a.setAttribute('aria-current', 'true')
     else a.removeAttribute('aria-current')
   }
 }
@@ -356,7 +550,7 @@ function showOmissions(o: Omissions): void {
   h.textContent = 'Det her viser skriv ikke endnu'
   const p = document.createElement('p')
   p.textContent =
-    'Det er stadig i filen; det er kun visningen, der springer det over. Åbn filen i LibreOffice for at se det.'
+    'Det er stadig i filen, og det bliver der, når du gemmer; det er kun visningen, der springer det over. Åbn filen i LibreOffice for at se det.'
   const ul = document.createElement('ul')
   ul.append(
     ...items.map((t) => {

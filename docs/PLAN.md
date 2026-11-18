@@ -251,4 +251,14 @@ No pushing or GitHub repo creation unless asked.
     `docs/phase1/m1-viewer.md`.
   - Next: milestone 2, edit and save through Loro (decide model-first or
     Loro-first), with a round-trip check in CI.
+- 2026-11-18: Milestone 2 (edit and save) done. Decided: Loro first, one
+  source of truth; typing re-derives one paragraph, structural edits and
+  undo the whole document.
+  - `crates/editor`; `codec::ParaExporter`; `ParaMap` offset maps; the app
+    edits through view B's input layer.
+  - 476 LibreOffice test files edited and saved: 147,225 of 147,225
+    untouched elements byte-identical; LibreOffice finds every edit.
+    Results in `docs/phase1/m2-editing.md`.
+  - Next: milestone 3 (formatting, lists, tables); incremental structural
+    edits; core size.
 

@@ -77,6 +77,125 @@ pub struct Para {
     /// and the note's text (laid out at the foot of the page).
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// How the text lines up with the paragraph's positions in the
+    /// document store (see [`ParaMap`]). Not part of the layout.
+    #[serde(skip)]
+    pub map: ParaMap,
+}
+
+/// How a paragraph's layout text lines up with its positions in the CRDT
+/// (`skriv-crdt`), where every inline object is one position however much
+/// text it shows: a field shows its value, a footnote its citation, a run
+/// of spaces (`text:s`) its spaces, and a bookmark, frame or comment
+/// nothing at all.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParaMap {
+    pub segs: Vec<Seg>,
+    /// The list label and list indent the paragraph had where it was built
+    /// (they depend on its neighbours, not on itself).
+    pub label: Option<String>,
+    pub list_indent: f32,
+}
+
+/// A stretch of a paragraph: `text` characters of layout text that are
+/// `text` positions of plain text, or one inline object (`atom`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seg {
+    pub text: usize,
+    pub atom: bool,
+}
+
+/// Where an offset inside an inline object goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snap {
+    Before,
+    After,
+}
+
+impl ParaMap {
+    /// The CRDT position for layout offset `off`. At a boundary with
+    /// invisible objects (bookmarks, frames), `skip` puts the position after
+    /// them rather than before. Inside an object that shows text, `inside`
+    /// says which side of it.
+    pub fn to_pos(&self, off: usize, skip: bool, inside: Snap) -> usize {
+        let (mut l, mut c) = (0usize, 0usize);
+        for s in &self.segs {
+            if s.atom {
+                if s.text == 0 {
+                    if off == l && !skip {
+                        return c;
+                    }
+                } else {
+                    if off <= l {
+                        return c;
+                    }
+                    if off < l + s.text {
+                        return c + usize::from(inside == Snap::After);
+                    }
+                    l += s.text;
+                }
+                c += 1;
+            } else {
+                if off < l + s.text || (off == l + s.text && !skip) {
+                    return c + off.saturating_sub(l);
+                }
+                l += s.text;
+                c += s.text;
+            }
+        }
+        c
+    }
+
+    /// The layout offset of CRDT position `pos`.
+    pub fn to_offset(&self, pos: usize) -> usize {
+        let (mut l, mut c) = (0usize, 0usize);
+        for s in &self.segs {
+            if pos <= c {
+                return l;
+            }
+            if !s.atom && pos <= c + s.text {
+                return l + pos - c;
+            }
+            l += s.text;
+            c += if s.atom { 1 } else { s.text };
+        }
+        l
+    }
+
+    /// Positions in the CRDT.
+    pub fn len(&self) -> usize {
+        self.segs
+            .iter()
+            .map(|s| if s.atom { 1 } else { s.text })
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.segs.is_empty()
+    }
+
+    fn push(&mut self, text: usize, atom: bool) {
+        if !atom {
+            if text == 0 {
+                return;
+            }
+            if let Some(last) = self.segs.last_mut()
+                && !last.atom
+            {
+                last.text += text;
+                return;
+            }
+        }
+        self.segs.push(Seg { text, atom });
+    }
+
+    pub fn text(&mut self, n: usize) {
+        self.push(n, false);
+    }
+
+    pub fn atom(&mut self, n: usize) {
+        self.push(n, true);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,6 +289,20 @@ impl Para {
                 s.range.start += 1;
                 s.range.end += 1;
             }
+        }
+        // The map: the character lands in plain text.
+        let mut l = 0;
+        let mut done = false;
+        for s in &mut self.map.segs {
+            if !s.atom && offset <= l + s.text {
+                s.text += 1;
+                done = true;
+                break;
+            }
+            l += s.text;
+        }
+        if !done {
+            self.map.text(1);
         }
         if self.spans.is_empty() {
             self.spans.push(Span {

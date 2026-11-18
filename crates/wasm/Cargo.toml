@@ -1,7 +1,7 @@
 [package]
 name = "skriv-wasm"
 version = "0.0.0"
-description = "skriv's core for the browser: open an ODT, lay it out, and hand pages to the view (published as @skriv/core)."
+description = "skriv's core for the browser: open, edit and save an ODT, and hand pages to the view (published as @skriv/core)."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 skriv-model.workspace = true
 skriv-odf.workspace = true
 skriv-layout = { path = "../layout" }
+skriv-editor = { path = "../editor" }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.130"

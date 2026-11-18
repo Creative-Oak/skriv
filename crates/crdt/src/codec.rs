@@ -946,6 +946,47 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
     }
 }
 
+/// Exports one paragraph at a time, between full [`export`]s: an editor
+/// re-deriving the paragraph it just edited, without exporting the whole
+/// document on every keystroke. Keeps the style index (and the automatic
+/// styles it minted) from call to call.
+pub struct ParaExporter {
+    minter: Minter,
+}
+
+impl ParaExporter {
+    /// For a document whose styles are `styles` (as the last full export
+    /// gave them).
+    pub fn new(styles: &Styles) -> Self {
+        ParaExporter {
+            minter: Minter {
+                ix: StyleIndex::new(styles),
+                created: Vec::new(),
+            },
+        }
+    }
+
+    /// The model paragraph for `p`, and the automatic styles minted for it
+    /// (new direct formatting): add them to the styles the paragraph is
+    /// resolved against.
+    pub fn para(&mut self, p: &Para, base: &Baseline) -> (Paragraph, Vec<StyleEntry>) {
+        let mut ex = Exporter {
+            base,
+            minter: Minter {
+                ix: std::mem::take(&mut self.minter.ix),
+                created: Vec::new(),
+            },
+            seen: HashSet::new(),
+            touched: Vec::new(),
+            regenerated: 0,
+            reused: 0,
+        };
+        let para = ex.para(p);
+        self.minter.ix = ex.minter.ix;
+        (para, ex.minter.created)
+    }
+}
+
 fn style_origin(e: &StyleEntry) -> Option<Origin> {
     match e {
         StyleEntry::Style(s) => s.meta.origin,

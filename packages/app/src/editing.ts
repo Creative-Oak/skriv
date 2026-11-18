@@ -1,0 +1,756 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Editing in the owned view (ADR 0004, view B from Spike 2:
+// `prototypes/view/web/src/b/main.ts`). The engine lays out lines and
+// pages; this module draws the caret and selection itself and takes text
+// input from
+//
+// - EditContext (Chrome, Edge): the flow element is the editing host; the
+//   EditContext holds the caret's paragraph, and the DOM selection mirrors
+//   ours so assistive technology can follow the caret; or
+// - a hidden textarea (Firefox, Safari, or `?input=textarea`) holding the
+//   caret's paragraph, placed at the caret for IME windows; edits are read
+//   back by diffing its value.
+//
+// Paragraph text is the unit both surfaces hold, so IME and autocorrect
+// see real context; edits across paragraphs (Enter, Backspace at a
+// paragraph's start, deleting a selection) are handled here. Every edit
+// goes to the core, which answers with the pages to redraw.
+
+import type { Doc, Outcome, Pos } from './core'
+import type { Flow } from './flow'
+import { PX, pageTop } from './geometry'
+
+export interface Host {
+  docEl: HTMLElement
+  flowEl: HTMLElement
+  overlay: HTMLElement
+  scroller: HTMLElement
+  /** After every applied edit. */
+  changed(out: Outcome): void
+  /** An edit the core refused (a locked part of the document, say). */
+  refused(why: string): void
+  save(): void
+}
+
+const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
+/** UTF-16 offset in `text` → character offset, and back. */
+const toChars = (text: string, u: number) => [...text.slice(0, u)].length
+const toUnits = (text: string, c: number) => [...text].slice(0, c).join('').length
+
+export class Editing {
+  doc: Doc
+  view: Flow
+  anchor: Pos = [0, 0]
+  head: Pos = [0, 0]
+  goalX: number | null = null
+  composing: Pos | null = null
+  readonly surface: Surface
+  readonly useEC: boolean
+  private caretEl = document.createElement('div')
+  private rects: HTMLElement[] = []
+  private blinkTimer = 0
+  /** The scroller's place on screen and the doc's place in it (cached). */
+  private frame = { left: 0, top: 0, docLeft: 0, docTop: 0 }
+
+  constructor(
+    readonly host: Host,
+    doc: Doc,
+    view: Flow,
+  ) {
+    this.doc = doc
+    this.view = view
+    this.caretEl.className = 'caret'
+    const params = new URLSearchParams(location.search)
+    this.useEC = 'EditContext' in window && params.get('input') !== 'textarea'
+    this.surface = this.useEC ? new EditContextSurface(this) : new TextareaSurface(this)
+    document.documentElement.dataset.input = this.surface.name
+    if (this.useEC) host.flowEl.addEventListener('keydown', (e) => this.onKey(e))
+    this.mouse()
+    this.clipboard()
+    addEventListener('resize', () => this.measure())
+    host.scroller.addEventListener('scroll', () => this.measure(), { passive: true })
+    this.measure()
+  }
+
+  /** A new document (or the same, re-rendered): caret to its start. */
+  reset(doc: Doc, view: Flow): void {
+    this.doc = doc
+    this.view = view
+    this.composing = null
+    this.measure()
+    const first = Math.max(
+      0,
+      doc.paras.findIndex((p) => !p.locked),
+    )
+    this.select([first, 0], [first, 0], false, false)
+  }
+
+  measure(): void {
+    const r = this.host.scroller.getBoundingClientRect()
+    this.frame.left = r.left + this.host.scroller.clientLeft - this.host.scroller.scrollLeft
+    this.frame.top = r.top + this.host.scroller.clientTop - this.host.scroller.scrollTop
+    this.frame.docLeft = this.host.docEl.offsetLeft
+    this.frame.docTop = this.host.docEl.offsetTop
+  }
+
+  collapsed(): boolean {
+    return cmp(this.anchor, this.head) === 0
+  }
+
+  ordered(): [Pos, Pos] {
+    return cmp(this.anchor, this.head) <= 0 ? [this.anchor, this.head] : [this.head, this.anchor]
+  }
+
+  focus(): void {
+    this.surface.focus()
+  }
+
+  // ------------------------------------------------------------- drawing
+
+  /** Caret and selection; scrolls the caret into view unless told not to. */
+  draw(scroll = true): void {
+    const { overlay } = this.host
+    for (const r of this.rects) r.remove()
+    this.rects.length = 0
+    overlay.append(this.caretEl)
+    if (!this.collapsed()) {
+      const [a, b] = this.ordered()
+      this.addRects(this.doc.s.selection_rects(a[0], a[1], b[0], b[1]), 'sel')
+    }
+    const comp = this.composing
+    if (comp && cmp(comp, this.head) < 0)
+      this.addRects(
+        this.doc.s.selection_rects(comp[0], comp[1], this.head[0], this.head[1]),
+        'comp',
+      )
+    const c = this.doc.s.locate(this.head[0], this.head[1])
+    if (c.length < 5) return
+    const [page, , x, y, h] = c as unknown as number[]
+    const left = (x as number) * PX
+    const top = pageTop(this.doc.spec, page as number) + (y as number) * PX
+    const height = (h as number) * PX
+    Object.assign(this.caretEl.style, {
+      left: `${left}px`,
+      top: `${top}px`,
+      height: `${height}px`,
+    })
+    // Solid while typing, blinking when idle; no forced layout.
+    this.caretEl.classList.remove('blink')
+    clearTimeout(this.blinkTimer)
+    this.blinkTimer = setTimeout(
+      () => this.caretEl.classList.add('blink'),
+      500,
+    ) as unknown as number
+    const f = this.frame
+    const rect = new DOMRect(f.left + f.docLeft + left, f.top + f.docTop + top, 1, height)
+    if (scroll) this.reveal(rect)
+    this.surface.place(rect)
+    this.surface.mirror()
+  }
+
+  /** Scroll the scroller so `rect` (on screen) is comfortably in view. */
+  private reveal(rect: DOMRect): void {
+    const s = this.host.scroller
+    const view = s.getBoundingClientRect()
+    if (rect.top < view.top + 8) s.scrollTop -= view.top + 8 - rect.top + view.height / 4
+    else if (rect.bottom > view.bottom - 48)
+      s.scrollTop += rect.bottom - (view.bottom - 48) + view.height / 4
+    else return
+    this.measure()
+  }
+
+  private addRects(rs: Float32Array | number[], cls: string): void {
+    for (let i = 0; i + 4 < rs.length; i += 5) {
+      const el = document.createElement('div')
+      el.className = cls
+      const page = rs[i] as number
+      Object.assign(el.style, {
+        left: `${(rs[i + 1] as number) * PX}px`,
+        top: `${pageTop(this.doc.spec, page) + (rs[i + 2] as number) * PX}px`,
+        width: `${(rs[i + 3] as number) * PX}px`,
+        height: `${(rs[i + 4] as number) * PX}px`,
+      })
+      this.host.overlay.append(el)
+      this.rects.push(el)
+    }
+  }
+
+  select(a: Pos, h: Pos = a, keepGoal = false, scroll = true): void {
+    this.anchor = a
+    this.head = h
+    if (!keepGoal) this.goalX = null
+    this.surface.sync()
+    this.draw(scroll)
+  }
+
+  // ------------------------------------------------------------- editing
+
+  /** Apply an edit's outcome to the view. */
+  apply(out: Outcome): boolean {
+    if (!out.ok) {
+      this.host.refused(out.error ?? '')
+      return false
+    }
+    const before = this.doc.pages.length
+    const touched = this.doc.absorb(out)
+    if (out.structural) this.view.reconcile()
+    this.view.update(touched, before !== out.pages)
+    this.anchor = out.caret
+    this.head = out.caret
+    this.goalX = null
+    this.host.changed(out)
+    return true
+  }
+
+  edit(f: () => Outcome): boolean {
+    if (!this.apply(f())) return false
+    this.surface.sync()
+    this.draw()
+    return true
+  }
+
+  /** Delete the selection (if any); true when something was deleted. */
+  deleteSelection(now: number): boolean {
+    if (this.collapsed()) return false
+    const [a, b] = this.ordered()
+    this.edit(() => this.doc.delete(a, b, now))
+    return true
+  }
+
+  typeText(text: string, now: number): void {
+    this.deleteSelection(now)
+    this.edit(() => this.doc.insert(this.head, text, now))
+  }
+
+  enter(now: number): void {
+    this.deleteSelection(now)
+    this.edit(() => this.doc.split(this.head, now))
+  }
+
+  backspace(now: number): void {
+    if (this.deleteSelection(now)) return
+    const [p, o] = this.head
+    if (o > 0) this.edit(() => this.doc.delete([p, o - 1], [p, o], now))
+    else if (p > 0) this.edit(() => this.doc.delete([p - 1, this.doc.length(p - 1)], [p, 0], now))
+  }
+
+  forwardDelete(now: number): void {
+    if (this.deleteSelection(now)) return
+    const [p, o] = this.head
+    if (o < this.doc.length(p)) this.edit(() => this.doc.delete([p, o], [p, o + 1], now))
+    else if (p + 1 < this.doc.paras.length)
+      this.edit(() => this.doc.delete([p, o], [p + 1, 0], now))
+  }
+
+  undo(): void {
+    this.edit(() => this.doc.undo())
+  }
+
+  redo(): void {
+    this.edit(() => this.doc.redo())
+  }
+
+  /** The selected text, paragraphs separated by line breaks. */
+  selectedText(): string {
+    const [a, b] = this.ordered()
+    const out: string[] = []
+    for (let p = a[0]; p <= b[0]; p++) {
+      const chars = [...this.doc.text(p)]
+      const s = p === a[0] ? a[1] : 0
+      const e = p === b[0] ? b[1] : chars.length
+      out.push(chars.slice(s, e).join(''))
+    }
+    return out.join('\n')
+  }
+
+  // ------------------------------------------------------------- keyboard
+
+  private lineEnds(pos: Pos): [number, number] {
+    const c = this.doc.s.locate(pos[0], pos[1])
+    if (c.length < 2) return [0, this.doc.length(pos[0])]
+    const line = this.doc.pages[c[0] as number]?.[c[1] as number]
+    return line ? [line.s, line.e] : [0, this.doc.length(pos[0])]
+  }
+
+  private step(pos: Pos, dir: number, word: boolean): Pos {
+    const [p, o] = pos
+    const text = [...this.doc.text(p)]
+    if (dir < 0) {
+      if (o === 0) return p > 0 ? [p - 1, this.doc.length(p - 1)] : pos
+      let k = o - 1
+      if (word) {
+        while (k > 0 && /\s/.test(text[k] ?? '')) k--
+        while (k > 0 && !/\s/.test(text[k - 1] ?? '')) k--
+      }
+      return [p, k]
+    }
+    if (o >= text.length) return p + 1 < this.doc.paras.length ? [p + 1, 0] : pos
+    let k = o + 1
+    if (word) {
+      while (k < text.length && !/\s/.test(text[k] ?? '')) k++
+      while (k < text.length && /\s/.test(text[k] ?? '')) k++
+    }
+    return [p, k]
+  }
+
+  // Returns whatever the action returned (nothing): the early returns keep
+  // each case one line.
+  onKey(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return
+    const mod = e.metaKey || e.ctrlKey
+    const word = e.altKey || (e.ctrlKey && !e.metaKey)
+    const now = e.timeStamp
+    const move = (to: Pos, keepGoal = false) => {
+      e.preventDefault()
+      this.select(e.shiftKey ? this.anchor : to, to, keepGoal)
+    }
+    switch (e.key) {
+      case 'ArrowLeft':
+        if (!e.shiftKey && !this.collapsed()) return move(this.ordered()[0])
+        return move(
+          e.metaKey ? [this.head[0], this.lineEnds(this.head)[0]] : this.step(this.head, -1, word),
+        )
+      case 'ArrowRight':
+        if (!e.shiftKey && !this.collapsed()) return move(this.ordered()[1])
+        return move(
+          e.metaKey ? [this.head[0], this.lineEnds(this.head)[1]] : this.step(this.head, 1, word),
+        )
+      case 'ArrowUp':
+      case 'ArrowDown': {
+        const c = this.doc.s.locate(this.head[0], this.head[1])
+        this.goalX ??= (c[2] as number) ?? 0
+        const g = this.goalX
+        const to = this.doc.s.vertical(this.head[0], this.head[1], g, e.key === 'ArrowUp' ? -1 : 1)
+        if (to.length === 2) move([to[0] as number, to[1] as number], true)
+        else e.preventDefault()
+        this.goalX = g
+        return
+      }
+      case 'Home':
+        return move(mod ? [0, 0] : [this.head[0], this.lineEnds(this.head)[0]])
+      case 'End': {
+        if (mod) {
+          const last = this.doc.paras.length - 1
+          return move([last, this.doc.length(last)])
+        }
+        return move([this.head[0], this.lineEnds(this.head)[1]])
+      }
+      case 'Enter':
+        e.preventDefault()
+        return this.enter(now)
+      // Deletions the surface can't make: across a paragraph boundary, or
+      // over a selection spanning paragraphs (each surface holds one
+      // paragraph). Safari fires no beforeinput for Backspace at the start
+      // of a textarea, so the textarea path needs this too.
+      case 'Backspace':
+      case 'Delete': {
+        const back = e.key === 'Backspace'
+        const atEdge = back ? this.head[1] === 0 : this.head[1] === this.doc.length(this.head[0])
+        const across = !this.collapsed() && this.anchor[0] !== this.head[0]
+        if (across || (this.collapsed() && atEdge) || (this.useEC && !this.collapsed())) {
+          e.preventDefault()
+          if (back) this.backspace(now)
+          else this.forwardDelete(now)
+        }
+        return
+      }
+      case 'Tab':
+        // Leave the document by keyboard; tabs in text come later.
+        return
+    }
+    const k = e.key.toLowerCase()
+    if (mod && k === 'a') {
+      e.preventDefault()
+      const last = this.doc.paras.length - 1
+      return this.select([0, 0], [last, this.doc.length(last)], false, false)
+    }
+    if (mod && k === 'z') {
+      e.preventDefault()
+      return e.shiftKey ? this.redo() : this.undo()
+    }
+    if (mod && k === 'y') {
+      e.preventDefault()
+      return this.redo()
+    }
+    if (mod && k === 's') {
+      e.preventDefault()
+      return this.host.save()
+    }
+    // Typing over a selection that spans paragraphs: the surface only
+    // holds one, so delete it here first and let the key through.
+    if (!mod && e.key.length === 1 && !this.collapsed() && this.anchor[0] !== this.head[0]) {
+      this.deleteSelection(now)
+      this.surface.sync()
+    }
+  }
+
+  // ------------------------------------------------------------- mouse
+
+  private posAt(e: PointerEvent): Pos | null {
+    const r = this.host.docEl.getBoundingClientRect()
+    const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
+    const h = this.doc.s.hit(page, x, y)
+    return h.length === 2 ? [h[0] as number, h[1] as number] : null
+  }
+
+  private mouse(): void {
+    const el = this.host.docEl
+    let dragging = false
+    let downAt: { x: number; y: number; type: string } | null = null
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return
+      downAt = { x: e.clientX, y: e.clientY, type: e.pointerType }
+      if (e.pointerType === 'touch') return // a tap places the caret on pointerup
+      e.preventDefault()
+      const p = this.posAt(e)
+      if (!p) return
+      this.focus()
+      if (e.detail === 2) {
+        // Double click: the word.
+        const text = [...this.doc.text(p[0])]
+        let s = p[1]
+        let t = p[1]
+        while (s > 0 && /[\p{L}\p{N}]/u.test(text[s - 1] ?? '')) s--
+        while (t < text.length && /[\p{L}\p{N}]/u.test(text[t] ?? '')) t++
+        this.select([p[0], s], [p[0], t], false, false)
+        return
+      }
+      this.select(e.shiftKey ? this.anchor : p, p, false, false)
+      dragging = true
+      el.setPointerCapture(e.pointerId)
+    })
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging) return
+      const p = this.posAt(e)
+      if (p && cmp(p, this.head) !== 0) {
+        this.head = p
+        this.draw(false)
+      }
+    })
+    el.addEventListener('pointerup', (e) => {
+      dragging = false
+      if (downAt?.type === 'touch' && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10) {
+        const p = this.posAt(e)
+        if (p) {
+          this.select(p, p, false, false)
+          this.focus()
+        }
+      }
+      downAt = null
+      this.surface.sync()
+    })
+  }
+
+  // ------------------------------------------------------------- clipboard
+
+  /** Plain text in and out, for both surfaces alike. */
+  private clipboard(): void {
+    const inside = (e: Event) => this.host.docEl.contains(e.target as Node)
+    document.addEventListener('copy', (e) => {
+      if (!inside(e) || this.collapsed()) return
+      e.preventDefault()
+      e.clipboardData?.setData('text/plain', this.selectedText())
+    })
+    document.addEventListener('cut', (e) => {
+      if (!inside(e) || this.collapsed()) return
+      e.preventDefault()
+      e.clipboardData?.setData('text/plain', this.selectedText())
+      this.deleteSelection(e.timeStamp)
+    })
+    document.addEventListener('paste', (e) => {
+      if (!inside(e)) return
+      e.preventDefault()
+      const text = e.clipboardData?.getData('text/plain') ?? ''
+      if (text) this.typeText(text.replace(/\r\n?/g, '\n'), e.timeStamp)
+    })
+  }
+}
+
+// ------------------------------------------------------------- surfaces
+
+interface Surface {
+  readonly name: string
+  focus(): void
+  /** Load the caret's paragraph and the selection into the surface. */
+  sync(): void
+  /** Tell the surface where the caret is on screen (IME windows). */
+  place(caret: DOMRect): void
+  /** Mirror our selection into the DOM (for assistive technology). */
+  mirror(): void
+}
+
+function domPoint(ed: Editing, pos: Pos): [Node, number] | null {
+  const id = ed.doc.paras[pos[0]]?.id
+  const el = id ? ed.view.paraEls.get(id) : undefined
+  if (!el) return null
+  let best: [Node, number] | null = [el, 0]
+  for (const span of el.querySelectorAll<HTMLElement>('.r')) {
+    const s = Number(span.dataset.s)
+    const t = span.firstChild
+    if (!t) continue
+    const text = t.textContent ?? ''
+    const n = [...text].length
+    if (pos[1] >= s && pos[1] <= s + n) best = [t, toUnits(text, pos[1] - s)]
+    if (pos[1] < s + n) break
+  }
+  return best
+}
+
+class EditContextSurface implements Surface {
+  readonly name = 'EditContext'
+  ec: EditContext
+  para = -1
+  text = ''
+
+  constructor(readonly ed: Editing) {
+    const flowEl = ed.host.flowEl
+    this.ec = new EditContext()
+    flowEl.editContext = this.ec
+    flowEl.tabIndex = 0
+    flowEl.setAttribute('aria-label', 'Dokumenttekst')
+    this.ec.addEventListener('textupdate', (e) => this.onText(e as TextUpdateEvent))
+    this.ec.addEventListener('textformatupdate', (e) => {
+      const fs = (e as TextFormatUpdateEvent).getTextFormats()
+      const f0 = fs[0]
+      ed.composing = f0 ? [this.para, toChars(this.text, f0.rangeStart)] : null
+      ed.draw(false)
+    })
+    this.ec.addEventListener('compositionend', () => {
+      ed.composing = null
+      ed.draw(false)
+    })
+    this.ec.addEventListener('characterboundsupdate', (e) => {
+      const ev = e as CharacterBoundsUpdateEvent
+      const rects: DOMRect[] = []
+      const base = ed.host.docEl.getBoundingClientRect()
+      for (let u = ev.rangeStart; u < ev.rangeEnd; u++) {
+        const c = ed.doc.s.locate(this.para, toChars(this.text, u))
+        const c2 = ed.doc.s.locate(this.para, toChars(this.text, u + 1))
+        if (c.length < 5 || c2.length < 5) continue
+        const [pg, , x, y, h] = c as unknown as number[]
+        const x2 = (c2[1] === c[1] ? (c2[2] as number) : (x as number) + 4) * PX
+        rects.push(
+          new DOMRect(
+            base.left + (x as number) * PX,
+            base.top + pageTop(ed.doc.spec, pg as number) + (y as number) * PX,
+            Math.max(1, x2 - (x as number) * PX),
+            (h as number) * PX,
+          ),
+        )
+      }
+      this.ec.updateCharacterBounds(ev.rangeStart, rects)
+    })
+  }
+
+  onText(e: TextUpdateEvent): void {
+    const ed = this.ed
+    // The EditContext has already changed its own copy of the paragraph.
+    const a = toChars(this.text, e.updateRangeStart)
+    const b = toChars(this.text, e.updateRangeEnd)
+    const p = this.para
+    let out: Outcome | null = null
+    if (b > a) out = ed.doc.delete([p, a], [p, b], e.timeStamp)
+    if (e.text && (!out || out.ok)) out = ed.doc.insert([p, a], e.text, e.timeStamp)
+    if (out && ed.apply(out)) {
+      const caret: Pos = [p, toChars(this.ec.text, e.selectionEnd)]
+      this.text = this.ec.text
+      // The core may have changed the text differently (a locked object
+      // snapped, a paste split): trust the core.
+      if (this.text !== ed.doc.text(p)) {
+        this.para = -1
+        ed.select(out.caret)
+        return
+      }
+      ed.anchor = caret
+      ed.head = caret
+      ed.draw()
+    } else {
+      // Refused: put the EditContext back as the document is.
+      this.para = -1
+      this.sync()
+    }
+  }
+
+  focus(): void {
+    this.ed.host.flowEl.focus({ preventScroll: true })
+  }
+
+  sync(): void {
+    const ed = this.ed
+    if (ed.composing) return
+    const p = ed.head[0]
+    const text = ed.doc.text(p)
+    if (p !== this.para) {
+      this.ec.updateText(0, this.ec.text.length, text)
+    } else if (text !== this.text) {
+      // Only the changed range, as typing into the EditContext would.
+      const old = this.text
+      let pre = 0
+      while (pre < old.length && pre < text.length && old[pre] === text[pre]) pre++
+      let suf = 0
+      while (
+        suf < old.length - pre &&
+        suf < text.length - pre &&
+        old[old.length - 1 - suf] === text[text.length - 1 - suf]
+      )
+        suf++
+      this.ec.updateText(pre, old.length - suf, text.slice(pre, text.length - suf))
+    }
+    this.para = p
+    this.text = text
+    const a = ed.anchor[0] === p ? ed.anchor[1] : ed.head[1]
+    this.ec.updateSelection(toUnits(text, a), toUnits(text, ed.head[1]))
+  }
+
+  place(caret: DOMRect): void {
+    const r = this.ed.host.docEl.getBoundingClientRect()
+    this.ec.updateControlBounds(r)
+    this.ec.updateSelectionBounds(caret)
+  }
+
+  mirror(): void {
+    const a = domPoint(this.ed, this.ed.anchor)
+    const h = domPoint(this.ed, this.ed.head)
+    if (!a || !h) return
+    getSelection()?.setBaseAndExtent(a[0], a[1], h[0], h[1])
+  }
+}
+
+class TextareaSurface implements Surface {
+  readonly name = 'textarea'
+  ta = document.createElement('textarea')
+  para = -1
+  text = ''
+
+  constructor(readonly ed: Editing) {
+    const ta = this.ta
+    ta.className = 'input'
+    ta.setAttribute('aria-label', 'Dokumenttekst ved markøren')
+    ta.spellcheck = false
+    ed.host.docEl.append(ta)
+    ta.addEventListener('beforeinput', (e) => this.onBeforeInput(e))
+    ta.addEventListener('input', (e) => this.onInput(e as InputEvent))
+    ta.addEventListener('compositionstart', () => {
+      if (!ed.collapsed() && ed.anchor[0] !== ed.head[0]) ed.deleteSelection(performance.now())
+      ed.composing = [this.para, toChars(ta.value, ta.selectionStart)]
+    })
+    ta.addEventListener('compositionend', (e) => {
+      ed.composing = null
+      this.onInput(e as unknown as InputEvent)
+    })
+    ta.addEventListener('keydown', (e) => ed.onKey(e))
+  }
+
+  onBeforeInput(e: InputEvent): void {
+    const ed = this.ed
+    const t = e.inputType
+    const ta = this.ta
+    const atStart = ta.selectionStart === 0 && ta.selectionEnd === 0
+    const atEnd = ta.selectionStart === ta.value.length && ta.selectionEnd === ta.value.length
+    if (t === 'insertParagraph' || t === 'insertLineBreak') {
+      e.preventDefault()
+      ed.enter(e.timeStamp)
+    } else if (
+      !ed.collapsed() &&
+      ed.anchor[0] !== ed.head[0] &&
+      !e.isComposing &&
+      t !== 'insertCompositionText'
+    ) {
+      // A selection across paragraphs: the textarea only holds one.
+      e.preventDefault()
+      if (t.startsWith('delete')) ed.deleteSelection(e.timeStamp)
+      else if (e.data) ed.typeText(e.data, e.timeStamp)
+    } else if (t === 'deleteContentBackward' && atStart && ed.collapsed()) {
+      e.preventDefault()
+      ed.backspace(e.timeStamp)
+    } else if (t === 'deleteContentForward' && atEnd && ed.collapsed()) {
+      e.preventDefault()
+      ed.forwardDelete(e.timeStamp)
+    }
+  }
+
+  /** Read the textarea back: whatever changed is the edit. */
+  onInput(e: InputEvent): void {
+    const ed = this.ed
+    const ta = this.ta
+    const old = this.text
+    const now = ta.value
+    if (now === old) {
+      this.selectFromTextarea()
+      return
+    }
+    let pre = 0
+    while (pre < old.length && pre < now.length && old[pre] === now[pre]) pre++
+    let suf = 0
+    while (
+      suf < old.length - pre &&
+      suf < now.length - pre &&
+      old[old.length - 1 - suf] === now[now.length - 1 - suf]
+    )
+      suf++
+    // Don't split a surrogate pair.
+    if (pre > 0 && /[\uD800-\uDBFF]/.test(old[pre - 1] ?? '')) pre--
+    const p = this.para
+    const a = toChars(old, pre)
+    const b = toChars(old, old.length - suf)
+    const ins = now.slice(pre, now.length - suf)
+    const ts = e.timeStamp ?? performance.now()
+    let out: Outcome | null = null
+    if (b > a) out = ed.doc.delete([p, a], [p, b], ts)
+    if (ins && (!out || out.ok)) out = ed.doc.insert([p, a], ins, ts)
+    if (out && ed.apply(out)) {
+      if (ed.doc.text(p) !== now) {
+        // The core changed it differently (a paste split it): trust the core.
+        this.para = -1
+        ed.select(out.caret)
+        return
+      }
+      this.text = now
+      ed.anchor = [p, toChars(now, ta.selectionStart)]
+      ed.head = [p, toChars(now, ta.selectionEnd)]
+      ed.draw()
+    } else {
+      this.para = -1
+      this.sync()
+    }
+  }
+
+  selectFromTextarea(): void {
+    const ed = this.ed
+    const p = this.para
+    ed.anchor = [p, toChars(this.text, this.ta.selectionStart)]
+    ed.head = [p, toChars(this.text, this.ta.selectionEnd)]
+    ed.draw()
+  }
+
+  focus(): void {
+    this.ta.focus({ preventScroll: true })
+  }
+
+  sync(): void {
+    const ed = this.ed
+    if (ed.composing) return
+    const p = ed.head[0]
+    const text = ed.doc.text(p)
+    if (p !== this.para || text !== this.ta.value) {
+      this.ta.value = text
+      this.para = p
+    }
+    this.text = text
+    const a = ed.anchor[0] === p ? ed.anchor[1] : ed.head[1]
+    const [s, e] = [toUnits(text, a), toUnits(text, ed.head[1])]
+    this.ta.setSelectionRange(Math.min(s, e), Math.max(s, e), s <= e ? 'forward' : 'backward')
+  }
+
+  place(caret: DOMRect): void {
+    const r = this.ed.host.docEl.getBoundingClientRect()
+    this.ta.style.left = `${caret.left - r.left}px`
+    this.ta.style.top = `${caret.top - r.top}px`
+    this.ta.style.height = `${caret.height}px`
+  }
+
+  mirror(): void {}
+}

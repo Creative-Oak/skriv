@@ -1,0 +1,23 @@
+[package]
+name = "skriv-editor"
+version = "0.0.0"
+description = "skriv's editing core: a document held in Loro, edits by paragraph and offset, layout derived from it, ODT out by projection with preservation."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+skriv-model.workspace = true
+skriv-odf.workspace = true
+skriv-layout = { path = "../layout" }
+skriv-crdt = { path = "../crdt", default-features = false, features = ["loro"] }
+loro = "1.18"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+skriv-fidelity = { path = "../fidelity" }
+serde_json.workspace = true
+
+[lints]
+workspace = true
