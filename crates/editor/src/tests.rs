@@ -714,6 +714,69 @@ fn enter_in_an_empty_last_item_leaves_the_list() {
     save_and_reopen(&mut ed);
 }
 
+/// Pictures are placed where the file anchors them, their bytes come out of
+/// the package, and editing around them keeps them with their paragraph:
+/// Enter above one moves it down, typing before an `as-char` one moves it
+/// along.
+#[test]
+fn pictures_are_placed_and_move_with_edits() {
+    let bytes = std::fs::read(corpus_dir().join("figures-captions-fields.odt")).unwrap();
+    let mut ed = open(&bytes);
+    assert_eq!(ed.omitted().images, 0, "the figure is drawn");
+    let find = |ed: &Editor| -> Vec<skriv_layout::PlacedImage> {
+        ed.pages()
+            .pages
+            .iter()
+            .flat_map(|p| p.images.clone())
+            .collect()
+    };
+    let before = find(&ed);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].alt, "Kort over matriklen");
+    let (png, mime) = ed.image(&before[0].href).unwrap();
+    assert_eq!(mime, "image/png");
+    assert!(png.starts_with(b"\x89PNG"));
+    assert_eq!(ed.map_mismatches(), 0);
+    // Enter above it: it moves down with its paragraph.
+    let flat = before[0].para;
+    assert!(ed.split((flat - 1, 0), 0.0).ok);
+    let after = find(&ed);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].para, flat + 1);
+    assert!(after[0].y > before[0].y, "{} {}", after[0].y, before[0].y);
+    assert_eq!(ed.map_mismatches(), 0);
+    // Typing above it pushes it along too.
+    let again = find(&ed)[0].y;
+    for i in 0..300 {
+        assert!(ed.insert((flat - 1, 0), "x", i as f64 * 1000.0).ok);
+    }
+    assert!(find(&ed)[0].y >= again);
+    assert_eq!(ed.map_mismatches(), 0);
+    save_and_reopen(&mut ed);
+
+    // An `as-char` picture in LibreOffice's own corpus.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fidelity/corpus/libreoffice/extras-uiwriter__image-comment.odt");
+    let Ok(bytes) = std::fs::read(&path) else {
+        eprintln!("skipped: run fidelity/scripts/fetch-lo-corpus.sh");
+        return;
+    };
+    let mut ed = open(&bytes);
+    let pic = find(&ed);
+    assert!(!pic.is_empty());
+    let c = pic
+        .iter()
+        .find(|i| i.anchor == skriv_layout::input::ImgAnchor::AsChar);
+    let c = c.expect("an as-char picture").clone();
+    let para = &ed.input().paras()[c.para];
+    let at = para.images[0].at;
+    let line_x = |ed: &Editor| find(ed).iter().find(|i| i.href == c.href).unwrap().x;
+    assert!(ed.insert((c.para, at), "ab", 0.0).ok);
+    assert!(line_x(&ed) > c.x, "typing before it moves it right");
+    assert_eq!(ed.input().paras()[c.para].images[0].at, at + 2);
+    assert_eq!(ed.map_mismatches(), 0);
+}
+
 /// Text typed next to pretty-printed white space (a line break between
 /// tags, which the CRDT holds as an object) stays text: it can be
 /// formatted, and it is still editable text after saving and opening again.

@@ -218,8 +218,11 @@ impl Session {
                         } else {
                             r.range.end
                         };
+                        // A picture in the line is one U+FFFC: the view draws
+                        // it as an image, and the text keeps its length.
                         let s: String = text[r.range.start.min(text.len())..end.min(text.len())]
                             .iter()
+                            .map(|&c| if c == '\u{FFFC}' { '\u{200B}' } else { c })
                             .collect();
                         serde_json::json!([
                             r.x,
@@ -244,6 +247,50 @@ impl Session {
             })
             .collect();
         serde_json::Value::from(lines).to_string()
+    }
+
+    /// One page's pictures (JSON): `[{id, p, a, x, y, w, h, href, alt}]`, in
+    /// points from the page's top-left; `a` is how it is anchored
+    /// (`char`, `para` or `page`).
+    pub fn page_images(&self, index: usize) -> String {
+        let Some(page) = self.pages().pages.get(index) else {
+            return "[]".into();
+        };
+        let images: Vec<_> = page
+            .images
+            .iter()
+            .map(|i| {
+                serde_json::json!({
+                    "id": i.id, "p": i.para,
+                    "a": match i.anchor {
+                        skriv_layout::input::ImgAnchor::AsChar => "char",
+                        skriv_layout::input::ImgAnchor::Para => "para",
+                        skriv_layout::input::ImgAnchor::Page => "page",
+                    },
+                    "x": i.x, "y": i.y, "w": i.w, "h": i.h, "href": i.href, "alt": i.alt,
+                })
+            })
+            .collect();
+        serde_json::Value::from(images).to_string()
+    }
+
+    /// A picture's bytes (`Pictures/xyz.png`): empty if the document has
+    /// none or the browser can't draw it. Its type is [`Session::image_type`].
+    pub fn image(&self, href: &str) -> Vec<u8> {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.image(href))
+            .map(|(b, _)| b)
+            .unwrap_or_default()
+    }
+
+    /// A picture's media type (`image/png`), or empty.
+    pub fn image_type(&self, href: &str) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.image(href))
+            .map(|(_, m)| m)
+            .unwrap_or_default()
     }
 
     /// Caret for (paragraph, offset): `[page, line, x, y, height]` or `[]`.

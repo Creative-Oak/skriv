@@ -18,6 +18,7 @@ interface Hook {
   doc: {
     paras: { label: string | null; indent: number; h: number; locked: boolean }[]
     pages: unknown[]
+    flatOf: Map<string, number>
     text(flat: number): string
     listKind(flat: number): 'none' | 'bullet' | 'number'
     charValues(a: [number, number], b: [number, number]): { bold: boolean; italic: boolean }
@@ -149,10 +150,13 @@ export class App {
   }
 
   charState(a: [number, number], b: [number, number]): Promise<{ bold: boolean; italic: boolean }> {
-    return this.page.evaluate(([x, y]) => {
-      const v = window.skriv.doc.charValues(x, y)
-      return { bold: v.bold, italic: v.italic }
-    }, [a, b] as const)
+    return this.page.evaluate(
+      ([x, y]) => {
+        const v = window.skriv.doc.charValues(x, y)
+        return { bold: v.bold, italic: v.italic }
+      },
+      [a, b] as const,
+    )
   }
 
   /** Screen coordinates of a position in the text, via the caret the view draws. */

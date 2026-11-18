@@ -70,6 +70,26 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub lines: Vec<Line>,
+    /// Pictures drawn on this page, in document order.
+    #[serde(default)]
+    pub images: Vec<PlacedImage>,
+}
+
+/// A picture placed on a page, in points from the page's top-left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlacedImage {
+    /// The paragraph it is anchored in: its flat index and ID.
+    pub para: usize,
+    pub id: String,
+    pub anchor: input::ImgAnchor,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// The picture's part in the package (`Pictures/xyz.png`).
+    pub href: String,
+    /// Alternative text (empty if the file gives none).
+    pub alt: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -237,6 +257,11 @@ pub fn layout_hash(pages: &Pages) -> u64 {
                 q(*c).hash(&mut h);
             }
         }
+        u(p.images.len()).hash(&mut h);
+        for i in &p.images {
+            (u(i.para), i.anchor as u8, &i.href).hash(&mut h);
+            (q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -284,6 +309,7 @@ mod tests {
                     line(0, 64.0, 10..20, 60.0),
                     line(1, 50.0, 0..5, 300.0),
                 ],
+                images: Vec::new(),
             }],
         };
         for (para, len) in [(0, 20), (1, 5)] {
@@ -306,6 +332,7 @@ mod tests {
                 width: 595.0,
                 height: 842.0,
                 lines: vec![line(0, 50.0, 0..10, 60.0), line(0, 64.0, 12..20, 60.0)],
+                images: Vec::new(),
             }],
         };
         let c = locate(&pages, 0, 11).unwrap();
@@ -319,6 +346,7 @@ mod tests {
                 width: 1.0,
                 height: 1.0,
                 lines: vec![line(0, 50.0, 0..10, 60.0)],
+                images: Vec::new(),
             }],
         };
         let mut b = a.clone();

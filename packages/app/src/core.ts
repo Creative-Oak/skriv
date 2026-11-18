@@ -41,6 +41,23 @@ export interface Line {
   runs: Run[]
 }
 
+/**
+ * A picture on a page: in points from the page's top-left, anchored in
+ * a paragraph (`id`) as a character in a line (`char`), at the paragraph
+ * (`para`) or on the page (`page`).
+ */
+export interface PageImage {
+  id: string
+  p: number
+  a: 'char' | 'para' | 'page'
+  x: number
+  y: number
+  w: number
+  h: number
+  href: string
+  alt: string
+}
+
 export interface ParaInfo {
   id: string
   flat: number
@@ -201,6 +218,13 @@ export class Doc {
   outline: Heading[] = []
   /** Lines per page. */
   pages: Line[][] = []
+  /** Pictures per page. */
+  images: PageImage[][] = []
+  /** Pages each paragraph (by ID) has pictures on. */
+  imagePages = new Map<string, Set<number>>()
+  /** Counts up when the pictures fixed to pages change (the view redraws them). */
+  pageImages = 0
+  private urls = new Map<string, string | null>()
   /** Pages each paragraph (by ID) has lines on. */
   paraPages = new Map<string, Set<number>>()
   /** Flat index → paragraph info, and ID → flat index. */
@@ -253,6 +277,7 @@ export class Doc {
   readPage(i: number, touched?: Set<string>): void {
     const old = this.pages[i] ?? []
     const lines: Line[] = JSON.parse(this.s.page(i))
+    this.readImages(i, touched)
     if (touched) {
       const sig = (ls: Line[]) => {
         const m = new Map<string, string>()
@@ -276,6 +301,63 @@ export class Doc {
     }
   }
 
+  /** Page `i`'s pictures; paragraphs whose pictures changed are touched. */
+  private readImages(i: number, touched?: Set<string>): void {
+    const old = this.images[i] ?? []
+    const now: PageImage[] = JSON.parse(this.s.page_images(i))
+    const sig = (v: PageImage[]) => {
+      const m = new Map<string, string>()
+      for (const im of v) m.set(im.id, (m.get(im.id) ?? '') + JSON.stringify(im))
+      return m
+    }
+    const a = sig(old)
+    const b = sig(now)
+    for (const [id, v] of a) if (b.get(id) !== v) touched?.add(id)
+    for (const id of b.keys()) if (!a.has(id)) touched?.add(id)
+    if (old.some((im) => im.a === 'page') || now.some((im) => im.a === 'page')) {
+      const pa = JSON.stringify(old.filter((im) => im.a === 'page'))
+      const pb = JSON.stringify(now.filter((im) => im.a === 'page'))
+      if (pa !== pb) this.pageImages++
+    }
+    for (const im of old) this.imagePages.get(im.id)?.delete(i)
+    this.images[i] = now
+    for (const im of now) {
+      let set = this.imagePages.get(im.id)
+      if (!set) {
+        set = new Set()
+        this.imagePages.set(im.id, set)
+      }
+      set.add(i)
+    }
+  }
+
+  /** A paragraph's pictures that sit with its text (not fixed to a page), with their page. */
+  imagesOf(id: string): [PageImage, number][] {
+    const out: [PageImage, number][] = []
+    for (const p of this.imagePages.get(id) ?? [])
+      for (const im of this.images[p] ?? []) if (im.id === id && im.a !== 'page') out.push([im, p])
+    return out
+  }
+
+  /** An object URL for a picture of the document, or null if it has none to show. */
+  imageUrl(href: string): string | null {
+    const known = this.urls.get(href)
+    if (known !== undefined) return known
+    const bytes = this.s.image(href)
+    const url =
+      bytes.length === 0
+        ? null
+        : URL.createObjectURL(new Blob([bytes as BlobPart], { type: this.s.image_type(href) }))
+    this.urls.set(href, url)
+    return url
+  }
+
+  /** Let go of the picture URLs (the document is closed). */
+  dispose(): void {
+    for (const u of this.urls.values()) if (u) URL.revokeObjectURL(u)
+    this.urls.clear()
+  }
+
   /** Apply an edit's outcome: re-read dirty pages; returns touched paragraph IDs. */
   absorb(out: Outcome): Set<string> {
     const touched = new Set<string>()
@@ -287,7 +369,15 @@ export class Doc {
         this.paraPages.get(l.id)?.delete(i)
       }
     }
+    for (let i = out.pages; i < this.images.length; i++) {
+      for (const im of this.images[i] ?? []) {
+        touched.add(im.id)
+        this.imagePages.get(im.id)?.delete(i)
+      }
+      if ((this.images[i] ?? []).some((im) => im.a === 'page')) this.pageImages++
+    }
     this.pages.length = Math.min(this.pages.length, out.pages)
+    this.images.length = Math.min(this.images.length, out.pages)
     for (const i of out.dirty) this.readPage(i, touched)
     return touched
   }

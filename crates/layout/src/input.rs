@@ -77,6 +77,9 @@ pub struct Para {
     /// and the note's text (laid out at the foot of the page).
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// Pictures anchored in this paragraph (see [`Img`]).
+    #[serde(default)]
+    pub images: Vec<Img>,
     /// How the text lines up with the paragraph's positions in the
     /// document store (see [`ParaMap`]). Not part of the layout.
     #[serde(skip)]
@@ -198,6 +201,60 @@ impl ParaMap {
     }
 }
 
+/// How a picture is anchored (`text:anchor-type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImgAnchor {
+    /// In the line, like a character (`as-char`).
+    AsChar,
+    /// At its paragraph (`paragraph` and `char`).
+    Para,
+    /// At a place on the page (`page`).
+    Page,
+}
+
+/// Where a picture sits across.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum XPos {
+    From(f32),
+    Center,
+    End,
+}
+
+/// Where a picture sits down.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum YPos {
+    From(f32),
+    Middle,
+    End,
+}
+
+/// A picture (`draw:frame` around a `draw:image`), sized and positioned in
+/// points. An `AsChar` picture is one U+FFFC in the paragraph's text, at
+/// `at`; the others take no text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Img {
+    pub anchor: ImgAnchor,
+    /// `AsChar`: the offset of its U+FFFC in the text.
+    pub at: usize,
+    pub w: f32,
+    pub h: f32,
+    /// Across: from the body's left edge (the page's if `x_page`).
+    pub x: XPos,
+    pub x_page: bool,
+    /// Down: from the top of the paragraph (`Para`), or of the body area
+    /// (the page if `y_page`) for `Page`.
+    pub y: YPos,
+    pub y_page: bool,
+    /// `Para` only: the text starts below the picture.
+    pub reserve: bool,
+    /// `Page` only: the page (from 0) the picture is fixed to, if it
+    /// names one.
+    #[serde(default)]
+    pub page: Option<usize>,
+    pub href: String,
+    pub alt: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub at: usize,
@@ -282,6 +339,11 @@ impl Para {
             .nth(offset)
             .map_or(self.text.len(), |(b, _)| b);
         self.text.insert(byte, c);
+        for i in &mut self.images {
+            if i.anchor == ImgAnchor::AsChar && i.at >= offset {
+                i.at += 1;
+            }
+        }
         let mut hit = false;
         for s in &mut self.spans {
             if !hit

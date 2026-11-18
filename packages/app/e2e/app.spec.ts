@@ -42,6 +42,31 @@ test.describe('opening', () => {
     expect(used.toLowerCase()).toBe(expected.toLowerCase())
   })
 
+  test('a figure is drawn with its alt text, and moves with its paragraph', async ({
+    app,
+    page,
+  }) => {
+    await app.open('figures-captions-fields.odt')
+    const img = page.locator('.flow img')
+    await expect(img).toHaveCount(1)
+    await expect(img).toHaveAttribute('alt', 'Kort over matriklen')
+    await expect
+      .poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth))
+      .toBeGreaterThan(0)
+    const flat = await page.evaluate(() => {
+      const id = document.querySelector('.flow img')?.parentElement?.dataset.id ?? ''
+      return window.skriv.doc.flatOf.get(id) ?? -1
+    })
+    expect(flat).toBeGreaterThan(0)
+    const top = async () => (await img.boundingBox())?.y ?? 0
+    const before = await top()
+    // Enter at the end of the paragraph above: the figure moves down a line.
+    await app.caretAtEnd(flat - 1)
+    await page.keyboard.press('Enter')
+    await expect.poll(top).toBeGreaterThan(before + 5)
+    await expect(img).toHaveCount(1)
+  })
+
   test('a file that is not an ODT gets a Danish error', async ({ app, page }) => {
     await app.start()
     await page.setInputFiles('#file', {

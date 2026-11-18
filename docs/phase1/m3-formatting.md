@@ -58,6 +58,74 @@ In the browser: a word made bold with Cmd+B (the line re-wraps; the pill
 shows "Brødtekst +1"), the paragraph made "Overskrift 2" from the menu (it
 becomes an `<h2>` and joins the outline), and both undone.
 
+## Images
+
+Pictures are drawn, placed the way LibreOffice anchors them. The layout core
+reads each `draw:frame` that holds a `draw:image` (`from_model::Builder::image`),
+the engine places it, and the page carries a list of placed pictures
+(`skriv_layout::Page::images`: paragraph, anchor, x, y, w, h, href, alt text).
+The bytes come out of the package (`Editor::image`, `Session::image` and
+`image_type`: PNG, JPEG, GIF, WebP, SVG and BMP are drawn); the browser makes
+one object URL per picture and per document and revokes them when the
+document is closed. Each picture is an `<img>` with the frame's title or
+description as `alt` (`alt=""` if there is none), inside its paragraph's
+element, so it is in reading order. Every frame is still one inline object in
+the CRDT, so editing around pictures, saving and undo are unchanged.
+
+| Anchor | What skriv does |
+|---|---|
+| `as-char` (the picture is a character) | One layout character (U+FFFC) as wide as the picture, unbreakable, standing on the baseline; the line is as tall as the picture needs (proportional line spacing above 100 % scales the text, not the picture, as LibreOffice does). No run draws the character, so the DOM has no tofu glyph. Typing before it moves it. |
+| `paragraph` and `char` | "No wrap" approximation: the picture sits at the top of its paragraph, `svg:x` from the body's left (or centred, or at the right, as `style:horizontal-pos` says), and the paragraph's text starts below it (`svg:y` plus the height is reserved before the first line; several pictures stack). `style:wrap="run-through"` reserves nothing. Enter above it moves it down with its paragraph; if the paragraph's first line moves to the next page, the picture goes with it. |
+| `page` | Placed from the page's top-left (or the body's, as `style:horizontal-rel` and `vertical-rel` say) on the page where its paragraph lands, or on the page `text:anchor-page-number` names; no space reserved. Drawn above the paper and under the text, so text runs over it. |
+
+Also: a picture anchored to a paragraph but set against the page
+(`style:vertical-rel="page"`) is treated as page-anchored. Pictures in table
+cells are placed too (the cell is the container).
+
+What stays an omission ("Ikke vist"): linked pictures, frames with no size,
+frames anchored to another frame, frames inside text boxes, and pictures the
+package lacks or the browser can't draw (WMF, EMF, EPS, PDF: the space is
+kept, the picture isn't drawn).
+
+How it is verified:
+
+- Unit tests in `crates/layout/tests/engine.rs` (`images`): every anchor is
+  placed where documented, and incremental layout (typing before an `as-char`
+  picture, above others, pushing everything down) and spliced layout (Enter,
+  join) give the same pages, pictures included, as a fresh layout
+  (`layout_hash` covers pictures). In `crates/editor`, a figure from the
+  generated corpus and an `as-char` one from LibreOffice's corpus keep their
+  maps consistent while text is typed and Enter pressed above them.
+- Browser: a Playwright test opens the figures sample, checks the `<img>`
+  (alt text "Kort over matriklen", loaded) and that Enter above it moves it
+  down. The suite is 96 tests (93 plus this one in three projects).
+- Page counts against LibreOffice over its 480-file corpus: **416 of 475 the
+  same (was 415)**; for the files laid out completely, **158 of 162 (was 117
+  of 121)**: 41 more files count as complete now that images are drawn (the
+  "images" row of known gaps, 67 files, is gone), and they agree as well as the
+  rest. The generated corpus is still 9 of 9. Seven files changed count: 3 now
+  agree (`tdf169882`, `tdf132911`, `tdf135061`), 2 are closer, 2 moved away
+  (`tdf152710`: text that LibreOffice wraps around a picture is pushed below it
+  in ours; `tdf156905`: `as-char` pictures in a file that also has table
+  borders). `tdf69647_images` was a third until proportional spacing was made
+  to leave the picture alone.
+- Edit round trip (`edit_roundtrip.py`, LibreOffice 26.8.3.1): untouched
+  elements preserved **144,169 of 144,169** (the total is smaller than before,
+  144,188: with U+FFFC in the text the edits land in a few other places; all
+  untouched elements still match), 0 offset maps disagreeing with the CRDT,
+  3,113 of 3,113 insertions found, LibreOffice opens 475 of 476 files. "Lists
+  LibreOffice shows with bullets" reads 25 of 28 here; the file that differs
+  from the earlier 26 is saved byte for byte as it was before this work (the
+  list is in a file with tracked changes), so it isn't about pictures.
+
+Not done: text wrapping around pictures (`parallel`, `dynamic`, `left`,
+`right`: the text goes below instead of beside, so some pages come out longer);
+vertical alignment other than "on the baseline" for `as-char`; horizontal
+placement relative to the paragraph's indent; pictures in headers and footers
+(not drawn at all yet); text frames; cropping, rotation, mirroring and
+transparency; shrinking a picture wider than the line; clicking a picture to
+put the caret next to it (a click goes through it to the nearest caret).
+
 ## Found and fixed
 
 - **Files without automatic styles couldn't take formatting.** 18 files

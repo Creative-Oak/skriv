@@ -29,8 +29,8 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::input::{Align, Block, Doc, LineHeight, Para};
-use crate::{EditHint, Engine, Line, Page, Pages, Run};
+use crate::input::{Align, Block, Doc, Img, ImgAnchor, LineHeight, Para, XPos, YPos};
+use crate::{EditHint, Engine, Line, Page, Pages, PlacedImage, Run};
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
     StyleProperty,
@@ -60,6 +60,8 @@ pub struct Paginator {
     /// Per block: where it started, and the lines it placed.
     starts: Vec<Flow>,
     placed: Vec<Vec<(usize, Line)>>,
+    /// Per block: the pictures it placed, with their page.
+    placed_img: Vec<Vec<(usize, PlacedImage)>>,
     pages: Pages,
     pub stats: Stats,
     /// Pages the last `layout` call rebuilt (the view repaints only these).
@@ -97,6 +99,23 @@ pub struct ParaBox {
     pub page_break_before: bool,
     pub widows: usize,
     pub orphans: usize,
+    /// The width it was laid out at.
+    pub width: f32,
+    /// Space above the first line for pictures the text starts below, and
+    /// the pictures anchored to the paragraph (not in a line): each with
+    /// its top within that space.
+    pub lead: f32,
+    pub anchored: Vec<(Img, f32)>,
+}
+
+/// A picture in a line (an `as-char` one), x from the body's left edge.
+#[derive(Clone, Debug)]
+pub struct LineImg {
+    pub x: f32,
+    pub w: f32,
+    pub h: f32,
+    pub href: String,
+    pub alt: String,
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +131,7 @@ pub struct PLine {
     pub avail: f32,
     pub spaces: usize,
     pub justified: bool,
+    pub images: Vec<LineImg>,
 }
 
 /// One shaped cluster.
@@ -128,6 +148,8 @@ struct Cl {
     leading: f32,
     span: usize,
     letter: bool,
+    /// An `as-char` picture, not text: it is drawn as an image, not a run.
+    object: bool,
 }
 
 impl Paginator {
@@ -161,6 +183,7 @@ impl Paginator {
             keys: Vec::new(),
             starts: Vec::new(),
             placed: Vec::new(),
+            placed_img: Vec::new(),
             pages: Pages::default(),
             stats: Stats::default(),
             rebuilt: 0..0,
@@ -188,6 +211,7 @@ impl Paginator {
                 .hash(&mut h);
         }
         format!("{:?}", p.style).hash(&mut h);
+        format!("{:?}", p.images).hash(&mut h);
         width.to_bits().hash(&mut h);
         (self.breaker == Breaker::Greedy, self.hyphenate, self.shrink).hash(&mut h);
         h.finish()
@@ -268,6 +292,7 @@ impl Paginator {
                         descent: m.descent,
                         leading: m.leading,
                         letter: first.is_alphabetic(),
+                        object: false,
                     });
                 }
             }
@@ -287,6 +312,25 @@ impl Paginator {
             c.break_before = info
                 .get(c.chars.start)
                 .is_some_and(|i| i.is_soft_wrap_opportunity());
+        }
+        // An `as-char` picture is one unbreakable cluster as wide as the
+        // picture, standing on the baseline.
+        for im in p.images.iter().filter(|i| i.anchor == ImgAnchor::AsChar) {
+            let Some(k) = out.iter().position(|c| c.chars.start == im.at) else {
+                continue;
+            };
+            let c = &mut out[k];
+            c.advance = im.w;
+            c.ascent = im.h;
+            c.descent = 0.0;
+            c.leading = 0.0;
+            c.space = false;
+            c.letter = false;
+            c.break_before = false;
+            c.object = true;
+            if let Some(n) = out.get_mut(k + 1) {
+                n.break_before = false;
+            }
         }
         out
     }
@@ -345,6 +389,22 @@ impl Paginator {
         let text_len = p.char_len();
         let mut lines = Vec::new();
         let mut start = 0usize;
+        // Pictures anchored to the paragraph: those the text goes below
+        // stack at its top, one under the other.
+        let mut lead = 0.0f32;
+        let mut anchored = Vec::new();
+        for im in p.images.iter().filter(|i| i.anchor != ImgAnchor::AsChar) {
+            let dy = match im.y {
+                YPos::From(v) if im.anchor == ImgAnchor::Para => v,
+                _ => 0.0,
+            };
+            if im.anchor == ImgAnchor::Para && im.reserve {
+                anchored.push((im.clone(), lead + dy));
+                lead += dy.max(0.0) + im.h;
+            } else {
+                anchored.push((im.clone(), dy));
+            }
+        }
         for (li, &(end, hyphen, hard)) in breaks.iter().enumerate() {
             let last = li + 1 == breaks.len();
             let avail = if li == 0 { first_width } else { rest_width };
@@ -382,6 +442,9 @@ impl Paginator {
             };
             let mut carets = Vec::with_capacity(chars_end - chars_start + 1);
             let mut runs: Vec<Run> = Vec::new();
+            let mut images: Vec<LineImg> = Vec::new();
+            // A picture ends the run before it: the next one starts anew.
+            let mut split = false;
             let mut x = x0;
             for (i, c) in seg.iter().enumerate() {
                 let w = if i >= vis {
@@ -402,18 +465,35 @@ impl Paginator {
                 for k in 0..c.chars.len() {
                     carets.push(x + w * k as f32 / n as f32);
                 }
-                if i < vis {
+                if i < vis && c.object {
+                    if let Some(im) = p
+                        .images
+                        .iter()
+                        .find(|im| im.anchor == ImgAnchor::AsChar && im.at == c.chars.start)
+                    {
+                        images.push(LineImg {
+                            x,
+                            w: im.w,
+                            h: im.h,
+                            href: im.href.clone(),
+                            alt: im.alt.clone(),
+                        });
+                    }
+                    split = true;
+                } else if i < vis {
                     let s = p.spans.get(c.span);
-                    let same = runs.last().is_some_and(|r| {
-                        s.is_none_or(|s| {
-                            r.font == s.font
-                                && r.size == s.size
-                                && r.bold == s.bold
-                                && r.italic == s.italic
-                                && r.underline == s.underline
-                                && r.color == s.color
-                        })
-                    });
+                    let same = !split
+                        && runs.last().is_some_and(|r| {
+                            s.is_none_or(|s| {
+                                r.font == s.font
+                                    && r.size == s.size
+                                    && r.bold == s.bold
+                                    && r.italic == s.italic
+                                    && r.underline == s.underline
+                                    && r.color == s.color
+                            })
+                        });
+                    split = false;
                     if same {
                         let r = runs.last_mut().unwrap();
                         r.width += w;
@@ -448,7 +528,18 @@ impl Paginator {
                 (a.0.max(c.ascent), a.1.max(c.descent), a.2.max(c.leading))
             });
             let natural_h = asc + desc + lead;
+            // Proportional spacing above 100 % scales the text, not a
+            // picture standing in the line (as in LibreOffice).
+            let text_h = if seg.iter().any(|c| c.object) {
+                let (a, d, l) = seg.iter().filter(|c| !c.object).fold(strut, |a, c| {
+                    (a.0.max(c.ascent), a.1.max(c.descent), a.2.max(c.leading))
+                });
+                a + d + l
+            } else {
+                natural_h
+            };
             let height = match st.line_height {
+                LineHeight::Proportional(f) if f > 1.0 => (text_h * f).max(natural_h),
                 LineHeight::Proportional(f) => natural_h * f,
                 LineHeight::Exact(v) => v,
                 LineHeight::AtLeast(v) => natural_h.max(v),
@@ -464,6 +555,7 @@ impl Paginator {
                 avail,
                 spaces,
                 justified: do_justify,
+                images,
             });
             start = end;
         }
@@ -475,6 +567,9 @@ impl Paginator {
             page_break_before: st.page_break_before,
             widows: st.widows.max(1) as usize,
             orphans: st.orphans.max(1) as usize,
+            width,
+            lead,
+            anchored,
         }
     }
 
@@ -564,7 +659,7 @@ impl Paginator {
                 let mut y = PAD;
                 for p in &cell.paras {
                     let b = self.para_box(p, (w - 2.0 * PAD).max(10.0));
-                    y += b.space_before;
+                    y += b.space_before + b.lead;
                     cells.push((x + PAD, y, b.clone(), flat));
                     y += b.lines.iter().map(|l| l.height).sum::<f32>() + b.space_after;
                     flat += 1;
@@ -595,6 +690,8 @@ impl Paginator {
         let mut starts = old_starts[..from.min(old_starts.len())].to_vec();
         self.placed.truncate(doc.blocks.len().max(from));
         self.placed.resize(doc.blocks.len(), Vec::new());
+        self.placed_img.truncate(doc.blocks.len().max(from));
+        self.placed_img.resize(doc.blocks.len(), Vec::new());
         let mut b = from;
         while b < doc.blocks.len() {
             if stop_after.is_some_and(|e| b > e) && old_starts.get(b) == Some(&state) {
@@ -605,6 +702,7 @@ impl Paginator {
             starts.push(state);
             self.stats.blocks_paginated += 1;
             let mut lines: Vec<(usize, Line)> = Vec::new();
+            let mut imgs: Vec<(usize, PlacedImage)> = Vec::new();
             match &doc.blocks[b] {
                 Block::Para(p) => {
                     let bx = self.para_box(p, width);
@@ -637,7 +735,7 @@ impl Paginator {
                             notes: 0.0,
                         };
                     }
-                    let total: f32 = bx.lines.iter().map(|l| l.height).sum();
+                    let total: f32 = bx.lead + bx.lines.iter().map(|l| l.height).sum::<f32>();
                     let before = if state.y > 0.0 { bx.space_before } else { 0.0 };
                     if bx.keep_with_next
                         && state.y > 0.0
@@ -668,7 +766,10 @@ impl Paginator {
                     while i < n {
                         let room = body_h - state.y;
                         let mut fit = 0;
-                        let mut used = 0.0;
+                        // The pictures the text starts below go with the
+                        // first line.
+                        let lead = if i == 0 { bx.lead } else { 0.0 };
+                        let mut used = lead;
                         let mut notes = state.notes;
                         while i + fit < n {
                             let nh = note_h[i + fit];
@@ -706,11 +807,30 @@ impl Paginator {
                                 fit = 1; // a line taller than the page
                             }
                         }
+                        if i == 0 && fit > 0 {
+                            place_anchored(
+                                &bx,
+                                &spec,
+                                (spec.left, state.y),
+                                state.page,
+                                (starts_flat[b], &p.id),
+                                &mut imgs,
+                            );
+                            state.y += bx.lead;
+                        }
                         for (k, l) in bx.lines[i..i + fit].iter().enumerate() {
                             lines.push((
                                 state.page,
                                 line_at(l, &spec, state.y, starts_flat[b], &p.id, 0.0),
                             ));
+                            place_line_images(
+                                l,
+                                &spec,
+                                (0.0, state.y),
+                                state.page,
+                                (starts_flat[b], &p.id),
+                                &mut imgs,
+                            );
                             state.y += l.height;
                             let nh = note_h[i + k];
                             if nh > 0.0 {
@@ -751,11 +871,21 @@ impl Paginator {
                         }
                         for (x, y, bx, k) in cells {
                             let mut yy = state.y + y;
+                            let who = (starts_flat[b] + k, paras[k].id.as_str());
+                            place_anchored(
+                                &bx,
+                                &spec,
+                                (spec.left + x, yy - bx.lead),
+                                state.page,
+                                who,
+                                &mut imgs,
+                            );
                             for l in &bx.lines {
                                 lines.push((
                                     state.page,
                                     line_at(l, &spec, yy, starts_flat[b] + k, &paras[k].id, x),
                                 ));
+                                place_line_images(l, &spec, (x, yy), state.page, who, &mut imgs);
                                 yy += l.height;
                             }
                         }
@@ -764,6 +894,7 @@ impl Paginator {
                 }
             }
             self.placed[b] = lines;
+            self.placed_img[b] = imgs;
             b += 1;
         }
         self.starts = starts;
@@ -791,9 +922,16 @@ impl Paginator {
                 l.para = (l.para as isize + flat_delta) as usize;
             }
         }
+        for imgs in &mut self.placed_img[from..] {
+            for (_, i) in imgs {
+                i.para = (i.para as isize + flat_delta) as usize;
+            }
+        }
         self.starts
             .splice(first..after, std::iter::repeat_n(state, inserted));
         self.placed
+            .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
+        self.placed_img
             .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
         // A keep-with-next paragraph before the splice depends on it.
         let mut b = first;
@@ -825,6 +963,7 @@ impl Paginator {
                 width: doc.page.width,
                 height: doc.page.height,
                 lines: Vec::new(),
+                images: Vec::new(),
             };
         }
         // Blocks that can have lines on those pages.
@@ -840,8 +979,100 @@ impl Paginator {
                 }
             }
         }
+        // A picture can be fixed to a page other than its paragraph's, so
+        // every block's pictures are looked at (there are few).
+        for imgs in &self.placed_img {
+            for (pg, i) in imgs {
+                if (first..=last).contains(pg) {
+                    self.pages.pages[*pg].images.push(i.clone());
+                }
+            }
+        }
         self.stats.pages_rebuilt += last + 1 - first;
         self.rebuilt = first..last + 1;
+    }
+}
+
+/// The pictures anchored to a paragraph (not in a line), once the page and
+/// the top of its picture space are known. `at` is the container's left
+/// edge and the top of the space reserved for them.
+fn place_anchored(
+    bx: &ParaBox,
+    spec: &crate::input::PageSpec,
+    at: (f32, f32),
+    page: usize,
+    who: (usize, &str),
+    out: &mut Vec<(usize, PlacedImage)>,
+) {
+    for (im, dy) in &bx.anchored {
+        let (cx, cw) = if im.x_page {
+            (0.0, spec.width)
+        } else {
+            (at.0, bx.width)
+        };
+        let x = cx
+            + match im.x {
+                XPos::From(v) => v,
+                XPos::Center => (cw - im.w) / 2.0,
+                XPos::End => cw - im.w,
+            };
+        let (y, pg) = if im.anchor == ImgAnchor::Page {
+            let (cy, ch) = if im.y_page {
+                (0.0, spec.height)
+            } else {
+                (spec.body_top(), spec.body_height())
+            };
+            let y = cy
+                + match im.y {
+                    YPos::From(v) => v,
+                    YPos::Middle => (ch - im.h) / 2.0,
+                    YPos::End => ch - im.h,
+                };
+            (y, im.page.unwrap_or(page))
+        } else {
+            (spec.body_top() + at.1 + dy, page)
+        };
+        out.push((
+            pg,
+            PlacedImage {
+                para: who.0,
+                id: who.1.to_owned(),
+                anchor: im.anchor,
+                x,
+                y,
+                w: im.w,
+                h: im.h,
+                href: im.href.clone(),
+                alt: im.alt.clone(),
+            },
+        ));
+    }
+}
+
+/// The `as-char` pictures of a placed line: standing on its baseline.
+fn place_line_images(
+    l: &PLine,
+    spec: &crate::input::PageSpec,
+    at: (f32, f32),
+    page: usize,
+    who: (usize, &str),
+    out: &mut Vec<(usize, PlacedImage)>,
+) {
+    for im in &l.images {
+        out.push((
+            page,
+            PlacedImage {
+                para: who.0,
+                id: who.1.to_owned(),
+                anchor: ImgAnchor::AsChar,
+                x: spec.left + at.0 + im.x,
+                y: spec.body_top() + at.1 + l.baseline - im.h,
+                w: im.w,
+                h: im.h,
+                href: im.href.clone(),
+                alt: im.alt.clone(),
+            },
+        ));
     }
 }
 
@@ -918,6 +1149,7 @@ impl Engine for Paginator {
             None => {
                 self.starts.clear();
                 self.placed.clear();
+                self.placed_img.clear();
                 self.pages.pages.clear();
                 self.paginate_from(
                     doc,
@@ -981,6 +1213,7 @@ impl Paginator {
             }],
             style,
             notes: Vec::new(),
+            images: Vec::new(),
             map: Default::default(),
         };
         self.para_box(&note, width)

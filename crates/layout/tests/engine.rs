@@ -236,3 +236,242 @@ fn spliced_layout_equals_a_fresh_one() {
         );
     }
 }
+
+// ------------------------------------------------------------- pictures
+
+mod images {
+    use super::*;
+    use skriv_layout::input::{Block, Doc, Img, ImgAnchor, XPos, YPos};
+
+    fn img(anchor: ImgAnchor, at: usize, w: f32, h: f32) -> Img {
+        Img {
+            anchor,
+            at,
+            w,
+            h,
+            x: XPos::From(10.0),
+            x_page: anchor == ImgAnchor::Page,
+            y: YPos::From(4.0),
+            y_page: anchor == ImgAnchor::Page,
+            reserve: anchor == ImgAnchor::Para,
+            page: None,
+            href: format!("Pictures/{at}-{w}.png"),
+            alt: "alt".into(),
+        }
+    }
+
+    fn para_mut(doc: &mut Doc, block: usize) -> &mut skriv_layout::input::Para {
+        match &mut doc.blocks[block] {
+            Block::Para(p) => p,
+            Block::Table(_) => panic!("a table"),
+        }
+    }
+
+    /// Pictures of every kind in a generated document: an `as-char` one in
+    /// paragraph 2, two paragraph-anchored in 4, a page-anchored in 6 (and
+    /// one fixed to page 2).
+    fn with_images() -> Doc {
+        let mut doc = small(60, false);
+        let p = para_mut(&mut doc, 2);
+        p.insert(5, '\u{FFFC}');
+        p.map.segs.clear();
+        let n = p.char_len();
+        p.map.text(5);
+        p.map.atom(1);
+        p.map.text(n - 6);
+        p.images.push(img(ImgAnchor::AsChar, 5, 60.0, 90.0));
+        let p = para_mut(&mut doc, 3);
+        p.images.push(img(ImgAnchor::Para, 0, 100.0, 80.0));
+        p.images.push(img(ImgAnchor::Para, 0, 50.0, 30.0));
+        // Block 4 is a table: a picture in each kind in its first cell.
+        if let Block::Table(t) = &mut doc.blocks[4] {
+            let p = &mut t.rows[0][0].paras[0];
+            p.insert(0, '\u{FFFC}');
+            p.map.segs.clear();
+            let n = p.char_len();
+            p.map.atom(1);
+            p.map.text(n - 1);
+            p.images.push(img(ImgAnchor::AsChar, 0, 20.0, 50.0));
+            p.images.push(img(ImgAnchor::Para, 0, 30.0, 25.0));
+        }
+        let p = para_mut(&mut doc, 6);
+        p.images.push(img(ImgAnchor::Page, 0, 40.0, 40.0));
+        let mut far = img(ImgAnchor::Page, 0, 41.0, 41.0);
+        far.page = Some(1);
+        p.images.push(far);
+        doc
+    }
+
+    fn fresh(doc: &Doc) -> u64 {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        layout_hash(e.layout(doc, &EditHint::Full))
+    }
+
+    #[test]
+    fn each_anchor_is_placed_as_documented() {
+        let plain = small(60, false);
+        let doc = with_images();
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        let pages = e.layout(&doc, &EditHint::Full).clone();
+        let all: Vec<_> = pages.pages.iter().flat_map(|p| &p.images).collect();
+        assert_eq!(all.len(), 7, "{all:?}");
+        // As-char: on the baseline of a line at least as tall as it.
+        let c = all
+            .iter()
+            .find(|i| i.anchor == ImgAnchor::AsChar && i.w == 60.0)
+            .unwrap();
+        let line = pages
+            .pages
+            .iter()
+            .flat_map(|p| &p.lines)
+            .find(|l| l.para == 2 && l.range.contains(&5))
+            .unwrap();
+        assert!((c.y + c.h - line.baseline).abs() < 0.01, "{c:?} {line:?}");
+        assert!(line.height >= 90.0);
+        // The line holding it is as wide as the text before it plus the
+        // picture: the caret after it is 60 pt on from the one before.
+        let (a, b) = (
+            line.carets[5 - line.range.start],
+            line.carets[6 - line.range.start],
+        );
+        assert!((b - a - 60.0).abs() < 0.01, "{a} {b}");
+        assert!(
+            line.runs
+                .iter()
+                .all(|r| r.range.end <= 5 || r.range.start >= 6),
+            "no run draws the picture's character"
+        );
+        // Paragraph-anchored: the text starts below them, stacked.
+        let first = |pages: &skriv_layout::Pages, para| {
+            pages
+                .pages
+                .iter()
+                .flat_map(|p| &p.lines)
+                .find(|l| l.para == para)
+                .map(|l| l.y)
+                .unwrap()
+        };
+        let mut e2 = Paginator::new(test_fonts());
+        e2.breaker = Breaker::Greedy;
+        e2.layout(&plain, &EditHint::Full);
+        let stacked: Vec<_> = all
+            .iter()
+            .filter(|i| i.anchor == ImgAnchor::Para && i.para == 3)
+            .collect();
+        assert_eq!(stacked.len(), 2);
+        // The text starts 4 + 80, then 4 + 30, below the paragraph's top.
+        let top = stacked[0].y - doc.page.body_top() - 4.0;
+        assert!((first(&pages, 3) - doc.page.body_top() - top - 118.0).abs() < 0.5);
+        assert!(stacked[1].y >= stacked[0].y + 80.0);
+        assert!((stacked[0].x - (doc.page.left + 10.0)).abs() < 0.01);
+        // Page-anchored: from the page's corner, no space taken; one on the
+        // page it names.
+        let on_page = |w: f32| {
+            pages
+                .pages
+                .iter()
+                .position(|p| p.images.iter().any(|i| i.w == w))
+                .unwrap()
+        };
+        let near = all.iter().find(|i| i.w == 40.0).unwrap();
+        assert_eq!((near.x, near.y), (10.0, 4.0));
+        assert_eq!(on_page(41.0), 1);
+        let anchored = doc.paras()[9];
+        let bx = e2.para_box(anchored, doc.page.body_width());
+        assert_eq!(bx.lead, 0.0, "a page-anchored picture takes no space");
+    }
+
+    #[test]
+    fn incremental_layout_with_pictures_equals_a_fresh_one() {
+        let mut doc = with_images();
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        // Type in front of the as-char picture, in the picture's own
+        // paragraph, in front of it, and above the others.
+        for (para, off) in [
+            (2usize, 2usize),
+            (2, 2),
+            (2, 9),
+            (3, 3),
+            (1, 0),
+            (5, 1),
+            (8, 1),
+        ] {
+            doc.para_mut(para).unwrap().insert(off, 'æ');
+            e.layout(&doc, &EditHint::Para(para));
+            assert_eq!(layout_hash(e.pages()), fresh(&doc), "edit {para}:{off}");
+        }
+        let at = doc.paras()[2].images[0].at;
+        assert_eq!(at, 5 + 2, "typing before the picture moves it");
+        // Enough typing in paragraph 1 to push everything down.
+        for i in 0..400 {
+            doc.para_mut(1).unwrap().insert(i, 'x');
+            e.layout(&doc, &EditHint::Para(1));
+        }
+        assert_eq!(layout_hash(e.pages()), fresh(&doc), "pushed down");
+    }
+
+    #[test]
+    fn spliced_layout_with_pictures_equals_a_fresh_one() {
+        let mut doc = with_images();
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        // Enter in paragraph 1: everything below it, pictures included,
+        // moves one paragraph on.
+        let Block::Para(p) = doc.blocks[1].clone() else {
+            panic!()
+        };
+        let mut a = p.clone();
+        let mut b = p.clone();
+        a.text = "Første".into();
+        a.spans[0].range = 0..a.char_len();
+        a.spans.truncate(1);
+        b.text = "Anden".into();
+        b.spans[0].range = 0..b.char_len();
+        b.spans.truncate(1);
+        b.id = format!("{}-b", p.id);
+        doc.blocks.splice(1..=1, [Block::Para(a), Block::Para(b)]);
+        let pages = e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: 1,
+                removed: 1,
+                inserted: 2,
+                flat_delta: 1,
+            },
+        );
+        assert_eq!(layout_hash(pages), fresh(&doc), "split");
+        let ids: Vec<usize> = e
+            .pages()
+            .pages
+            .iter()
+            .flat_map(|p| &p.images)
+            .map(|i| i.para)
+            .collect();
+        assert!(
+            ids.contains(&3) && ids.contains(&4) && ids.contains(&5) && ids.contains(&10),
+            "{ids:?}"
+        );
+        // And a join, back again.
+        let Block::Para(mut j) = doc.blocks[1].clone() else {
+            panic!()
+        };
+        j.text = "Første Anden".into();
+        j.spans[0].range = 0..j.char_len();
+        doc.blocks.splice(1..=2, [Block::Para(j)]);
+        let pages = e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: 1,
+                removed: 2,
+                inserted: 1,
+                flat_delta: -1,
+            },
+        );
+        assert_eq!(layout_hash(pages), fresh(&doc), "join");
+    }
+}

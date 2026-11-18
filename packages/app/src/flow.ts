@@ -12,7 +12,7 @@
 // the rest (pages pushed down by an edit) are queued and redrawn in idle
 // time.
 
-import type { BlockInfo, Doc, ParaInfo, Run } from './core'
+import type { BlockInfo, Doc, PageImage, ParaInfo, Run } from './core'
 import { drawPages, font, GAP, PX, pageTop, runBox } from './geometry'
 
 export class Flow {
@@ -20,13 +20,45 @@ export class Flow {
   private tableEls = new Map<string, { el: HTMLElement; ids: string }>()
   private queue = new Set<string>()
   private idle = 0
+  /** Pictures fixed to pages: above the paper, below the text. */
+  private layer: HTMLElement
+  private layerVersion = -1
 
   constructor(
     public doc: Doc,
     readonly docEl: HTMLElement,
     readonly pagesEl: HTMLElement,
     readonly flow: HTMLElement,
-  ) {}
+  ) {
+    this.layer = document.createElement('div')
+    this.layer.className = 'page-images'
+    docEl.insertBefore(this.layer, flow)
+  }
+
+  /** A picture, placed on its page. */
+  private imageEl(im: PageImage, page: number): HTMLImageElement | null {
+    const src = this.doc.imageUrl(im.href)
+    if (!src) return null
+    const el = document.createElement('img')
+    el.src = src
+    el.alt = im.alt
+    el.draggable = false
+    el.style.cssText = `left:${im.x * PX}px;top:${pageTop(this.doc.spec, page) + im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
+    return el
+  }
+
+  private drawLayer(): void {
+    this.layerVersion = this.doc.pageImages
+    const out: HTMLElement[] = []
+    this.doc.images.forEach((ims, page) => {
+      for (const im of ims) {
+        if (im.a !== 'page') continue
+        const el = this.imageEl(im, page)
+        if (el) out.push(el)
+      }
+    })
+    this.layer.replaceChildren(...out)
+  }
 
   /** Draw everything (a new document, or a new scale). */
   build(): void {
@@ -34,6 +66,7 @@ export class Flow {
     drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
     this.reconcile()
     for (const id of this.paraEls.keys()) this.renderPara(id)
+    this.drawLayer()
   }
 
   /** Start over with another document. */
@@ -111,6 +144,17 @@ export class Flow {
     const info = flat === undefined ? undefined : this.doc.paras[flat]
     const spec = this.doc.spec
     const out: HTMLElement[] = []
+    // Pictures at the paragraph come first, in reading order; those in a
+    // line go with its text, by position.
+    const inline: [PageImage, number][] = []
+    for (const [im, page] of this.doc.imagesOf(id)) {
+      if (im.a === 'char') {
+        inline.push([im, page])
+        continue
+      }
+      const el = this.imageEl(im, page)
+      if (el) out.push(el)
+    }
     this.doc.linesOf(id).forEach(([l, page], i) => {
       if (i === 0 && info?.label) {
         const lab = document.createElement('span')
@@ -140,6 +184,14 @@ export class Flow {
         })
         out.push(lab)
       }
+      // Pictures in this line stand on its baseline.
+      const here: [number, HTMLElement][] = []
+      for (const [im, p] of inline) {
+        if (p !== page || Math.abs(im.y + im.h - l.b) > 0.01) continue
+        const el = this.imageEl(im, page)
+        if (el) here.push([im.x, el])
+      }
+      here.sort((a, b) => a[0] - b[0])
       for (const r of l.runs) {
         const span = document.createElement('span')
         span.className = 'r'
@@ -150,8 +202,13 @@ export class Flow {
         const deco = r[9] ? ';text-decoration:underline' : ''
         const col = r[10] ? `;color:${r[10]}` : ''
         span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${deco}${col}`
+        // Keep reading order across the line: pictures before the run they precede.
+        while (here.length && (here[0] as [number, HTMLElement])[0] <= r[0] + 0.01) {
+          out.push((here.shift() as [number, HTMLElement])[1])
+        }
         out.push(span)
       }
+      for (const [, el] of here) out.push(el)
       const last = l.runs[l.runs.length - 1]
       if (l.hy && last) {
         const hy = document.createElement('span')
@@ -179,6 +236,7 @@ export class Flow {
   /** Redraw touched paragraphs: those in view now, the rest when idle. */
   update(touched: Set<string>, pageCountChanged: boolean): void {
     if (pageCountChanged) drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
+    if (this.layerVersion !== this.doc.pageImages) this.drawLayer()
     const [a, b] = this.visiblePages()
     for (const id of touched) {
       const pages = this.doc.paraPages.get(id)

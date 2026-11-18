@@ -7,7 +7,8 @@
 //! lists, and size table columns.
 //!
 //! Spike scope: what the Danish municipal letter and the generated corpus
-//! use. Not handled: frames and images (skipped), footnote bodies (only the
+//! use. Not handled: text frames (skipped; pictures are placed, see
+//! `Builder::image`), footnote bodies (only the
 //! citation is shown), tab stops (a tab is a space), multi-column sections.
 
 use std::cell::RefCell;
@@ -208,7 +209,7 @@ fn page_spec(doc: &Document) -> PageSpec {
 /// nobody mistakes a gap in our layout for a gap in their file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Omissions {
-    /// Frames holding an image.
+    /// Frames holding an image we can't draw (linked, or no size).
     pub images: usize,
     /// Frames holding text, and other frames.
     pub frames: usize,
@@ -560,6 +561,7 @@ impl Builder<'_> {
             spans: acc.spans,
             style,
             notes: acc.notes,
+            images: acc.images,
             map: acc.map,
         }
     }
@@ -685,11 +687,20 @@ impl Builder<'_> {
                     Self::push(acc, cit, &small);
                 }
                 Inline::Frame(f) => {
-                    let mut o = self.omitted.borrow_mut();
                     if f.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
-                        o.images += 1;
+                        match self.image(f, acc.len) {
+                            Some(img) if img.anchor == input::ImgAnchor::AsChar => {
+                                // One character in the line, as wide as the
+                                // picture; the CRDT still counts the frame as
+                                // one object.
+                                Self::push(acc, "\u{FFFC}", cs);
+                                acc.images.push(img);
+                            }
+                            Some(img) => acc.images.push(img),
+                            None => self.omitted.borrow_mut().images += 1,
+                        }
                     } else {
-                        o.frames += 1;
+                        self.omitted.borrow_mut().frames += 1;
                     }
                 }
                 Inline::Annotation(_) => self.omitted.borrow_mut().comments += 1,
@@ -709,6 +720,94 @@ impl Builder<'_> {
     }
 }
 
+impl Builder<'_> {
+    /// A frame around a picture, placed as the file anchors it; none if we
+    /// can't draw it (a linked file, no size, anchored to another frame).
+    ///
+    /// Approximations: text doesn't wrap around a picture. One anchored to
+    /// a paragraph or character (without `style:wrap="run-through"`) takes
+    /// the full width: the paragraph's text starts below it. One on the
+    /// page, or running through the text, takes no space.
+    fn image(&self, f: &Frame, at: usize) -> Option<input::Img> {
+        use input::{ImgAnchor, XPos, YPos};
+        let href = f.children.iter().find_map(|c| match c {
+            FrameChild::Image(i) => i.href(),
+            _ => None,
+        })?;
+        // Pictures in the package only: not linked files.
+        if href.is_empty() || href.contains(':') || href.starts_with("../") || href.starts_with('/')
+        {
+            return None;
+        }
+        let href = href.strip_prefix("./").unwrap_or(href);
+        let w = f.attrs.get("svg:width").and_then(length)?;
+        let h = f
+            .attrs
+            .get("svg:height")
+            .or_else(|| f.attrs.get("fo:min-height"))
+            .and_then(length)?;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let mut anchor = match f.anchor()? {
+            "as-char" => ImgAnchor::AsChar,
+            "paragraph" | "char" => ImgAnchor::Para,
+            "page" => ImgAnchor::Page,
+            _ => return None,
+        };
+        let gp = |attr: &str| {
+            f.attrs
+                .get("draw:style-name")
+                .and_then(|n| {
+                    self.styles
+                        .resolve("graphic", n, "style:graphic-properties", attr)
+                })
+                .map(|r| r.value)
+        };
+        let (hpos, hrel) = (gp("style:horizontal-pos"), gp("style:horizontal-rel"));
+        let (vpos, vrel) = (gp("style:vertical-pos"), gp("style:vertical-rel"));
+        let wrap = gp("style:wrap");
+        let off = |attr| f.attrs.get(attr).and_then(length).unwrap_or(0.0);
+        // Set against the page rather than the paragraph: fixed to the page.
+        if anchor == ImgAnchor::Para && matches!(vrel, Some("page" | "page-content")) {
+            anchor = ImgAnchor::Page;
+        }
+        let x = match hpos {
+            Some("center") => XPos::Center,
+            Some("right" | "outside") => XPos::End,
+            Some("left" | "inside") => XPos::From(0.0),
+            _ => XPos::From(off("svg:x")),
+        };
+        let y = match vpos {
+            Some("middle") => YPos::Middle,
+            Some("bottom") => YPos::End,
+            Some("top") => YPos::From(0.0),
+            _ => YPos::From(off("svg:y")),
+        };
+        let x_page = matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
+            || anchor == ImgAnchor::Page && hrel != Some("page-content");
+        let y_page = vrel != Some("page-content") && anchor == ImgAnchor::Page;
+        Some(input::Img {
+            anchor,
+            at,
+            w,
+            h,
+            x,
+            x_page,
+            y,
+            y_page,
+            reserve: anchor == ImgAnchor::Para && wrap != Some("run-through"),
+            page: f
+                .attrs
+                .get("text:anchor-page-number")
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1)),
+            href: href.to_owned(),
+            alt: f.alt_text().unwrap_or("").to_owned(),
+        })
+    }
+}
+
 /// A paragraph's text, runs, notes and map as they are built.
 #[derive(Default)]
 struct Acc {
@@ -717,5 +816,6 @@ struct Acc {
     len: usize,
     spans: Vec<input::Span>,
     notes: Vec<input::Note>,
+    images: Vec<input::Img>,
     map: input::ParaMap,
 }

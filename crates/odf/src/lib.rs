@@ -242,6 +242,26 @@ impl Odt {
         self.package.names()
     }
 
+    /// The bytes of a part of the package (a picture, say), if it has one.
+    pub fn part(&self, name: &str) -> Option<Vec<u8>> {
+        self.package.read(name).ok().flatten()
+    }
+
+    /// The media type the manifest gives a part, if it gives one.
+    pub fn media_type(&self, name: &str) -> Option<String> {
+        let m = self.package.read_string("META-INF/manifest.xml").ok()??;
+        let key = format!("manifest:full-path=\"{name}\"");
+        m.split("<manifest:file-entry").find_map(|e| {
+            let e = e.split('>').next()?;
+            e.contains(&key).then(|| {
+                let k = "manifest:media-type=\"";
+                let s = e.find(k)? + k.len();
+                let n = e[s..].find('"')?;
+                Some(e[s..s + n].to_owned())
+            })?
+        })
+    }
+
     /// The original text of a part as read.
     pub fn source(&self, part: PartKind) -> Option<&str> {
         match part {

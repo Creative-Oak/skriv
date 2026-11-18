@@ -391,6 +391,20 @@ button.chip:hover {
 .flow table {
   border-collapse: collapse;
 }
+/* Pictures: placed by the engine like runs, and out of the way of the
+   pointer so a click lands on the text under them. */
+.page-images {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.page-images img,
+.flow img {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+  user-select: none;
+}
 .flow td {
   padding: 0;
 }

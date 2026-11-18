@@ -164,6 +164,7 @@ function open(bytes: Uint8Array, name: string): boolean {
     showError(`Kunne ikke åbne «${name}»: ${explain(e instanceof Error ? e.message : String(e))}`)
     return false
   }
+  const previous = current
   current = doc
   fileName = name
   handle = null
@@ -190,6 +191,7 @@ function open(bytes: Uint8Array, name: string): boolean {
   ui.scroller.scrollTop = 0
   if (!editing) editing = new Editing(host(), doc, flow)
   editing.reset(doc, flow)
+  previous?.dispose()
   // For measuring and debugging in development builds only.
   if (import.meta.env.DEV) Object.assign(window, { skriv: { doc, editing, flow, session } })
   editing.focus()

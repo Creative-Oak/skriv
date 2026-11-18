@@ -224,6 +224,7 @@ impl Editor {
             styles_added: false,
         };
         ed.find_locked();
+        ed.count_missing_images();
         ed.relayout(&EditHint::Full);
         Ok(ed)
     }
@@ -238,6 +239,29 @@ impl Editor {
 
     pub fn omitted(&self) -> &Omissions {
         &self.omitted
+    }
+
+    /// A picture of the document (`Pictures/xyz.png`): its bytes and media
+    /// type, or none if the package has no such part or it isn't a kind a
+    /// browser draws.
+    pub fn image(&self, href: &str) -> Option<(Vec<u8>, String)> {
+        let href = href.strip_prefix("./").unwrap_or(href);
+        let bytes = self.odt.part(href)?;
+        let mime = image_mime(href, &bytes, self.odt.media_type(href).as_deref())?;
+        Some((bytes, mime.to_owned()))
+    }
+
+    /// Pictures the layout places but the package doesn't hold: they can't
+    /// be drawn, so they count as omitted.
+    fn count_missing_images(&mut self) {
+        let missing = self
+            .input
+            .paras()
+            .iter()
+            .flat_map(|p| &p.images)
+            .filter(|i| self.image(&i.href).is_none())
+            .count();
+        self.omitted.images += missing;
     }
 
     pub fn title(&self) -> Option<&str> {
@@ -1297,6 +1321,7 @@ impl Editor {
         self.input = input;
         self.omitted = omitted;
         self.find_locked();
+        self.count_missing_images();
     }
 
     fn finish(&mut self, hint: EditHint, structural: bool, caret: Pos) -> Outcome {
@@ -1350,6 +1375,38 @@ impl Editor {
     }
 }
 
+/// The media type of a picture a browser can draw: from its bytes, else
+/// its name, else the manifest's word for it.
+fn image_mime(name: &str, bytes: &[u8], manifest: Option<&str>) -> Option<&'static str> {
+    let head = &bytes[..bytes.len().min(512)];
+    let text = String::from_utf8_lossy(head);
+    let sniffed = if bytes.starts_with(b"\x89PNG") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if text.contains("<svg") {
+        Some("image/svg+xml")
+    } else {
+        None
+    };
+    if sniffed.is_some() {
+        return sniffed;
+    }
+    let ext = name.rsplit('.').next().map(str::to_ascii_lowercase);
+    match (ext.as_deref(), manifest) {
+        (Some("svg"), _) | (_, Some("image/svg+xml")) => Some("image/svg+xml"),
+        (Some("png"), _) | (_, Some("image/png")) => Some("image/png"),
+        (Some("jpg" | "jpeg"), _) | (_, Some("image/jpeg")) => Some("image/jpeg"),
+        (Some("gif"), _) | (_, Some("image/gif")) => Some("image/gif"),
+        (Some("webp"), _) | (_, Some("image/webp")) => Some("image/webp"),
+        _ => None,
+    }
+}
+
 /// What a page shows, independent of flat paragraph numbering.
 fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1371,6 +1428,9 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
         for r in &l.runs {
             (q(r.x), r.bold, r.italic, q(r.size), q(r.word_spacing)).hash(&mut h);
         }
+    }
+    for i in &p.images {
+        (&i.id, &i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
     }
     h.finish()
 }
