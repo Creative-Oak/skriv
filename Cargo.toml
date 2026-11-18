@@ -11,7 +11,7 @@ rust-version = "1.100"
 skriv-model = { path = "crates/model" }
 skriv-odf = { path = "crates/odf" }
 quick-xml = "0.42"
-zip = { version = "9.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "1.29", features = ["v7"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
@@ -40,12 +40,45 @@ opt-level = 2
 opt-level = 1
 
 # The browser build of the core (@skriv/core): whole-program optimisation,
-# no unwinding. Speed over size (opt-level 3; "z" saves only 8%): layout
-# runs on every keystroke. Not stripped: wasm-bindgen reads the features
-# section.
+# no unwinding, then `wasm-opt -O3` (packages/core/build.sh). Speed over size
+# where the work is on every keystroke (layout: opt-level 3); size where the
+# code is big and not on the typing path. Not stripped here: wasm-bindgen
+# reads the features section, and twiggy needs the names (wasm-opt strips
+# them). Measured in docs/phase1/m8-size.md: "z" instead of "s" below saves
+# another 170 KB gzipped but makes typing 17 % slower; "s" for the editor,
+# model and ODF crates makes Enter 34 % slower.
 [profile.wasm]
 inherits = "release"
 opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Loro (the CRDT) and the JSON across the wasm boundary: "s".
+[profile.wasm.package.loro]
+opt-level = "s"
+[profile.wasm.package.loro-internal]
+opt-level = "s"
+[profile.wasm.package.loro-delta]
+opt-level = "s"
+[profile.wasm.package.loro-common]
+opt-level = "s"
+[profile.wasm.package.loro-kv-store]
+opt-level = "s"
+[profile.wasm.package.generic-btree]
+opt-level = "s"
+[profile.wasm.package.serde_columnar]
+opt-level = "s"
+[profile.wasm.package.skriv-crdt]
+opt-level = "s"
+[profile.wasm.package.serde_json]
+opt-level = "s"
+# Shaping: the font parser and the shaper are large and measured no slower.
+[profile.wasm.package.harfrust]
+opt-level = "s"
+[profile.wasm.package.read-fonts]
+opt-level = "s"
+[profile.wasm.package.skrifa]
+opt-level = "s"
+[profile.wasm.package.fontique]
+opt-level = "s"

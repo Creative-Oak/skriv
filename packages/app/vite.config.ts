@@ -2,11 +2,102 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { defineConfig } from 'vite'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { extname, join } from 'node:path'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
+import { defineConfig, type Plugin } from 'vite'
+
+/** The layout fonts `src/core.ts` fetches at start-up. */
+const FONTS = [
+  'LiberationSerif-Regular.ttf',
+  'LiberationSerif-Bold.ttf',
+  'LiberationSerif-Italic.ttf',
+  'LiberationSerif-BoldItalic.ttf',
+  'LiberationSans-Regular.ttf',
+  'LiberationSans-Bold.ttf',
+  'LiberationSans-Italic.ttf',
+  'LiberationSans-BoldItalic.ttf',
+]
+
+/**
+ * Start the big downloads (the core's wasm, then the fonts) from the HTML
+ * itself, before the script that asks for them has been fetched and run.
+ * `fetch()` finds the preloaded responses: `crossorigin` makes the preload
+ * a same-origin CORS request with credentials like theirs.
+ */
+function preload(): Plugin {
+  let base = '/'
+  return {
+    name: 'skriv-preload',
+    configResolved: (c) => {
+      base = c.base
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, ctx) {
+        const wasm = Object.keys(ctx.bundle ?? {}).find((f) => /skriv_wasm_bg.*\.wasm$/.test(f))
+        if (!wasm) return []
+        const href = [`${base}${wasm}`, ...FONTS.map((f) => `${base}fonts/${f}`)]
+        return href.map((h) => ({
+          tag: 'link',
+          attrs: { rel: 'preload', as: 'fetch', href: h, crossorigin: '' },
+          injectTo: 'head-prepend' as const,
+        }))
+      },
+    },
+  }
+}
+
+/**
+ * Write `.br` and `.gz` next to every file worth compressing, so a static
+ * host that serves precompressed files (nginx `brotli_static` and
+ * `gzip_static`, Caddy `precompressed`, most CDNs) sends the best encoding
+ * with no per-request cost. The wasm goes from 5 MB to 1.4 MB over the wire.
+ * Hosts that compress on the fly need nothing from these.
+ */
+function precompress(): Plugin {
+  const types = new Set(['.wasm', '.js', '.css', '.html', '.ttf', '.json', '.dic', '.aff', '.svg'])
+  let out = 'dist'
+  const walk = (dir: string, files: string[] = []): string[] => {
+    for (const name of readdirSync(dir)) {
+      const f = join(dir, name)
+      if (statSync(f).isDirectory()) walk(f, files)
+      else if (types.has(extname(f)) && statSync(f).size > 1024) files.push(f)
+    }
+    return files
+  }
+  return {
+    name: 'skriv-precompress',
+    apply: 'build',
+    configResolved: (c) => {
+      out = c.build.outDir
+    },
+    closeBundle: {
+      order: 'post',
+      handler() {
+        for (const f of walk(out)) {
+          const raw = readFileSync(f)
+          writeFileSync(
+            `${f}.br`,
+            brotliCompressSync(raw, {
+              params: {
+                [constants.BROTLI_PARAM_QUALITY]: 11,
+                [constants.BROTLI_PARAM_LGWIN]: 24,
+                [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+              },
+            }),
+          )
+          writeFileSync(`${f}.gz`, gzipSync(raw, { level: 9 }))
+        }
+      },
+    },
+  }
+}
 
 export default defineConfig({
   build: { target: 'es2023' },
   // The proofing worker imports wasm: it needs modules, not a classic script.
   worker: { format: 'es' },
+  plugins: [preload(), precompress()],
   server: { port: 5190 },
 })

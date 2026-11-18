@@ -45,6 +45,9 @@ changes are announced through one live region, and F6 / Ctrl+/ (shortcuts)
 make it usable without a mouse; the test with VoiceOver and NVDA is still to
 do (the open risk from Spike 2); see
 [docs/phase1/m7-accessibility.md](docs/phase1/m7-accessibility.md).
+The core is 1.98 MB gzipped (1.44 MB brotli, down from 2.54 MB) and the build
+writes precompressed `.br` and `.gz` files for the host to serve; see
+[docs/phase1/m8-size.md](docs/phase1/m8-size.md).
 
 ```bash
 crates/layout/fetch-fonts.sh

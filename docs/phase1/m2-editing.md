@@ -155,10 +155,11 @@ measures this.
   paragraph to the item, not a new item), tables (rows, columns), images:
   milestone 3.
 - **Clipboard is plain text.**
-- **The core is 2.3 MB gzipped** (Loro and the codec added ≈ 1.4 MB to the
-  viewer's 0.84 MB). Size optimisation (`opt-level = "z"`) saves only 8%;
-  `wasm-opt` and loading the editor after the first paint are the next
-  steps.
+- **The core is 1.98 MB gzipped (1.44 MB brotli)**, down from 2.54 MB in
+  milestone 8 ([m8-size.md](m8-size.md)): `wasm-opt`, no `zopfli`, `opt-level
+  = "s"` for Loro and the font stack. Loro is still the largest part;
+  `"z"` for it would save 0.13 MB more but slows typing 17%. Loading the
+  editor after the first paint (a second wasm module) is the next step.
 - **Saving writes plain ODT.** The skriv state Spike 4 puts in the file
   (IDs, version, snapshot, so a copy edited in LibreOffice comes back as a
   suggestion) isn't written yet.

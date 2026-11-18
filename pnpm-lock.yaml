@@ -43,7 +43,11 @@ importers:
         specifier: 8.3.8
         version: 8.3.8(@types/node@22.20.5)
 
-  packages/core: {}
+  packages/core:
+    devDependencies:
+      binaryen:
+        specifier: 132.0.0
+        version: 132.0.0
 
   packages/proofing: {}
 
@@ -417,6 +421,10 @@ packages:
   axe-core@4.10.3:
     resolution: {integrity: sha512-Xm7bpRXnDSX2YE2YFfBk2FnF0ep6tmG7xPh8iHee8MIcrgq762Nkce856dYtJYLkuIoYZvGfTs/PbZhideTcEg==}
     engines: {node: '>=4'}
+
+  binaryen@132.0.0:
+    resolution: {integrity: sha512-4Usg7yEvwO3FMso3Oov6qkOOHSod1IEv+boKkh77kTljM+eNBouqCTbqWswGzbG+vDNO/b/v2C4gfEh1WgB9Lg==}
+    hasBin: true
 
   chai@6.3.0:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
@@ -920,6 +928,8 @@ snapshots:
   assertion-error@2.0.1: {}
 
   axe-core@4.10.3: {}
+
+  binaryen@132.0.0: {}
 
   chai@6.3.0: {}
 

@@ -107,6 +107,21 @@ Tooling: `@biomejs/biome` (MIT OR Apache-2.0), `typescript`
 (Apache-2.0), `vitest` (MIT). `packages/app` adds `vite` 8.3.8 (MIT) for its
 dev server and build; it has no runtime dependency other than `@skriv/core`.
 
+## Core size (verified 2026-11-18)
+
+See [phase1/m8-size.md](phase1/m8-size.md).
+
+| Tool | Licence | Used for |
+|---|---|---|
+| `binaryen` 132.0.0 (npm; Binaryen's `wasm-opt`, as wasm) | Apache-2.0 | Optimises the core's wasm in `packages/core/build.sh` (a devDependency of `@skriv/core`: a build tool, nothing of it ships) |
+| `twiggy` 0.8.0 | Apache-2.0 OR MIT | Measuring what is big in the wasm (not a dependency; `cargo install twiggy`) |
+| `brotli` command line | MIT | Measuring brotli sizes (not a dependency) |
+
+No new Rust crates: the change takes features *out* (`zip` without
+`zopfli`, Apache-2.0, and `loro` without `counter`), so the dependency list
+only gets shorter. The app's build compresses with Node's built-in `zlib`
+(gzip and brotli), no package.
+
 ## Phase 1, milestone 2: editing (verified 2026-11-18)
 
 No new third-party licences. `loro` 1.18.0 (MIT, vetted in Spike 3) now
