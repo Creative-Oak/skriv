@@ -9,7 +9,7 @@
 
 import './style.css'
 import { type Align, Doc, type Omissions, type Outcome, start } from './core'
-import { Editing } from './editing'
+import { Editing, type TableOp } from './editing'
 import { Flow } from './flow'
 import { GAP, PX, PX_100, pageTop, setScale } from './geometry'
 
@@ -53,6 +53,8 @@ const ui = {
   underline: $<HTMLButtonElement>('underline'),
   formatBtn: $<HTMLButtonElement>('format-btn'),
   formatMenu: $('format-menu'),
+  tableBtn: $<HTMLButtonElement>('table-btn'),
+  tableMenu: $('table-menu'),
   bullets: $<HTMLButtonElement>('bullets'),
   numbers: $<HTMLButtonElement>('numbers'),
 }
@@ -176,6 +178,8 @@ function open(bytes: Uint8Array, name: string): boolean {
   ui.formatBtn.disabled = false
   closeMenu(false)
   closeFormat(false)
+  closeTable(false)
+  ui.tableBtn.disabled = false
   const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
   ui.title.textContent = title
   document.title = `${title} — skriv`
@@ -262,6 +266,13 @@ const REFUSALS: Record<string, string> = {
     'En markering ind i eller ud af en tabel kan ikke slettes endnu.',
   "a selection across a table can't be deleted yet":
     'En markering hen over en tabel kan ikke slettes endnu.',
+  'not in a table': 'Markøren står ikke i en tabel.',
+  'the table has merged cells here':
+    'Tabellen har sammenlagte celler her, så det kan ikke lade sig gøre endnu.',
+  "the last row can't be deleted": 'Den sidste række kan ikke slettes.',
+  "the last column can't be deleted": 'Den sidste kolonne kan ikke slettes.',
+  'a table needs 1 to 200 rows and 1 to 26 columns':
+    'En tabel skal have 1 til 200 rækker og 1 til 26 kolonner.',
 }
 
 let noteTimer = 0
@@ -372,6 +383,7 @@ for (const b of [
   ui.numbers,
   ui.styleBtn,
   ui.formatBtn,
+  ui.tableBtn,
 ])
   b.addEventListener('mousedown', (e) => e.preventDefault())
 ui.bold.addEventListener('click', () => editing?.toggle('bold', performance.now()))
@@ -388,6 +400,7 @@ ui.styleBtn.addEventListener('click', () => {
 function openMenu(): void {
   if (!current || !editing) return
   closeFormat(false)
+  closeTable(false)
   const st = current.paraStyle(editing.head[0])
   const items: HTMLElement[] = []
   const direct = [...new Set((st?.direct ?? []).map(propName))]
@@ -455,6 +468,7 @@ ui.styleMenu.addEventListener('keydown', (e) => {
 addEventListener('pointerdown', (e) => {
   if (!ui.pill.contains(e.target as Node)) closeMenu(false)
   if (!ui.formatBtn.parentElement?.contains(e.target as Node)) closeFormat(false)
+  if (!ui.tableBtn.parentElement?.contains(e.target as Node)) closeTable(false)
 })
 
 // ------------------------------------------------------------- Formatér menu
@@ -488,6 +502,7 @@ ui.formatBtn.addEventListener('click', () => {
 function openFormat(): void {
   if (!editing) return
   closeMenu(false)
+  closeTable(false)
   const s = editing.state()
   const ed = editing
   const apply = (f: () => void) => () => {
@@ -590,6 +605,78 @@ ui.formatMenu.addEventListener('keydown', (e) => {
     editing?.focus()
   } else if (e.key === 'Tab') {
     closeFormat(false)
+  }
+})
+
+// ------------------------------------------------------------- Tabel menu
+
+const TABLE_ITEMS: [op: TableOp, label: string, needsTable: boolean][] = [
+  ['insert', 'Indsæt tabel', false],
+  ['row-above', 'Indsæt række over', true],
+  ['row-below', 'Indsæt række under', true],
+  ['delete-row', 'Slet række', true],
+  ['col-left', 'Indsæt kolonne til venstre', true],
+  ['col-right', 'Indsæt kolonne til højre', true],
+  ['delete-col', 'Slet kolonne', true],
+]
+
+ui.tableBtn.addEventListener('mousedown', (e) => e.preventDefault())
+ui.tableBtn.addEventListener('click', () => {
+  if (ui.tableMenu.hidden) openTable()
+  else closeTable(true)
+})
+
+function openTable(): void {
+  if (!editing || !current) return
+  closeMenu(false)
+  closeFormat(false)
+  const ed = editing
+  const inTable = current.inTable(ed.head[0])
+  ui.tableMenu.replaceChildren(
+    ...TABLE_ITEMS.map(([op, label, needsTable]) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.setAttribute('role', 'menuitem')
+      b.dataset.op = op
+      b.textContent = label
+      b.disabled = needsTable && !inTable
+      b.addEventListener('click', () => {
+        closeTable(false)
+        ed.tableEdit(op, performance.now())
+        ed.focus()
+      })
+      return b
+    }),
+  )
+  ui.tableMenu.hidden = false
+  ui.tableBtn.setAttribute('aria-expanded', 'true')
+  ui.tableMenu.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+}
+
+function closeTable(refocus: boolean): void {
+  if (ui.tableMenu.hidden) return
+  ui.tableMenu.hidden = true
+  ui.tableBtn.setAttribute('aria-expanded', 'false')
+  if (refocus) ui.tableBtn.focus()
+}
+
+ui.tableMenu.addEventListener('keydown', (e) => {
+  const buttons = [...ui.tableMenu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+  const i = buttons.indexOf(document.activeElement as HTMLElement)
+  const n = buttons.length
+  const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
+  if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    e.preventDefault()
+    buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
+  } else if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault()
+    buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    closeTable(false)
+    editing?.focus()
+  } else if (e.key === 'Tab') {
+    closeTable(false)
   }
 })
 
@@ -834,8 +921,6 @@ function omissionItems(o: Omissions): string[] {
   if (o.frames) out.push(plural(o.frames, 'tekstfelt eller ramme', 'tekstfelter eller rammer'))
   if (o.comments) out.push(plural(o.comments, 'kommentar', 'kommentarer'))
   if (o.footnotes) out.push(`teksten i ${plural(o.footnotes, 'fodnote', 'fodnoter')}`)
-  if (o.table_borders)
-    out.push(`kanter og skygger i ${plural(o.table_borders, 'tabel', 'tabeller')}`)
   if (o.columns) out.push(`spalter (${plural(o.columns, 'sted', 'steder')} vist som én spalte)`)
   if (o.page_styles) out.push(`skift af sidetypografi (${plural(o.page_styles, 'sted', 'steder')})`)
   if (o.header_footer) out.push('sidehoved og sidefod')

@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "ÆØÅskriv"
+ROW_MARK = "RÆKKEskriv"
 
 
 def main():
@@ -86,6 +87,16 @@ def main():
             lists_ok += 1
         else:
             lists_bad.append(r["file"])
+    # A row inserted into the first plain table, with a marker in it: skriv
+    # finds it on reopening, and LibreOffice's export has the marker.
+    rows_tried = [r for r in edited if r.get("row_attempted")]
+    rows_added = [r for r in rows_tried if r.get("row_added")]
+    rows_found = [r for r in rows_added if r.get("row_found")]
+    rows_lo = 0
+    for r in rows_added:
+        t = txt / (Path(r["file"]).stem + ".txt")
+        if t.exists() and ROW_MARK in t.read_text(encoding="utf-8", errors="replace"):
+            rows_lo += 1
     typed = sum(r["typed"] for r in edited)
     untouched = [sum(r["untouched"][0] for r in edited), sum(r["untouched"][1] for r in edited)]
     md = [
@@ -102,6 +113,9 @@ def main():
         f" insertions found, {sum(r.get('reopened_bold', 0) for r in edited)} of them bold,"
         f" {sum(r.get('reopened_styled', 0) for r in edited)} of {sum(r.get('styled', 0) for r in edited)}"
         f" underlined, red and centred",
+        f"- **Rows inserted into the first plain table of {len(rows_tried)} files:"
+        f" {len(rows_added)} made; found again by skriv on reopening: {len(rows_found)};"
+        f" found by LibreOffice: {rows_lo}**",
         f"- **Untouched elements preserved byte for byte: {untouched[0]} of {untouched[1]}**",
         f"- Offset maps that disagree with the CRDT: {sum(r['maps'] for r in edited)};"
         f" paragraphs not editable (held as opaque blocks):"
@@ -126,7 +140,7 @@ def main():
     ]
     (out / "summary.md").write_text("\n".join(md))
     (out / "report.json").write_text(json.dumps({"libreoffice": version, "rows": rows}, indent=1))
-    print("\n".join(md[:9]))
+    print("\n".join(md[:10]))
 
 
 if __name__ == "__main__":

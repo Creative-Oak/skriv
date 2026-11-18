@@ -6,7 +6,7 @@ import { defineConfig, devices } from '@playwright/test'
 import type { Options } from './e2e/fixtures'
 
 // A port of its own, so the tests never meet a dev server running on 5190.
-const PORT = 5191
+const PORT = Number(process.env.SKRIV_E2E_PORT ?? 5191)
 
 export default defineConfig<Options>({
   testDir: 'e2e',

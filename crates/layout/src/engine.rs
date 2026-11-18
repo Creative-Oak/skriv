@@ -30,7 +30,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::input::{Align, Block, Doc, Img, ImgAnchor, LineHeight, Para, XPos, YPos};
-use crate::{EditHint, Engine, Line, Page, Pages, PlacedImage, Run};
+use crate::{CellBox, EditHint, Engine, Line, Page, Pages, PlacedImage, Run};
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
     StyleProperty,
@@ -62,6 +62,8 @@ pub struct Paginator {
     placed: Vec<Vec<(usize, Line)>>,
     /// Per block: the pictures it placed, with their page.
     placed_img: Vec<Vec<(usize, PlacedImage)>>,
+    /// Per block: the table cell boxes it placed.
+    placed_cells: Vec<Vec<(usize, CellBox)>>,
     pages: Pages,
     pub stats: Stats,
     /// Pages the last `layout` call rebuilt (the view repaints only these).
@@ -78,6 +80,26 @@ pub struct Stats {
 /// A table row: its height and, per paragraph, (x, y within the row,
 /// layout, flat offset within the table).
 type TableRowBox = (f32, Vec<(f32, f32, Arc<ParaBox>, usize)>);
+
+/// A table laid out: rows, the cells' geometry, and which rows hold
+/// together (rows joined by a row span are never split over pages).
+struct TableBox {
+    rows: Vec<TableRowBox>,
+    cells: Vec<CellGeo>,
+    /// Row ranges, in order, covering all rows.
+    groups: Vec<Range<usize>>,
+}
+
+/// Where a cell is in its table: its first row, the rows it spans, x and
+/// width within the table, and what to draw.
+struct CellGeo {
+    row: usize,
+    span: usize,
+    x: f32,
+    w: f32,
+    borders: [Option<crate::input::Border>; 4],
+    background: Option<String>,
+}
 
 /// The pagination state at the start of a block.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -184,6 +206,7 @@ impl Paginator {
             starts: Vec::new(),
             placed: Vec::new(),
             placed_img: Vec::new(),
+            placed_cells: Vec::new(),
             pages: Pages::default(),
             stats: Stats::default(),
             rebuilt: 0..0,
@@ -642,34 +665,86 @@ impl Paginator {
 
     // ---------------------------------------------------------------- pages
 
-    fn table_rows(&mut self, t: &crate::input::Table) -> Vec<TableRowBox> {
-        // Each row: height and, per paragraph, (x, y within row, box, flat offset within table).
-        const PAD: f32 = 0.1 * 72.0 / 2.54;
+    fn table_rows(&mut self, t: &crate::input::Table) -> TableBox {
+        let nrows = t.rows.len();
         let mut flat = 0;
-        let mut out = Vec::new();
-        for row in &t.rows {
+        let mut heights = vec![0.0f32; nrows];
+        let mut rows: Vec<TableRowBox> = Vec::new();
+        let mut cells_geo = Vec::new();
+        // Cells that span rows: (row, span, height needed).
+        let mut spanning: Vec<(usize, usize, f32)> = Vec::new();
+        for (r, row) in t.rows.iter().enumerate() {
             let mut col = 0;
             let mut cells = Vec::new();
-            let mut h: f32 = 0.0;
             for cell in row {
-                let x: f32 = t.cols[..col.min(t.cols.len())].iter().sum();
-                let w: f32 = t.cols[col.min(t.cols.len())..(col + cell.colspan).min(t.cols.len())]
-                    .iter()
-                    .sum();
-                let mut y = PAD;
+                let c0 = cell.col.unwrap_or(col).min(t.cols.len());
+                let c1 = (c0 + cell.colspan.max(1)).min(t.cols.len());
+                let x: f32 = t.cols[..c0].iter().sum();
+                let w: f32 = t.cols[c0..c1].iter().sum();
+                let [pt, pr, pb, pl] = cell.padding;
+                let mut y = pt;
                 for p in &cell.paras {
-                    let b = self.para_box(p, (w - 2.0 * PAD).max(10.0));
+                    let b = self.para_box(p, (w - pl - pr).max(10.0));
                     y += b.space_before + b.lead;
-                    cells.push((x + PAD, y, b.clone(), flat));
+                    cells.push((x + pl, y, b.clone(), flat));
                     y += b.lines.iter().map(|l| l.height).sum::<f32>() + b.space_after;
                     flat += 1;
                 }
-                h = h.max(y + PAD);
-                col += cell.colspan;
+                let need = y + pb;
+                let span = cell.rowspan.max(1).min(nrows - r);
+                if span > 1 {
+                    spanning.push((r, span, need));
+                } else {
+                    heights[r] = heights[r].max(need);
+                }
+                if cell.borders.iter().any(Option::is_some) || cell.background.is_some() {
+                    cells_geo.push(CellGeo {
+                        row: r,
+                        span,
+                        x,
+                        w,
+                        borders: cell.borders.clone(),
+                        background: cell.background.clone(),
+                    });
+                }
+                col = c1;
             }
-            out.push((h, cells));
+            rows.push((0.0, cells));
         }
-        out
+        // A cell spanning rows grows the last row it spans, if it needs to.
+        for (r, span, need) in spanning {
+            let have: f32 = heights[r..r + span].iter().sum();
+            if need > have {
+                heights[r + span - 1] += need - have;
+            }
+        }
+        for (row, h) in rows.iter_mut().zip(&heights) {
+            row.0 = *h;
+        }
+        // Rows held together by row spans.
+        let mut spans_to = (0..nrows).collect::<Vec<_>>();
+        for (r, row) in t.rows.iter().enumerate() {
+            for cell in row {
+                spans_to[r] = spans_to[r].max((r + cell.rowspan.max(1) - 1).min(nrows - 1));
+            }
+        }
+        let mut groups = Vec::new();
+        let mut r = 0;
+        while r < nrows {
+            let mut end = spans_to[r];
+            let mut k = r;
+            while k <= end {
+                end = end.max(spans_to[k]);
+                k += 1;
+            }
+            groups.push(r..end + 1);
+            r = end + 1;
+        }
+        TableBox {
+            rows,
+            cells: cells_geo,
+            groups,
+        }
     }
 
     /// Paginate blocks from `from`, starting at `state`. Stops early once a
@@ -692,6 +767,8 @@ impl Paginator {
         self.placed.resize(doc.blocks.len(), Vec::new());
         self.placed_img.truncate(doc.blocks.len().max(from));
         self.placed_img.resize(doc.blocks.len(), Vec::new());
+        self.placed_cells.truncate(doc.blocks.len().max(from));
+        self.placed_cells.resize(doc.blocks.len(), Vec::new());
         let mut b = from;
         while b < doc.blocks.len() {
             if stop_after.is_some_and(|e| b > e) && old_starts.get(b) == Some(&state) {
@@ -703,6 +780,7 @@ impl Paginator {
             self.stats.blocks_paginated += 1;
             let mut lines: Vec<(usize, Line)> = Vec::new();
             let mut imgs: Vec<(usize, PlacedImage)> = Vec::new();
+            let mut cell_boxes: Vec<(usize, CellBox)> = Vec::new();
             match &doc.blocks[b] {
                 Block::Para(p) => {
                     let bx = self.para_box(p, width);
@@ -720,8 +798,8 @@ impl Paginator {
                                         .sum::<f32>()
                             }
                             Some(Block::Table(t)) => {
-                                let rows = self.table_rows(t);
-                                rows.first().map_or(0.0, |r| r.0)
+                                let tb = self.table_rows(t);
+                                tb.rows.first().map_or(0.0, |r| r.0)
                             }
                             None => 0.0,
                         }
@@ -854,14 +932,15 @@ impl Paginator {
                     state.y += bx.space_after;
                 }
                 Block::Table(t) => {
-                    let rows = self.table_rows(t);
+                    let tb = self.table_rows(t);
                     let paras: Vec<&Para> = t
                         .rows
                         .iter()
                         .flatten()
                         .flat_map(|c| c.paras.iter())
                         .collect();
-                    for (h, cells) in rows {
+                    for g in &tb.groups {
+                        let h: f32 = tb.rows[g.clone()].iter().map(|r| r.0).sum();
                         if state.y > 0.0 && state.y + h + state.notes > body_h {
                             state = Flow {
                                 page: state.page + 1,
@@ -869,25 +948,67 @@ impl Paginator {
                                 notes: 0.0,
                             };
                         }
-                        for (x, y, bx, k) in cells {
-                            let mut yy = state.y + y;
-                            let who = (starts_flat[b] + k, paras[k].id.as_str());
-                            place_anchored(
-                                &bx,
-                                &spec,
-                                (spec.left + x, yy - bx.lead),
-                                state.page,
-                                who,
-                                &mut imgs,
-                            );
-                            for l in &bx.lines {
-                                lines.push((
+                        let mut top = state.y;
+                        let mut row_tops = Vec::new();
+                        for r in g.clone() {
+                            row_tops.push(top);
+                            let (rh, cells) = &tb.rows[r];
+                            for (x, y, bx, k) in cells {
+                                let mut yy = top + y;
+                                let who = (starts_flat[b] + k, paras[*k].id.as_str());
+                                place_anchored(
+                                    bx,
+                                    &spec,
+                                    (spec.left + *x, yy - bx.lead),
                                     state.page,
-                                    line_at(l, &spec, yy, starts_flat[b] + k, &paras[k].id, x),
-                                ));
-                                place_line_images(l, &spec, (x, yy), state.page, who, &mut imgs);
-                                yy += l.height;
+                                    who,
+                                    &mut imgs,
+                                );
+                                for l in &bx.lines {
+                                    lines.push((
+                                        state.page,
+                                        line_at(
+                                            l,
+                                            &spec,
+                                            yy,
+                                            starts_flat[b] + k,
+                                            &paras[*k].id,
+                                            *x,
+                                        ),
+                                    ));
+                                    place_line_images(
+                                        l,
+                                        &spec,
+                                        (*x, yy),
+                                        state.page,
+                                        who,
+                                        &mut imgs,
+                                    );
+                                    yy += l.height;
+                                }
                             }
+                            top += rh;
+                        }
+                        for c in tb.cells.iter().filter(|c| g.contains(&c.row)) {
+                            let y0 = row_tops[c.row - g.start];
+                            let y1 = (c.row..(c.row + c.span).min(g.end))
+                                .map(|r| tb.rows[r].0)
+                                .sum::<f32>();
+                            let [top_b, right_b, bottom_b, left_b] = c.borders.clone();
+                            cell_boxes.push((
+                                state.page,
+                                CellBox {
+                                    x: spec.left + c.x,
+                                    y: spec.body_top() + y0,
+                                    w: c.w,
+                                    h: y1,
+                                    top: top_b,
+                                    bottom: bottom_b,
+                                    left: left_b,
+                                    right: right_b,
+                                    background: c.background.clone(),
+                                },
+                            ));
                         }
                         state.y += h;
                     }
@@ -895,6 +1016,7 @@ impl Paginator {
             }
             self.placed[b] = lines;
             self.placed_img[b] = imgs;
+            self.placed_cells[b] = cell_boxes;
             b += 1;
         }
         self.starts = starts;
@@ -933,6 +1055,8 @@ impl Paginator {
             .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
         self.placed_img
             .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
+        self.placed_cells
+            .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
         // A keep-with-next paragraph before the splice depends on it.
         let mut b = first;
         while b > 0 && matches!(&doc.blocks[b - 1], Block::Para(p) if p.style.keep_with_next) {
@@ -964,6 +1088,7 @@ impl Paginator {
                 height: doc.page.height,
                 lines: Vec::new(),
                 images: Vec::new(),
+                cells: Vec::new(),
             };
         }
         // Blocks that can have lines on those pages.
@@ -976,6 +1101,11 @@ impl Paginator {
             for (pg, l) in &self.placed[b] {
                 if (first..=last).contains(pg) {
                     self.pages.pages[*pg].lines.push(l.clone());
+                }
+            }
+            for (pg, c) in &self.placed_cells[b] {
+                if (first..=last).contains(pg) {
+                    self.pages.pages[*pg].cells.push(c.clone());
                 }
             }
         }
@@ -1150,6 +1280,7 @@ impl Engine for Paginator {
                 self.starts.clear();
                 self.placed.clear();
                 self.placed_img.clear();
+                self.placed_cells.clear();
                 self.pages.pages.clear();
                 self.paginate_from(
                     doc,

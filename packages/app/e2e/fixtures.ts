@@ -23,6 +23,7 @@ interface Hook {
     listKind(flat: number): 'none' | 'bullet' | 'number'
     charValues(a: [number, number], b: [number, number]): { bold: boolean; italic: boolean }
     paraStyle(flat: number): { name: string | null; display: string } | null
+    structure: { t: string; rows?: { paras: { flat: number }[] }[][] }[]
   }
   editing: {
     anchor: [number, number]
@@ -157,6 +158,22 @@ export class App {
       },
       [a, b] as const,
     )
+  }
+
+  /** The tables' cells (the first paragraph's flat index of each), row by row. */
+  tables(): Promise<number[][][]> {
+    return this.page.evaluate(() =>
+      window.skriv.doc.structure.flatMap((b) =>
+        b.t === 'table' && b.rows ? [b.rows.map((r) => r.map((c) => c.paras[0]?.flat ?? -1))] : [],
+      ),
+    )
+  }
+
+  /** Open the Tabel menu and choose `label`. */
+  async tableMenu(label: string): Promise<void> {
+    await this.page.locator('#table-btn').click()
+    await expect(this.page.locator('#table-menu')).toBeVisible()
+    await this.page.locator('#table-menu').getByRole('menuitem', { name: label }).click()
   }
 
   /** Screen coordinates of a position in the text, via the caret the view draws. */

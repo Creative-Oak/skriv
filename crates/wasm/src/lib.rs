@@ -293,6 +293,18 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// The table cells drawn on a page, in page points (JSON): `[{x, y, w,
+    /// h, top, bottom, left, right, background}]`, each border `{width,
+    /// color, style}` or null, the background `#rrggbb` or null.
+    pub fn page_cells(&self, index: usize) -> String {
+        match self.pages().pages.get(index) {
+            Some(page) if self.ed.is_some() => {
+                serde_json::to_string(&page.cells).unwrap_or_else(|_| "[]".into())
+            }
+            _ => "[]".into(),
+        }
+    }
+
     /// Caret for (paragraph, offset): `[page, line, x, y, height]` or `[]`.
     pub fn locate(&self, flat: usize, offset: usize) -> Vec<f32> {
         let pages = self.pages();
@@ -536,6 +548,45 @@ impl Session {
         self.edit(|e| e.indent(flat, deeper, now))
     }
 
+    /// A table of `rows` by `cols` after the block holding paragraph `flat`.
+    pub fn insert_table(&mut self, flat: usize, rows: usize, cols: usize, now: f64) -> String {
+        self.edit(|e| e.insert_table(flat, rows, cols, now))
+    }
+
+    /// A row above or below the one holding paragraph `flat`.
+    pub fn insert_row(&mut self, flat: usize, below: bool, now: f64) -> String {
+        self.edit(|e| e.insert_row(flat, below, now))
+    }
+
+    pub fn delete_row(&mut self, flat: usize, now: f64) -> String {
+        self.edit(|e| e.delete_row(flat, now))
+    }
+
+    /// A column left or right of the one holding paragraph `flat`.
+    pub fn insert_col(&mut self, flat: usize, right: bool, now: f64) -> String {
+        self.edit(|e| e.insert_col(flat, right, now))
+    }
+
+    pub fn delete_col(&mut self, flat: usize, now: f64) -> String {
+        self.edit(|e| e.delete_col(flat, now))
+    }
+
+    /// Tab (or Shift+Tab) in a table cell: moves to the next (previous) cell,
+    /// or adds a row after the last. The outcome's caret says where; an
+    /// outcome with `ok` false and no error means paragraph `flat` is not in
+    /// a table.
+    pub fn table_tab(&mut self, flat: usize, back: bool, now: f64) -> String {
+        match self.ed.as_mut().and_then(|e| e.table_tab(flat, back, now)) {
+            Some(o) => json(&o),
+            None => json(&Outcome::default()),
+        }
+    }
+
+    /// Whether paragraph `flat` is in a table cell.
+    pub fn in_table(&self, flat: usize) -> bool {
+        self.ed.as_ref().is_some_and(|e| e.in_table(flat))
+    }
+
     /// The list paragraph `flat` is an item of: 0 none, 1 bulleted, 2 numbered.
     pub fn list_kind(&self, flat: usize) -> u8 {
         match self.ed.as_ref().and_then(|e| e.list_kind(flat)) {
@@ -709,5 +760,47 @@ mod tests {
             serde_json::from_str(&s.char_values(flat, 20, flat, 22)).unwrap();
         assert_eq!(v["color"], "#1f4f7a");
         assert_eq!(v["underline"], true);
+    }
+
+    /// Cells for drawing, rows and columns through the session's API.
+    #[test]
+    fn tables_are_drawn_and_edited() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/tables-widths-merged.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let cells = |s: &Session| -> usize {
+            (0..s.page_count())
+                .map(|p| {
+                    let v: serde_json::Value = serde_json::from_str(&s.page_cells(p)).unwrap();
+                    v.as_array().unwrap().len()
+                })
+                .sum()
+        };
+        let before = cells(&s);
+        assert!(before >= 4, "{before}");
+        let first: serde_json::Value = serde_json::from_str(&s.page_cells(0)).unwrap();
+        assert!(first[0]["top"]["width"].as_f64().unwrap() > 0.0);
+        assert!(first[0]["top"]["color"].as_str().unwrap().starts_with('#'));
+        let flat = (0..s.para_count()).find(|f| s.in_table(*f)).unwrap();
+        assert!(!s.in_table(0));
+        let ok = |r: String| {
+            let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+            assert_eq!(v["ok"], true, "{v}");
+        };
+        ok(s.insert_row(flat, true, 0.0));
+        assert_eq!(cells(&s), before + 3, "a row of three cells");
+        ok(s.table_tab(flat, false, 1.0));
+        ok(s.delete_row(flat, 2.0));
+        ok(s.insert_col(flat + 2, true, 3.0));
+        ok(s.delete_col(flat + 2, 4.0));
+        ok(s.undo());
+        ok(s.undo());
+        let bytes = s.save().unwrap();
+        let mut again = session();
+        again.open(bytes).unwrap();
+        assert!(again.page_cells(0).len() > 10);
     }
 }

@@ -1007,3 +1007,253 @@ fn formatting_commands_undo_one_at_a_time() {
     ed.undo();
     assert!(!ed.has((flat, 0), (flat, 8), CharProp::Bold));
 }
+
+/// The first table: its block index, first flat paragraph, and a copy.
+fn first_table(ed: &Editor) -> (usize, usize, skriv_layout::input::Table) {
+    let starts = ed.input().block_starts();
+    ed.input()
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(b, blk)| match blk {
+            Block::Table(t) => Some((b, starts[b], t.clone())),
+            _ => None,
+        })
+        .expect("a table")
+}
+
+/// The text of each cell's first paragraph, row by row.
+fn grid(t: &skriv_layout::input::Table) -> Vec<Vec<String>> {
+    t.rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|c| c.paras.first().map(|p| p.text.clone()).unwrap_or_default())
+                .collect()
+        })
+        .collect()
+}
+
+/// Flat index of the first paragraph of cell (row, col) of the first table.
+fn cell_flat(ed: &Editor, row: usize, col: usize) -> usize {
+    let (_, start, t) = first_table(ed);
+    let mut flat = start;
+    for (r, rw) in t.rows.iter().enumerate() {
+        for (c, cell) in rw.iter().enumerate() {
+            if (r, c) == (row, col) {
+                return flat;
+            }
+            flat += cell.paras.len();
+        }
+    }
+    panic!("no such cell")
+}
+
+fn label_cells(ed: &mut Editor) {
+    let (_, _, t) = first_table(ed);
+    for (r, row) in t.rows.iter().enumerate().take(3) {
+        for c in 0..row.len() {
+            let f = cell_flat(ed, r, c);
+            assert!(ed.insert((f, 0), &format!("r{r}c{c}"), 0.0).ok);
+        }
+    }
+}
+
+#[test]
+fn table_borders_padding_and_shading_reach_the_layout() {
+    let ed = sample("tables-widths-merged.odt");
+    let (_, _, t) = first_table(&ed);
+    assert!(t.rows[0][0].borders.iter().any(Option::is_some));
+    assert!(t.rows[0][0].padding[0] > 2.0, "cell padding is read");
+    let cells: usize = ed.pages().pages.iter().map(|p| p.cells.len()).sum();
+    assert!(cells >= 4, "cell boxes are laid out: {cells}");
+}
+
+#[test]
+fn rows_inserted_and_deleted_survive_saving_and_undo() {
+    let mut ed = sample("tables-widths-merged.odt");
+    label_cells(&mut ed);
+    let before = grid(&first_table(&ed).2);
+    let flat = cell_flat(&ed, 1, 1);
+
+    // Below row 1: caret in the new row, same column.
+    let out = ed.insert_row(flat, true, 100.0);
+    assert!(out.ok, "{out:?}");
+    let g = grid(&first_table(&ed).2);
+    assert_eq!(g.len(), before.len() + 1);
+    assert_eq!(g[1], before[1]);
+    assert_eq!(g[2], vec!["", "", ""]);
+    assert_eq!(g[3], before[2]);
+    assert_eq!(out.caret.0, cell_flat(&ed, 2, 1));
+    // Above row 0.
+    let out = ed.insert_row(cell_flat(&ed, 0, 0), false, 200.0);
+    assert!(out.ok);
+    let g = grid(&first_table(&ed).2);
+    assert_eq!(g[0], vec!["", "", ""]);
+    assert!(g[1][0].starts_with("r0c0"));
+    assert_eq!(
+        out.caret.0,
+        cell_flat(&ed, 1, 0),
+        "the caret stays in its cell"
+    );
+
+    let mut re = save_and_reopen(&mut ed);
+    let reopened = grid(&first_table(&re).2);
+    assert_eq!(reopened, grid(&first_table(&ed).2));
+    // The new rows copied their neighbours' cell style: borders and padding.
+    let (_, _, t) = first_table(&re);
+    assert!(t.rows[0][0].borders.iter().any(Option::is_some));
+    assert!(t.rows[0][0].padding[0] > 2.0);
+
+    // Delete the row above row 0 again, and the new row below row 1.
+    let out = re.delete_row(cell_flat(&re, 0, 0), 300.0);
+    assert!(out.ok);
+    let g = grid(&first_table(&re).2);
+    assert_eq!(g.len(), before.len() + 1);
+    assert!(g[0][0].starts_with("r0c0"));
+    let out = re.delete_row(cell_flat(&re, 2, 0), 400.0);
+    assert!(out.ok);
+    assert_eq!(grid(&first_table(&re).2), before);
+    let re = save_and_reopen(&mut re);
+    assert_eq!(grid(&first_table(&re).2), before);
+
+    // Undo restores the rows exactly, step by step.
+    ed.undo();
+    assert_eq!(grid(&first_table(&ed).2).len(), before.len() + 1);
+    assert!(grid(&first_table(&ed).2)[0][0].starts_with("r0c0"));
+    ed.undo();
+    assert_eq!(grid(&first_table(&ed).2), before);
+    ed.redo();
+    ed.redo();
+    assert_eq!(grid(&first_table(&ed).2).len(), before.len() + 2);
+}
+
+#[test]
+fn columns_inserted_and_deleted_survive_saving_and_undo() {
+    let mut ed = sample("tables-widths-merged.odt");
+    label_cells(&mut ed);
+    let before = grid(&first_table(&ed).2);
+    let ncols = first_table(&ed).2.cols.len();
+    // Row 3 merges its first two cells, but a column after the last cuts
+    // nothing.
+    let flat = cell_flat(&ed, 0, 2);
+    let out = ed.insert_col(flat, true, 100.0);
+    assert!(out.ok, "{out:?}");
+    let (_, _, t) = first_table(&ed);
+    assert_eq!(t.cols.len(), ncols + 1);
+    assert_eq!(t.rows[0].len(), 4);
+    assert_eq!(grid(&t)[0][..3], before[0][..3]);
+    assert_eq!(out.caret.0, cell_flat(&ed, 0, 3));
+
+    let mut re = save_and_reopen(&mut ed);
+    let (_, _, t) = first_table(&re);
+    assert_eq!(t.cols.len(), ncols + 1);
+    assert_eq!(grid(&t)[1][..3], before[1][..3]);
+    assert!(t.rows[0][3].borders.iter().any(Option::is_some));
+
+    // Delete it again.
+    let out = re.delete_col(cell_flat(&re, 0, 3), 200.0);
+    assert!(out.ok, "{out:?}");
+    assert_eq!(first_table(&re).2.cols.len(), ncols);
+    assert_eq!(grid(&first_table(&re).2)[..3], before[..3]);
+    let re = save_and_reopen(&mut re);
+    assert_eq!(first_table(&re).2.cols.len(), ncols);
+
+    ed.undo();
+    assert_eq!(first_table(&ed).2.cols.len(), ncols);
+    assert_eq!(grid(&first_table(&ed).2), before);
+}
+
+#[test]
+fn edits_across_merged_cells_are_refused_untouched() {
+    let mut ed = sample("tables-widths-merged.odt");
+    let flat = cell_flat(&ed, 3, 0);
+    let before = ed.crdt.read();
+    // The last row merges its first two cells: a column between them, and
+    // deleting either column, would cut it.
+    let out = ed.insert_col(flat, true, 0.0);
+    assert!(!out.ok, "{out:?}");
+    let out = ed.delete_col(flat, 0.0);
+    assert!(!out.ok);
+    assert!(
+        ed.crdt.read().body == before.body,
+        "refusals change nothing"
+    );
+    // Rows with no merged cells are fine.
+    assert!(ed.insert_row(cell_flat(&ed, 0, 0), true, 0.0).ok);
+    // Not in a table.
+    let out = ed.insert_row(0, true, 0.0);
+    assert!(!out.ok);
+    assert!(!ed.in_table(0) && ed.in_table(cell_flat(&ed, 0, 0)));
+}
+
+#[test]
+fn tab_moves_between_cells_and_adds_a_row_at_the_end() {
+    let mut ed = sample("tables-widths-merged.odt");
+    let rows = first_table(&ed).2.rows.len();
+    let out = ed.table_tab(cell_flat(&ed, 0, 0), false, 0.0).unwrap();
+    assert_eq!(out.caret, (cell_flat(&ed, 0, 1), 0));
+    let out = ed.table_tab(cell_flat(&ed, 0, 2), false, 0.0).unwrap();
+    assert_eq!(out.caret, (cell_flat(&ed, 1, 0), 0), "next row");
+    let out = ed.table_tab(cell_flat(&ed, 1, 0), true, 0.0).unwrap();
+    assert_eq!(out.caret, (cell_flat(&ed, 0, 2), 0), "Shift+Tab goes back");
+    // The first cell has nothing before it.
+    assert!(ed.table_tab(cell_flat(&ed, 0, 0), true, 0.0).unwrap().ok);
+    // In the last cell, Tab adds a row.
+    let last_col = first_table(&ed).2.rows[rows - 1].len() - 1;
+    let out = ed
+        .table_tab(cell_flat(&ed, rows - 1, last_col), false, 10.0)
+        .unwrap();
+    assert!(out.ok, "{out:?}");
+    assert_eq!(first_table(&ed).2.rows.len(), rows + 1);
+    assert_eq!(out.caret, (cell_flat(&ed, rows, 0), 0));
+    assert!(ed.table_tab(0, false, 0.0).is_none(), "not in a table");
+}
+
+#[test]
+fn a_new_table_is_bordered_survives_saving_and_undoes() {
+    let mut ed = sample("styles-inheritance-and-direct-formatting.odt");
+    let f = (0..ed.input().paras().len())
+        .find(|f| ed.editable(*f) && !ed.input().paras()[*f].text.is_empty())
+        .unwrap();
+    let tables = |ed: &Editor| {
+        ed.input()
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Table(_)))
+            .count()
+    };
+    assert_eq!(tables(&ed), 0);
+    let out = ed.insert_table(f, 3, 3, 0.0);
+    assert!(out.ok, "{out:?}");
+    assert_eq!(tables(&ed), 1);
+    let (_, start, t) = first_table(&ed);
+    assert_eq!((t.rows.len(), t.cols.len()), (3, 3));
+    assert!(
+        t.rows.iter().flatten().all(|c| {
+            c.borders.iter().all(Option::is_some) && c.padding.iter().all(|p| *p > 2.0)
+        })
+    );
+    assert_eq!(out.caret, (start, 0), "the caret is in the first cell");
+    assert!(ed.insert((start, 0), "hej", 10.0).ok);
+    let cells: usize = ed.pages().pages.iter().map(|p| p.cells.len()).sum();
+    assert_eq!(cells, 9, "nine cell boxes are drawn");
+
+    let mut re = save_and_reopen(&mut ed);
+    assert_eq!(tables(&re), 1);
+    let (_, _, t) = first_table(&re);
+    assert_eq!(grid(&t)[0][0], "hej");
+    assert!(t.rows[2][2].borders.iter().all(Option::is_some));
+    // The reopened table takes a row, too.
+    assert!(re.insert_row(cell_flat(&re, 2, 2), true, 20.0).ok);
+    assert_eq!(first_table(&re).2.rows.len(), 4);
+
+    ed.undo();
+    ed.undo();
+    assert_eq!(tables(&ed), 0, "undo takes the table away");
+    ed.redo();
+    ed.redo();
+    assert_eq!(tables(&ed), 1);
+    assert_eq!(grid(&first_table(&ed).2)[0][0], "hej");
+    assert!(!ed.insert_table(f, 0, 3, 30.0).ok);
+}

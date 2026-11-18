@@ -475,3 +475,58 @@ mod images {
         assert_eq!(layout_hash(pages), fresh(&doc), "join");
     }
 }
+
+/// Cell boxes: bordered tables with padding, a row span and a background
+/// come out as boxes per page, and incremental layout equals a fresh one.
+#[test]
+fn bordered_tables_give_cell_boxes() {
+    use skriv_layout::input::{Block, Border, Cell};
+    let mut doc = small(60, false);
+    let border = || {
+        Some(Border {
+            width: 1.0,
+            color: "#ff0000".into(),
+            style: "solid".into(),
+        })
+    };
+    let t = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Table(_)))
+        .unwrap();
+    let Block::Table(table) = &mut doc.blocks[t] else {
+        unreachable!()
+    };
+    // Cell (0,0) spans rows 0 and 1; row 1 keeps one cell, in column 1.
+    let p = table.rows[0][0].paras[0].clone();
+    table.rows[0][0].rowspan = 2;
+    table.rows[1].remove(0);
+    table.rows[1][0].col = Some(1);
+    table.rows[0][1].padding = [10.0; 4];
+    table.rows[0][1].borders = [border(), border(), border(), border()];
+    table.rows[1].push(Cell {
+        colspan: 1,
+        paras: vec![p],
+        ..Cell::default()
+    });
+    let mut e = Paginator::new(test_fonts());
+    e.layout(&doc, &EditHint::Full);
+    let pages = e.pages().clone();
+    let cells: Vec<_> = pages.pages.iter().flat_map(|p| &p.cells).collect();
+    assert!(!cells.is_empty(), "bordered cells give boxes");
+    assert!(
+        cells
+            .iter()
+            .any(|c| c.top.as_ref().is_some_and(|b| b.width == 1.0))
+    );
+    let shaded = cells.iter().find(|c| c.background.is_some()).unwrap();
+    assert!(shaded.h > 20.0, "the cell spanning two rows is tall");
+    // Edit a paragraph in the table: incremental equals fresh.
+    let flat = doc.paras().iter().position(|p| p.id == "t3-2").unwrap_or(0);
+    doc.para_mut(flat).unwrap().insert(0, 'x');
+    e.layout(&doc, &EditHint::Para(flat));
+    let fresh = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+}

@@ -58,6 +58,26 @@ export interface PageImage {
   alt: string
 }
 
+/** A border of a table cell: width in points, `#rrggbb`, ODF's line style. */
+export interface Border {
+  width: number
+  color: string
+  style: string
+}
+
+/** A table cell (or part of one) on a page, in page points. */
+export interface CellBox {
+  x: number
+  y: number
+  w: number
+  h: number
+  top: Border | null
+  bottom: Border | null
+  left: Border | null
+  right: Border | null
+  background: string | null
+}
+
 export interface ParaInfo {
   id: string
   flat: number
@@ -102,7 +122,6 @@ export interface Omissions {
   tracked_changes: boolean
   header_footer: boolean
   footnotes: number
-  table_borders: number
   columns: number
   page_styles: number
   other: Record<string, number>
@@ -225,6 +244,11 @@ export class Doc {
   /** Counts up when the pictures fixed to pages change (the view redraws them). */
   pageImages = 0
   private urls = new Map<string, string | null>()
+  /** Table cells to draw, per page. */
+  cells: CellBox[][] = []
+  /** Pages whose cells changed since the view last drew them. */
+  cellsDirty = new Set<number>()
+  private cellSigs: string[] = []
   /** Pages each paragraph (by ID) has lines on. */
   paraPages = new Map<string, Set<number>>()
   /** Flat index → paragraph info, and ID → flat index. */
@@ -288,6 +312,12 @@ export class Doc {
       const b = sig(lines)
       for (const [id, v] of a) if (b.get(id) !== v) touched.add(id)
       for (const id of b.keys()) if (!a.has(id)) touched.add(id)
+    }
+    const cellsJson = this.s.page_cells(i)
+    if (cellsJson !== this.cellSigs[i]) {
+      this.cellSigs[i] = cellsJson
+      this.cells[i] = JSON.parse(cellsJson)
+      this.cellsDirty.add(i)
     }
     for (const l of old) this.paraPages.get(l.id)?.delete(i)
     this.pages[i] = lines
@@ -378,6 +408,8 @@ export class Doc {
     }
     this.pages.length = Math.min(this.pages.length, out.pages)
     this.images.length = Math.min(this.images.length, out.pages)
+    this.cells.length = this.pages.length
+    this.cellSigs.length = this.pages.length
     for (const i of out.dirty) this.readPage(i, touched)
     return touched
   }
@@ -453,6 +485,41 @@ export class Doc {
   /** The list paragraph `flat` is in: none, bullets or numbers. */
   listKind(flat: number): 'none' | 'bullet' | 'number' {
     return (['none', 'bullet', 'number'] as const)[this.s.list_kind(flat)] ?? 'none'
+  }
+
+  /** Whether paragraph `flat` is in a table cell. */
+  inTable(flat: number): boolean {
+    return this.s.in_table(flat)
+  }
+
+  /** A table of `rows` by `cols` after the block holding paragraph `flat`. */
+  insertTable(flat: number, rows: number, cols: number, now: number): Outcome {
+    return JSON.parse(this.s.insert_table(flat, rows, cols, now))
+  }
+
+  insertRow(flat: number, below: boolean, now: number): Outcome {
+    return JSON.parse(this.s.insert_row(flat, below, now))
+  }
+
+  deleteRow(flat: number, now: number): Outcome {
+    return JSON.parse(this.s.delete_row(flat, now))
+  }
+
+  insertCol(flat: number, right: boolean, now: number): Outcome {
+    return JSON.parse(this.s.insert_col(flat, right, now))
+  }
+
+  deleteCol(flat: number, now: number): Outcome {
+    return JSON.parse(this.s.delete_col(flat, now))
+  }
+
+  /**
+   * Tab (Shift+Tab) in a table cell: the outcome's caret is the next
+   * (previous) cell; after the last cell a row is added (`structural`).
+   * `ok` is false outside tables.
+   */
+  tableTab(flat: number, back: boolean, now: number): Outcome {
+    return JSON.parse(this.s.table_tab(flat, back, now))
   }
 
   setStyle(a: number, b: number, name: string, now: number): Outcome {

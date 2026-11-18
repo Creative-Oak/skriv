@@ -73,6 +73,10 @@ pub struct Page {
     /// Pictures drawn on this page, in document order.
     #[serde(default)]
     pub images: Vec<PlacedImage>,
+    /// Table cells (or the parts of them) on this page: what a view draws
+    /// behind the text.
+    #[serde(default)]
+    pub cells: Vec<CellBox>,
 }
 
 /// A picture placed on a page, in points from the page's top-left.
@@ -90,6 +94,27 @@ pub struct PlacedImage {
     pub href: String,
     /// Alternative text (empty if the file gives none).
     pub alt: String,
+}
+
+/// A table cell's box on a page, in page coordinates (points). A cell that
+/// continues over a page break has one box per page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CellBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub top: Option<input::Border>,
+    #[serde(default)]
+    pub bottom: Option<input::Border>,
+    #[serde(default)]
+    pub left: Option<input::Border>,
+    #[serde(default)]
+    pub right: Option<input::Border>,
+    /// `#rrggbb`.
+    #[serde(default)]
+    pub background: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -262,6 +287,19 @@ pub fn layout_hash(pages: &Pages) -> u64 {
             (u(i.para), i.anchor as u8, &i.href).hash(&mut h);
             (q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
         }
+        if !p.cells.is_empty() {
+            u(p.cells.len()).hash(&mut h);
+            for c in &p.cells {
+                (q(c.x), q(c.y), q(c.w), q(c.h)).hash(&mut h);
+                for b in [&c.top, &c.bottom, &c.left, &c.right] {
+                    match b {
+                        Some(b) => (1u8, q(b.width), &b.color, &b.style).hash(&mut h),
+                        None => 0u8.hash(&mut h),
+                    }
+                }
+                c.background.hash(&mut h);
+            }
+        }
     }
     h.finish()
 }
@@ -302,6 +340,7 @@ mod tests {
     fn locate_and_hit_round_trip_with_side_by_side_cells() {
         let pages = Pages {
             pages: vec![Page {
+                cells: Vec::new(),
                 width: 595.0,
                 height: 842.0,
                 lines: vec![
@@ -329,6 +368,7 @@ mod tests {
     fn collapsed_whitespace_gets_the_caret_at_the_end_of_the_line_before() {
         let pages = Pages {
             pages: vec![Page {
+                cells: Vec::new(),
                 width: 595.0,
                 height: 842.0,
                 lines: vec![line(0, 50.0, 0..10, 60.0), line(0, 64.0, 12..20, 60.0)],
@@ -343,6 +383,7 @@ mod tests {
     fn hash_ignores_sub_pixel_noise_but_not_breaks() {
         let a = Pages {
             pages: vec![Page {
+                cells: Vec::new(),
                 width: 1.0,
                 height: 1.0,
                 lines: vec![line(0, 50.0, 0..10, 60.0)],
