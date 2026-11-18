@@ -4,8 +4,9 @@
 text colour, paragraph alignment, paragraph styles and lists (making,
 removing, levels, Enter and Backspace in them) work, in the core and in the
 app, through the typography pill and a Formatér menu from the UI design;
-Enter and Backspace are fast on long documents. Still to come in milestone
-3: tables, images, font family, background colour, strikethrough.
+Enter and Backspace are fast on long documents. Tables are drawn (borders, shading, padding) and their structure can be
+edited. Still to come in milestone 3: images, font family, background
+colour, strikethrough.
 
 ## What works
 
@@ -73,6 +74,70 @@ becomes an `<h2>` and joins the outline), and both undone.
   (`skriv_model::text_pieces`, used by the codec and by layout alike), and
   layout shows it as ODF does (collapsed to one space, none at a paragraph's
   start).
+
+## Tables
+
+**Drawn.** Cell borders, shading and padding are read from the cell styles
+(`fo:border` and the four `fo:border-*`, "0.5pt solid #000000": width, line
+style and colour, "none" is no border; `fo:background-color`; `fo:padding`
+and the four `fo:padding-*`) and carried on `input::Cell`. The paginator
+insets each cell's text by its padding, counts the padding in the row's
+height, and emits per page the boxes of the cells on it (`Page::cells`, a
+`CellBox` with its position, four optional borders and a background). They
+follow the same incremental paths as lines: a typed character, a splice and
+a fresh layout give the same boxes (`layout_hash` covers them; the engine
+tests run bordered, padded and shaded tables, one with a row span). The core
+hands them to the view as `Session::page_cells(index)` (JSON; `page()` is
+unchanged); the app draws one SVG per page in the paper layer behind the
+text: shading first, then every border as a line centred on the cell's edge,
+so neighbouring cells share one line (solid, dotted and dashed are drawn;
+double, groove and the rest draw as solid). A page is redrawn only when its
+cells changed. "Kanter og skygger" is no longer listed under "Ikke vist".
+Row spans (`table:number-rows-spanned`) are laid out: a spanning cell grows
+the last row it spans if its text needs more, and rows joined by a span stay
+together on a page. Columns are placed by their grid position now, so cells
+after a row-spanned one no longer slide left.
+
+**Editable.** The Tabel menu in the tray (arrow keys, Escape, row and column
+items off outside a table): Indsæt tabel (3×3, after the block holding the
+caret, in LibreOffice's default look: a 0.5 pt black border on every side and
+0.097 cm padding, as new automatic table and cell styles; a table that ends
+the document gets an empty paragraph after it), Indsæt række over / under,
+Slet række, Indsæt kolonne til venstre / højre, Slet kolonne. They work on the
+CRDT's table grid (stable row and column IDs), are one undo step each, and
+the new cells copy their neighbours' cell style and paragraph style. A new
+column is as wide as the table's average column. Tab moves to the next cell,
+Shift+Tab to the previous; Tab in the last cell adds a row, as LibreOffice
+does (Tab in a list item still changes its level). Refused, with a message
+and before anything changes: an edit that would cut across merged cells, the
+last row or column, a table the store holds as an opaque block.
+
+**Verification.** `cargo test --workspace` 119 tests pass, among them (editor)
+rows and columns inserted and deleted through save and reopen and undo,
+refusals across merged cells, Tab, a new table through save, reopen and undo;
+(layout) cell boxes, incremental equals fresh; (wasm) `page_cells` and the
+session's table edits. The browser suite has 108 tests (15 new in the three
+browsers: borders drawn, the menu inserts a row and undo takes it away, the
+menu's states and keys, Tab across cells and adding a row, Indsæt tabel and
+typing in it).
+
+| Corpus check | Result |
+|---|---|
+| Page counts against LibreOffice (475 files) | 415 the same, as before; files laid out with no known gap went from 121 to 177 (164 the same) now that borders are not a gap |
+| Round trip: a row (with a marker) inserted into the first plain table of each file | 85 of 85 made, 85 of 85 found by skriv on reopening, **85 of 85 found by LibreOffice** |
+| Untouched elements preserved byte for byte | **141,233 of 141,233** (fewer elements are untouched than before, 144,188: a table that took a row is regenerated) |
+| LibreOffice opens the saved files and finds every edit | **475 of 476** (the one it cannot open, it cannot open unedited either) |
+
+**Not done in tables.** Border styles beyond solid, dotted and dashed
+(double, groove, ridge, inset, outset draw as solid); the table's own
+background and borders (`style:table-properties`), per-row backgrounds and
+the vertical alignment of cells; a row that is taller than the rest of a page
+is not split over pages (LibreOffice splits rows, which accounts for page
+counts that still differ in a handful of table files); merged cells can't be
+inserted around, split or made; no delete-table; a new column takes the
+average width rather than splitting its neighbour's (the core has no way to
+change a column's width yet); tables inside tables and in sections stay
+opaque.
 
 ## Not done
 

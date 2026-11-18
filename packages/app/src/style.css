@@ -372,6 +372,15 @@ button.chip:hover {
   border-radius: 2px;
   box-shadow: var(--page-shadow);
 }
+/* Table shading and borders, drawn on the paper behind the text. */
+.page > svg.cells {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
 .flow {
   color: var(--doc-ink);
 }
@@ -679,6 +688,11 @@ button.chip:hover {
   background: var(--accent-soft);
   color: var(--accent-ink);
   font-weight: 600;
+}
+.tray .fmt-menu button:disabled {
+  color: var(--muted);
+  opacity: 0.55;
+  pointer-events: none;
 }
 .fmt-menu .swatch {
   flex: none;

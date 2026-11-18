@@ -6,7 +6,7 @@
 // for a run so the browser draws its glyphs on the engine's baseline.
 // From Spike 2's view B (`prototypes/view/web/src/shared/geometry.ts`).
 
-import type { Line, PageSpec, Run } from './core'
+import type { Border, CellBox, Line, PageSpec, Run } from './core'
 
 export const GAP = 24
 
@@ -42,6 +42,42 @@ export function font(r: Run): string {
 export function runBox(spec: PageSpec, page: number, l: Line, r: Run): { x: number; y: number } {
   const k = BASELINE[r[4]] ?? 0.84
   return { x: r[0] * PX, y: pageTop(spec, page) + (l.b - k * r[5]) * PX }
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/
+const n2 = (v: number) => Math.round(v * 100) / 100
+
+/**
+ * SVG for a page's table cells: shading first, then every border as a line
+ * centred on the cell's edge, so neighbouring cells share one line. Colours
+ * come from the document; only `#rrggbb` is let through.
+ */
+export function cellsSvg(cells: CellBox[]): string {
+  let fills = ''
+  let lines = ''
+  const edge = (b: Border | null, x1: number, y1: number, x2: number, y2: number) => {
+    if (!b || !HEX.test(b.color)) return
+    const sw = Math.max(b.width * PX, 1)
+    // Horizontal lines reach half a width past the corners.
+    const ext = y1 === y2 ? sw / 2 : 0
+    const dash =
+      b.style === 'dotted'
+        ? ` stroke-dasharray="${n2(sw)} ${n2(sw)}"`
+        : b.style === 'dashed'
+          ? ` stroke-dasharray="${n2(3 * sw)} ${n2(2 * sw)}"`
+          : ''
+    lines += `<line class="b" x1="${n2(x1 - ext)}" y1="${n2(y1)}" x2="${n2(x2 + ext)}" y2="${n2(y2)}" stroke="${b.color}" stroke-width="${n2(sw)}"${dash}/>`
+  }
+  for (const c of cells) {
+    const [x, y, w, h] = [c.x * PX, c.y * PX, c.w * PX, c.h * PX]
+    if (c.background && HEX.test(c.background))
+      fills += `<rect class="f" x="${n2(x)}" y="${n2(y)}" width="${n2(w)}" height="${n2(h)}" fill="${c.background}"/>`
+    edge(c.top, x, y, x + w, y)
+    edge(c.bottom, x, y + h, x + w, y + h)
+    edge(c.left, x, y, x, y + h)
+    edge(c.right, x + w, y, x + w, y + h)
+  }
+  return fills + lines
 }
 
 /** Draw the paper: presentation only, hidden from assistive technology. */

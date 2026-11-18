@@ -403,6 +403,112 @@ test.describe('lists', () => {
   })
 })
 
+test.describe('tables', () => {
+  const TABLES = 'tables-widths-merged.odt'
+  const borders = (page: import('@playwright/test').Page) =>
+    page.locator('.pages svg.cells line.b').count()
+
+  test('borders are drawn on the paper, and are no longer reported as missing', async ({
+    app,
+    page,
+  }) => {
+    await app.open(TABLES)
+    await expect.poll(() => borders(page)).toBeGreaterThan(4)
+    await expect(page.locator('#st-omitted')).not.toContainText('kanter')
+  })
+
+  test('the Tabel menu inserts a row, and undo takes it away again', async ({ app, page }) => {
+    await app.open(TABLES)
+    const before = (await app.tables())[0] as number[][]
+    const cell = before[1]?.[1] as number
+    await app.select([cell, 0])
+    await expect(page.locator('#table-btn')).toBeEnabled()
+    await app.tableMenu('Indsæt række under')
+    await expect
+      .poll(async () => ((await app.tables())[0] as number[][]).length)
+      .toBe(before.length + 1)
+    // The caret is in the new row, same column; the row is drawn.
+    const now = (await app.tables())[0] as number[][]
+    expect((await app.head())[0]).toBe(now[2]?.[1])
+    expect(await app.text(now[2]?.[1] as number)).toBe('')
+    await expect(app.state).toHaveText('Ikke gemt')
+    await page.locator('#undo').click()
+    await expect
+      .poll(async () => ((await app.tables())[0] as number[][]).length)
+      .toBe(before.length)
+  })
+
+  test('the Tabel menu: row and column items wait for a table; arrows and Escape work', async ({
+    app,
+    page,
+  }) => {
+    await app.open(TABLES)
+    await app.select([0, 0])
+    await page.locator('#table-btn').click()
+    const menu = page.locator('#table-menu')
+    await expect(menu).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: 'Indsæt tabel' })).toBeEnabled()
+    await expect(menu.getByRole('menuitem', { name: 'Slet række' })).toBeDisabled()
+    await expect(menu.getByRole('menuitem', { name: 'Indsæt kolonne til højre' })).toBeDisabled()
+    await expect(menu.getByRole('menuitem', { name: 'Indsæt tabel' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+    // In a table every item is on, and arrows move between them.
+    const t = (await app.tables())[0] as number[][]
+    await app.select([t[0]?.[0] as number, 0])
+    await page.locator('#table-btn').click()
+    await expect(menu.getByRole('menuitem', { name: 'Slet række' })).toBeEnabled()
+    await page.keyboard.press('ArrowDown')
+    await expect(menu.getByRole('menuitem', { name: 'Indsæt række over' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+  })
+
+  test('Tab moves between cells, Shift+Tab back, and Tab in the last cell adds a row', async ({
+    app,
+    page,
+  }) => {
+    await app.open(TABLES)
+    const t = (await app.tables())[0] as number[][]
+    await app.select([t[0]?.[0] as number, 0])
+    await page.keyboard.press('Tab')
+    expect((await app.head())[0]).toBe(t[0]?.[1])
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    expect((await app.head())[0]).toBe(t[1]?.[0])
+    await page.keyboard.press('Shift+Tab')
+    expect((await app.head())[0]).toBe(t[0]?.[2])
+    await expect(app.state).not.toHaveText('Ikke gemt')
+    // Walk to the end: the last Tab adds a row.
+    const last = t[t.length - 1]?.[(t[t.length - 1]?.length ?? 1) - 1] as number
+    await app.select([last, 0])
+    await page.keyboard.press('Tab')
+    await expect.poll(async () => ((await app.tables())[0] as number[][]).length).toBe(t.length + 1)
+    const now = (await app.tables())[0] as number[][]
+    expect((await app.head())[0]).toBe(now[t.length]?.[0])
+    await expect(app.state).toHaveText('Ikke gemt')
+  })
+
+  test('Indsæt tabel makes a bordered 3×3 table you can type in', async ({ app, page }) => {
+    await app.open(LETTER)
+    const tables = (await app.tables()).length
+    const lines = await borders(page)
+    await app.select([SIGN, 0])
+    await app.tableMenu('Indsæt tabel')
+    await expect.poll(async () => (await app.tables()).length).toBe(tables + 1)
+    const made = (await app.tables()).find(
+      (t) => t.length === 3 && t[0]?.length === 3,
+    ) as number[][]
+    expect((await app.head())[0]).toBe(made[0]?.[0])
+    await expect.poll(() => borders(page)).toBeGreaterThan(lines + 8)
+    await page.keyboard.type('Hej')
+    expect(await app.text(made[0]?.[0] as number)).toBe('Hej')
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('Dig')
+    expect(await app.text(made[0]?.[1] as number)).toBe('Dig')
+  })
+})
+
 test.describe('view', () => {
   test('the zoom buttons change the percentage', async ({ app }) => {
     await app.open(LETTER)

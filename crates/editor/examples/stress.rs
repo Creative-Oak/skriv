@@ -8,7 +8,9 @@
 //! - `maps`: paragraphs whose offset map disagrees with the CRDT;
 //! - `typed`, `split`, `joined`: edits that succeeded;
 //! - `untouched`: elements outside the edits preserved byte for byte, of all;
-//! - `reopened`: the saved file opens again with the edits in it.
+//! - `reopened`: the saved file opens again with the edits in it;
+//! - `row_added`, `row_found`: a row inserted into the first plain table (no
+//!   merged cells), with a marker typed into it, and found there on reopening.
 //!
 //! Saved files go to `<out>/<name>`, for LibreOffice to check
 //! (`fidelity/scripts/edit_roundtrip.py`).
@@ -23,6 +25,7 @@ use skriv_editor::{CharProp, Editor, ListKind, ValueProp};
 use skriv_model::PartKind;
 
 const MARK: &str = "ÆØÅskriv";
+const ROW_MARK: &str = "RÆKKEskriv";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -157,6 +160,42 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
             ed.split((longest, mid), now);
         }
     }
+    // A row after the first row of the first plain table, with a marker in
+    // its first cell: (the table's ordinal, its rows now), if it worked.
+    let mut row_added: Option<(usize, usize)> = None;
+    let mut attempted = false;
+    let starts = ed.input().block_starts();
+    let plain = ed
+        .input()
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(b, blk)| match blk {
+            skriv_layout::input::Block::Table(t) => Some((b, t)),
+            _ => None,
+        })
+        .enumerate()
+        .find(|(_, (b, t))| {
+            let n: usize = t.rows.iter().flatten().map(|c| c.paras.len()).sum();
+            !t.rows.is_empty()
+                && t.rows
+                    .iter()
+                    .flatten()
+                    .all(|c| c.colspan <= 1 && c.rowspan <= 1 && !c.paras.is_empty())
+                && (starts[*b]..starts[*b] + n).all(|f| ed.editable(f))
+        })
+        .map(|(ord, (b, t))| (ord, starts[b], t.rows.len()));
+    if let Some((ord, flat, rows)) = plain {
+        attempted = true;
+        now += 2000.0;
+        let o = ed.insert_row(flat, true, now);
+        if o.ok {
+            now += 2000.0;
+            if ed.insert((o.caret.0, 0), ROW_MARK, now).ok {
+                row_added = Some((ord, rows + 1));
+            }
+        }
+    }
     let s = match ed.save() {
         Ok(s) => s,
         Err(e) => return serde_json::json!({"file": name(f), "maps": maps, "save_error": e}),
@@ -201,9 +240,31 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
         }
         (n, b, st)
     });
+    // The new row, in the reopened file.
+    let row_found = row_added.map(|(ord, rows)| {
+        reopened.as_ref().is_ok_and(|e| {
+            e.input()
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    skriv_layout::input::Block::Table(t) => Some(t),
+                    _ => None,
+                })
+                .nth(ord)
+                .is_some_and(|t| {
+                    t.rows.len() == rows
+                        && t.rows[1]
+                            .first()
+                            .is_some_and(|c| c.paras.iter().any(|p| p.text.contains(ROW_MARK)))
+                })
+        })
+    });
     serde_json::json!({
         "file": name(f),
         "paras": n,
+        "row_attempted": attempted,
+        "row_added": row_added.is_some(),
+        "row_found": row_found,
         "maps": maps,
         "locked": locked,
         "typed": typed,

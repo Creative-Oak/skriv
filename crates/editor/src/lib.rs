@@ -27,6 +27,7 @@
 mod format;
 mod lists;
 mod places;
+mod tables;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -1370,6 +1371,15 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
         }
         for r in &l.runs {
             (q(r.x), r.bold, r.italic, q(r.size), q(r.word_spacing)).hash(&mut h);
+        }
+    }
+    p.cells.len().hash(&mut h);
+    for c in &p.cells {
+        (q(c.x), q(c.y), q(c.w), q(c.h), &c.background).hash(&mut h);
+        for b in [&c.top, &c.bottom, &c.left, &c.right] {
+            b.as_ref()
+                .map(|b| (q(b.width), &b.color, &b.style))
+                .hash(&mut h);
         }
     }
     h.finish()

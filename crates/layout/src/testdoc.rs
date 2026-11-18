@@ -114,6 +114,16 @@ pub fn small(n: usize, justify: bool) -> Doc {
                     Align::Start,
                     false,
                 )],
+                padding: [2.8; 4],
+                borders: std::array::from_fn(|_| {
+                    Some(Border {
+                        width: 0.5,
+                        color: "#000000".into(),
+                        style: "solid".into(),
+                    })
+                }),
+                background: (k == 0).then(|| "#ddeeff".to_owned()),
+                ..Default::default()
             };
             blocks.push(Block::Table(Table {
                 id: format!("t{i}"),

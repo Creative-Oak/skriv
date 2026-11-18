@@ -38,6 +38,40 @@ pub fn length(v: &str) -> Option<f32> {
     })
 }
 
+/// `#rrggbb` from an ODF colour; none for `transparent` and the rest.
+fn color(v: &str) -> Option<String> {
+    let v = v.trim();
+    (v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| v.to_ascii_lowercase())
+}
+
+/// An ODF border, "0.5pt solid #000000"; none for "none" and "hidden", and
+/// for a width of nothing.
+fn border(v: &str) -> Option<input::Border> {
+    let mut width = None;
+    let mut style = None;
+    let mut col = None;
+    for part in v.split_whitespace() {
+        if let Some(c) = color(part) {
+            col = Some(c);
+        } else if let Some(w) = length(part) {
+            width = Some(w);
+        } else {
+            style = Some(part);
+        }
+    }
+    let style = style.unwrap_or("solid");
+    if matches!(style, "none" | "hidden") {
+        return None;
+    }
+    let width = width.unwrap_or(0.75);
+    (width > 0.0).then(|| input::Border {
+        width,
+        color: col.unwrap_or_else(|| "#000000".into()),
+        style: style.to_owned(),
+    })
+}
+
 fn percent(v: &str) -> Option<f32> {
     v.trim()
         .strip_suffix('%')?
@@ -219,8 +253,6 @@ pub struct Omissions {
     pub header_footer: bool,
     /// Footnotes: the citation is shown, the note's text is not.
     pub footnotes: usize,
-    /// Tables with cell borders or shading (not drawn).
-    pub table_borders: usize,
     /// Sections or pages set in more than one column (laid out as one).
     pub columns: usize,
     /// Paragraphs that switch to another page style (the first page
@@ -407,9 +439,6 @@ impl Builder<'_> {
     }
 
     fn table(&self, t: &Table) -> input::Table {
-        if self.table_has_borders(t) {
-            self.omitted.borrow_mut().table_borders += 1;
-        }
         let mut cols: Vec<f32> = t
             .columns()
             .iter()
@@ -436,23 +465,44 @@ impl Builder<'_> {
             .rows()
             .iter()
             .map(|r| {
+                // The grid column each entry starts in: every entry takes a
+                // column (a spanning cell is followed by covered ones).
+                let mut grid = 0usize;
                 r.cells
                     .iter()
-                    .filter_map(|c| match c {
-                        CellChild::Cell(c) if !c.covered => Some(input::Cell {
-                            colspan: c.column_span(),
-                            paras: {
-                                let mut v = Vec::new();
-                                self.blocks(&c.blocks, &mut v, &mut ListCtx::default());
-                                v.into_iter()
-                                    .filter_map(|b| match b {
-                                        input::Block::Para(p) => Some(p),
-                                        input::Block::Table(_) => None,
-                                    })
-                                    .collect()
-                            },
-                        }),
-                        _ => None,
+                    .filter_map(|c| {
+                        let col = grid;
+                        grid += match c {
+                            CellChild::Cell(c) => c
+                                .attrs
+                                .get("table:number-columns-repeated")
+                                .and_then(|v| v.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 1024),
+                            CellChild::Opaque(_) => 1,
+                        };
+                        match c {
+                            CellChild::Cell(c) if !c.covered => Some((col, c)),
+                            _ => None,
+                        }
+                    })
+                    .map(|(col, c)| input::Cell {
+                        colspan: c.column_span(),
+                        rowspan: c.row_span(),
+                        col: Some(col),
+                        padding: self.cell_padding(c),
+                        borders: self.cell_borders(c),
+                        background: self.cell_attr(c, "fo:background-color").and_then(color),
+                        paras: {
+                            let mut v = Vec::new();
+                            self.blocks(&c.blocks, &mut v, &mut ListCtx::default());
+                            v.into_iter()
+                                .filter_map(|b| match b {
+                                    input::Block::Para(p) => Some(p),
+                                    input::Block::Table(_) => None,
+                                })
+                                .collect()
+                        },
                     })
                     .collect()
             })
@@ -464,29 +514,36 @@ impl Builder<'_> {
         }
     }
 
-    /// Any cell with a border or a background colour.
-    fn table_has_borders(&self, t: &Table) -> bool {
-        const ATTRS: &[&str] = &[
-            "fo:border",
-            "fo:border-top",
-            "fo:border-bottom",
-            "fo:border-left",
-            "fo:border-right",
-            "fo:background-color",
-        ];
-        t.rows().iter().flat_map(|r| &r.cells).any(|c| {
-            let CellChild::Cell(c) = c else {
-                return false;
-            };
-            let Some(name) = c.attrs.get("table:style-name") else {
-                return false;
-            };
-            ATTRS.iter().any(|a| {
-                self.styles
-                    .resolve("table-cell", name, "style:table-cell-properties", a)
-                    .is_some_and(|r| r.value != "none" && r.value != "transparent")
-            })
-        })
+    /// A cell's own or inherited `style:table-cell-properties` attribute.
+    fn cell_attr<'a>(&'a self, c: &'a TableCell, attr: &str) -> Option<&'a str> {
+        let name = c.attrs.get("table:style-name")?;
+        self.styles
+            .resolve("table-cell", name, "style:table-cell-properties", attr)
+            .map(|r| r.value)
+    }
+
+    /// Padding: top, right, bottom, left, in points.
+    fn cell_padding(&self, c: &TableCell) -> [f32; 4] {
+        let all = self.cell_attr(c, "fo:padding").and_then(length);
+        let side = |n: &str| {
+            self.cell_attr(c, &format!("fo:padding-{n}"))
+                .and_then(length)
+                .or(all)
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        [side("top"), side("right"), side("bottom"), side("left")]
+    }
+
+    /// Borders: top, right, bottom, left. `fo:border-*` wins over `fo:border`.
+    fn cell_borders(&self, c: &TableCell) -> [Option<input::Border>; 4] {
+        let all = self.cell_attr(c, "fo:border");
+        let side = |n: &str| {
+            self.cell_attr(c, &format!("fo:border-{n}"))
+                .or(all)
+                .and_then(border)
+        };
+        [side("top"), side("right"), side("bottom"), side("left")]
     }
 
     fn para(&self, p: &Paragraph, label: Option<String>, list_indent: f32) -> input::Para {

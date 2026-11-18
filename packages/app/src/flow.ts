@@ -13,12 +13,13 @@
 // time.
 
 import type { BlockInfo, Doc, ParaInfo, Run } from './core'
-import { drawPages, font, GAP, PX, pageTop, runBox } from './geometry'
+import { cellsSvg, drawPages, font, GAP, PX, pageTop, runBox } from './geometry'
 
 export class Flow {
   readonly paraEls = new Map<string, HTMLElement>()
   private tableEls = new Map<string, { el: HTMLElement; ids: string }>()
   private queue = new Set<string>()
+  private cellQueue = new Set<number>()
   private idle = 0
 
   constructor(
@@ -31,7 +32,10 @@ export class Flow {
   /** Draw everything (a new document, or a new scale). */
   build(): void {
     this.queue.clear()
+    this.cellQueue.clear()
+    this.doc.cellsDirty.clear()
     drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
+    for (let i = 0; i < this.doc.pages.length; i++) this.drawCells(i)
     this.reconcile()
     for (const id of this.paraEls.keys()) this.renderPara(id)
   }
@@ -42,6 +46,7 @@ export class Flow {
     this.paraEls.clear()
     this.tableEls.clear()
     this.queue.clear()
+    this.cellQueue.clear()
     this.flow.replaceChildren()
     this.build()
   }
@@ -180,24 +185,54 @@ export class Flow {
   update(touched: Set<string>, pageCountChanged: boolean): void {
     if (pageCountChanged) drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
     const [a, b] = this.visiblePages()
+    // Table cells: pages in view now, the rest when idle.
+    for (const i of this.doc.cellsDirty) {
+      if (i >= a && i <= b) this.drawCells(i)
+      else this.cellQueue.add(i)
+    }
+    this.doc.cellsDirty.clear()
     for (const id of touched) {
       const pages = this.doc.paraPages.get(id)
       const inView = !pages || pages.size === 0 || [...pages].some((p) => p >= a && p <= b)
       if (inView) this.renderPara(id)
       else this.queue.add(id)
     }
-    if (this.queue.size && !this.idle) this.scheduleIdle()
+    if ((this.queue.size || this.cellQueue.size) && !this.idle) this.scheduleIdle()
+  }
+
+  /** Draw page `i`'s table cells (shading and borders) in the paper layer. */
+  drawCells(i: number): void {
+    this.cellQueue.delete(i)
+    const page = this.pagesEl.children[i] as HTMLElement | undefined
+    if (!page) return
+    const cells = this.doc.cells[i] ?? []
+    let svg = page.querySelector('svg.cells')
+    if (!cells.length) {
+      svg?.remove()
+      return
+    }
+    if (!svg) {
+      svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.setAttribute('class', 'cells')
+      page.append(svg)
+    }
+    svg.innerHTML = cellsSvg(cells)
   }
 
   private scheduleIdle(): void {
     const run = (deadline?: IdleDeadline) => {
       this.idle = 0
       const until = performance.now() + 8
+      const out = () => (deadline ? deadline.timeRemaining() < 1 : performance.now() > until)
+      for (const i of this.cellQueue) {
+        this.drawCells(i)
+        if (out()) break
+      }
       for (const id of this.queue) {
         this.renderPara(id)
-        if (deadline ? deadline.timeRemaining() < 1 : performance.now() > until) break
+        if (out()) break
       }
-      if (this.queue.size) this.scheduleIdle()
+      if (this.queue.size || this.cellQueue.size) this.scheduleIdle()
     }
     this.idle =
       'requestIdleCallback' in window

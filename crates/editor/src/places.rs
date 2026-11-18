@@ -27,6 +27,14 @@ pub struct Item {
     pub header: bool,
 }
 
+/// A table cell by position in its table (row and column index).
+#[derive(Clone, Debug)]
+pub struct CellRef {
+    pub table: String,
+    pub row: usize,
+    pub col: usize,
+}
+
 /// A list: its items (and headers) in order, and the item it is nested
 /// in, if any.
 #[derive(Clone, Debug, Default)]
@@ -49,6 +57,8 @@ pub struct Places {
     pub lists: HashMap<String, List>,
     /// Item ID → its first paragraph's ID.
     pub item_para: HashMap<String, String>,
+    /// Paragraph ID → the table cell holding it: table, row and column IDs.
+    pub cells: HashMap<String, CellRef>,
 }
 
 impl Places {
@@ -127,6 +137,22 @@ impl Places {
                     self.walk(children, Some(id), list, item);
                 }
                 LNode::Table(t) => {
+                    for (ri, row) in t.cells.iter().enumerate() {
+                        for (ci, c) in row.iter().enumerate() {
+                            for b in &c.blocks {
+                                if let LNode::Para(p) = b {
+                                    self.cells.insert(
+                                        p.id.clone(),
+                                        CellRef {
+                                            table: t.id.clone(),
+                                            row: ri,
+                                            col: ci,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
                     for c in t.cells.iter().flatten() {
                         if c.props
                             .get("office:value-type")

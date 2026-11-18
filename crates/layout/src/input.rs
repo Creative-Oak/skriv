@@ -263,10 +263,37 @@ pub struct Table {
     pub rows: Vec<Vec<Cell>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cell {
     pub paras: Vec<Para>,
     pub colspan: usize,
+    /// Rows the cell spans (0 and 1 both mean one).
+    #[serde(default)]
+    pub rowspan: usize,
+    /// The grid column the cell starts in, where the row has cells covered
+    /// by a cell above (row spans); none: right after the previous cell.
+    #[serde(default)]
+    pub col: Option<usize>,
+    /// Content inset: top, right, bottom, left.
+    #[serde(default)]
+    pub padding: [f32; 4],
+    /// Borders: top, right, bottom, left.
+    #[serde(default)]
+    pub borders: [Option<Border>; 4],
+    /// Background colour as `#rrggbb`.
+    #[serde(default)]
+    pub background: Option<String>,
+}
+
+/// A cell border (also the shape layout hands to views: [`crate::CellBox`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Border {
+    /// Width in points.
+    pub width: f32,
+    /// `#rrggbb`.
+    pub color: String,
+    /// ODF's `solid`, `dotted`, `dashed`, `double`, ...
+    pub style: String,
 }
 
 impl Para {

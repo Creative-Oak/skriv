@@ -37,6 +37,16 @@ export interface Host {
   selection(): void
 }
 
+/** What the Tabel menu can do at the caret. */
+export type TableOp =
+  | 'insert'
+  | 'row-above'
+  | 'row-below'
+  | 'delete-row'
+  | 'col-left'
+  | 'col-right'
+  | 'delete-col'
+
 const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
 /** UTF-16 offset in `text` → character offset, and back. */
 const toChars = (text: string, u: number) => [...text.slice(0, u)].length
@@ -305,6 +315,30 @@ export class Editing {
     this.edit(() => this.doc.toggleList(a[0], b[0], numbered, now))
   }
 
+  /** A table edit at the caret (the Tabel menu). */
+  tableEdit(op: TableOp, now: number): void {
+    const f = this.head[0]
+    const d = this.doc
+    this.edit(() => {
+      switch (op) {
+        case 'insert':
+          return d.insertTable(f, 3, 3, now)
+        case 'row-above':
+          return d.insertRow(f, false, now)
+        case 'row-below':
+          return d.insertRow(f, true, now)
+        case 'delete-row':
+          return d.deleteRow(f, now)
+        case 'col-left':
+          return d.insertCol(f, false, now)
+        case 'col-right':
+          return d.insertCol(f, true, now)
+        case 'delete-col':
+          return d.deleteCol(f, now)
+      }
+    })
+  }
+
   /** Give the selected paragraphs a style. */
   setStyle(name: string, now: number): void {
     const [a, b] = this.ordered()
@@ -474,9 +508,20 @@ export class Editing {
       case 'Tab': {
         // In a list item: a level in or out. Elsewhere: leave the document
         // by keyboard (tabs in text come later).
-        if (this.doc.listKind(this.head[0]) === 'none' || mod || e.altKey) return
-        e.preventDefault()
+        if (mod || e.altKey) return
         const at = this.head
+        if (this.doc.listKind(at[0]) === 'none') {
+          // In a table cell: the next (Shift+Tab: previous) cell, and Tab
+          // in the last cell adds a row.
+          if (!this.doc.inTable(at[0])) return
+          e.preventDefault()
+          const out = this.doc.tableTab(at[0], e.shiftKey, now)
+          if (out.structural) this.edit(() => out)
+          else if (out.ok) this.select(out.caret)
+          else this.host.refused(out.error ?? '')
+          return
+        }
+        e.preventDefault()
         if (this.edit(() => this.doc.indent(at[0], !e.shiftKey, now))) return
         return
       }
