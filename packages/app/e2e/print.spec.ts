@@ -144,7 +144,13 @@ test.describe('print', () => {
     await page.locator('#file-btn').click()
     const menu = page.locator('#file-menu')
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole('menuitem')).toHaveText(['Åbn…', 'Gem', 'Udskriv…', 'Gem som PDF…'])
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      'Åbn…',
+      'Gem',
+      'Udskriv…',
+      'Gem som PDF…',
+      'Tastaturgenveje',
+    ])
     await menu.getByRole('menuitem', { name: 'Gem som PDF…' }).click()
     await expect(app.note).toContainText('Gem som PDF')
     await expect
@@ -162,7 +168,7 @@ test.describe('print', () => {
     await page.keyboard.press('ArrowDown')
     await expect(menu.getByRole('menuitem', { name: 'Gem', exact: true })).toBeFocused()
     await page.keyboard.press('End')
-    await expect(menu.getByRole('menuitem', { name: 'Gem som PDF…' })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: 'Tastaturgenveje' })).toBeFocused()
     await page.keyboard.press('ArrowDown')
     await expect(menu.getByRole('menuitem', { name: 'Åbn…' })).toBeFocused()
     await page.keyboard.press('Escape')

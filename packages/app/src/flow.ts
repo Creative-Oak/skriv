@@ -18,6 +18,8 @@ import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runPos } from '
 export class Flow {
   readonly paraEls = new Map<string, HTMLElement>()
   private tableEls = new Map<string, { el: HTMLElement; ids: string }>()
+  /** Runs of list items, each in a `role="list"` wrapper (keyed by the first item). */
+  private listEls = new Map<string, HTMLElement>()
   private queue = new Set<string>()
   private cellQueue = new Set<number>()
   private idle = 0
@@ -118,6 +120,7 @@ export class Flow {
     this.doc = doc
     this.paraEls.clear()
     this.tableEls.clear()
+    this.listEls.clear()
     this.queue.clear()
     this.cellQueue.clear()
     this.flow.replaceChildren()
@@ -167,19 +170,64 @@ export class Flow {
         el.replaceWith(this.makePara(p))
       }
     }
-    const want: Element[] = this.doc.structure.map((b) =>
-      b.t === 'p' ? (this.paraEls.get(b.id) ?? this.makePara(b)) : this.tableEl(b),
-    )
-    const keep = new Set(want)
-    for (const el of [...this.flow.children]) if (!keep.has(el)) el.remove()
-    let cur = this.flow.firstElementChild as Element | null
-    for (const el of want) {
-      if (cur === el) {
-        cur = cur.nextElementSibling
-        continue
-      }
-      this.flow.insertBefore(el, cur)
+    // Consecutive list items go into one `role="list"` wrapper, so a screen
+    // reader announces a list (and its length) and not loose paragraphs. The
+    // wrapper has no box of its own: the paragraphs keep the flow as their
+    // containing block.
+    const want: Element[] = []
+    let run: HTMLElement[] = []
+    const flush = () => {
+      if (!run.length) return
+      want.push(this.listEl(run))
+      run = []
     }
+    for (const b of this.doc.structure) {
+      if (b.t === 'p') {
+        const el = this.paraEls.get(b.id) ?? this.makePara(b)
+        if (b.label && !b.h) {
+          this.markItem(el)
+          run.push(el)
+          continue
+        }
+        el.removeAttribute('role')
+        flush()
+        want.push(el)
+      } else {
+        flush()
+        want.push(this.tableEl(b))
+      }
+    }
+    flush()
+    for (const id of [...this.listEls.keys()]) {
+      if (!want.includes(this.listEls.get(id) as HTMLElement)) this.listEls.delete(id)
+    }
+    place(this.flow, want)
+  }
+
+  private markItem(el: HTMLElement): void {
+    el.setAttribute('role', 'listitem')
+  }
+
+  /** The wrapper for a run of list items: the one the run's first item had, if any. */
+  private listEl(items: HTMLElement[]): HTMLElement {
+    const key = items[0]?.dataset.id ?? ''
+    let w = this.listEls.get(key)
+    if (!w) {
+      w = document.createElement('div')
+      w.setAttribute('role', 'list')
+      this.listEls.set(key, w)
+    }
+    place(w, items)
+    return w
+  }
+
+  /** Whether a paragraph's element sits where its list-ness says (after an edit that did not restructure). */
+  private misplaced(id: string): boolean {
+    const el = this.paraEls.get(id)
+    const flat = this.doc.flatOf.get(id)
+    const p = flat === undefined ? undefined : this.doc.paras[flat]
+    if (!el || !p || el.closest('td')) return false
+    return (!!p.label && !p.h) !== (el.getAttribute('role') === 'listitem')
   }
 
   renderPara(id: string): void {
@@ -204,6 +252,9 @@ export class Flow {
         const lab = document.createElement('span')
         lab.className = 'lbl'
         lab.textContent = `${info.label} `
+        // A bullet is what `role="listitem"` already says; a number or a
+        // letter is read, before the item's text.
+        if (/^[\p{P}\p{S}\s]+$/u.test(info.label)) lab.setAttribute('aria-hidden', 'true')
         // An empty paragraph has no runs: the label sits on its line box,
         // in the default body font.
         const r0: Run = l.runs[0] ?? [
@@ -290,6 +341,13 @@ export class Flow {
       else this.cellQueue.add(i)
     }
     this.doc.cellsDirty.clear()
+    // A paragraph that joined or left a list without a restructuring edit.
+    for (const id of touched) {
+      if (this.misplaced(id)) {
+        this.reconcile()
+        break
+      }
+    }
     for (const id of touched) {
       const pages = this.doc.paraPages.get(id)
       const inView = !pages || pages.size === 0 || [...pages].some((p) => p >= a && p <= b)
@@ -344,5 +402,19 @@ export class Flow {
   toPage(xDoc: number, yDoc: number): { page: number; x: number; y: number } {
     const page = Math.max(0, Math.min(this.doc.pages.length - 1, pageAt(yDoc)))
     return { page, x: xDoc / PX, y: (yDoc - pageTop(page)) / PX }
+  }
+}
+
+/** Make `parent`'s children exactly `want`, in order, moving as little as possible. */
+function place(parent: HTMLElement, want: Element[]): void {
+  const keep = new Set(want)
+  for (const el of [...parent.children]) if (!keep.has(el)) el.remove()
+  let cur = parent.firstElementChild as Element | null
+  for (const el of want) {
+    if (cur === el) {
+      cur = cur.nextElementSibling
+      continue
+    }
+    parent.insertBefore(el, cur)
   }
 }

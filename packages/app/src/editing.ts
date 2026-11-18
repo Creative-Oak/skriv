@@ -35,6 +35,8 @@ export interface Host {
   save(): void
   /** The caret or selection moved, or its formatting changed. */
   selection(): void
+  /** Something to say to a screen reader: a formatting change, an undo (polite, not every keystroke). */
+  announce(msg: string): void
 }
 
 /** What the Tabel menu can do at the caret. */
@@ -46,6 +48,13 @@ export type TableOp =
   | 'col-left'
   | 'col-right'
   | 'delete-col'
+
+const ALIGN_NAMES: Record<Align, string> = {
+  start: 'venstre',
+  center: 'centreret',
+  end: 'højre',
+  justify: 'lige margener',
+}
 
 const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
 /** UTF-16 offset in `text` → character offset, and back. */
@@ -63,6 +72,12 @@ export class Editing {
   pending: Pending = {}
   readonly surface: Surface
   readonly useEC: boolean
+  /** What the next edit is called, for "Fortrudt: …" (see `label`). */
+  private what = 'Skrivning'
+  /** Names of the undo and redo steps, newest last; the core's steps are not named. */
+  private done: { what: string; at: number }[] = []
+  private undone: string[] = []
+  private undoing = false
   private caretEl = document.createElement('div')
   private rects: HTMLElement[] = []
   private blinkTimer = 0
@@ -95,6 +110,8 @@ export class Editing {
     this.view = view
     this.composing = null
     this.pending = {}
+    this.done = []
+    this.undone = []
     this.measure()
     const first = Math.max(
       0,
@@ -208,9 +225,11 @@ export class Editing {
   /** Apply an edit's outcome to the view. */
   apply(out: Outcome): boolean {
     if (!out.ok) {
+      this.what = 'Skrivning'
       this.host.refused(out.error ?? '')
       return false
     }
+    this.record()
     const before = this.doc.pages.length
     const touched = this.doc.absorb(out)
     if (out.structural) this.view.reconcile()
@@ -229,16 +248,40 @@ export class Editing {
     return true
   }
 
+  /**
+   * Name the undo step an edit makes. Typing and deleting run together into
+   * one step within a second, as the core groups them (BURST_MS).
+   */
+  private record(): void {
+    const what = this.what
+    this.what = 'Skrivning'
+    if (this.undoing) return
+    this.undone = []
+    const now = performance.now()
+    const top = this.done[this.done.length - 1]
+    const burst = what === 'Skrivning' || what === 'Sletning'
+    if (top && burst && top.what === what && now - top.at <= 1000) top.at = now
+    else this.done.push({ what, at: now })
+    if (this.done.length > 200) this.done.shift()
+  }
+
+  /** The next edit is an `what` (for the undo announcement). */
+  private named(what: string): void {
+    this.what = what
+  }
+
   /** Delete the selection (if any); true when something was deleted. */
   deleteSelection(now: number): boolean {
     if (this.collapsed()) return false
     const [a, b] = this.ordered()
+    this.named('Sletning')
     this.edit(() => this.doc.delete(a, b, now))
     return true
   }
 
   /** Replace a range of one paragraph (a spelling correction): one undo step. */
   replaceRange(flat: number, a: number, b: number, text: string, now: number): void {
+    this.named('Stavning')
     this.edit(() => this.doc.replace(flat, a, b, text, now))
   }
 
@@ -259,16 +302,20 @@ export class Editing {
    */
   toggle(prop: 'bold' | 'italic' | 'underline', now: number): void {
     const idx = prop === 'bold' ? 0 : prop === 'italic' ? 1 : 2
+    const name = { bold: 'Fed', italic: 'Kursiv', underline: 'Understreget' }[prop]
     const at = this.wordAtCaret()
     if (this.collapsed() && !at) {
       const current = this.pending[prop] ?? this.doc.charValues(this.head, this.head)[prop]
       this.pending = { ...this.pending, [prop]: !current }
       this.host.selection()
+      this.host.announce(`${name} ${current ? 'fra' : 'til'}`)
       return
     }
     const [a, b] = at ?? this.ordered()
     const on = !this.doc.charValues(a, b)[prop]
-    this.keep(() => this.doc.format(a, b, idx, on, now), this.anchor, this.head)
+    this.named(name)
+    if (this.keep(() => this.doc.format(a, b, idx, on, now), this.anchor, this.head))
+      this.host.announce(`${name} ${on ? 'til' : 'fra'}`)
   }
 
   /** The word the caret is inside (not at its edge), if it is collapsed. */
@@ -301,6 +348,7 @@ export class Editing {
       return
     }
     const [a, b] = at ?? this.ordered()
+    this.named(prop === 'size' ? 'Skriftstørrelse' : 'Farve')
     this.keep(
       () => this.doc.formatValue(a, b, prop === 'size' ? 0 : 1, value, now),
       this.anchor,
@@ -311,19 +359,27 @@ export class Editing {
   /** Align the selected paragraphs. */
   align(align: Align, now: number): void {
     const [a, b] = this.ordered()
-    this.keep(() => this.doc.setAlign(a[0], b[0], align, now), this.anchor, this.head)
+    this.named('Justering')
+    if (this.keep(() => this.doc.setAlign(a[0], b[0], align, now), this.anchor, this.head))
+      this.host.announce(`Justering: ${ALIGN_NAMES[align]}`)
   }
 
   /** Bulleted or numbered list on the selected paragraphs. */
   toggleList(numbered: boolean, now: number): void {
     const [a, b] = this.ordered()
-    this.edit(() => this.doc.toggleList(a[0], b[0], numbered, now))
+    this.named('Liste')
+    if (!this.edit(() => this.doc.toggleList(a[0], b[0], numbered, now))) return
+    const kind = this.doc.listKind(this.head[0])
+    this.host.announce(
+      kind === 'bullet' ? 'Punktliste' : kind === 'number' ? 'Nummereret liste' : 'Ikke en liste',
+    )
   }
 
   /** A table edit at the caret (the Tabel menu). */
   tableEdit(op: TableOp, now: number): void {
     const f = this.head[0]
     const d = this.doc
+    this.named('Tabel')
     this.edit(() => {
       switch (op) {
         case 'insert':
@@ -347,7 +403,16 @@ export class Editing {
   /** Give the selected paragraphs a style. */
   setStyle(name: string, now: number): void {
     const [a, b] = this.ordered()
-    this.keep(() => this.doc.setStyle(a[0], b[0], name, now), this.anchor, this.head)
+    this.named('Typografi')
+    if (!this.keep(() => this.doc.setStyle(a[0], b[0], name, now), this.anchor, this.head)) return
+    this.host.announce(this.doc.paraStyle(this.head[0])?.display || name)
+  }
+
+  /** Heading level 1 to 6 (Ctrl+Alt+1 to 6): the document's own style of that level. */
+  heading(level: number, now: number): void {
+    const s = this.doc.styles().find((x) => x.level === level)
+    if (s) this.setStyle(s.name, now)
+    else this.host.announce(`Dokumentet har ingen overskrift ${level}`)
   }
 
   /** The formatting at the caret or over the selection (pending included). */
@@ -370,22 +435,25 @@ export class Editing {
   }
 
   /** An edit that keeps the selection where it was (formatting). */
-  private keep(f: () => Outcome, anchor: Pos, head: Pos): void {
-    if (!this.apply(f())) return
+  private keep(f: () => Outcome, anchor: Pos, head: Pos): boolean {
+    if (!this.apply(f())) return false
     this.anchor = anchor
     this.head = head
     this.surface.sync()
     this.draw(false)
+    return true
   }
 
   enter(now: number): void {
     this.deleteSelection(now)
+    this.named('Nyt afsnit')
     this.edit(() => this.doc.split(this.head, now))
   }
 
   backspace(now: number): void {
     if (this.deleteSelection(now)) return
     const [p, o] = this.head
+    this.named('Sletning')
     if (o > 0) this.edit(() => this.doc.delete([p, o - 1], [p, o], now))
     else if (p > 0) this.edit(() => this.doc.delete([p - 1, this.doc.length(p - 1)], [p, 0], now))
   }
@@ -393,17 +461,38 @@ export class Editing {
   forwardDelete(now: number): void {
     if (this.deleteSelection(now)) return
     const [p, o] = this.head
+    this.named('Sletning')
     if (o < this.doc.length(p)) this.edit(() => this.doc.delete([p, o], [p, o + 1], now))
     else if (p + 1 < this.doc.paras.length)
       this.edit(() => this.doc.delete([p, o], [p + 1, 0], now))
   }
 
   undo(): void {
-    this.edit(() => this.doc.undo())
+    if (!this.doc.s.can_undo()) {
+      this.host.announce('Intet at fortryde')
+      return
+    }
+    const was = this.done.pop()
+    this.undoing = true
+    const ok = this.edit(() => this.doc.undo())
+    this.undoing = false
+    if (!ok) return
+    if (was) this.undone.push(was.what)
+    this.host.announce(`Fortrudt: ${was ? was.what.toLowerCase() : 'ændring'}`)
   }
 
   redo(): void {
-    this.edit(() => this.doc.redo())
+    if (!this.doc.s.can_redo()) {
+      this.host.announce('Intet at gentage')
+      return
+    }
+    const was = this.undone.pop()
+    this.undoing = true
+    const ok = this.edit(() => this.doc.redo())
+    this.undoing = false
+    if (!ok) return
+    if (was) this.done.push({ what: was, at: 0 })
+    this.host.announce(`Gentaget: ${was ? was.toLowerCase() : 'ændring'}`)
   }
 
   /** The selected text, paragraphs separated by line breaks. */
@@ -530,6 +619,12 @@ export class Editing {
         if (this.edit(() => this.doc.indent(at[0], !e.shiftKey, now))) return
         return
       }
+    }
+    // Ctrl+Alt+1 to 6: headings (by code: Alt changes the character on a Mac).
+    const digit = /^Digit([1-6])$/.exec(e.code)
+    if (mod && e.altKey && !e.shiftKey && digit) {
+      e.preventDefault()
+      return this.heading(Number(digit[1]), now)
     }
     const k = e.key.toLowerCase()
     if (mod && k === 'a') {
@@ -689,6 +784,10 @@ class EditContextSurface implements Surface {
     this.ec = new EditContext()
     flowEl.editContext = this.ec
     flowEl.tabIndex = 0
+    // The editing host is an editable, multi-line text area to assistive
+    // technology; the headings, lists and tables inside it keep their roles.
+    flowEl.setAttribute('role', 'textbox')
+    flowEl.setAttribute('aria-multiline', 'true')
     flowEl.setAttribute('aria-label', 'Dokumenttekst')
     this.ec.addEventListener('textupdate', (e) => this.onText(e as TextUpdateEvent))
     this.ec.addEventListener('textformatupdate', (e) => {
@@ -807,7 +906,13 @@ class TextareaSurface implements Surface {
   constructor(readonly ed: Editing) {
     const ta = this.ta
     ta.className = 'input'
+    // A textarea is an editable multi-line text area by nature. It holds the
+    // paragraph the caret is in, so that is what is read by line; the whole
+    // document, for reading, is the flow beside it.
     ta.setAttribute('aria-label', 'Dokumenttekst ved markøren')
+    ta.setAttribute('aria-multiline', 'true')
+    ed.host.flowEl.setAttribute('role', 'document')
+    ed.host.flowEl.setAttribute('aria-label', 'Dokumentets tekst')
     ta.spellcheck = false
     ed.host.docEl.append(ta)
     ta.addEventListener('beforeinput', (e) => this.onBeforeInput(e))

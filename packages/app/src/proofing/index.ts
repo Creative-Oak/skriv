@@ -354,6 +354,13 @@ export class Proofing {
     return after
   }
 
+  /** The misspelled word the caret is in (or at an edge of), for the announcement; '' when none. */
+  flaggedAt(pos: Pos): string {
+    if (!this.enabled || this.state !== 'ready') return ''
+    const f = this.flagAt(pos)
+    return f ? `${f.flat}:${f.a}` : ''
+  }
+
   private onContextMenu(e: MouseEvent): void {
     const ed = this.ed
     if (!ed || !this.enabled || this.state !== 'ready' || e.shiftKey) return

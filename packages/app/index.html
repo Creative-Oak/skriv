@@ -6,8 +6,9 @@
     <title>skriv</title>
   </head>
   <body>
+    <a class="skip" href="#scroller" id="skip">Gå til dokumentet</a>
     <div class="app">
-      <header class="bar">
+      <header class="bar" data-region="toolbar">
         <div class="ident">
           <span class="logo" aria-hidden="true">
             <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z"></path></svg>
@@ -15,7 +16,7 @@
           <h1 class="title" id="title">skriv</h1>
         </div>
         <span class="grow"></span>
-        <span class="state" id="state" role="status" title="" hidden>
+        <span class="state" id="state" title="" hidden>
           <svg class="saved" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
           <span class="dot" aria-hidden="true"></span>
           <span id="state-text">Gemt</span>
@@ -26,7 +27,7 @@
       </header>
 
       <div class="tray-wrap">
-        <div class="tray" role="toolbar" aria-label="Redigering og visning">
+        <div class="tray" role="toolbar" aria-label="Redigering og visning" data-region="toolbar">
           <span class="menu-wrap">
             <button type="button" class="labelled" id="file-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">
               Filer
@@ -77,12 +78,12 @@
       </div>
 
       <div class="body">
-        <nav class="outline" id="outline" aria-label="Indhold" hidden>
+        <nav class="outline" id="outline" aria-label="Indhold" data-region="outline" hidden>
           <span class="outline-head">Indhold</span>
           <ol id="outline-list"></ol>
         </nav>
         <div class="main-wrap">
-        <main class="scroller" id="scroller" aria-label="Dokument">
+        <main class="scroller" id="scroller" aria-label="Dokument" data-region="document">
           <section class="welcome" id="welcome" aria-labelledby="welcome-h">
             <div class="resume" id="resume" hidden>
               <p class="resume-text" id="resume-text"></p>
@@ -105,7 +106,7 @@
             <div class="overlay" aria-hidden="true"></div>
           </div>
         </main>
-        <div class="pill" id="pill" role="toolbar" aria-label="Typografi og tekst" hidden>
+        <div class="pill" id="pill" role="toolbar" aria-label="Typografi og tekst" data-region="toolbar" hidden>
           <button type="button" class="style-btn" id="style-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="style-menu">
             <span class="aa" aria-hidden="true">Aa</span>
             <span id="style-name">Brødtekst</span>
@@ -133,19 +134,56 @@
         </div>
       </div>
 
-      <footer class="status" id="status">
+      <section class="status" id="status" aria-label="Statuslinje" tabindex="-1" data-region="status">
         <span id="st-page"></span>
         <span id="st-words"></span>
         <span class="local" id="st-local"></span>
-        <span class="note" id="st-note" role="status" aria-live="polite"></span>
+        <span class="note" id="st-note"></span>
+        <!-- The one live region: what a screen reader is told (see src/a11y.ts). The visible status text above is not live, so nothing is read twice. -->
+        <span class="sr-only" id="announce" role="status" aria-live="polite" aria-atomic="true"></span>
         <span class="grow"></span>
         <button type="button" class="omitted" id="st-omitted" hidden aria-expanded="false" aria-controls="omitted-panel"></button>
         <button type="button" class="st-proofing" id="st-proofing" aria-pressed="true" title="Stavekontrol til eller fra" hidden></button>
         <span id="st-format"></span>
-      </footer>
+      </section>
       <section class="omitted-panel" id="omitted-panel" aria-label="Ikke vist" hidden></section>
       <div class="drop" id="drop" aria-hidden="true" hidden><span>Slip filen for at åbne den</span></div>
     </div>
+    <dialog class="keys" id="keys-dialog" aria-labelledby="keys-h">
+      <div class="keys-head">
+        <h2 id="keys-h">Tastaturgenveje</h2>
+        <button type="button" class="primary" data-close>Luk</button>
+      </div>
+      <p class="keys-note">På en Mac bruges Cmd i stedet for Ctrl. Genvejene virker i dokumentet, medmindre andet er nævnt.</p>
+      <table>
+          <caption class="sr-only">Tastaturgenveje</caption>
+          <thead><tr><th scope="col">Genvej</th><th scope="col">Hvad den gør</th></tr></thead>
+          <tbody>
+            <tr><th scope="row" colspan="2" class="keys-group">Rundt i programmet</th></tr>
+            <tr><td><kbd>F6</kbd> eller <kbd>Ctrl</kbd>+<kbd>F6</kbd></td><td>Til næste område: værktøjslinjen, indhold, dokumentet, statuslinjen</td></tr>
+            <tr><td><kbd>Skift</kbd>+<kbd>F6</kbd></td><td>Til forrige område</td></tr>
+            <tr><td><kbd>Tab</kbd></td><td>Til næste knap eller felt (i en liste: ét niveau ind; i en tabel: næste celle)</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Luk en menu eller dette vindue, og gå tilbage til dokumentet</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Rundt i en åben menu</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>Vis denne oversigt (på dansk tastatur: <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>7</kbd>)</td></tr>
+            <tr><th scope="row" colspan="2" class="keys-group">Skrive og flytte</th></tr>
+            <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Flyt markøren; med <kbd>Skift</kbd> markeres</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Et ord ad gangen</td></tr>
+            <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Linjens start og slutning (med <kbd>Ctrl</kbd>: dokumentets)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Markér alt</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Fortryd</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd> eller <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>Z</kbd></td><td>Gentag</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Gem</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Udskriv</td></tr>
+            <tr><th scope="row" colspan="2" class="keys-group">Formatering</th></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Fed, kursiv, understreget</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
+            <tr><th scope="row" colspan="2" class="keys-group">Stavekontrol</th></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>.</kbd>, <kbd>Alt</kbd>+<kbd>F7</kbd>, <kbd>Skift</kbd>+<kbd>F10</kbd> eller menutasten</td><td>Forslag til det ord med stavefejl, som markøren står i eller lige før</td></tr>
+          </tbody>
+      </table>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

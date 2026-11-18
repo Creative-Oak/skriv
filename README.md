@@ -36,6 +36,12 @@ file"; see [docs/phase1/m5-local-first.md](docs/phase1/m5-local-first.md).
 Printing and "Gem som PDF" (Filer menu, Ctrl/Cmd+P) give one sheet per
 page at the page's own size, with the text where the engine put it; see
 [docs/phase1/m6-print.md](docs/phase1/m6-print.md).
+Accessibility pass: axe finds no WCAG 2.1 AA violations on any screen or menu,
+the document exposes headings, lists, tables and a named multi-line text box,
+changes are announced through one live region, and F6 / Ctrl+/ (shortcuts)
+make it usable without a mouse; the test with VoiceOver and NVDA is still to
+do (the open risk from Spike 2); see
+[docs/phase1/m7-accessibility.md](docs/phase1/m7-accessibility.md).
 
 ```bash
 crates/layout/fetch-fonts.sh

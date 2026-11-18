@@ -8,6 +8,7 @@
 // part of the file byte for byte (milestone 2).
 
 import './style.css'
+import { announce, keysDialog, regions } from './a11y'
 import { type Align, Doc, type Omissions, type Outcome, start } from './core'
 import { Editing, type TableOp } from './editing'
 import { Flow } from './flow'
@@ -100,6 +101,8 @@ let flow: Flow | null = null
 let editing: Editing | null = null
 let fileName = 'dokument.odt'
 let handle: FileHandle | null = null
+/** When the browser copy was last announced (ms): see `showLocal`. */
+let localAnnouncedAt = -Infinity
 /** Zoom as a factor of 100 %; null fits the page to the window's width. */
 let zoom: number | null = null
 const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
@@ -218,6 +221,8 @@ function open(
   ui.title.textContent = title
   document.title = `${title} — skriv`
   setViewControls(true)
+  caretPage = -1
+  caretFlag = ''
   ui.stFormat.textContent = 'ODF-tekst (.odt)'
   showOmissions(doc.summary.omitted)
   updateWords()
@@ -357,6 +362,7 @@ const REFUSALS: Record<string, string> = {
 let noteTimer = 0
 function note(msg: string): void {
   ui.stNote.textContent = msg
+  announce(msg)
   clearTimeout(noteTimer)
   noteTimer = setTimeout(() => {
     ui.stNote.textContent = ''
@@ -394,6 +400,8 @@ ui.scroller.addEventListener('scroll', () => proofing.schedule(120), { passive: 
 showProofing()
 
 let wordsTimer = 0
+/** When the document last changed (spelling is not announced while typing). */
+let lastEdit = 0
 function host() {
   return {
     docEl: ui.doc,
@@ -401,6 +409,7 @@ function host() {
     overlay,
     scroller: ui.scroller,
     changed(out: Outcome, touched: Set<string>) {
+      lastEdit = performance.now()
       setSaved(false)
       local.edited()
       updateUndo()
@@ -426,6 +435,7 @@ function host() {
     },
     save: () => void save(),
     selection: () => schedulePill(),
+    announce,
   }
 }
 
@@ -483,6 +493,33 @@ function updatePill(): void {
   const list = current.listKind(editing.head[0])
   ui.bullets.setAttribute('aria-pressed', `${list === 'bullet'}`)
   ui.numbers.setAttribute('aria-pressed', `${list === 'number'}`)
+  announceCaret(current, editing)
+}
+
+/** The page the caret was on, and the misspelled word it is in: -1 and '' when none or not yet known. */
+let caretPage = -1
+let caretFlag = ''
+let flagAnnouncedAt = 0
+
+/**
+ * What a sighted person sees without being told: a new page under the
+ * caret, a word with a wavy line. Said once when it changes, never per
+ * keystroke (the word being typed is left alone, as the squiggle is).
+ */
+function announceCaret(doc: Doc, ed: Editing): void {
+  const c = doc.s.locate(ed.head[0], ed.head[1])
+  const page = c.length >= 5 ? (c[0] as number) : -1
+  if (page >= 0 && page !== caretPage) {
+    if (caretPage >= 0) announce(`Side ${num.format(page + 1)} af ${num.format(doc.pages.length)}`)
+    caretPage = page
+  }
+  const now = performance.now()
+  const flag = ed.collapsed() && now - lastEdit > 1500 ? proofing.flaggedAt(ed.head) : ''
+  if (flag && flag !== caretFlag && now - flagAnnouncedAt > 1500) {
+    flagAnnouncedAt = now
+    announce('Stavefejl')
+  }
+  caretFlag = flag
 }
 
 // The pill's buttons act on the document without taking focus from it.
@@ -801,6 +838,7 @@ const FILE_ITEMS: [id: string, label: string, needsDoc: boolean][] = [
   ['save', 'Gem', true],
   ['print', 'Udskriv…', true],
   ['pdf', 'Gem som PDF…', true],
+  ['keys', 'Tastaturgenveje', false],
 ]
 
 /** What the last print preparation did (for measuring; also on `window.skriv` in development). */
@@ -826,6 +864,10 @@ function openFileMenu(): void {
       b.disabled = needsDoc && !current
       b.addEventListener('click', () => {
         closeFile(false)
+        if (id === 'keys') {
+          keys.open()
+          return
+        }
         if (id === 'open') void pick()
         else if (id === 'save') void save()
         else void printDocument(id === 'pdf')
@@ -943,7 +985,17 @@ function showLocal(s: LocalState): void {
   const saved = ui.state.dataset.saved !== undefined
   const failed = !saved && (s === 'failed' || s === 'off')
   const stored = !saved && s === 'stored'
-  ui.stLocal.textContent = stored ? 'Gemt i browseren' : failed ? 'Ikke gemt i browseren' : ''
+  const text = stored ? 'Gemt i browseren' : failed ? 'Ikke gemt i browseren' : ''
+  // Said when it changes; the autosave that follows every pause in typing
+  // only once in a while.
+  if (text !== ui.stLocal.textContent && text) {
+    const now = performance.now()
+    if (failed || now - localAnnouncedAt > 20_000) {
+      localAnnouncedAt = now
+      announce(text)
+    }
+  }
+  ui.stLocal.textContent = text
   if (failed) ui.stLocal.dataset.failed = ''
   else delete ui.stLocal.dataset.failed
   ui.state.title = saved
@@ -999,6 +1051,7 @@ async function save(): Promise<void> {
       await w.write(blob)
       await w.close()
       setSaved(true)
+      announce('Gemt')
       local.saved(bytes, handle)
       return
     } catch {
@@ -1011,6 +1064,7 @@ async function save(): Promise<void> {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
   setSaved(true, 'Gemt som download')
+  announce('Gemt som download')
   local.saved(bytes, null)
 }
 
@@ -1222,6 +1276,30 @@ addEventListener('keydown', (e) => {
     ui.stOmitted.setAttribute('aria-expanded', 'false')
     ui.stOmitted.focus()
   }
+})
+
+// ------------------------------------------------------------- keyboard regions
+
+const keys = keysDialog(() => {
+  if (current && editing) editing.focus()
+  else ui.fileBtn.focus()
+})
+const focusRegion = regions({
+  focusDocument() {
+    if (!current || !editing) return false
+    editing.focus()
+    return true
+  },
+  closeMenus() {
+    closeMenu(false)
+    closeFormat(false)
+    closeTable(false)
+    closeFile(false)
+  },
+})
+$('skip').addEventListener('click', (e) => {
+  e.preventDefault()
+  focusRegion('document')
 })
 
 await recent()
