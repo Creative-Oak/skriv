@@ -16,5 +16,8 @@
   "scripts": {
     "build": "sh build.sh"
   },
+  "devDependencies": {
+    "binaryen": "132.0.0"
+  },
   "license": "MPL-2.0"
 }

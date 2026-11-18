@@ -215,18 +215,23 @@ const FONTS: [file: string, family: string, weight: string, style: string][] = [
 
 /**
  * Start the core: fetch each font once and give the same bytes to the
- * engine and to the browser, so what is drawn is what was measured.
+ * engine and to the browser, so what is drawn is what was measured. The
+ * fonts download while the wasm does (and `index.html` has them preloaded,
+ * so they start before this script has even run).
  */
 export async function start(): Promise<Session> {
-  await init()
-  const session = new Session()
-  const bufs = await Promise.all(
+  const fetched = Promise.all(
     FONTS.map(async ([file]) => {
       const r = await fetch(`${import.meta.env.BASE_URL}fonts/${file}`)
       if (!r.ok) throw new Error(`font ${file}: ${r.status}`)
       return r.arrayBuffer()
     }),
   )
+  // A failure in either must not leave the other's rejection unhandled.
+  fetched.catch(() => {})
+  await init()
+  const session = new Session()
+  const bufs = await fetched
   await Promise.all(
     FONTS.map(async ([, family, weight, style], i) => {
       const buf = bufs[i] as ArrayBuffer

@@ -11,7 +11,7 @@ skriv-model.workspace = true
 skriv-odf.workspace = true
 skriv-layout = { path = "../layout" }
 skriv-crdt = { path = "../crdt", default-features = false, features = ["loro"] }
-loro = "1.18"
+loro = { version = "1.18", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 

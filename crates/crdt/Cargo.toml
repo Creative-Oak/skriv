@@ -15,7 +15,7 @@ automerge = ["dep:automerge"]
 skriv-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-loro = { version = "1.18", optional = true }
+loro = { version = "1.18", default-features = false, optional = true }
 automerge = { version = "0.12", optional = true }
 
 [dev-dependencies]
