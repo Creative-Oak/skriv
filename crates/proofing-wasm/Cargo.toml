@@ -1,0 +1,18 @@
+[package]
+name = "skriv-proofing-wasm"
+version = "0.0.0"
+description = "Spell checking in the browser: the Hunspell-format checker from skriv-proofing for Danish and English together (published as @skriv/proofing)."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Spelling only: no language detection (lingua, whatlang) in the browser bundle.
+skriv-proofing = { path = "../proofing", default-features = false }
+wasm-bindgen = "=0.2.130"
+
+[lints]
+workspace = true

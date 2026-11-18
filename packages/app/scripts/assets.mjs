@@ -23,10 +23,34 @@ if (ttf.length === 0) {
 }
 for (const f of ttf) copyFileSync(join(fonts, f), join(out, f))
 
+// The spelling dictionaries (Danish and English, Hunspell format) with their
+// READMEs, which carry the licences. Without them the app still runs, with
+// spell checking unavailable. en_GB is not shipped: it is LGPL (ADR 0009).
+const dictSrc = join(root, 'crates/proofing/dicts')
+const dictOut = join(app, 'public/dicts')
+const DICTS = [
+  'da_DK.aff',
+  'da_DK.dic',
+  'README_da_DK.txt',
+  'en_US.aff',
+  'en_US.dic',
+  'README_en_US.txt',
+]
+let dicts = 0
+if (DICTS.every((f) => existsSync(join(dictSrc, f)))) {
+  mkdirSync(dictOut, { recursive: true })
+  for (const f of DICTS) copyFileSync(join(dictSrc, f), join(dictOut, f))
+  dicts = DICTS.length
+} else {
+  console.warn(
+    'No dictionaries in crates/proofing/dicts: run crates/proofing/fetch-dicts.sh for spell checking.',
+  )
+}
+
 const corpus = join(root, 'fidelity/corpus/generated')
 const samples = join(app, 'public/samples')
 mkdirSync(samples, { recursive: true })
 const odt = readdirSync(corpus).filter((f) => f.endsWith('.odt'))
 for (const f of odt) copyFileSync(join(corpus, f), join(samples, f))
 writeFileSync(join(samples, 'index.json'), JSON.stringify(odt.sort()))
-console.log(`assets: ${ttf.length} fonts, ${odt.length} samples`)
+console.log(`assets: ${ttf.length} fonts, ${odt.length} samples, ${dicts} dictionary files`)

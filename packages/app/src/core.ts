@@ -463,6 +463,11 @@ export class Doc {
     return JSON.parse(this.s.delete(a[0], a[1], b[0], b[1], now))
   }
 
+  /** Replace characters `a` to `b` of paragraph `flat` with `text`: one undo step. */
+  replace(flat: number, a: number, b: number, text: string, now: number): Outcome {
+    return JSON.parse(this.s.replace(flat, a, b, text, now))
+  }
+
   split(at: Pos, now: number): Outcome {
     return JSON.parse(this.s.split(at[0], at[1], now))
   }

@@ -389,6 +389,33 @@ impl Editor {
         self.finish(hint, true, caret)
     }
 
+    /// Replace `a..b` (inside one paragraph) with `text` as one undo step:
+    /// a spelling correction. `text` has no line breaks.
+    pub fn replace(&mut self, a: Pos, b: Pos, text: &str, now: f64) -> Outcome {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if a.0 != b.0 || a == b || text.is_empty() || text.chars().any(char::is_control) {
+            return self.refuse("can't replace this");
+        }
+        let Some((pid, map)) = self.para_at(a.0) else {
+            return self.refuse(LOCKED);
+        };
+        let s = map.to_pos(a.1, true, Snap::Before);
+        let e = map.to_pos(b.1, false, Snap::After);
+        if e <= s {
+            return self.refuse("can't replace this");
+        }
+        self.begin(Kind::Structure, b, now);
+        self.crdt.delete_text(&pid, s, e - s);
+        if !self.crdt.insert_text(&pid, s, text) {
+            return self.refuse("the document refused the insertion");
+        }
+        self.textify(&pid);
+        self.crdt.commit();
+        self.rederive(a.0);
+        let caret = (a.0, self.map(a.0).to_offset(s + text.chars().count()));
+        self.finish(EditHint::Para(a.0), false, caret)
+    }
+
     /// Split the paragraph at `at` (Enter). In a list item, the text after
     /// the caret becomes a new item; Enter in an empty last item leaves the
     /// list. At the end of a paragraph, the new one takes its style's next

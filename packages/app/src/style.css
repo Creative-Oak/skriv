@@ -623,6 +623,78 @@ button.chip:hover {
   margin-bottom: 4px;
 }
 
+/* Spell checking: wavy red lines under misspelled words (in the overlay,
+   below the caret), the status row's switch and the suggestions menu. */
+.overlay .squiggles {
+  position: absolute;
+  inset: 0;
+}
+.squig {
+  position: absolute;
+  height: 3px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 2.5 1.5 0.5 3 2.5 4.5 0.5 6 2.5' fill='none' stroke='%23c9211e' stroke-width='1'/%3E%3C/svg%3E")
+    repeat-x left bottom;
+}
+.status .st-proofing {
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.status .st-proofing:hover {
+  background: var(--chip-strong);
+}
+.status .st-proofing[aria-pressed="false"] {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.spell-menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 200px;
+  max-width: 280px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 8px 24px rgb(25 28 32 / 0.14);
+}
+.spell-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.spell-menu button:hover,
+.spell-menu button:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  outline: none;
+}
+.spell-menu .sug {
+  font-weight: 600;
+}
+.spell-menu .menu-note {
+  padding: 7px 10px;
+  color: var(--muted);
+}
+.spell-menu hr {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid #e6e9ed;
+}
+
 /* The Formatér menu: a popover under its button. */
 .tray .menu-wrap {
   position: relative;

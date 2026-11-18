@@ -1,0 +1,431 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Spell checking while typing (ADR 0009): every word is checked against
+// the Danish and the English dictionary, in a worker; misspelled words get
+// a wavy red line in the overlay. Paragraphs on screen are checked first,
+// the rest in idle time; results are cached by paragraph text, so an edit
+// only costs a check of the paragraph that changed. Nothing here reads the
+// layout per keystroke: the lines are drawn from the engine's rectangles.
+
+import type { Doc, Pos } from '../core'
+import type { Editing } from '../editing'
+import { GAP, PX, pageTop } from '../geometry'
+import { ProofingWorker } from './client'
+import { SpellMenu } from './menu'
+
+const KEY_ENABLED = 'skriv.proofing'
+const KEY_WORDS = 'skriv.dictionary'
+/** After an edit, the word at the caret is left alone this long (ms). */
+const TYPING_MS = 1200
+const DEBOUNCE_MS = 300
+const CACHE_MAX = 50_000
+const BULK_CHUNK = 40
+
+export type ProofingState = 'off' | 'loading' | 'ready' | 'failed'
+
+export interface ProofingHost {
+  overlay: HTMLElement
+  scroller: HTMLElement
+  docEl: HTMLElement
+  /** The state or the setting changed (the status row shows it). */
+  state(): void
+  note(msg: string): void
+}
+
+interface Drawn {
+  key: string
+  els: HTMLElement[]
+}
+
+/** A misspelled word: paragraph, character range and the word. */
+interface Flag {
+  flat: number
+  a: number
+  b: number
+  word: string
+}
+
+function store<T>(read: () => T, fallback: T): T {
+  try {
+    return read()
+  } catch {
+    return fallback
+  }
+}
+
+const idle = (f: () => void): void => {
+  if ('requestIdleCallback' in window) requestIdleCallback(f, { timeout: 500 })
+  else setTimeout(f, 30)
+}
+
+export class Proofing {
+  readonly worker = new ProofingWorker()
+  state: ProofingState
+  /** For measuring: paragraphs checked, and how long the whole document took. */
+  stats = { checked: 0, bulkMs: null as number | null }
+  private enabled: boolean
+  private doc: Doc | null = null
+  private ed: Editing | null = null
+  private cache = new Map<string, Uint32Array>()
+  private inflight = new Set<string>()
+  private layer = document.createElement('div')
+  private drawn = new Map<string, Drawn>()
+  private ignored = new Set<string>()
+  private custom: Set<string>
+  private typingUntil = 0
+  private timer = 0
+  private bulk: { running: boolean; done: boolean; cursor: number; start: number } = {
+    running: false,
+    done: false,
+    cursor: 0,
+    start: 0,
+  }
+  private readonly menu: SpellMenu
+
+  constructor(private readonly h: ProofingHost) {
+    this.enabled = store(() => localStorage.getItem(KEY_ENABLED) !== 'off', true)
+    this.custom = new Set(
+      store<string[]>(() => {
+        const v: unknown = JSON.parse(localStorage.getItem(KEY_WORDS) ?? '[]')
+        return Array.isArray(v) ? v.filter((w): w is string => typeof w === 'string') : []
+      }, []),
+    )
+    this.state = this.enabled ? 'loading' : 'off'
+    this.layer.className = 'squiggles'
+    this.layer.setAttribute('aria-hidden', 'true')
+    this.menu = new SpellMenu()
+    const el = h.docEl
+    el.addEventListener('contextmenu', (e) => this.onContextMenu(e))
+    el.addEventListener('keydown', (e) => this.onKey(e))
+  }
+
+  get on(): boolean {
+    return this.enabled
+  }
+
+  /** A document is open (or re-opened). */
+  open(doc: Doc, ed: Editing): void {
+    this.doc = doc
+    this.ed = ed
+    this.menu.close(false)
+    this.clear()
+    this.h.overlay.prepend(this.layer)
+    this.bulk = { running: false, done: false, cursor: 0, start: 0 }
+    this.stats.bulkMs = null
+    if (this.enabled) this.begin()
+  }
+
+  setEnabled(on: boolean): void {
+    this.enabled = on
+    store(() => localStorage.setItem(KEY_ENABLED, on ? 'on' : 'off'), undefined)
+    this.menu.close(false)
+    if (on) this.begin()
+    else {
+      clearTimeout(this.timer)
+      this.clear()
+      this.setState('off')
+    }
+  }
+
+  private setState(s: ProofingState): void {
+    this.state = s
+    this.h.state()
+  }
+
+  private begin(): void {
+    this.setState(this.worker.loaded ? 'ready' : 'loading')
+    void this.worker.start().then((ok) => {
+      if (!this.enabled) return
+      this.setState(ok ? 'ready' : 'failed')
+      if (ok) this.schedule(0)
+    })
+  }
+
+  // ------------------------------------------------------------- scheduling
+
+  /** Look at what is on screen again, after `ms` (later calls replace earlier ones). */
+  schedule(ms = DEBOUNCE_MS): void {
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.render(), ms) as unknown as number
+  }
+
+  /** The zoom changed: every rectangle is wrong. */
+  refresh(): void {
+    this.clear()
+    this.schedule(0)
+  }
+
+  /**
+   * After an edit. Paragraphs whose lines moved are redrawn at once from
+   * the cache; the paragraph that was typed in has new text, so its lines
+   * go until it has been checked again.
+   */
+  onEdit(touched: Set<string>, caret: Pos): void {
+    const doc = this.doc
+    if (!doc || !this.enabled) return
+    this.typingUntil = performance.now() + TYPING_MS
+    const typed = doc.paras[caret[0]]?.id
+    if (typed) this.drop(typed)
+    for (const id of touched) {
+      const d = this.drawn.get(id)
+      const flat = doc.flatOf.get(id)
+      if (!d || flat === undefined) continue
+      this.drop(id)
+      const text = doc.text(flat)
+      const flags = this.cache.get(text)
+      if (flags) this.draw(id, flat, text, flags)
+    }
+    this.schedule()
+  }
+
+  // ------------------------------------------------------------- checking
+
+  /** Paragraphs on screen and a screen either side: ID and flat index. */
+  private visible(): [string, number][] {
+    const doc = this.doc
+    if (!doc) return []
+    const sc = this.h.scroller
+    const top = sc.scrollTop - this.h.docEl.offsetTop
+    const ph = doc.spec.height * PX + GAP
+    const first = Math.max(0, Math.floor((top - sc.clientHeight * 0.5) / ph))
+    const last = Math.min(doc.pages.length - 1, Math.floor((top + sc.clientHeight * 1.5) / ph))
+    const out: [string, number][] = []
+    const seen = new Set<string>()
+    for (let p = first; p <= last; p++)
+      for (const l of doc.pages[p] ?? []) {
+        const flat = doc.flatOf.get(l.id)
+        if (flat === undefined || seen.has(l.id)) continue
+        seen.add(l.id)
+        out.push([l.id, flat])
+      }
+    return out
+  }
+
+  private render(): void {
+    const doc = this.doc
+    if (!doc || !this.enabled || !this.worker.loaded) return
+    const want = new Set<string>()
+    const seen = new Set<string>()
+    for (const [id, flat] of this.visible()) {
+      seen.add(id)
+      const text = doc.text(flat)
+      const flags = this.cache.get(text)
+      if (flags) this.draw(id, flat, text, flags)
+      else if (text.length > 1 && !this.inflight.has(text)) want.add(text)
+    }
+    for (const id of [...this.drawn.keys()]) if (!seen.has(id)) this.drop(id)
+    if (want.size) void this.request([...want])
+    this.startBulk()
+    const wait = this.typingUntil - performance.now()
+    if (wait > 0) this.schedule(wait + 20)
+  }
+
+  /** Send texts to the worker; keep what comes back and draw again. */
+  private async request(texts: string[]): Promise<void> {
+    for (const t of texts) this.inflight.add(t)
+    const res = await this.worker.check(texts)
+    for (const t of texts) this.inflight.delete(t)
+    if (!res) return
+    if (this.cache.size > CACHE_MAX) this.cache.clear()
+    texts.forEach((t, i) => {
+      const r = res[i]
+      if (r) this.cache.set(t, r)
+    })
+    this.stats.checked += texts.length
+    if (this.enabled) this.schedule(0)
+  }
+
+  /** The rest of the document, a few paragraphs at a time while the page is idle. */
+  private startBulk(): void {
+    const b = this.bulk
+    if (b.running || b.done) return
+    b.running = true
+    if (b.cursor === 0) b.start = performance.now()
+    const step = () => {
+      const doc = this.doc
+      if (!doc || !this.enabled) {
+        b.running = false
+        return
+      }
+      const texts = new Set<string>()
+      while (b.cursor < doc.paras.length && texts.size < BULK_CHUNK) {
+        const flat = b.cursor++
+        if (doc.paras[flat]?.locked) continue
+        const t = doc.text(flat)
+        if (t.length > 1 && !this.cache.has(t) && !this.inflight.has(t)) texts.add(t)
+      }
+      if (texts.size === 0) {
+        if (b.cursor < doc.paras.length) return idle(step)
+        b.running = false
+        b.done = true
+        this.stats.bulkMs = performance.now() - b.start
+        return
+      }
+      void this.request([...texts]).then(() => idle(step))
+    }
+    idle(step)
+  }
+
+  // ------------------------------------------------------------- drawing
+
+  private known(word: string): boolean {
+    const w = word.toLowerCase()
+    return this.ignored.has(w) || this.custom.has(w)
+  }
+
+  /** The flagged word's start the caret is in while typing: left alone. */
+  private quiet(flat: number, flags: Uint32Array): number {
+    const ed = this.ed
+    if (!ed || performance.now() >= this.typingUntil || !ed.collapsed() || ed.head[0] !== flat)
+      return -1
+    const o = ed.head[1]
+    for (let i = 0; i < flags.length; i += 2)
+      if ((flags[i] as number) <= o && o <= (flags[i + 1] as number)) return flags[i] as number
+    return -1
+  }
+
+  private draw(id: string, flat: number, text: string, flags: Uint32Array): void {
+    const doc = this.doc
+    if (!doc) return
+    const quiet = this.quiet(flat, flags)
+    const key = `${text}|${quiet}|${this.ignored.size}|${this.custom.size}`
+    const d = this.drawn.get(id)
+    if (d?.key === key) return
+    if (d) for (const el of d.els) el.remove()
+    const els: HTMLElement[] = []
+    if (flags.length) {
+      const chars = [...text]
+      for (let i = 0; i < flags.length; i += 2) {
+        const a = flags[i] as number
+        const b = flags[i + 1] as number
+        if (a === quiet || this.known(chars.slice(a, b).join(''))) continue
+        const rs = doc.s.selection_rects(flat, a, flat, b)
+        for (let k = 0; k + 4 < rs.length; k += 5) {
+          const el = document.createElement('div')
+          el.className = 'squig'
+          const page = rs[k] as number
+          const y = pageTop(doc.spec, page) + ((rs[k + 2] as number) + (rs[k + 4] as number)) * PX
+          Object.assign(el.style, {
+            left: `${(rs[k + 1] as number) * PX}px`,
+            top: `${y - 3}px`,
+            width: `${(rs[k + 3] as number) * PX}px`,
+          })
+          els.push(el)
+        }
+      }
+    }
+    if (els.length) this.layer.append(...els)
+    this.drawn.set(id, { key, els })
+  }
+
+  private drop(id: string): void {
+    const d = this.drawn.get(id)
+    if (!d) return
+    for (const el of d.els) el.remove()
+    this.drawn.delete(id)
+  }
+
+  private clear(): void {
+    this.layer.replaceChildren()
+    this.drawn.clear()
+  }
+
+  // ------------------------------------------------------------- suggestions
+
+  /** The flagged word at `pos` (a caret in or at an edge of it), if any. */
+  private flagAt(pos: Pos, next = false): Flag | null {
+    const doc = this.doc
+    if (!doc) return null
+    const text = doc.text(pos[0])
+    const flags = this.cache.get(text)
+    if (!flags) return null
+    const chars = [...text]
+    let after: Flag | null = null
+    for (let i = 0; i < flags.length; i += 2) {
+      const a = flags[i] as number
+      const b = flags[i + 1] as number
+      const word = chars.slice(a, b).join('')
+      if (this.known(word)) continue
+      if (a <= pos[1] && pos[1] <= b) return { flat: pos[0], a, b, word }
+      if (next && !after && a > pos[1]) after = { flat: pos[0], a, b, word }
+    }
+    return after
+  }
+
+  private onContextMenu(e: MouseEvent): void {
+    const ed = this.ed
+    if (!ed || !this.enabled || this.state !== 'ready' || e.shiftKey) return
+    const pos = ed.posAt(e)
+    const flag = pos && this.flagAt(pos)
+    if (!flag) return
+    e.preventDefault()
+    this.open_(flag, e.clientX, e.clientY)
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (e.isComposing || !this.ed || !this.enabled) return
+    const key =
+      e.key === 'ContextMenu' ||
+      (e.key === 'F10' && e.shiftKey) ||
+      (e.key === 'F7' && e.altKey) ||
+      (e.key === '.' && e.ctrlKey && !e.metaKey && !e.altKey)
+    if (!key) return
+    e.preventDefault()
+    const flag = this.flagAt(this.ed.head, true)
+    if (!flag) {
+      this.h.note('Ingen stavefejl ved markøren.')
+      return
+    }
+    const doc = this.doc
+    const rs = doc?.s.selection_rects(flag.flat, flag.a, flag.flat, flag.b)
+    if (!doc || !rs || rs.length < 5) return
+    // Under the word's first line.
+    const r = this.h.docEl.getBoundingClientRect()
+    const x = r.left + (rs[1] as number) * PX
+    const y =
+      r.top + pageTop(doc.spec, rs[0] as number) + ((rs[2] as number) + (rs[4] as number)) * PX
+    this.open_(flag, x, y)
+  }
+
+  private open_(flag: Flag, x: number, y: number): void {
+    const ed = this.ed
+    if (!ed) return
+    // Mark the word, as the menu's choice acts on it.
+    ed.select([flag.flat, flag.a], [flag.flat, flag.b], false, false)
+    this.menu.open({
+      x,
+      y,
+      word: flag.word,
+      suggest: (n) => this.worker.suggest(flag.word, n),
+      pick: (w) => {
+        const now = performance.now()
+        const chars = [...(this.doc?.text(flag.flat) ?? '')]
+        if (chars.slice(flag.a, flag.b).join('') === flag.word)
+          ed.replaceRange(flag.flat, flag.a, flag.b, w, now)
+        ed.focus()
+      },
+      ignore: () => {
+        this.ignored.add(flag.word.toLowerCase())
+        this.redrawAll()
+        ed.focus()
+      },
+      add: () => {
+        this.custom.add(flag.word.toLowerCase())
+        store(
+          () => localStorage.setItem(KEY_WORDS, JSON.stringify([...this.custom].sort())),
+          undefined,
+        )
+        this.redrawAll()
+        ed.focus()
+      },
+      close: () => ed.focus(),
+    })
+  }
+
+  private redrawAll(): void {
+    this.clear()
+    this.render()
+  }
+}

@@ -6,5 +6,7 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   build: { target: 'es2023' },
+  // The proofing worker imports wasm: it needs modules, not a classic script.
+  worker: { format: 'es' },
   server: { port: 5190 },
 })

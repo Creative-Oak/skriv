@@ -1007,3 +1007,26 @@ fn formatting_commands_undo_one_at_a_time() {
     ed.undo();
     assert!(!ed.has((flat, 0), (flat, 8), CharProp::Bold));
 }
+
+/// A spelling correction replaces a word in one undo step, and the typing
+/// before it stays a separate step.
+#[test]
+fn replace_is_one_undo_step() {
+    let mut ed = open(&letter());
+    let original = texts(&ed);
+    let flat = long_para(&ed, 40);
+    ed.insert((flat, 0), "Hejj ", 0.0);
+    let typed = texts(&ed);
+    let out = ed.replace((flat, 0), (flat, 4), "Hej", 100.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(out.caret, (flat, 3));
+    assert!(texts(&ed)[flat].starts_with("Hej "));
+    assert!(ed.undo().ok);
+    assert_eq!(texts(&ed), typed, "one undo puts the word back");
+    assert!(ed.undo().ok);
+    assert_eq!(texts(&ed), original, "the typing is its own step");
+    assert!(ed.redo().ok && ed.redo().ok);
+    assert!(texts(&ed)[flat].starts_with("Hej "));
+    assert!(!ed.replace((flat, 0), (flat + 1, 2), "x", 200.0).ok);
+    assert!(!ed.replace((flat, 0), (flat, 0), "x", 200.0).ok);
+}

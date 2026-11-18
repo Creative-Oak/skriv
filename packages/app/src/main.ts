@@ -12,6 +12,7 @@ import { type Align, Doc, type Omissions, type Outcome, start } from './core'
 import { Editing } from './editing'
 import { Flow } from './flow'
 import { GAP, PX, PX_100, pageTop, setScale } from './geometry'
+import { Proofing } from './proofing'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -41,6 +42,7 @@ const ui = {
   stNote: $('st-note'),
   stOmitted: $<HTMLButtonElement>('st-omitted'),
   stFormat: $('st-format'),
+  stProofing: $<HTMLButtonElement>('st-proofing'),
   omittedPanel: $('omitted-panel'),
   drop: $('drop'),
   pill: $('pill'),
@@ -191,9 +193,12 @@ function open(bytes: Uint8Array, name: string): boolean {
   ui.scroller.scrollTop = 0
   if (!editing) editing = new Editing(host(), doc, flow)
   editing.reset(doc, flow)
+  ui.stProofing.hidden = false
+  proofing.open(doc, editing)
   previous?.dispose()
   // For measuring and debugging in development builds only.
-  if (import.meta.env.DEV) Object.assign(window, { skriv: { doc, editing, flow, session } })
+  if (import.meta.env.DEV)
+    Object.assign(window, { skriv: { doc, editing, flow, session, proofing } })
   editing.focus()
   setSaved(true)
   updateUndo()
@@ -273,6 +278,36 @@ function note(msg: string): void {
   }, 5000) as unknown as number
 }
 
+// ------------------------------------------------------------- proofing
+
+const proofing = new Proofing({
+  overlay,
+  scroller: ui.scroller,
+  docEl: ui.doc,
+  state: showProofing,
+  note,
+})
+
+function showProofing(): void {
+  const on = proofing.on
+  ui.stProofing.setAttribute('aria-pressed', `${on}`)
+  ui.stProofing.textContent = !on
+    ? 'Stavekontrol: fra'
+    : proofing.state === 'failed'
+      ? 'Stavekontrol: ikke tilgængelig'
+      : proofing.state === 'loading'
+        ? 'Stavekontrol: henter ordbøger…'
+        : 'Stavekontrol: dansk og engelsk'
+}
+ui.stProofing.addEventListener('click', () => {
+  proofing.setEnabled(!proofing.on)
+  showProofing()
+  editing?.focus()
+})
+ui.stProofing.addEventListener('mousedown', (e) => e.preventDefault())
+ui.scroller.addEventListener('scroll', () => proofing.schedule(120), { passive: true })
+showProofing()
+
 let wordsTimer = 0
 function host() {
   return {
@@ -280,11 +315,12 @@ function host() {
     flowEl,
     overlay,
     scroller: ui.scroller,
-    changed(out: Outcome) {
+    changed(out: Outcome, touched: Set<string>) {
       setSaved(false)
       updateUndo()
       const doc = current
       if (!doc) return
+      proofing.onEdit(touched, out.caret)
       // Headings: the outline follows their text.
       const p = doc.paras[out.caret[0]]
       if (out.structural || p?.h) {
@@ -702,6 +738,7 @@ function rezoom(z: number | null): void {
   ui.scroller.scrollTop = before * ui.doc.offsetHeight
   editing?.measure()
   editing?.draw(false)
+  proofing.refresh()
   onScroll()
 }
 
