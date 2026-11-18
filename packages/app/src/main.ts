@@ -13,6 +13,7 @@ import { Editing, type TableOp } from './editing'
 import { Flow } from './flow'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { Local, type LocalState } from './local'
+import * as print from './print'
 import { Proofing } from './proofing'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
 import type { Stored } from './store'
@@ -64,6 +65,8 @@ const ui = {
   underline: $<HTMLButtonElement>('underline'),
   formatBtn: $<HTMLButtonElement>('format-btn'),
   formatMenu: $('format-menu'),
+  fileBtn: $<HTMLButtonElement>('file-btn'),
+  fileMenu: $('file-menu'),
   tableBtn: $<HTMLButtonElement>('table-btn'),
   tableMenu: $('table-menu'),
   bullets: $<HTMLButtonElement>('bullets'),
@@ -209,6 +212,7 @@ function open(
   closeMenu(false)
   closeFormat(false)
   closeTable(false)
+  closeFile(false)
   ui.tableBtn.disabled = false
   const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
   ui.title.textContent = title
@@ -230,7 +234,9 @@ function open(
   previous?.dispose()
   // For measuring and debugging in development builds only.
   if (import.meta.env.DEV)
-    Object.assign(window, { skriv: { doc, editing, flow, session, proofing, local } })
+    Object.assign(window, {
+      skriv: { doc, editing, flow, session, proofing, local, print: printStats },
+    })
   editing.focus()
   local.begin({ name, title, odt: bytes, handle: h, restored })
   setSaved(!session.edited())
@@ -504,6 +510,7 @@ ui.styleBtn.addEventListener('click', () => {
 
 function openMenu(): void {
   if (!current || !editing) return
+  closeFile(false)
   closeFormat(false)
   closeTable(false)
   const st = current.paraStyle(editing.head[0])
@@ -606,6 +613,7 @@ ui.formatBtn.addEventListener('click', () => {
 
 function openFormat(): void {
   if (!editing) return
+  closeFile(false)
   closeMenu(false)
   closeTable(false)
   const s = editing.state()
@@ -733,6 +741,7 @@ ui.tableBtn.addEventListener('click', () => {
 
 function openTable(): void {
   if (!editing || !current) return
+  closeFile(false)
   closeMenu(false)
   closeFormat(false)
   const ed = editing
@@ -784,6 +793,121 @@ ui.tableMenu.addEventListener('keydown', (e) => {
     closeTable(false)
   }
 })
+
+// ------------------------------------------------------------- Filer menu and printing
+
+const FILE_ITEMS: [id: string, label: string, needsDoc: boolean][] = [
+  ['open', 'Åbn…', false],
+  ['save', 'Gem', true],
+  ['print', 'Udskriv…', true],
+  ['pdf', 'Gem som PDF…', true],
+]
+
+/** What the last print preparation did (for measuring; also on `window.skriv` in development). */
+const printStats = { pages: 0, sizes: [] as [number, number][], ms: 0, prints: 0 }
+
+ui.fileBtn.addEventListener('mousedown', (e) => e.preventDefault())
+ui.fileBtn.addEventListener('click', () => {
+  if (ui.fileMenu.hidden) openFileMenu()
+  else closeFile(true)
+})
+
+function openFileMenu(): void {
+  closeMenu(false)
+  closeFormat(false)
+  closeTable(false)
+  ui.fileMenu.replaceChildren(
+    ...FILE_ITEMS.map(([id, label, needsDoc]) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.setAttribute('role', 'menuitem')
+      b.dataset.op = id
+      b.textContent = label
+      b.disabled = needsDoc && !current
+      b.addEventListener('click', () => {
+        closeFile(false)
+        if (id === 'open') void pick()
+        else if (id === 'save') void save()
+        else void printDocument(id === 'pdf')
+        if (id !== 'open') editing?.focus()
+      })
+      return b
+    }),
+  )
+  ui.fileMenu.hidden = false
+  ui.fileBtn.setAttribute('aria-expanded', 'true')
+  ui.fileMenu.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+}
+
+function closeFile(refocus: boolean): void {
+  if (ui.fileMenu.hidden) return
+  ui.fileMenu.hidden = true
+  ui.fileBtn.setAttribute('aria-expanded', 'false')
+  if (refocus) ui.fileBtn.focus()
+}
+
+ui.fileMenu.addEventListener('keydown', (e) => {
+  const buttons = [...ui.fileMenu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+  const i = buttons.indexOf(document.activeElement as HTMLElement)
+  const n = buttons.length
+  const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
+  if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    e.preventDefault()
+    buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
+  } else if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault()
+    buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    closeFile(true)
+  } else if (e.key === 'Tab') {
+    closeFile(false)
+  }
+})
+document.addEventListener('mousedown', (e) => {
+  if (!ui.fileMenu.hidden && !ui.fileMenu.parentElement?.contains(e.target as Node))
+    closeFile(false)
+})
+
+/** Build the print container and keep what it cost. */
+function preparePrint(doc: Doc): print.Prepared {
+  const p = print.prepare(doc)
+  Object.assign(printStats, { pages: p.pages, sizes: p.sizes, ms: p.ms })
+  return p
+}
+
+/**
+ * Print, or "save as PDF" (the same dialog: a page can't choose the PDF
+ * destination, so the status row says where to). The print container is
+ * built here, with the pictures decoded, and `beforeprint` finds it ready.
+ */
+async function printDocument(pdf: boolean): Promise<void> {
+  if (!current) return
+  if (pdf) note('Vælg «Gem som PDF» som printer i udskriftsdialogen.')
+  const p = preparePrint(current)
+  await print.imagesReady(p.root)
+  window.print()
+}
+
+// The browser's own File → Print goes through here too: the container is
+// built if it isn't already; it is taken away again afterwards.
+addEventListener('beforeprint', () => {
+  if (!current) return
+  if (!print.isPrepared()) preparePrint(current)
+  printStats.prints++
+})
+addEventListener('afterprint', () => print.dispose())
+addEventListener(
+  'keydown',
+  (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+      if (!current) return
+      e.preventDefault()
+      void printDocument(false)
+    }
+  },
+  true,
+)
 
 ui.undo.addEventListener('click', () => {
   editing?.undo()

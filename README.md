@@ -33,6 +33,9 @@ Nothing is lost: open documents are kept in the browser as you edit (IndexedDB),
 survive a reload or a crash, and come back from "Fortsæt" and "Seneste
 dokumenter" on the start screen; "Ikke gemt" still means "not saved to the
 file"; see [docs/phase1/m5-local-first.md](docs/phase1/m5-local-first.md).
+Printing and "Gem som PDF" (Filer menu, Ctrl/Cmd+P) give one sheet per
+page at the page's own size, with the text where the engine put it; see
+[docs/phase1/m6-print.md](docs/phase1/m6-print.md).
 
 ```bash
 crates/layout/fetch-fonts.sh

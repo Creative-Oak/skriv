@@ -27,6 +27,14 @@
 
       <div class="tray-wrap">
         <div class="tray" role="toolbar" aria-label="Redigering og visning">
+          <span class="menu-wrap">
+            <button type="button" class="labelled" id="file-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">
+              Filer
+              <svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+            </button>
+            <div class="fmt-menu file-menu" id="file-menu" role="menu" aria-label="Filer" hidden></div>
+          </span>
+          <span class="sep" aria-hidden="true"></span>
           <button type="button" class="icon" id="undo" aria-label="Fortryd" title="Fortryd (Ctrl+Z)" disabled>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"></path></svg>
           </button>

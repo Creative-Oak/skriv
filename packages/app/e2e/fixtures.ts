@@ -18,6 +18,7 @@ interface Hook {
   doc: {
     paras: { label: string | null; indent: number; h: number; locked: boolean }[]
     pages: unknown[]
+    sizes: [number, number][]
     flatOf: Map<string, number>
     text(flat: number): string
     listKind(flat: number): 'none' | 'bullet' | 'number'
@@ -34,6 +35,7 @@ interface Hook {
     select(a: [number, number], h?: [number, number], keepGoal?: boolean, scroll?: boolean): void
   }
   local: { state: 'idle' | 'stored' | 'failed' | 'off' }
+  print: { pages: number; ms: number; prints: number }
   proofing: {
     state: 'off' | 'loading' | 'ready' | 'failed'
     stats: { checked: number; bulkMs: number | null }
