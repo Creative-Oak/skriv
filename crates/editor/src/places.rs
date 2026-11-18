@@ -23,6 +23,17 @@ pub struct Item {
     /// The item's other children, after its first paragraph (a nested
     /// list, more paragraphs), in order.
     pub rest: Vec<String>,
+    /// A list header (`text:list-header`): in the list, without a label.
+    pub header: bool,
+}
+
+/// A list: its items (and headers) in order, and the item it is nested
+/// in, if any.
+#[derive(Clone, Debug, Default)]
+pub struct List {
+    pub props: Props,
+    pub items: Vec<String>,
+    pub parent_item: Option<String>,
 }
 
 #[derive(Default)]
@@ -34,16 +45,26 @@ pub struct Places {
     pub items: HashMap<String, Item>,
     /// Paragraph ID → the container (list item, section) holding it.
     pub parent: HashMap<String, String>,
+    /// List ID → its items.
+    pub lists: HashMap<String, List>,
+    /// Item ID → its first paragraph's ID.
+    pub item_para: HashMap<String, String>,
 }
 
 impl Places {
     pub fn of(l: &LDoc) -> Places {
         let mut p = Places::default();
-        p.walk(&l.body, None, None);
+        p.walk(&l.body, None, None, None);
         p
     }
 
-    fn walk(&mut self, nodes: &[LNode], parent: Option<&str>, list: Option<&str>) {
+    fn walk(
+        &mut self,
+        nodes: &[LNode],
+        parent: Option<&str>,
+        list: Option<&str>,
+        item: Option<&str>,
+    ) {
         for n in nodes {
             match n {
                 LNode::Para(para) => {
@@ -57,12 +78,29 @@ impl Places {
                     props,
                     children,
                 } => {
-                    if kind == "item" {
+                    if kind == "list" {
+                        self.lists.insert(
+                            id.clone(),
+                            List {
+                                props: props.clone(),
+                                items: children
+                                    .iter()
+                                    .filter(|c| {
+                                        matches!(c, LNode::Container { kind, .. } if kind == "item" || kind == "header")
+                                    })
+                                    .map(|c| c.id().to_owned())
+                                    .collect(),
+                                parent_item: item.map(str::to_owned),
+                            },
+                        );
+                    }
+                    if kind == "item" || kind == "header" {
                         let paras = children
                             .iter()
                             .filter(|c| matches!(c, LNode::Para(_)))
                             .count();
                         if let (Some(LNode::Para(first)), Some(list)) = (children.first(), list) {
+                            self.item_para.insert(id.clone(), first.id.clone());
                             self.items.insert(
                                 first.id.clone(),
                                 Item {
@@ -71,6 +109,7 @@ impl Places {
                                     list: list.to_owned(),
                                     paras,
                                     rest: children[1..].iter().map(|c| c.id().to_owned()).collect(),
+                                    header: kind == "header",
                                 },
                             );
                         }
@@ -80,7 +119,12 @@ impl Places {
                     } else {
                         list
                     };
-                    self.walk(children, Some(id), list);
+                    let item = if kind == "item" || kind == "header" {
+                        Some(id.as_str())
+                    } else {
+                        item
+                    };
+                    self.walk(children, Some(id), list, item);
                 }
                 LNode::Table(t) => {
                     for c in t.cells.iter().flatten() {
@@ -94,7 +138,7 @@ impl Places {
                                 }
                             }
                         }
-                        self.walk(&c.blocks, Some(&c.id), None);
+                        self.walk(&c.blocks, Some(&c.id), None, None);
                     }
                 }
                 LNode::Embed { .. } => {}

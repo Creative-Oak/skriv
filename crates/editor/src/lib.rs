@@ -25,8 +25,10 @@
 //! of formatting is one.
 
 mod format;
+mod lists;
 mod places;
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use serde::Serialize;
@@ -41,6 +43,7 @@ use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
 pub use format::{CharProp, StyleInfo};
+pub use lists::ListKind;
 pub use loro::UndoManager;
 use places::Places;
 
@@ -75,6 +78,9 @@ struct Group {
     kind: Kind,
     last: f64,
 }
+
+/// A paragraph's place in a table: row, cell, and index in the cell.
+type CellAt = (usize, usize, usize);
 
 /// One undo step's carets: before it, and after it.
 type Step = (Pos, Pos);
@@ -128,6 +134,14 @@ pub struct Editor {
     edited: bool,
     /// Where paragraphs sit: number cells, list items (see [`Places`]).
     places: Places,
+    /// Paragraphs laid out but held by the CRDT as an opaque block: not
+    /// editable (see [`Editor::editable`]).
+    locked: HashSet<String>,
+    /// Paragraphs copied to a new ID by a structural edit (into a list):
+    /// old ID → new, so the caret can follow the text.
+    moved: HashMap<String, String>,
+    /// Styles were added to the document (a list style) since opening.
+    styles_added: bool,
 }
 
 /// A cell's value attributes: a cell that has them shows its value, not
@@ -186,7 +200,11 @@ impl Editor {
             caret: (0, 0),
             edited: false,
             places,
+            locked: HashSet::new(),
+            moved: HashMap::new(),
+            styles_added: false,
         };
+        ed.find_locked();
         ed.relayout(&EditHint::Full);
         Ok(ed)
     }
@@ -308,14 +326,24 @@ impl Editor {
         // Join the last paragraph to the first: within one flow by removing
         // the break; across flows (list items, sections) by moving the
         // text over and removing what is left empty.
-        if !self.crdt.join_para(&pb) {
+        let joined = self.crdt.join_para(&pb);
+        if !joined {
             self.merge_into(&pa, &pb);
         }
         self.textify(&pa);
         self.crdt.commit();
-        self.rebuild();
+        // Two neighbours joined in their flow: splice. Anything else: rebuild.
+        let hint = if joined && b.0 == a.0 + 1 {
+            self.splice_join(a.0)
+        } else {
+            None
+        };
+        let hint = hint.unwrap_or_else(|| {
+            self.rebuild();
+            EditHint::Full
+        });
         let caret = (a.0, self.map(a.0).to_offset(s));
-        self.finish(EditHint::Full, true, caret)
+        self.finish(hint, true, caret)
     }
 
     /// Split the paragraph at `at` (Enter). In a list item, the text after
@@ -334,6 +362,7 @@ impl Editor {
         let id = NodeId::mint().0;
         let at_end = pos >= lp.len();
         let item = self.places.items.get(&pid).cloned();
+        let simple = item.is_none();
         let ok = match item {
             Some(it) if it.paras == 1 && lp.is_empty() => {
                 // An empty item: leave the list (as LibreOffice does).
@@ -377,18 +406,30 @@ impl Editor {
         if !ok {
             return self.refuse("the paragraph can't be split here");
         }
-        self.crdt.refresh();
+        if !simple {
+            // Blocks were inserted and moved: re-read the CRDT's index.
+            self.crdt.refresh();
+        }
         self.after_split(&lp, &id, at_end);
         self.textify(&pid);
         self.crdt.commit();
-        self.rebuild();
+        // A paragraph split in its flow: splice. A list item: rebuild.
+        let hint = if simple {
+            self.splice_split(at.0, &id)
+        } else {
+            None
+        };
+        let hint = hint.unwrap_or_else(|| {
+            self.rebuild();
+            EditHint::Full
+        });
         let caret = self
             .input
             .paras()
             .iter()
             .position(|p| p.id == id)
             .map_or((at.0 + 1, 0), |f| (f, 0));
-        self.finish(EditHint::Full, true, caret)
+        self.finish(hint, true, caret)
     }
 
     /// The new paragraph `id` split from `from`: a heading split in the
@@ -643,7 +684,7 @@ impl Editor {
         let mut touched = ex.touched;
         // New automatic styles change their container, or, where the file
         // had none, the root the writer adds one to.
-        if ex.styles_added > 0
+        if (ex.styles_added > 0 || self.styles_added)
             && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
             && let Some(start) = src
                 .find("<office:automatic-styles")
@@ -762,8 +803,114 @@ impl Editor {
         self.input
             .paras()
             .get(flat)
-            .filter(|p| self.crdt.para_len(&p.id).is_some())
+            .filter(|p| !self.locked.contains(&p.id))
             .map(|p| (p.id.clone(), p.map.clone()))
+    }
+
+    fn find_locked(&mut self) {
+        self.locked = self
+            .input
+            .paras()
+            .iter()
+            .filter(|p| self.crdt.para_len(&p.id).is_none())
+            .map(|p| p.id.clone())
+            .collect();
+    }
+
+    /// Where paragraph `flat` is in the layout input: its block, and in a
+    /// table, the row, cell and index in the cell.
+    fn block_of(&self, flat: usize) -> Option<(usize, Option<CellAt>)> {
+        let mut i = 0;
+        for (b, blk) in self.input.blocks.iter().enumerate() {
+            match blk {
+                Block::Para(_) => {
+                    if i == flat {
+                        return Some((b, None));
+                    }
+                    i += 1;
+                }
+                Block::Table(t) => {
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            if flat < i + cell.paras.len() {
+                                return Some((b, Some((r, c, flat - i))));
+                            }
+                            i += cell.paras.len();
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// After paragraph `flat` was split into it and `new_id` (in one flow):
+    /// re-derive the two and splice the new one into the layout input,
+    /// instead of rebuilding the document.
+    fn splice_split(&mut self, flat: usize, new_id: &str) -> Option<EditHint> {
+        let (b, cell) = self.block_of(flat)?;
+        let old = self.map(flat);
+        let lp = self.crdt.para(new_id)?;
+        self.rederive(flat);
+        let (mp, created) = self.exporter.para(&lp, &self.base);
+        self.styles.content_automatic.extend(created);
+        let np = from_model::para(&self.styles, &mp, None, old.list_indent);
+        match cell {
+            None => {
+                self.input.blocks.insert(b + 1, Block::Para(np));
+                Some(EditHint::Splice {
+                    first: b,
+                    removed: 1,
+                    inserted: 2,
+                    flat_delta: 1,
+                })
+            }
+            Some((r, c, k)) => {
+                let Block::Table(t) = &mut self.input.blocks[b] else {
+                    return None;
+                };
+                t.rows[r][c].paras.insert(k + 1, np);
+                Some(EditHint::Splice {
+                    first: b,
+                    removed: 1,
+                    inserted: 1,
+                    flat_delta: 1,
+                })
+            }
+        }
+    }
+
+    /// After paragraph `flat + 1` was joined into `flat` (one flow): drop
+    /// it from the layout input and re-derive `flat`.
+    fn splice_join(&mut self, flat: usize) -> Option<EditHint> {
+        let (ba, ca) = self.block_of(flat)?;
+        let (bb, cb) = self.block_of(flat + 1)?;
+        let hint = match (ca, cb) {
+            (None, None) if bb == ba + 1 => {
+                self.input.blocks.remove(bb);
+                EditHint::Splice {
+                    first: ba,
+                    removed: 2,
+                    inserted: 1,
+                    flat_delta: -1,
+                }
+            }
+            (Some((r, c, k)), Some((r2, c2, _))) if ba == bb && (r, c) == (r2, c2) => {
+                let Block::Table(t) = &mut self.input.blocks[ba] else {
+                    return None;
+                };
+                t.rows[r][c].paras.remove(k + 1);
+                EditHint::Splice {
+                    first: ba,
+                    removed: 1,
+                    inserted: 1,
+                    flat_delta: -1,
+                }
+            }
+            _ => return None,
+        };
+        self.rederive(flat);
+        Some(hint)
     }
 
     /// Whether paragraph `flat` can be edited (see [`Editor::para_at`]).
@@ -957,6 +1104,7 @@ impl Editor {
         self.exporter = ParaExporter::new(&self.styles);
         self.input = input;
         self.omitted = omitted;
+        self.find_locked();
     }
 
     fn finish(&mut self, hint: EditHint, structural: bool, caret: Pos) -> Outcome {
@@ -992,7 +1140,7 @@ impl Editor {
         let pages = self.engine.pages();
         let rebuilt = match hint {
             EditHint::Full => 0..pages.pages.len(),
-            EditHint::Para(_) => self.engine.rebuilt.clone(),
+            EditHint::Para(_) | EditHint::Splice { .. } => self.engine.rebuilt.clone(),
         };
         let paras = self.input.paras();
         self.page_hashes.resize(pages.pages.len(), 0);

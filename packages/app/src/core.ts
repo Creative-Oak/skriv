@@ -181,7 +181,13 @@ export class Doc {
     for (let i = 0; i < n; i++) this.readPage(i)
   }
 
-  readStructure(): void {
+  /**
+   * Re-read the block structure; returns paragraphs whose label or kind
+   * changed (renumbered list items), which need redrawing even when their
+   * lines didn't move.
+   */
+  readStructure(): Set<string> {
+    const before = new Map(this.paras.map((p) => [p.id, `${p.label}|${p.h}|${p.indent}`]))
     this.structure = JSON.parse(this.s.structure())
     this.outline = JSON.parse(this.s.outline())
     this.paras = []
@@ -190,6 +196,12 @@ export class Doc {
       else for (const row of b.rows) for (const c of row) this.paras.push(...c.paras)
     }
     this.flatOf = new Map(this.paras.map((p) => [p.id, p.flat]))
+    const changed = new Set<string>()
+    for (const p of this.paras) {
+      const was = before.get(p.id)
+      if (was !== undefined && was !== `${p.label}|${p.h}|${p.indent}`) changed.add(p.id)
+    }
+    return changed
   }
 
   /** Read the summary again (word count): not on every keystroke. */
@@ -231,7 +243,7 @@ export class Doc {
   absorb(out: Outcome): Set<string> {
     const touched = new Set<string>()
     if (!out.ok) return touched
-    if (out.structural) this.readStructure()
+    if (out.structural) for (const id of this.readStructure()) touched.add(id)
     for (let i = out.pages; i < this.pages.length; i++) {
       for (const l of this.pages[i] ?? []) {
         touched.add(l.id)
@@ -293,6 +305,21 @@ export class Doc {
 
   styles(): StyleInfo[] {
     return JSON.parse(this.s.styles())
+  }
+
+  /** Bulleted or numbered list on paragraphs `a` to `b` (on, switch, or off). */
+  toggleList(a: number, b: number, numbered: boolean, now: number): Outcome {
+    return JSON.parse(this.s.toggle_list(a, b, numbered, now))
+  }
+
+  /** Tab (`deeper`) or Shift+Tab in a list item. */
+  indent(flat: number, deeper: boolean, now: number): Outcome {
+    return JSON.parse(this.s.indent(flat, deeper, now))
+  }
+
+  /** The list paragraph `flat` is in: none, bullets or numbers. */
+  listKind(flat: number): 'none' | 'bullet' | 'number' {
+    return (['none', 'bullet', 'number'] as const)[this.s.list_kind(flat)] ?? 'none'
   }
 
   setStyle(a: number, b: number, name: string, now: number): Outcome {

@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use skriv_editor::{CharProp, Editor};
+use skriv_editor::{CharProp, Editor, ListKind};
 use skriv_model::PartKind;
 
 const MARK: &str = "ÆØÅskriv";
@@ -99,6 +99,31 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
             items += 1;
         }
     }
+    // Three body paragraphs in a row (no list, no table, no marker) become
+    // a bulleted list; their openings are recorded for LibreOffice's check.
+    let mut listed: Vec<String> = Vec::new();
+    let paras = ed.input().paras().len();
+    if let Some(f) = (0..paras.saturating_sub(2)).find(|f| {
+        (*f..f + 3).all(|g| {
+            let p = &ed.input().paras()[g];
+            ed.editable(g)
+                && ed.list_kind(g).is_none()
+                && p.style.label.is_none()
+                && p.style.heading.is_none()
+                && p.text.trim().chars().count() >= 12
+                && !p.text.contains(MARK)
+        })
+    }) {
+        now += 2000.0;
+        let opening: Vec<String> = (f..f + 3)
+            .map(|g| ed.input().paras()[g].text.trim().chars().take(12).collect())
+            .collect();
+        if ed.toggle_list(f, f + 2, ListKind::Bullet, now).ok
+            && ed.list_kind(f) == Some(ListKind::Bullet)
+        {
+            listed = opening;
+        }
+    }
     // Enter in the middle of the longest paragraph not typed into (or at
     // the start of the first), then Backspace it away and press Enter again
     // (so the file has one new paragraph).
@@ -170,6 +195,7 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
         "untouched": [ok, total],
         "notes": r.notes.iter().take(3).collect::<Vec<_>>(),
         "bold": bold,
+        "listed": listed,
         "items": items,
         "reopened": reopened.is_ok().then_some(found),
         "reopened_bold": found_bold,

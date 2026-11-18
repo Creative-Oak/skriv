@@ -316,6 +316,9 @@ pub fn build_reporting(doc: &Document) -> (input::Doc, Omissions) {
 struct ListCtx {
     /// (level, counter, bullet?) for the lists we are inside.
     stack: Vec<(u8, usize, bool)>,
+    /// The list style in force at each level: a nested list without a
+    /// style of its own uses the enclosing list's (ODF 1.3, 5.3.1).
+    styles: Vec<Option<String>>,
 }
 
 impl Builder<'_> {
@@ -335,15 +338,24 @@ impl Builder<'_> {
                 }
                 Block::List(l) => {
                     let level = lists.stack.len() as u8 + 1;
-                    let bullet = l
+                    let style = l
                         .style_name()
+                        .map(str::to_owned)
+                        .or_else(|| lists.styles.last().cloned().flatten());
+                    let bullet = style
+                        .as_deref()
                         .and_then(|n| self.styles.list_style(n))
                         .and_then(|ls| ls.level(level))
                         .is_some_and(|lv| lv.kind == ListLevelKind::Bullet);
                     lists.stack.push((level, 0, bullet));
+                    lists.styles.push(style);
                     for c in &l.children {
                         if let ListChild::Item(item) = c {
-                            if let Some(top) = lists.stack.last_mut() {
+                            // A list header (`text:list-header`) is indented
+                            // like an item but has no label and isn't counted.
+                            if !item.header
+                                && let Some(top) = lists.stack.last_mut()
+                            {
                                 top.1 += 1;
                             }
                             let (lvl, n, bullet) = *lists.stack.last().unwrap();
@@ -357,7 +369,7 @@ impl Builder<'_> {
                             for b in &item.blocks {
                                 match b {
                                     Block::Paragraph(p) => {
-                                        let lab = first.then(|| label.clone());
+                                        let lab = (first && !item.header).then(|| label.clone());
                                         first = false;
                                         out.push(input::Block::Para(self.para(p, lab, indent)));
                                     }
@@ -367,6 +379,7 @@ impl Builder<'_> {
                         }
                     }
                     lists.stack.pop();
+                    lists.styles.pop();
                 }
                 Block::Table(t) => out.push(input::Block::Table(self.table(t))),
                 Block::TrackedChanges(_) => self.omitted.borrow_mut().tracked_changes = true,

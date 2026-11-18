@@ -642,6 +642,12 @@ impl LoroFlowDocument {
         ok
     }
 
+    /// Add or replace a style in the document's style map (`key` as the
+    /// codec names them: `auto:…` for content automatic styles).
+    pub fn put_style(&mut self, key: &str, json: &str) -> bool {
+        self.doc.get_map("styles").insert(key, json).is_ok()
+    }
+
     /// Rebuild the paragraph and node index after the document changed
     /// behind this wrapper's back (an undo or redo through Loro's
     /// `UndoManager`, say).

@@ -108,3 +108,131 @@ fn generated_corpus_lays_out() {
     }
     assert!(n >= 9, "{n} documents");
 }
+
+/// Splicing blocks (Enter, a join) gives the same layout as laying out
+/// the result from scratch.
+#[test]
+fn spliced_layout_equals_a_fresh_one() {
+    use skriv_layout::input::Block;
+    let fresh = |doc: &skriv_layout::input::Doc| {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        layout_hash(e.layout(doc, &EditHint::Full))
+    };
+    let mut doc = small(60, false);
+    let mut e = Paginator::new(test_fonts());
+    e.breaker = Breaker::Greedy;
+    e.layout(&doc, &EditHint::Full);
+    // Split body paragraphs at several places: one block becomes two.
+    for target in [3usize, 20, 41] {
+        let Some(Block::Para(p)) = doc.blocks.get(target).cloned() else {
+            continue;
+        };
+        let cut = p
+            .text
+            .char_indices()
+            .nth(p.char_len() / 2)
+            .map_or(0, |(i, _)| i);
+        let mut a = p.clone();
+        let mut b = p.clone();
+        a.text.truncate(cut);
+        b.text = p.text[cut..].to_owned();
+        b.id = format!("{}-b", p.id);
+        let n = a.text.chars().count();
+        a.spans.retain(|s| s.range.start < n);
+        if let Some(s) = a.spans.last_mut() {
+            s.range.end = n;
+        }
+        b.spans = vec![skriv_layout::input::Span {
+            range: 0..b.text.chars().count(),
+            ..p.spans[0].clone()
+        }];
+        doc.blocks
+            .splice(target..=target, [Block::Para(a), Block::Para(b)]);
+        let pages = e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: target,
+                removed: 1,
+                inserted: 2,
+                flat_delta: 1,
+            },
+        );
+        assert_eq!(layout_hash(pages), fresh(&doc), "split at block {target}");
+    }
+    // Join: two blocks become one.
+    let target = 10;
+    if let (Some(Block::Para(a)), Some(Block::Para(b))) = (
+        doc.blocks.get(target).cloned(),
+        doc.blocks.get(target + 1).cloned(),
+    ) {
+        let mut j = a.clone();
+        let n = j.char_len();
+        j.text.push_str(&b.text);
+        j.spans.push(skriv_layout::input::Span {
+            range: n..n + b.char_len(),
+            ..b.spans[0].clone()
+        });
+        doc.blocks.splice(target..=target + 1, [Block::Para(j)]);
+        let pages = e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: target,
+                removed: 2,
+                inserted: 1,
+                flat_delta: -1,
+            },
+        );
+        assert_eq!(layout_hash(pages), fresh(&doc), "join");
+    }
+    // Remove the last block.
+    let last = doc.blocks.len() - 1;
+    let flat = doc.paras().len() as isize;
+    let removed_paras = match &doc.blocks[last] {
+        Block::Para(_) => 1,
+        Block::Table(t) => t
+            .rows
+            .iter()
+            .flatten()
+            .map(|c| c.paras.len())
+            .sum::<usize>(),
+    } as isize;
+    doc.blocks.pop();
+    let pages = e.layout(
+        &doc,
+        &EditHint::Splice {
+            first: last,
+            removed: 1,
+            inserted: 0,
+            flat_delta: -removed_paras,
+        },
+    );
+    assert_eq!(
+        layout_hash(pages),
+        fresh(&doc),
+        "remove the last block ({flat} paragraphs)"
+    );
+    // A paragraph added inside a table cell: the table block is replaced.
+    if let Some(t) = doc.blocks.iter().position(|b| matches!(b, Block::Table(_))) {
+        if let Block::Table(table) = &mut doc.blocks[t] {
+            let p = table.rows[0][0].paras[0].clone();
+            let mut q = p.clone();
+            q.id = format!("{}-q", p.id);
+            table.rows[0][0].paras.push(q);
+        }
+        let pages = e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: t,
+                removed: 1,
+                inserted: 1,
+                flat_delta: 1,
+            },
+        );
+        assert_eq!(
+            layout_hash(pages),
+            fresh(&doc),
+            "a paragraph added in a table cell"
+        );
+    }
+}

@@ -765,6 +765,43 @@ impl Paginator {
     }
 
     /// Rebuild pages `first..=last` from the placed lines.
+    /// Blocks `first..first + removed` became `inserted` new ones: keep what
+    /// was laid out before them, renumber what comes after, and paginate from
+    /// the splice until the blocks after it land where they were.
+    fn splice(
+        &mut self,
+        doc: &Doc,
+        first: usize,
+        removed: usize,
+        inserted: usize,
+        flat_delta: isize,
+    ) -> &Pages {
+        let state = self.starts[first];
+        let after = first + removed;
+        // The blocks after the splice keep their placement, renumbered.
+        let from = after.min(self.placed.len());
+        for lines in &mut self.placed[from..] {
+            for (_, l) in lines {
+                l.para = (l.para as isize + flat_delta) as usize;
+            }
+        }
+        self.starts
+            .splice(first..after, std::iter::repeat_n(state, inserted));
+        self.placed
+            .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
+        // A keep-with-next paragraph before the splice depends on it.
+        let mut b = first;
+        while b > 0 && matches!(&doc.blocks[b - 1], Block::Para(p) if p.style.keep_with_next) {
+            b -= 1;
+        }
+        let state = if b < first { self.starts[b] } else { state };
+        let last_new = (first + inserted).saturating_sub(1);
+        self.paginate_from(doc, b, state, Some(last_new));
+        // Pages after the splice hold renumbered lines: rebuild to the end.
+        self.rebuild_pages(doc, state.page, None);
+        &self.pages
+    }
+
     fn rebuild_pages(&mut self, doc: &Doc, first: usize, last: Option<usize>) {
         let total_pages = self
             .placed
@@ -842,6 +879,18 @@ impl Engine for Paginator {
     }
 
     fn layout(&mut self, doc: &Doc, hint: &EditHint) -> &Pages {
+        if let EditHint::Splice {
+            first,
+            removed,
+            inserted,
+            flat_delta,
+        } = *hint
+            && !self.starts.is_empty()
+            && self.starts.len() + inserted == doc.blocks.len() + removed
+            && first + removed <= self.starts.len()
+        {
+            return self.splice(doc, first, removed, inserted, flat_delta);
+        }
         let from = match hint {
             EditHint::Para(flat)
                 if !self.starts.is_empty() && self.starts.len() == doc.blocks.len() =>

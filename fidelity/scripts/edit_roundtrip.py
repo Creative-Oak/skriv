@@ -69,6 +69,23 @@ def main():
         found = t.read_text(encoding="utf-8", errors="replace").count(MARK)
         if found < r["typed"]:
             missing.append((r["file"], r["typed"], found))
+    # Paragraphs made a bulleted list must start with a bullet in
+    # LibreOffice's text export.
+    lists_ok, lists_bad = 0, []
+    for r in edited:
+        t = txt / (Path(r["file"]).stem + ".txt")
+        if not r.get("listed") or not t.exists():
+            continue
+        norm = lambda x: " ".join(x.split())  # noqa: E731
+        lines = [norm(x) for x in t.read_text(encoding="utf-8", errors="replace").splitlines()]
+        good = all(
+            any(norm(o) in line and line.startswith("•") for line in lines)
+            for o in r["listed"]
+        )
+        if good:
+            lists_ok += 1
+        else:
+            lists_bad.append(r["file"])
     typed = sum(r["typed"] for r in edited)
     untouched = [sum(r["untouched"][0] for r in edited), sum(r["untouched"][1] for r in edited)]
     md = [
@@ -87,12 +104,18 @@ def main():
         f"- Offset maps that disagree with the CRDT: {sum(r['maps'] for r in edited)};"
         f" paragraphs not editable (held as opaque blocks):"
         f" {sum(r.get('locked', 0) for r in edited)}",
+        f"- **Bulleted lists made by skriv that LibreOffice shows with bullets: {lists_ok} of"
+        f" {lists_ok + len(lists_bad)}**",
         f"- **LibreOffice opened {len(edited) - len(not_opened)} of {len(edited)} saved files;"
         f" typed text found in {len(edited) - len(not_opened) - len(missing)}**",
         "",
         "## LibreOffice could not open",
         "",
         *[f"- {f}" for f in not_opened],
+        "",
+        "## Lists LibreOffice shows without bullets",
+        "",
+        *[f"- {f}" for f in lists_bad],
         "",
         "## Typed text missing in LibreOffice's reading",
         "",

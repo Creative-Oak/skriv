@@ -19,7 +19,7 @@
 //! rendering and input handling the app reuses.
 
 use serde::Serialize;
-use skriv_editor::{CharProp, Editor, Outcome};
+use skriv_editor::{CharProp, Editor, ListKind, Outcome};
 use skriv_layout::from_model::Omissions;
 use skriv_layout::input::Block;
 use skriv_layout::{Line, Pages};
@@ -153,13 +153,16 @@ impl Session {
         let Some(ed) = &self.ed else {
             return "[]".into();
         };
-        let pages = self.pages();
-        let first_page = |flat: usize| {
-            pages
-                .pages
-                .iter()
-                .position(|p| p.lines.iter().any(|l| l.para == flat))
-        };
+        // The page each paragraph starts on, in one pass.
+        let mut starts = vec![None; ed.input().paras().len()];
+        for (i, p) in self.pages().pages.iter().enumerate() {
+            for l in &p.lines {
+                if let Some(s @ None) = starts.get_mut(l.para) {
+                    *s = Some(i);
+                }
+            }
+        }
+        let first_page = |flat: usize| starts.get(flat).copied().flatten();
         let out: Vec<_> = ed
             .input()
             .paras()
@@ -422,6 +425,31 @@ impl Session {
     /// Give paragraphs `a` to `b` the paragraph style `name`.
     pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> String {
         self.edit(|e| e.set_style(a, b, name, now))
+    }
+
+    /// Bulleted (`numbered` false) or numbered list on paragraphs `a` to
+    /// `b`: makes one, switches kind, or, if it is that kind, takes it away.
+    pub fn toggle_list(&mut self, a: usize, b: usize, numbered: bool, now: f64) -> String {
+        let k = if numbered {
+            ListKind::Number
+        } else {
+            ListKind::Bullet
+        };
+        self.edit(|e| e.toggle_list(a, b, k, now))
+    }
+
+    /// Tab (`deeper`) or Shift+Tab in a list item.
+    pub fn indent(&mut self, flat: usize, deeper: bool, now: f64) -> String {
+        self.edit(|e| e.indent(flat, deeper, now))
+    }
+
+    /// The list paragraph `flat` is an item of: 0 none, 1 bulleted, 2 numbered.
+    pub fn list_kind(&self, flat: usize) -> u8 {
+        match self.ed.as_ref().and_then(|e| e.list_kind(flat)) {
+            None => 0,
+            Some(ListKind::Bullet) => 1,
+            Some(ListKind::Number) => 2,
+        }
     }
 
     /// Split the paragraph at (flat, offset) (Enter).

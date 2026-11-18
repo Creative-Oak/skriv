@@ -549,3 +549,175 @@ fn line_breaks_in_text_are_objects_only_where_white_space_breaks() {
     );
     assert_eq!(text_pieces("plain"), vec![("plain", false)]);
 }
+
+/// Enter and Backspace splice the layout input instead of rebuilding it;
+/// the result must be what a rebuild and a fresh layout give.
+#[test]
+fn splitting_and_joining_splice_as_a_rebuild_would() {
+    for (name, bytes) in corpus() {
+        let mut ed = open(&bytes);
+        let mut now = 0.0;
+        let n = ed.input().paras().len();
+        for flat in (0..n).step_by(4).rev() {
+            if !ed.editable(flat) {
+                continue;
+            }
+            let len = ed.para_len(flat);
+            for off in [len / 2, len] {
+                now += 5000.0;
+                let out = ed.split((flat, off), now);
+                if !out.ok {
+                    continue;
+                }
+                // Backspace the new paragraph away again, every other time.
+                if off == len / 2 {
+                    now += 5000.0;
+                    let len = ed.para_len(flat);
+                    ed.delete((flat, len), (flat + 1, 0), now);
+                }
+            }
+        }
+        let incremental = layout_view(&ed);
+        let ids: Vec<String> = ed.input().paras().iter().map(|p| p.id.clone()).collect();
+        let hash = skriv_layout::layout_hash(ed.pages());
+        ed.rebuild();
+        assert_eq!(incremental, layout_view(&ed), "{name}: layout input");
+        let rebuilt: Vec<String> = ed.input().paras().iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, rebuilt, "{name}: paragraph order");
+        let mut fresh = Paginator::new(skriv_layout::fonts::test_fonts());
+        fresh.breaker = Breaker::Greedy;
+        assert_eq!(
+            hash,
+            skriv_layout::layout_hash(fresh.layout(ed.input(), &EditHint::Full)),
+            "{name}: layout"
+        );
+    }
+}
+
+fn labels(ed: &Editor) -> Vec<Option<String>> {
+    ed.input()
+        .paras()
+        .iter()
+        .map(|p| p.style.label.clone())
+        .collect()
+}
+
+/// Three body paragraphs in a row (not in a table or a list).
+fn three_body_paras(ed: &Editor) -> usize {
+    (0..ed.input().paras().len())
+        .find(|f| {
+            (*f..f + 3).all(|g| {
+                g < ed.input().paras().len()
+                    && ed.place(g).is_none()
+                    && ed.editable(g)
+                    && ed.input().paras()[g].style.label.is_none()
+                    && ed.input().paras()[g].style.heading.is_none()
+                    && !ed.input().paras()[g].text.is_empty()
+            })
+        })
+        .expect("three body paragraphs")
+}
+
+#[test]
+fn making_and_removing_a_bulleted_list() {
+    let mut ed = open(&letter());
+    let f = three_body_paras(&ed);
+    let texts_before = texts(&ed);
+    let out = ed.toggle_list(f, f + 2, ListKind::Bullet, 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    let l = labels(&ed);
+    assert_eq!(
+        &l[f..f + 3],
+        &[Some("•".into()), Some("•".into()), Some("•".into())]
+    );
+    assert_eq!(texts(&ed), texts_before, "the text is the same");
+    assert_eq!(ed.list_kind(f), Some(ListKind::Bullet));
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(&labels(&back)[f..f + 3], &l[f..f + 3]);
+    // Bullets → numbers.
+    ed.toggle_list(f, f + 2, ListKind::Number, 10.0);
+    assert_eq!(
+        &labels(&ed)[f..f + 3],
+        &[Some("1.".into()), Some("2.".into()), Some("3.".into())]
+    );
+    // Off again.
+    let out = ed.toggle_list(f, f + 2, ListKind::Number, 20.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert!(labels(&ed)[f..f + 3].iter().all(Option::is_none));
+    assert_eq!(texts(&ed), texts_before);
+    save_and_reopen(&mut ed);
+    // Undo brings the list back.
+    ed.undo();
+    assert_eq!(
+        &labels(&ed)[f..f + 3],
+        &[Some("1.".into()), Some("2.".into()), Some("3.".into())]
+    );
+}
+
+#[test]
+fn an_item_out_of_the_middle_is_unnumbered_and_the_rest_count_on() {
+    let mut ed = open(&letter());
+    let f = three_body_paras(&ed);
+    ed.toggle_list(f, f + 2, ListKind::Number, 0.0);
+    let out = ed.toggle_list(f + 1, f + 1, ListKind::Number, 10.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(
+        &labels(&ed)[f..f + 3],
+        &[Some("1.".into()), None, Some("2.".into())]
+    );
+    save_and_reopen(&mut ed);
+}
+
+#[test]
+fn tab_and_shift_tab_move_items_a_level() {
+    let mut ed = open(&letter());
+    let f = three_body_paras(&ed);
+    ed.toggle_list(f, f + 2, ListKind::Number, 0.0);
+    let out = ed.indent(f + 1, true, 10.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(
+        &labels(&ed)[f..f + 3],
+        &[Some("1.".into()), Some("1.".into()), Some("2.".into())]
+    );
+    assert!(
+        ed.input().paras()[f + 1].style.indent_left > ed.input().paras()[f].style.indent_left,
+        "further in"
+    );
+    // The next one joins it at the same level.
+    ed.indent(f + 2, true, 20.0);
+    assert_eq!(
+        &labels(&ed)[f..f + 3],
+        &[Some("1.".into()), Some("1.".into()), Some("2.".into())]
+    );
+    assert_eq!(
+        ed.input().paras()[f + 1].style.indent_left,
+        ed.input().paras()[f + 2].style.indent_left
+    );
+    save_and_reopen(&mut ed);
+    // And back out: the item after it stays after it, now nested in it.
+    let out = ed.indent(f + 1, false, 30.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(
+        &labels(&ed)[f..f + 3],
+        &[Some("1.".into()), Some("2.".into()), Some("1.".into())]
+    );
+    assert!(
+        ed.input().paras()[f + 2].style.indent_left > ed.input().paras()[f + 1].style.indent_left
+    );
+    assert_eq!(texts(&ed)[f..f + 3], texts(&open(&letter()))[f..f + 3]);
+    save_and_reopen(&mut ed);
+}
+
+#[test]
+fn a_nested_bulleted_item_keeps_bullets() {
+    let mut ed = open(&letter());
+    let f = three_body_paras(&ed);
+    ed.toggle_list(f, f + 2, ListKind::Bullet, 0.0);
+    ed.indent(f + 1, true, 10.0);
+    assert_eq!(
+        labels(&ed)[f + 1].as_deref(),
+        Some("•"),
+        "the nested list uses the outer style"
+    );
+    assert_eq!(ed.list_kind(f + 1), Some(ListKind::Bullet));
+}

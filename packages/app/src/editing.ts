@@ -265,6 +265,12 @@ export class Editing {
     this.keep(() => this.doc.format(a, b, idx, on, now), this.anchor, this.head)
   }
 
+  /** Bulleted or numbered list on the selected paragraphs. */
+  toggleList(numbered: boolean, now: number): void {
+    const [a, b] = this.ordered()
+    this.edit(() => this.doc.toggleList(a[0], b[0], numbered, now))
+  }
+
   /** Give the selected paragraphs a style. */
   setStyle(name: string, now: number): void {
     const [a, b] = this.ordered()
@@ -419,9 +425,15 @@ export class Editing {
         }
         return
       }
-      case 'Tab':
-        // Leave the document by keyboard; tabs in text come later.
+      case 'Tab': {
+        // In a list item: a level in or out. Elsewhere: leave the document
+        // by keyboard (tabs in text come later).
+        if (this.doc.listKind(this.head[0]) === 'none' || mod || e.altKey) return
+        e.preventDefault()
+        const at = this.head
+        if (this.edit(() => this.doc.indent(at[0], !e.shiftKey, now))) return
         return
+      }
     }
     const k = e.key.toLowerCase()
     if (mod && k === 'a') {

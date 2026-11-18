@@ -217,6 +217,12 @@ fn strip(v: &mut Value) {
     }
 }
 
+/// A style as the CRDT's style map holds it (an editor adding a style
+/// writes it in the same form the import does).
+pub fn style_json(e: &StyleEntry) -> String {
+    to_json(e)
+}
+
 fn to_json<T: serde::Serialize>(t: &T) -> String {
     let mut v = serde_json::to_value(t).expect("model serialises");
     strip(&mut v);

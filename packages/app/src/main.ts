@@ -50,6 +50,8 @@ const ui = {
   styleMenu: $('style-menu'),
   bold: $<HTMLButtonElement>('bold'),
   italic: $<HTMLButtonElement>('italic'),
+  bullets: $<HTMLButtonElement>('bullets'),
+  numbers: $<HTMLButtonElement>('numbers'),
 }
 const pagesEl = ui.doc.querySelector('.pages') as HTMLElement
 const flowEl = ui.doc.querySelector('.flow') as HTMLElement
@@ -183,6 +185,8 @@ function open(bytes: Uint8Array, name: string): boolean {
   ui.scroller.scrollTop = 0
   if (!editing) editing = new Editing(host(), doc, flow)
   editing.reset(doc, flow)
+  // For measuring and debugging in development builds only.
+  if (import.meta.env.DEV) Object.assign(window, { skriv: { doc, editing, flow, session } })
   editing.focus()
   setSaved(true)
   updateUndo()
@@ -243,6 +247,8 @@ function showError(msg: string): void {
 // ------------------------------------------------------------- editing
 
 const REFUSALS: Record<string, string> = {
+  "lists in tables can't be made here yet": 'Lister i tabeller kan ikke laves endnu.',
+  "the first item can't go a level in": 'Det første punkt i en liste kan ikke rykkes ind.',
   "this part of the document can't be edited yet":
     'Den her del af dokumentet kan ikke redigeres endnu.',
   "a selection that leaves or enters a table can't be deleted yet":
@@ -342,13 +348,18 @@ function updatePill(): void {
   const s = editing.state()
   ui.bold.setAttribute('aria-pressed', `${s.bold}`)
   ui.italic.setAttribute('aria-pressed', `${s.italic}`)
+  const list = current.listKind(editing.head[0])
+  ui.bullets.setAttribute('aria-pressed', `${list === 'bullet'}`)
+  ui.numbers.setAttribute('aria-pressed', `${list === 'number'}`)
 }
 
 // The pill's buttons act on the document without taking focus from it.
-for (const b of [ui.bold, ui.italic, ui.styleBtn])
+for (const b of [ui.bold, ui.italic, ui.bullets, ui.numbers, ui.styleBtn])
   b.addEventListener('mousedown', (e) => e.preventDefault())
 ui.bold.addEventListener('click', () => editing?.toggle('bold', performance.now()))
 ui.italic.addEventListener('click', () => editing?.toggle('italic', performance.now()))
+ui.bullets.addEventListener('click', () => editing?.toggleList(false, performance.now()))
+ui.numbers.addEventListener('click', () => editing?.toggleList(true, performance.now()))
 
 ui.styleBtn.addEventListener('click', () => {
   if (ui.styleMenu.hidden) openMenu()

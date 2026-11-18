@@ -268,4 +268,9 @@ No pushing or GitHub repo creation unless asked.
   pretty-printed indentation stays editable (`text_pieces`). Corpus round
   trip: 3,113 bold insertions all survive; 146,008 of 146,008 untouched
   elements byte-identical. `docs/phase1/m3-formatting.md`.
+- 2026-11-18: Milestone 3, part 2: lists made and removed (bullets,
+  numbers, list headers from the middle), Tab and Shift+Tab levels, nested
+  lists inherit their style; Enter and joins splice instead of rebuilding
+  (Enter 3.5 ms in the core on 100 pages, was 56–84). LibreOffice shows
+  skriv-made lists with bullets.
 

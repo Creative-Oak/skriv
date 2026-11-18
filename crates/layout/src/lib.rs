@@ -41,6 +41,16 @@ pub enum EditHint {
     /// Only the paragraph at this flat index (see [`input::Doc::paras`])
     /// changed.
     Para(usize),
+    /// Blocks were replaced: in the previous layout's block list,
+    /// `first..first + removed` became the `inserted` blocks now at
+    /// `first..first + inserted` (Enter, a join). Paragraphs after them
+    /// moved by `flat_delta` flat indices.
+    Splice {
+        first: usize,
+        removed: usize,
+        inserted: usize,
+        flat_delta: isize,
+    },
 }
 
 pub trait Engine {
