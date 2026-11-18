@@ -193,8 +193,9 @@ pub struct Para {
     /// Character style runs, contiguous, covering the whole text.
     pub spans: Vec<Span>,
     pub style: ParaStyle,
-    /// Footnotes cited in this paragraph: the citation's character offset
-    /// and the note's text (laid out at the foot of the page).
+    /// Footnotes and endnotes cited in this paragraph: the citation's
+    /// character offset and the note's paragraphs (laid out at the foot of
+    /// the page, or after the body, as [`crate::Page::notes`]).
     #[serde(default)]
     pub notes: Vec<Note>,
     /// Pictures anchored in this paragraph (see [`Img`]).
@@ -384,8 +385,20 @@ pub struct Img {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note {
+    /// Where the citation sits in the paragraph's text (characters).
     pub at: usize,
-    pub text: String,
+    /// The stored citation text ("1", "iv", "*"), shown before the note.
+    #[serde(default)]
+    pub label: String,
+    /// `text:id`: what the note is called in the file.
+    #[serde(default)]
+    pub id: String,
+    /// An endnote: collected after the body instead of at the page's foot.
+    #[serde(default)]
+    pub endnote: bool,
+    /// The note's paragraphs, built as the body's are: their own styles
+    /// and character formatting.
+    pub paras: Vec<Para>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

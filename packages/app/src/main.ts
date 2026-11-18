@@ -57,6 +57,13 @@ const ui = {
   formatMenu: $('format-menu'),
   tableBtn: $<HTMLButtonElement>('table-btn'),
   tableMenu: $('table-menu'),
+  insertBtn: $<HTMLButtonElement>('insert-btn'),
+  insertMenu: $('insert-menu'),
+  noteEditor: $('note-editor'),
+  noteTitle: $('note-title'),
+  noteText: $<HTMLTextAreaElement>('note-text'),
+  noteSave: $<HTMLButtonElement>('note-save'),
+  noteCancel: $<HTMLButtonElement>('note-cancel'),
   bullets: $<HTMLButtonElement>('bullets'),
   numbers: $<HTMLButtonElement>('numbers'),
 }
@@ -181,7 +188,10 @@ function open(bytes: Uint8Array, name: string): boolean {
   closeMenu(false)
   closeFormat(false)
   closeTable(false)
+  closeInsert(false)
+  closeNoteEditor(false)
   ui.tableBtn.disabled = false
+  ui.insertBtn.disabled = false
   const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
   ui.title.textContent = title
   document.title = `${title} — skriv`
@@ -351,6 +361,7 @@ function host() {
     },
     save: () => void save(),
     selection: () => schedulePill(),
+    openNote: (flat: number, k: number) => openNoteEditor(flat, k),
   }
 }
 
@@ -420,6 +431,7 @@ for (const b of [
   ui.styleBtn,
   ui.formatBtn,
   ui.tableBtn,
+  ui.insertBtn,
 ])
   b.addEventListener('mousedown', (e) => e.preventDefault())
 ui.bold.addEventListener('click', () => editing?.toggle('bold', performance.now()))
@@ -505,6 +517,7 @@ addEventListener('pointerdown', (e) => {
   if (!ui.pill.contains(e.target as Node)) closeMenu(false)
   if (!ui.formatBtn.parentElement?.contains(e.target as Node)) closeFormat(false)
   if (!ui.tableBtn.parentElement?.contains(e.target as Node)) closeTable(false)
+  if (!ui.insertBtn.parentElement?.contains(e.target as Node)) closeInsert(false)
 })
 
 // ------------------------------------------------------------- Formatér menu
@@ -713,6 +726,132 @@ ui.tableMenu.addEventListener('keydown', (e) => {
     editing?.focus()
   } else if (e.key === 'Tab') {
     closeTable(false)
+  }
+})
+
+// ------------------------------------------------------------- Indsæt menu
+
+type InsertOp = 'footnote' | 'endnote' | 'edit-note'
+
+const INSERT_ITEMS: [op: InsertOp, label: string][] = [
+  ['footnote', 'Fodnote'],
+  ['endnote', 'Slutnote'],
+  ['edit-note', 'Rediger note'],
+]
+
+ui.insertBtn.addEventListener('click', () => {
+  if (ui.insertMenu.hidden) openInsert()
+  else closeInsert(true)
+})
+
+function openInsert(): void {
+  if (!editing || !current) return
+  closeMenu(false)
+  closeFormat(false)
+  closeTable(false)
+  const ed = editing
+  const doc = current
+  const at = doc.noteAt(ed.head[0], ed.head[1])
+  ui.insertMenu.replaceChildren(
+    ...INSERT_ITEMS.map(([op, label]) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.setAttribute('role', 'menuitem')
+      b.dataset.op = op
+      b.textContent = label
+      b.disabled = op === 'edit-note' && at < 0
+      b.addEventListener('click', () => {
+        closeInsert(false)
+        if (op === 'edit-note') {
+          openNoteEditor(ed.head[0], at)
+          return
+        }
+        const caret = ed.insertNote(op === 'endnote', performance.now())
+        // The new note is empty: its text is typed in the note editor.
+        if (caret) openNoteEditor(caret[0], doc.noteAt(caret[0], caret[1]))
+        else ed.focus()
+      })
+      return b
+    }),
+  )
+  ui.insertMenu.hidden = false
+  ui.insertBtn.setAttribute('aria-expanded', 'true')
+  ui.insertMenu.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+}
+
+function closeInsert(refocus: boolean): void {
+  if (ui.insertMenu.hidden) return
+  ui.insertMenu.hidden = true
+  ui.insertBtn.setAttribute('aria-expanded', 'false')
+  if (refocus) ui.insertBtn.focus()
+}
+
+ui.insertMenu.addEventListener('keydown', (e) => {
+  const buttons = [...ui.insertMenu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+  const i = buttons.indexOf(document.activeElement as HTMLElement)
+  const n = buttons.length
+  const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
+  if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    e.preventDefault()
+    buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
+  } else if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault()
+    buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    closeInsert(false)
+    editing?.focus()
+  } else if (e.key === 'Tab') {
+    closeInsert(false)
+  }
+})
+
+// ------------------------------------------------------------- note editor
+
+/**
+ * A note's text is edited here, not in the page: a panel with the text,
+ * one note paragraph per line. (The caret, selection and typing code work on
+ * the body; editing a note in place is not built yet.)
+ */
+let noteTarget: { flat: number; k: number } | null = null
+
+function openNoteEditor(flat: number, k: number): void {
+  if (!current || k < 0) return
+  closeMenu(false)
+  closeFormat(false)
+  closeTable(false)
+  closeInsert(false)
+  noteTarget = { flat, k }
+  ui.noteTitle.textContent = 'Rediger note'
+  ui.noteText.value = current.noteText(flat, k)
+  ui.noteEditor.hidden = false
+  ui.noteText.focus()
+  ui.noteText.setSelectionRange(ui.noteText.value.length, ui.noteText.value.length)
+}
+
+function closeNoteEditor(refocus: boolean): void {
+  if (ui.noteEditor.hidden) return
+  ui.noteEditor.hidden = true
+  noteTarget = null
+  if (refocus) editing?.focus()
+}
+
+function saveNote(): void {
+  const t = noteTarget
+  if (!t || !editing) return
+  editing.setNoteText(t.flat, t.k, ui.noteText.value, performance.now())
+  closeNoteEditor(true)
+}
+
+ui.noteSave.addEventListener('click', saveNote)
+ui.noteCancel.addEventListener('click', () => closeNoteEditor(true))
+ui.noteText.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    closeNoteEditor(true)
+  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault()
+    saveNote()
   }
 })
 

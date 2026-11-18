@@ -83,6 +83,13 @@ pub struct Page {
     /// them.
     #[serde(default)]
     pub furniture: Furniture,
+    /// The page's footnotes (or, on the pages after the body, its
+    /// endnotes): the separator rule and the note paragraphs, placed.
+    /// Like the furniture they are not body text (`para` is
+    /// [`FURNITURE`], ids start `fn:`), so the caret and `hit` never see
+    /// them. `lines[i]` shows `texts[i]`.
+    #[serde(default)]
+    pub notes: Furniture,
 }
 
 /// What a page shows outside its body: the header and footer.
@@ -96,6 +103,18 @@ pub struct Furniture {
     pub images: Vec<PlacedImage>,
     /// Cells of tables in the header or footer.
     pub cells: Vec<CellBox>,
+    /// Notes only: the short rule above the first footnote.
+    #[serde(default)]
+    pub rule: Option<Rule>,
+}
+
+/// A horizontal rule in page points.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 /// The `para` of a line or picture that belongs to a header or footer.
@@ -306,6 +325,7 @@ pub fn layout_hash(pages: &Pages) -> u64 {
         }
         (q(p.width), q(p.height)).hash(&mut h);
         hash_furniture(&p.furniture, &mut h);
+        hash_furniture(&p.notes, &mut h);
         u(p.images.len()).hash(&mut h);
         for i in &p.images {
             (u(i.para), i.anchor as u8, &i.href).hash(&mut h);
@@ -329,8 +349,13 @@ pub fn layout_hash(pages: &Pages) -> u64 {
 }
 
 fn hash_furniture(f: &Furniture, h: &mut impl Hasher) {
-    if f.lines.is_empty() && f.images.is_empty() && f.cells.is_empty() {
+    if f.lines.is_empty() && f.images.is_empty() && f.cells.is_empty() && f.rule.is_none() {
         return;
+    }
+    if let Some(r) = &f.rule {
+        for v in [r.x, r.y, r.w, r.h] {
+            ((v * 64.0).round() as i64).hash(h);
+        }
     }
     let q = |v: f32| (v * 64.0).round() as i64;
     (
@@ -401,6 +426,7 @@ mod tests {
                 ],
                 images: Vec::new(),
                 furniture: Furniture::default(),
+                notes: Furniture::default(),
             }],
         };
         for (para, len) in [(0, 20), (1, 5)] {
@@ -426,6 +452,7 @@ mod tests {
                 lines: vec![line(0, 50.0, 0..10, 60.0), line(0, 64.0, 12..20, 60.0)],
                 images: Vec::new(),
                 furniture: Furniture::default(),
+                notes: Furniture::default(),
             }],
         };
         let c = locate(&pages, 0, 11).unwrap();
@@ -442,6 +469,7 @@ mod tests {
                 lines: vec![line(0, 50.0, 0..10, 60.0)],
                 images: Vec::new(),
                 furniture: Furniture::default(),
+                notes: Furniture::default(),
             }],
         };
         let mut b = a.clone();

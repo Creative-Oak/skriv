@@ -22,7 +22,8 @@
 //!
 //! Known simplifications (from the spike): no reshaping at line ends (ligatures and
 //! kerning across a hyphen or break use the unbroken shaping), no tab
-//! stops, no bidi reordering beyond Parley's runs, no footnote areas.
+//! stops, no bidi reordering beyond Parley's runs. Footnotes are placed at
+//! the foot of their page, endnotes on pages after the body (`Page::notes`).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -850,8 +851,8 @@ impl Paginator {
                         .map(|l| {
                             p.notes
                                 .iter()
-                                .filter(|nt| l.range.contains(&nt.at))
-                                .map(|nt| self.note_height(nt, p, spec.body_width()))
+                                .filter(|nt| !nt.endnote && l.range.contains(&nt.at))
+                                .map(|nt| self.note_height(nt, spec.body_width()))
                                 .sum()
                         })
                         .collect();
@@ -957,7 +958,23 @@ impl Paginator {
                         .collect();
                     for g in &tb.groups {
                         let h: f32 = tb.rows[g.clone()].iter().map(|r| r.0).sum();
-                        if state.y > 0.0 && state.y + h + state.notes > spec.body_height() {
+                        // The footnotes of the paragraphs in these rows.
+                        let mut gn = 0.0;
+                        for (_, cells) in &tb.rows[g.clone()] {
+                            for (_, _, _, k) in cells {
+                                for nt in paras[*k].notes.iter().filter(|n| !n.endnote) {
+                                    gn += self.note_height(nt, spec.body_width());
+                                }
+                            }
+                        }
+                        let sep = if gn > 0.0 && state.notes == 0.0 {
+                            NOTE_SEPARATOR
+                        } else {
+                            0.0
+                        };
+                        if state.y > 0.0
+                            && state.y + h + state.notes + gn + sep > spec.body_height()
+                        {
                             state = self.turn(doc, &state, true);
                             spec = self.spec_for(doc, &state, &mut memo);
                         }
@@ -1024,6 +1041,7 @@ impl Paginator {
                             ));
                         }
                         state.y += h;
+                        state.notes += gn + sep;
                     }
                 }
             }
@@ -1096,8 +1114,10 @@ impl Paginator {
         while self.pages.pages.len() < total_pages {
             self.pages.pages.push(Page::default());
         }
+        let mut specs = Vec::new();
         for i in first..=last {
             let (spec, furniture) = self.page_furniture(doc, i, total_pages);
+            specs.push(spec);
             self.pages.pages[i] = Page {
                 width: spec.width,
                 height: spec.height,
@@ -1130,6 +1150,26 @@ impl Paginator {
                 if (first..=last).contains(pg) {
                     self.pages.pages[*pg].images.push(i.clone());
                 }
+            }
+        }
+        // Footnotes: those cited on a page's lines, at its foot.
+        let paras = doc.paras();
+        for (k, spec) in specs.iter().enumerate() {
+            let i = first + k;
+            let mut notes: Vec<NoteRef> = Vec::new();
+            for l in &self.pages.pages[i].lines {
+                if let Some(p) = paras.get(l.para) {
+                    notes.extend(
+                        p.notes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, n)| !n.endnote && l.range.contains(&n.at))
+                            .map(|(k, n)| (l.para, k, n)),
+                    );
+                }
+            }
+            if !notes.is_empty() {
+                self.pages.pages[i].notes = self.page_notes(spec, &notes);
             }
         }
         self.stats.pages_rebuilt += last + 1 - first;
@@ -1262,7 +1302,13 @@ impl Engine for Paginator {
     fn layout(&mut self, doc: &Doc, hint: &EditHint) -> &Pages {
         let before = self.pages.pages.len();
         self.layout_core(doc, hint);
+        // Endnotes: pages after the body.
+        let body = self.pages.pages.len();
+        self.endnote_pages(doc, body);
         let n = self.pages.pages.len();
+        if n > body || before > body {
+            self.rebuilt = self.rebuilt.start.min(body)..self.rebuilt.end.max(n);
+        }
         // A page count in a header or footer changed on every page.
         if n != before
             && doc
@@ -1283,6 +1329,9 @@ impl Engine for Paginator {
 /// Rule and spacing above the first footnote on a page (LibreOffice's
 /// default: 0.101 cm, a 0.018 cm rule, 0.101 cm).
 const NOTE_SEPARATOR: f32 = (0.101 + 0.018 + 0.101) * 72.0 / 2.54;
+/// Where the rule sits in it, and its thickness.
+const NOTE_RULE_GAP: f32 = 0.101 * 72.0 / 2.54;
+const NOTE_RULE: f32 = 0.018 * 72.0 / 2.54;
 
 impl Paginator {
     /// [`Engine::layout`] without the page furniture's follow-up.
@@ -1588,43 +1637,212 @@ impl Paginator {
     }
 }
 
+/// A note, with the flat index of the paragraph citing it and its place
+/// among that paragraph's notes.
+type NoteRef<'a> = (usize, usize, &'a crate::input::Note);
+
+/// One paragraph of a note, laid out for the note area.
+struct NoteItem {
+    para: Para,
+    bx: Arc<ParaBox>,
+    /// The citation before the first paragraph: its text, its layout and
+    /// its x from the body's left edge.
+    label: Option<(String, Arc<ParaBox>, f32)>,
+}
+
+impl NoteItem {
+    fn height(&self) -> f32 {
+        self.bx.space_before
+            + self.bx.space_after
+            + self.bx.lines.iter().map(|l| l.height).sum::<f32>()
+    }
+}
+
 impl Paginator {
-    /// Height of a footnote laid out at the foot of the page, in 10 pt text.
-    fn note_height(&mut self, n: &crate::input::Note, p: &Para, width: f32) -> f32 {
-        let mut style = p.style.clone();
-        style.size = 10.0;
-        style.space_before = 0.0;
-        style.space_after = 0.0;
-        style.indent_left = 0.0;
-        style.indent_right = 0.0;
-        style.first_line = 0.0;
-        style.label = None;
-        style.line_height = LineHeight::Proportional(1.0);
-        style.align = Align::Start;
-        let note = Para {
-            id: String::new(),
-            text: n.text.clone(),
-            spans: vec![crate::input::Span {
-                range: 0..n.text.chars().count(),
-                font: style.font.clone(),
-                size: 10.0,
-                bold: false,
-                italic: false,
-                underline: false,
-                color: None,
-            }],
-            style,
-            notes: Vec::new(),
-            images: Vec::new(),
-            master: None,
-            fields: Vec::new(),
-            map: Default::default(),
+    /// A note's paragraphs laid out at `width`. The citation is placed
+    /// before the first one: in the hanging indent a style like
+    /// "Footnote" has (text then starts at the indent), else directly
+    /// followed by a space.
+    fn note_items(&mut self, n: &crate::input::Note, width: f32) -> Vec<NoteItem> {
+        let mut out = Vec::new();
+        for (k, p) in n.paras.iter().enumerate() {
+            let mut para = p.clone();
+            para.notes.clear();
+            let mut label = None;
+            if k == 0 && !n.label.is_empty() {
+                let (font, size, bold, italic) = para
+                    .spans
+                    .first()
+                    .map(|s| (s.font.clone(), s.size, s.bold, s.italic))
+                    .unwrap_or_else(|| (para.style.font.clone(), para.style.size, false, false));
+                let mut style = para.style.clone();
+                style.indent_left = 0.0;
+                style.indent_right = 0.0;
+                style.first_line = 0.0;
+                style.space_before = 0.0;
+                style.space_after = 0.0;
+                style.label = None;
+                style.align = Align::Start;
+                let lp = Para {
+                    id: String::new(),
+                    text: n.label.clone(),
+                    spans: vec![crate::input::Span {
+                        range: 0..n.label.chars().count(),
+                        font,
+                        size,
+                        bold,
+                        italic,
+                        underline: false,
+                        color: None,
+                    }],
+                    style,
+                    notes: Vec::new(),
+                    images: Vec::new(),
+                    master: None,
+                    fields: Vec::new(),
+                    map: Default::default(),
+                };
+                let lbx = self.para_box(&lp, width);
+                let lw = lbx
+                    .lines
+                    .first()
+                    .and_then(|l| l.carets.last())
+                    .copied()
+                    .unwrap_or(0.0);
+                let left = para.style.indent_left;
+                let x = (left + para.style.first_line).max(0.0);
+                let hanging = para.style.first_line < 0.0 && x + lw <= left + 0.01;
+                let start = if hanging { left } else { x + lw + size * 0.25 };
+                para.style.first_line = start - left;
+                label = Some((lp.text, lbx, x));
+            }
+            let bx = self.para_box(&para, width);
+            out.push(NoteItem { para, bx, label });
+        }
+        out
+    }
+
+    /// Height of a note laid out in the note area at `width`.
+    fn note_height(&mut self, n: &crate::input::Note, width: f32) -> f32 {
+        self.note_items(n, width).iter().map(NoteItem::height).sum()
+    }
+
+    /// Place notes one under the other from page y `top`: their lines (the
+    /// citation as a line of its own, so its text is in `texts`). Each note
+    /// comes with the flat index of the paragraph that cites it and its
+    /// place among that paragraph's notes: line IDs are `fn:{para}.{k}.{n}`
+    /// (the `n`-th paragraph of the note), so a view can tell which note a
+    /// line belongs to.
+    fn place_notes(&mut self, notes: &[NoteRef], spec: &PageSpec, top: f32, out: &mut Furniture) {
+        use crate::FURNITURE;
+        let fs = PageSpec {
+            top: 0.0,
+            header: 0.0,
+            ..*spec
         };
-        self.para_box(&note, width)
-            .lines
+        let mut y = top;
+        for &(flat, k, n) in notes {
+            for (pi, it) in self
+                .note_items(n, spec.body_width())
+                .into_iter()
+                .enumerate()
+            {
+                let id = format!("fn:{flat}.{k}.{pi}");
+                y += it.bx.space_before;
+                if let (Some((text, lbx, x)), Some(l)) = (&it.label, it.bx.lines.first())
+                    && let Some(ll) = lbx.lines.first()
+                {
+                    let mut line = line_at(ll, &fs, y, FURNITURE, &id, *x);
+                    // Stand on the first line's baseline.
+                    line.baseline = fs.body_top() + y + l.baseline;
+                    out.lines.push(line);
+                    out.texts.push(text.clone());
+                }
+                for l in &it.bx.lines {
+                    out.lines.push(line_at(l, &fs, y, FURNITURE, &id, 0.0));
+                    out.texts.push(it.para.text.clone());
+                    y += l.height;
+                }
+                y += it.bx.space_after;
+            }
+        }
+    }
+
+    /// The footnotes of a page: the rule and the notes, ending at the
+    /// foot of its body.
+    fn page_notes(&mut self, spec: &PageSpec, notes: &[NoteRef]) -> Furniture {
+        let mut out = Furniture::default();
+        if notes.is_empty() {
+            return out;
+        }
+        let height: f32 = notes
             .iter()
-            .map(|l| l.height)
-            .sum()
+            .map(|&(_, _, n)| self.note_height(n, spec.body_width()))
+            .sum();
+        let foot = spec.height - spec.bottom - spec.footer;
+        let top = foot - height - NOTE_SEPARATOR;
+        out.rule = Some(crate::Rule {
+            x: spec.left,
+            y: top + NOTE_RULE_GAP,
+            w: spec.body_width() * 0.25,
+            h: NOTE_RULE,
+        });
+        self.place_notes(notes, spec, top + NOTE_SEPARATOR, &mut out);
+        out
+    }
+
+    /// Endnotes go after the body, on pages of their own (LibreOffice's
+    /// default for a document with no endnote section): pages are added
+    /// to `self.pages` here, each notes-only, in the style of the last
+    /// body page.
+    fn endnote_pages(&mut self, doc: &Doc, body_pages: usize) {
+        self.pages.pages.truncate(body_pages);
+        self.page_info.truncate(body_pages);
+        let paras = doc.paras();
+        let notes: Vec<NoteRef> = paras
+            .iter()
+            .enumerate()
+            .flat_map(|(f, p)| p.notes.iter().enumerate().map(move |(k, n)| (f, k, n)))
+            .filter(|(_, _, n)| n.endnote)
+            .collect();
+        if notes.is_empty() || body_pages == 0 {
+            return;
+        }
+        let (master, _) = self
+            .page_info
+            .get(body_pages - 1)
+            .copied()
+            .unwrap_or((0, false));
+        // Which notes go on which page: each note whole, in order.
+        let spec0 = self
+            .furniture(doc, body_pages, master, false, body_pages + 1)
+            .0;
+        let mut groups: Vec<Vec<NoteRef>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for r in notes {
+            let h = self.note_height(r.2, spec0.body_width());
+            if used > 0.0 && used + h > spec0.body_height() + 0.01 {
+                groups.push(Vec::new());
+                used = 0.0;
+            }
+            used += h;
+            groups.last_mut().expect("one group").push(r);
+        }
+        let total = body_pages + groups.len();
+        for (k, g) in groups.iter().enumerate() {
+            let page = body_pages + k;
+            self.page_info.push((master, false));
+            let (spec, furniture) = self.furniture(doc, page, master, false, total);
+            let mut notes = Furniture::default();
+            self.place_notes(g, &spec, spec.body_top(), &mut notes);
+            self.pages.pages.push(Page {
+                width: spec.width,
+                height: spec.height,
+                furniture,
+                notes,
+                ..Page::default()
+            });
+        }
     }
 }
 

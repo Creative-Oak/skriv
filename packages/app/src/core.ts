@@ -87,6 +87,8 @@ export interface Furniture {
   lines: Line[]
   images: PageImage[]
   cells: CellBox[]
+  /** Notes only: the short rule above the first footnote, in points. */
+  rule?: { x: number; y: number; w: number; h: number } | null
 }
 
 export interface ParaInfo {
@@ -260,6 +262,10 @@ export class Doc {
   /** Header and footer per page. */
   furniture: Furniture[] = []
   private furnitureSigs: string[] = []
+  /** Footnotes at the foot of each page, and the endnote pages: drawn like
+   * the furniture, not part of the text. */
+  notes: Furniture[] = []
+  private noteSigs: string[] = []
   /** Table cells to draw, per page. */
   cells: CellBox[][] = []
   /** Pages whose cells changed since the view last drew them. */
@@ -362,6 +368,12 @@ export class Doc {
       this.furniture[i] = JSON.parse(furnitureJson)
       this.cellsDirty.add(i)
     }
+    const notesJson = this.s.page_notes(i)
+    if (notesJson !== this.noteSigs[i]) {
+      this.noteSigs[i] = notesJson
+      this.notes[i] = JSON.parse(notesJson)
+      this.cellsDirty.add(i)
+    }
     for (const l of old) this.paraPages.get(l.id)?.delete(i)
     this.pages[i] = lines
     for (const l of lines) {
@@ -455,6 +467,8 @@ export class Doc {
     this.cellSigs.length = this.pages.length
     this.furniture.length = this.pages.length
     this.furnitureSigs.length = this.pages.length
+    this.notes.length = this.pages.length
+    this.noteSigs.length = this.pages.length
     const moved = this.readSizes()
     for (const i of out.dirty) this.readPage(i, touched)
     // Pages after one that changed size moved: everything on them is
@@ -550,6 +564,25 @@ export class Doc {
   /** A table of `rows` by `cols` after the block holding paragraph `flat`. */
   insertTable(flat: number, rows: number, cols: number, now: number): Outcome {
     return JSON.parse(this.s.insert_table(flat, rows, cols, now))
+  }
+
+  /** A new, empty footnote (or endnote) at `at`; the caret ends after its citation. */
+  insertNote(at: Pos, endnote: boolean, now: number): Outcome {
+    return JSON.parse(this.s.insert_note(at[0], at[1], endnote, now))
+  }
+
+  /** The text of paragraph `flat`'s `k`-th note, one note paragraph per line. */
+  noteText(flat: number, k: number): string {
+    return this.s.note_text(flat, k)
+  }
+
+  /** Which of paragraph `flat`'s notes is cited at `offset` (or right after it); -1 if none. */
+  noteAt(flat: number, offset: number): number {
+    return this.s.note_at(flat, offset)
+  }
+
+  setNoteText(flat: number, k: number, text: string, now: number): Outcome {
+    return JSON.parse(this.s.set_note_text(flat, k, text, now))
   }
 
   insertRow(flat: number, below: boolean, now: number): Outcome {

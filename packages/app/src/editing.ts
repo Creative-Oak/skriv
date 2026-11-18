@@ -33,6 +33,8 @@ export interface Host {
   /** An edit the core refused (a locked part of the document, say). */
   refused(why: string): void
   save(): void
+  /** A click on a note's text: edit that note (paragraph, and which of its notes). */
+  openNote(flat: number, k: number): void
   /** The caret or selection moved, or its formatting changed. */
   selection(): void
 }
@@ -344,6 +346,17 @@ export class Editing {
     })
   }
 
+  /** Insert a footnote (or endnote) at the caret; where the caret ends, or null if refused. */
+  insertNote(endnote: boolean, now: number): Pos | null {
+    this.deleteSelection(now)
+    return this.edit(() => this.doc.insertNote(this.head, endnote, now)) ? this.head : null
+  }
+
+  /** Replace the text of a note (one undo step). */
+  setNoteText(flat: number, k: number, text: string, now: number): void {
+    this.edit(() => this.doc.setNoteText(flat, k, text, now))
+  }
+
   /** Give the selected paragraphs a style. */
   setStyle(name: string, now: number): void {
     const [a, b] = this.ordered()
@@ -575,12 +588,35 @@ export class Editing {
     return h.length === 2 ? [h[0] as number, h[1] as number] : null
   }
 
+  /** The note (paragraph, and which of its notes) whose text is under the pointer. */
+  private noteUnder(e: { clientX: number; clientY: number }): [number, number] | null {
+    const r = this.host.docEl.getBoundingClientRect()
+    const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
+    for (const l of this.doc.notes[page]?.lines ?? []) {
+      if (y < l.y || y > l.y + l.h) continue
+      const owner = /^fn:(\d+)\.(\d+)\./.exec(l.id)
+      if (!owner) continue
+      // Across the text the line shows (an empty note: a stretch from its start).
+      const x0 = l.runs.length ? Math.min(...l.runs.map((r) => r[0])) : (l.x0 ?? 0)
+      const x1 = l.runs.length ? Math.max(...l.runs.map((r) => r[0] + r[1])) : x0 + 120
+      if (x >= x0 - 4 && x <= x1 + 4) return [Number(owner[1]), Number(owner[2])]
+    }
+    return null
+  }
+
   private mouse(): void {
     const el = this.host.docEl
     let dragging = false
     let downAt: { x: number; y: number; type: string } | null = null
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
+      // A note's text is not body text: a click on it edits the note.
+      const noted = this.noteUnder(e)
+      if (noted) {
+        e.preventDefault()
+        this.host.openNote(noted[0], noted[1])
+        return
+      }
       downAt = { x: e.clientX, y: e.clientY, type: e.pointerType }
       if (e.pointerType === 'touch') return // a tap places the caret on pointerup
       e.preventDefault()
@@ -602,7 +638,10 @@ export class Editing {
       el.setPointerCapture(e.pointerId)
     })
     el.addEventListener('pointermove', (e) => {
-      if (!dragging) return
+      if (!dragging) {
+        if (e.pointerType === 'mouse') el.style.cursor = this.noteUnder(e) ? 'pointer' : ''
+        return
+      }
       const p = this.posAt(e)
       if (p && cmp(p, this.head) !== 0) {
         this.head = p

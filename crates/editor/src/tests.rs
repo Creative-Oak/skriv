@@ -1311,3 +1311,197 @@ fn enter_does_not_copy_a_page_break() {
     }
     assert!(checked > 0, "a sample with a page-starting paragraph");
 }
+
+// ------------------------------------------------------------- notes
+
+/// The letter's footnote, as the file has it.
+const LETTER_NOTE: &str = "<text:note text:id=\"ftn0\" text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p text:style-name=\"Footnote\">Jf. byggelovens § 16.</text:p></text:note-body></text:note>";
+
+/// The paragraph that cites the letter's footnote.
+fn noted(ed: &Editor) -> usize {
+    ed.input()
+        .paras()
+        .iter()
+        .position(|p| !p.notes.is_empty())
+        .expect("a paragraph with a note")
+}
+
+#[test]
+fn the_letters_footnote_is_laid_out_at_the_foot_of_page_one() {
+    let ed = open(&letter());
+    let page = &ed.pages().pages[0];
+    assert!(page.notes.rule.is_some(), "the separator rule");
+    let text = page.notes.texts.join("|");
+    assert!(text.contains("Jf. byggelovens § 16."), "{text}");
+    // Its citation, then its text in the file's own "Footnote" style (10 pt,
+    // hanging indent).
+    let label = page.notes.lines.first().expect("the citation");
+    let body = page.notes.lines.last().expect("the text");
+    assert_eq!(page.notes.texts[0], "1");
+    assert_eq!(body.runs[0].size, 10.0);
+    assert!(body.runs[0].x > label.runs[0].x + 10.0, "hanging indent");
+    // It ends at the foot of the body, below all body text.
+    let body_bottom = page
+        .lines
+        .iter()
+        .map(|l| l.y + l.height)
+        .fold(0.0f32, f32::max);
+    assert!(body.y > body_bottom);
+    assert!(body.y + body.height <= page.height - 56.7 + 0.5);
+    // The note is not body text: the caret never lands in it.
+    assert!(
+        page.notes
+            .lines
+            .iter()
+            .all(|l| l.para == skriv_layout::FURNITURE)
+    );
+}
+
+#[test]
+fn inserting_a_footnote_numbers_it_and_undoes() {
+    let mut ed = open(&letter());
+    let before = ed.pages().pages.len();
+    let flat = long_para(&ed, 40);
+    let out = ed.insert_note((flat, 10), false, 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    // The caret is after the citation, which shows the next number.
+    assert_eq!(out.caret, (flat, 11));
+    let p = &ed.input().paras()[flat];
+    let n = p.notes.last().expect("the note");
+    assert_eq!((n.label.as_str(), n.id.as_str()), ("2", "ftn1"));
+    assert_eq!(n.paras.len(), 1);
+    assert!(n.paras[0].text.is_empty());
+    assert_eq!(ed.note_text(flat, p.notes.len() - 1).as_deref(), Some(""));
+    // Fill it in.
+    let k = ed.input().paras()[flat].notes.len() - 1;
+    let out = ed.set_note_text(flat, k, "Ny fodnote\nAnden linje", 1.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(
+        ed.note_text(flat, k).as_deref(),
+        Some("Ny fodnote\nAnden linje")
+    );
+    let shown = |ed: &Editor| {
+        ed.pages()
+            .pages
+            .iter()
+            .flat_map(|p| p.notes.texts.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    assert!(shown(&ed).contains(&"Ny fodnote".to_owned()));
+    assert!(shown(&ed).contains(&"Anden linje".to_owned()));
+    // Save and reopen: everything untouched is byte-identical, the new
+    // note is in the file, the old one is as it was.
+    let saved = ed.save().unwrap();
+    assert!(saved.content_xml.contains(LETTER_NOTE));
+    assert!(saved.content_xml.contains("text:id=\"ftn1\""));
+    let mut back = save_and_reopen(&mut ed);
+    let flat = back
+        .input()
+        .paras()
+        .iter()
+        .position(|p| p.notes.iter().any(|n| n.label == "2"))
+        .expect("the new note after reopening");
+    let k = back.input().paras()[flat]
+        .notes
+        .iter()
+        .position(|n| n.label == "2")
+        .unwrap();
+    assert_eq!(
+        back.note_text(flat, k).as_deref(),
+        Some("Ny fodnote\nAnden linje")
+    );
+    assert_eq!(back.pages().pages.len(), ed.pages().pages.len());
+    // Undo takes the text out, then the note.
+    assert!(ed.undo().ok);
+    assert_eq!(ed.note_text(flat, k).as_deref(), Some(""));
+    assert!(ed.undo().ok);
+    assert!(
+        ed.input().paras()[flat]
+            .notes
+            .iter()
+            .all(|n| n.label != "2")
+    );
+    assert_eq!(ed.pages().pages.len(), before);
+    assert!(ed.redo().ok);
+    assert!(ed.redo().ok);
+    assert!(
+        ed.input().paras()[flat]
+            .notes
+            .iter()
+            .any(|n| n.label == "2")
+    );
+    let _ = back.undo();
+}
+
+#[test]
+fn editing_a_notes_text_changes_only_that_note() {
+    let mut ed = open(&letter());
+    let flat = noted(&ed);
+    let out = ed.set_note_text(flat, 0, "Jf. byggelovens § 17.", 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    // The citation's number stays.
+    assert_eq!(ed.input().paras()[flat].notes[0].label, "1");
+    let saved = ed.save().unwrap();
+    assert!(!saved.content_xml.contains("§ 16."));
+    assert!(saved.content_xml.contains(
+        "<text:note-citation>1</text:note-citation><text:note-body><text:p text:style-name=\"Footnote\">Jf. byggelovens § 17.</text:p></text:note-body></text:note>"
+    ));
+    // Everything else in the file is byte for byte as it was.
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(
+        back.note_text(noted(&back), 0).as_deref(),
+        Some("Jf. byggelovens § 17.")
+    );
+    // Nothing to change: refused, nothing recorded.
+    assert!(!ed.set_note_text(flat, 0, "Jf. byggelovens § 17.", 1.0).ok);
+}
+
+#[test]
+fn typing_around_an_untouched_note_leaves_it_byte_identical() {
+    let mut ed = open(&letter());
+    let flat = noted(&ed);
+    assert!(ed.insert((flat, 0), "Ny ", 0.0).ok);
+    let saved = ed.save().unwrap();
+    assert!(saved.content_xml.contains(LETTER_NOTE));
+    save_and_reopen(&mut ed);
+}
+
+#[test]
+fn endnotes_go_on_pages_after_the_body() {
+    let mut ed = open(&letter());
+    let before = ed.pages().pages.len();
+    let flat = long_para(&ed, 40);
+    let out = ed.insert_note((flat, 10), true, 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    let n = ed.input().paras()[flat]
+        .notes
+        .iter()
+        .find(|n| n.endnote)
+        .expect("the endnote")
+        .clone();
+    assert_eq!((n.label.as_str(), n.id.as_str()), ("1", "edn0"));
+    let k = ed.input().paras()[flat]
+        .notes
+        .iter()
+        .position(|n| n.endnote)
+        .unwrap();
+    assert!(ed.set_note_text(flat, k, "Slutnotens tekst", 2.0).ok);
+    let pages = ed.pages();
+    assert_eq!(pages.pages.len(), before + 1, "a page after the body");
+    let last = pages.pages.last().unwrap();
+    assert!(last.lines.is_empty(), "no body text on it");
+    assert!(last.notes.rule.is_none());
+    assert!(last.notes.texts.contains(&"Slutnotens tekst".to_owned()));
+    // No footnote area on the body page for it.
+    assert!(
+        !pages.pages[0]
+            .notes
+            .texts
+            .contains(&"Slutnotens tekst".to_owned())
+    );
+    // The file has an endnote.
+    let saved = ed.save().unwrap();
+    assert!(saved.content_xml.contains("text:note-class=\"endnote\""));
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(back.pages().pages.len(), before + 1);
+}
