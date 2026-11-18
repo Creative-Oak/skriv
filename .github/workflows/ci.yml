@@ -36,6 +36,9 @@ jobs:
           toolchain: "1.100.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The layout fonts (crates/layout/fonts.sha256 pins the exact files).
+      - run: sudo apt-get update && sudo apt-get install -y fonts-liberation
+      - run: crates/layout/fetch-fonts.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -44,18 +47,31 @@ jobs:
           command: check licenses
 
   typescript:
-    name: TypeScript tooling
+    name: TypeScript (lint, typecheck, app build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The app imports @skriv/core, which is built from crates/wasm.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.0"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+      - run: sudo apt-get update && sudo apt-get install -y fonts-liberation
+      - run: crates/layout/fetch-fonts.sh
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @skriv/core build
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm --filter @skriv/app build
 
   fidelity:
     name: Fidelity harness (LibreOffice oracle)

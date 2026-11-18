@@ -1,0 +1,461 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The chrome follows the "Editor — page view" board of the UI design
+   (Nordic compact): IBM Plex Sans on a cool grey ground, a tonal tray
+   toolbar, an outline pane, white pages. The document itself is drawn in
+   the fonts the engine lays out with, registered from main.ts. */
+
+:root {
+  color-scheme: light;
+  --ground: #eceef1;
+  --tray: #f7f8fa;
+  --hairline: #dce0e5;
+  --sep: #d3d8de;
+  --chip: #dde2e8;
+  --chip-strong: #e3e8ee;
+  --ink: #191c20;
+  --ink-2: #2e343c;
+  --ink-3: #3c4450;
+  --muted: #4f5864;
+  --num: #6a7380;
+  --accent: #1f4f7a;
+  --accent-ink: #123a5e;
+  --accent-soft: #dce5ef;
+  --warn-ink: #8a3b08;
+  --warn-dot: #c2610f;
+  --page: #ffffff;
+  --page-shadow: 0 0 0 1px var(--hairline), 0 2px 8px rgb(25 28 32 / 0.05);
+  --doc-ink: #111111;
+  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--ground);
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+[hidden] {
+  /* biome-ignore lint/complexity/noImportantStyles: `hidden` must win over components that set display. */
+  display: none !important;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+.grow {
+  flex: 1 1 auto;
+}
+
+/* Row 1: identity and file actions. */
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 12px 0 16px;
+  min-height: 40px;
+}
+.ident {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.logo {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+button.primary {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 500;
+  cursor: pointer;
+}
+button.primary:hover {
+  background: var(--accent-ink);
+}
+
+/* Row 2: the tonal tray. */
+.tray-wrap {
+  padding: 6px 12px 8px;
+}
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--tray);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+.tray button {
+  height: 30px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.tray button:hover:not(:disabled) {
+  background: var(--chip-strong);
+}
+.tray button:disabled {
+  color: #9aa2ad;
+  cursor: default;
+}
+.tray .icon {
+  width: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tray .zoom {
+  min-width: 52px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.tray .labelled {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  color: var(--ink);
+}
+.tray .labelled[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.tray .sep {
+  width: 1px;
+  height: 18px;
+  background: var(--sep);
+  margin: 0 4px;
+}
+.tray .mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 5px;
+  background: var(--chip-strong);
+  color: var(--ink);
+}
+
+/* The body: outline pane and the scrolling document. */
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+.outline {
+  flex: 0 0 240px;
+  margin: 0 0 12px 12px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  background: var(--tray);
+  box-shadow: 0 0 0 1px var(--hairline);
+  align-self: flex-start;
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
+}
+.outline-head {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 4px 8px 6px;
+}
+.outline ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.outline a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 5px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.outline a:hover {
+  background: var(--chip);
+}
+.outline a[aria-current="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.outline .num {
+  flex: none;
+  min-width: 18px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--num);
+}
+.outline a[aria-current="true"] .num {
+  color: var(--accent-ink);
+}
+.outline .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.outline .empty {
+  padding: 4px 8px 8px;
+  color: var(--muted);
+}
+
+.scroller {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  padding: 12px 24px 48px;
+}
+.scroller:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.welcome {
+  max-width: 460px;
+  margin: 64px auto;
+  padding: 28px 32px 24px;
+  background: var(--page);
+  border-radius: 8px;
+  box-shadow: var(--page-shadow);
+}
+.welcome h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 600;
+}
+.welcome p {
+  margin: 0 0 18px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+.welcome h3 {
+  margin: 26px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.samples {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.samples a {
+  display: block;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 5px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.samples a:hover {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.error {
+  max-width: 560px;
+  margin: 24px auto;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #fbe5d4;
+  color: #3a1600;
+}
+
+/* The document: page chrome and the semantic flow, as in Spike 2's view B. */
+.doc {
+  position: relative;
+  margin: 0 auto;
+}
+.pages,
+.flow {
+  position: absolute;
+  inset: 0;
+}
+.page {
+  position: absolute;
+  left: 0;
+  background: var(--page);
+  border-radius: 2px;
+  box-shadow: var(--page-shadow);
+}
+.flow {
+  color: var(--doc-ink);
+}
+/* Each paragraph is its own layout boundary at the document's origin; its
+   runs are placed absolutely by the engine. */
+.flow :is(p, h1, h2, h3, h4, h5, h6) {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  contain: layout size style;
+}
+.flow table {
+  border-collapse: collapse;
+}
+.flow td {
+  padding: 0;
+}
+.flow .r,
+.flow .lbl,
+.flow .hy {
+  position: absolute;
+  white-space: pre;
+  line-height: 1;
+}
+.flow .lbl {
+  text-align: right;
+}
+.flow .lbl,
+.flow .hy {
+  user-select: none;
+}
+
+/* Status row. */
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 4px 16px 6px;
+  font-size: 12px;
+  color: var(--muted);
+  min-height: 28px;
+}
+.status .omitted {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--warn-ink);
+  cursor: pointer;
+}
+.status .omitted::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn-dot);
+}
+.status .omitted:hover {
+  background: #fbe5d4;
+}
+.omitted-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 36px;
+  z-index: 10;
+  width: min(380px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 8px 24px rgb(25 28 32 / 0.14);
+  line-height: 1.5;
+}
+.omitted-panel h2 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.omitted-panel p {
+  margin: 0 0 8px;
+  color: var(--ink-3);
+}
+.omitted-panel ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.drop {
+  position: fixed;
+  inset: 8px;
+  z-index: 20;
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  background: rgb(220 229 239 / 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--accent-ink);
+  pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .outline {
+    display: none;
+  }
+  .scroller {
+    padding: 8px 8px 48px;
+  }
+}

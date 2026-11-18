@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="da">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>skriv</title>
+  </head>
+  <body>
+    <div class="app">
+      <header class="bar">
+        <div class="ident">
+          <span class="logo" aria-hidden="true">
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z"></path></svg>
+          </span>
+          <h1 class="title" id="title">skriv</h1>
+        </div>
+        <span class="grow"></span>
+        <span class="state" id="state" hidden>
+          <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 018 0v4"></path></svg>
+          Skrivebeskyttet
+        </span>
+        <button type="button" class="primary" id="open">Åbn…</button>
+        <input type="file" id="file" accept=".odt,application/vnd.oasis.opendocument.text" hidden />
+      </header>
+
+      <div class="tray-wrap">
+        <div class="tray" role="toolbar" aria-label="Visning">
+          <button type="button" class="icon" id="zoom-out" aria-label="Zoom ud">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 12h14"></path></svg>
+          </button>
+          <button type="button" class="zoom" id="zoom-fit" aria-label="Tilpas til bredden">100 %</button>
+          <button type="button" class="icon" id="zoom-in" aria-label="Zoom ind">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+          </button>
+          <span class="sep" aria-hidden="true"></span>
+          <button type="button" class="labelled" id="toggle-outline" aria-pressed="true">
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path></svg>
+            Indhold
+          </button>
+          <span class="grow"></span>
+          <span class="mode">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            Læser
+          </span>
+        </div>
+      </div>
+
+      <div class="body">
+        <nav class="outline" id="outline" aria-label="Indhold" hidden>
+          <span class="outline-head">Indhold</span>
+          <ol id="outline-list"></ol>
+        </nav>
+        <main class="scroller" id="scroller" aria-label="Dokument">
+          <section class="welcome" id="welcome" aria-labelledby="welcome-h">
+            <h2 id="welcome-h">Åbn et dokument</h2>
+            <p>Vælg en .odt-fil, eller træk den herind. Den bliver på din computer og sendes ikke nogen steder hen.</p>
+            <button type="button" class="primary" id="welcome-open">Åbn fil…</button>
+            <h3>Eller prøv et eksempel</h3>
+            <ul class="samples" id="samples"></ul>
+          </section>
+          <div class="error" id="error" role="alert" hidden></div>
+          <div class="doc" id="doc" hidden>
+            <div class="pages"></div>
+            <div class="flow"></div>
+          </div>
+        </main>
+      </div>
+
+      <footer class="status" id="status">
+        <span id="st-page"></span>
+        <span id="st-words"></span>
+        <span class="grow"></span>
+        <button type="button" class="omitted" id="st-omitted" hidden aria-expanded="false" aria-controls="omitted-panel"></button>
+        <span id="st-format"></span>
+      </footer>
+      <section class="omitted-panel" id="omitted-panel" aria-label="Ikke vist" hidden></section>
+      <div class="drop" id="drop" aria-hidden="true" hidden><span>Slip filen for at åbne den</span></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

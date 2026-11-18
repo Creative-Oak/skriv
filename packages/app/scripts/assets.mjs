@@ -1,0 +1,32 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Copy what the app serves but doesn't own into public/: the layout fonts
+// (crates/layout/fonts, the exact files the engine lays out with) and the
+// generated corpus as samples.
+
+import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const app = join(dirname(fileURLToPath(import.meta.url)), '..')
+const root = join(app, '../..')
+
+const fonts = join(root, 'crates/layout/fonts')
+const out = join(app, 'public/fonts')
+mkdirSync(out, { recursive: true })
+const ttf = existsSync(fonts) ? readdirSync(fonts).filter((f) => f.endsWith('.ttf')) : []
+if (ttf.length === 0) {
+  console.error('No fonts in crates/layout/fonts: run crates/layout/fetch-fonts.sh first.')
+  process.exit(1)
+}
+for (const f of ttf) copyFileSync(join(fonts, f), join(out, f))
+
+const corpus = join(root, 'fidelity/corpus/generated')
+const samples = join(app, 'public/samples')
+mkdirSync(samples, { recursive: true })
+const odt = readdirSync(corpus).filter((f) => f.endsWith('.odt'))
+for (const f of odt) copyFileSync(join(corpus, f), join(samples, f))
+writeFileSync(join(samples, 'index.json'), JSON.stringify(odt.sort()))
+console.log(`assets: ${ttf.length} fonts, ${odt.length} samples`)

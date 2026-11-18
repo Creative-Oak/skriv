@@ -239,4 +239,16 @@ No pushing or GitHub repo creation unless asked.
   Chrome and Edge, hidden textarea in Firefox and Safari); ADR 0004 updated.
   Phones, Windows, VoiceOver and reference-hardware latency deferred; the
   screen-reader tests could still reverse the verdict.
+- 2026-11-18: Phase 1 begun; milestone 1 (read-only viewer) done. The
+  remaining Spike 2 manual runs (screen readers first) were deferred by
+  decision, not dropped.
+  - `crates/layout` (from Spike 2b's contract and own engine; fonts at
+    runtime), `crates/wasm` → `@skriv/core`, `packages/app` built to the
+    UI design's page-view board.
+  - Page-count parity against LibreOffice 26.8.3.1 (the local install is
+    now 26.8.3.1, not 26.8.1.1): 87.4% of 475 LibreOffice test files, 96.7%
+    of those laid out completely. Results and gaps in
+    `docs/phase1/m1-viewer.md`.
+  - Next: milestone 2, edit and save through Loro (decide model-first or
+    Loro-first), with a round-trip check in CI.
 

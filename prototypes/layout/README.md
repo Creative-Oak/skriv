@@ -1,5 +1,9 @@
 # Spike 2b prototypes: two paginators behind one layout contract
 
+> The contract and the own engine now live on in `crates/layout`
+> (`skriv-layout`), with fonts loaded at runtime. This directory stays as
+> it was, so the spike's numbers can be reproduced.
+
 See [`docs/spikes/02b-results.md`](../../docs/spikes/02b-results.md).
 
 | Crate | What |

@@ -22,3 +22,7 @@ __pycache__/
 /prototypes/view/web/public/fonts/
 /prototypes/view/web/public/letter-100.json
 /prototypes/view/web/results/
+/crates/layout/fonts/*.ttf
+/packages/core/pkg/
+/packages/app/public/fonts/
+/packages/app/public/samples/

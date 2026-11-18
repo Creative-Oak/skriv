@@ -2,6 +2,12 @@
   "version": "0.0.1",
   "configurations": [
     {
+      "name": "app",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--dir", "packages/app", "dev"],
+      "port": 5190
+    },
+    {
       "name": "spike2-views",
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--dir", "prototypes/view/web", "--ignore-workspace", "dev"],

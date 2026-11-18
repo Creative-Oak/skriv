@@ -1,0 +1,21 @@
+{
+  "name": "@skriv/app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "skriv in the browser. Milestone 1: a read-only viewer that lays ODT out with skriv's own engine.",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "dev": "node scripts/assets.mjs && vite",
+    "build": "node scripts/assets.mjs && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@skriv/core": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "8.3.8"
+  },
+  "license": "MPL-2.0"
+}

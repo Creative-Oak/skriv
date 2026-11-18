@@ -1,0 +1,20 @@
+{
+  "name": "@skriv/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "skriv's Rust core (crates/wasm) for the browser: open an ODT, lay it out, read pages.",
+  "main": "./pkg/skriv_wasm.js",
+  "types": "./pkg/skriv_wasm.d.ts",
+  "exports": {
+    ".": "./pkg/skriv_wasm.js",
+    "./skriv_wasm_bg.wasm": "./pkg/skriv_wasm_bg.wasm"
+  },
+  "files": [
+    "pkg"
+  ],
+  "scripts": {
+    "build": "sh build.sh"
+  },
+  "license": "MPL-2.0"
+}

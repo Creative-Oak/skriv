@@ -9,9 +9,24 @@ ODT, beautiful by default, versioned, local-first and calm.
 
 **skriv is a working name.** Renaming touches crate and package names only.
 
-## Where we are: Phase 0
+## Where we are: Phase 1, milestone 1
 
-Phase 0 retires risk; it doesn't build product. There is no editor UI yet.
+**A read-only viewer works:** open an ODT in the browser and see it
+paginated by skriv's own layout engine, with an outline and an honest list
+of what it doesn't draw yet. Same page count as LibreOffice for 87% of
+LibreOffice's own test documents, 97% of those it lays out completely. See
+[docs/phase1/m1-viewer.md](docs/phase1/m1-viewer.md). Next: edit and save
+(milestone 2), then the editor basics (milestone 3).
+
+```bash
+crates/layout/fetch-fonts.sh
+pnpm install && pnpm --filter @skriv/core build
+pnpm --filter @skriv/app dev          # http://localhost:5190
+```
+
+## Phase 0: risks retired
+
+Phase 0 retired risk; it didn't build product.
 
 - **Spike 1 (ODT round-trip fidelity): done.** Results are in
   [docs/spikes/01-odt-roundtrip-results.md](docs/spikes/01-odt-roundtrip-results.md).
@@ -42,24 +57,29 @@ Phase 0 retires risk; it doesn't build product. There is no editor UI yet.
 
 ```
 crates/model      the semantic document model: ODF-shaped, stable IDs, preservation slots
+crates/layout     layout: the contract, model → layout input, our own paginator on Parley (ADR 0007)
+crates/wasm       the core for the browser, published as @skriv/core
 crates/odf        ODT reader/writer: projection with preservation
 crates/fidelity   round-trip fidelity harness, with LibreOffice as oracle (CLI: skriv-fidelity)
 crates/crdt       Spike 3: the model in Loro and Automerge behind one trait
 crates/proofing   Spike 6: language per paragraph and spell checking (spellbook, da_DK, en_US)
 prototypes/       spike prototypes outside the workspace (crdt-wasm-size, proofing-wasm)
-packages/         TypeScript (empty: tooling only, for the web UI and @skriv/* WASM packages)
+packages/core     @skriv/core: crates/wasm built with wasm-bindgen
+packages/app      @skriv/app: skriv in the browser (milestone 1: the viewer)
 fidelity/         corpus, scripts, reports
 docs/adr          architecture decision records
 docs/spikes       spike briefs and results
 prototypes/layout Spike 2b: the layout contract, our own paginator and a Typst kernel
 ```
 
-Reserved for later: `crates/layout`, `crates/docx`.
+Reserved for later: `crates/docx`.
 
 ## Running it
 
-You need Rust (pinned in `rust-toolchain.toml`), and for the fidelity
-harness, LibreOffice and poppler (`pdftoppm`).
+You need Rust (pinned in `rust-toolchain.toml`), the layout fonts
+(`crates/layout/fetch-fonts.sh`), and for the fidelity harness, LibreOffice
+and poppler (`pdftoppm`). The app also needs Node 22, pnpm 10 and
+`wasm-bindgen-cli` 0.2.130.
 
 ```bash
 cargo test --workspace

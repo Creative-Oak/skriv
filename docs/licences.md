@@ -103,8 +103,18 @@ from the npm registry metadata.
 
 ## TypeScript workspace
 
-Only tooling so far: `@biomejs/biome` (MIT OR Apache-2.0), `typescript`
-(Apache-2.0), `vitest` (MIT).
+Tooling: `@biomejs/biome` (MIT OR Apache-2.0), `typescript`
+(Apache-2.0), `vitest` (MIT). `packages/app` adds `vite` 8.3.8 (MIT) for its
+dev server and build; it has no runtime dependency other than `@skriv/core`.
+
+## Phase 1, milestone 1: the viewer (verified 2026-11-18)
+
+| Dependency | Licence | Used by |
+|---|---|---|
+| `parley`, `parley_engine` 0.13.0, `hypher` 0.1.8 | Apache-2.0 OR MIT / MIT OR Apache-2.0 | `skriv-layout` (already vetted in Spike 2b, below; now in the main workspace) |
+| `wasm-bindgen` 0.2.130 | MIT OR Apache-2.0 | `skriv-wasm` |
+| `js-sys` 0.3.107, `uuid-rng-internal` 1.29.3, `getrandom` 0.4.3 (feature `wasm_js`) | MIT OR Apache-2.0 | `skriv-wasm` on wasm32 only: the clock and randomness for UUID v7 node IDs |
+| Liberation Serif and Sans 2.1.5 | SIL OFL 1.1 | Layout and display fonts, loaded at runtime (`crates/layout/fonts`, pinned by `fonts.sha256`, not committed); served by the app beside the page |
 
 ## Spike 2b layout candidates (verified 2026-11-18)
 
