@@ -12,8 +12,14 @@
 //! - typing and deleting inside one paragraph re-derive that paragraph
 //!   (CRDT paragraph → model paragraph → layout input), well under a
 //!   millisecond;
-//! - Enter, joins, deletions across paragraphs, undo and redo re-derive the
-//!   whole document (about 10 ms for 100 pages, natively).
+//! - every other change (Enter, joins, deletions across paragraphs, paste,
+//!   lists, styles, undo and redo) is found from Loro's events: they name
+//!   the top-level nodes of the body that changed, those are read again from
+//!   the CRDT, compared with what was derived from them before (by ID, and
+//!   for body paragraphs by content hash), and only the run of top-level
+//!   blocks that differs is exported, converted and spliced into the layout
+//!   input and the paginator (see [`Editor::sync`]). Anything unusual
+//!   (styles changed) derives the whole document again.
 //!
 //! Positions in this API are layout positions: a paragraph's flat index
 //! (document order, tables row by row) and a character offset in its layout
@@ -30,9 +36,10 @@ mod notes;
 mod places;
 mod tables;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
+use loro::TreeID;
 use serde::Serialize;
 use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec::{self, Baseline, ParaExporter};
@@ -48,6 +55,36 @@ pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lists::ListKind;
 pub use loro::UndoManager;
 use places::Places;
+
+/// A top-level block of the body (a paragraph, section, list, table or
+/// embed) as the editor derived it: what it came from in the CRDT, and what
+/// it became in the layout input.
+struct Top {
+    id: String,
+    /// The tree node it lives in: for a body paragraph, its flow.
+    root: TreeID,
+    /// A hash of a body paragraph's content (a section, list or table has
+    /// none: it is derived again whenever the events touch it).
+    sig: Option<u64>,
+    /// Layout input blocks it gave, and flat paragraphs in them.
+    blocks: usize,
+    paras: usize,
+    /// What its conversion left out, and the pictures it places that the
+    /// package doesn't hold.
+    omitted: Omissions,
+    keys: Vec<places::Key>,
+}
+
+/// A top-level block as the CRDT holds it now, when the derived one is
+/// compared with it.
+struct Cand {
+    id: String,
+    root: TreeID,
+    sig: Option<u64>,
+    /// Read again (its top-level node was touched). Otherwise the derived
+    /// one is taken to be current.
+    node: Option<LNode>,
+}
 
 /// A caret: flat paragraph index and character offset.
 pub type Pos = (usize, usize);
@@ -132,6 +169,10 @@ pub struct Saved {
     /// Origins of source elements that were edited, regenerated or
     /// deleted, plus the automatic-styles container when styles were added.
     pub touched: Vec<Origin>,
+    /// The saved bytes are now the baseline: the next save copies untouched
+    /// elements from them. False when that couldn't be done safely (the
+    /// baseline is still the file the document was opened from).
+    pub rebased: bool,
 }
 
 pub struct Editor {
@@ -168,9 +209,29 @@ pub struct Editor {
     styles_added: bool,
     /// Hash of the ODT's source parts: ties a snapshot to its file.
     source_hash: u64,
+    /// After a save made the saved file the baseline: the IDs its nodes get
+    /// when it is read (from where they sit in it) → the IDs the CRDT knows
+    /// them by. A snapshot carries this, so the saved file can be read again
+    /// beside it.
+    renames: BTreeMap<String, String>,
+    /// The body's top-level blocks as derived, in order (see [`Top`]).
+    tops: Vec<Top>,
+    /// What the page styles and page size leave out (not the body).
+    shell_omitted: Omissions,
+    /// How often the document was derived in pieces ([`Editor::sync`]) and
+    /// whole, since opening (diagnosis and tests).
+    derivations: (usize, usize),
+    /// Compare every edit's result with a fresh derivation (see
+    /// [`Editor::check_derived`]).
+    #[cfg(debug_assertions)]
+    verify: bool,
 }
 
-const SNAP_MAGIC: &[u8; 4] = b"SKS1";
+/// Snapshot formats: `SKS1` (magic, source hash, Loro state) and `SKS2`,
+/// which adds the renames of a file saved and made the baseline (a length
+/// and JSON) before the Loro state.
+const SNAP_MAGIC: &[u8; 4] = b"SKS2";
+const SNAP_MAGIC_V1: &[u8; 4] = b"SKS1";
 /// Magic plus the 8-byte source hash.
 const SNAP_HEAD: usize = 12;
 
@@ -200,15 +261,46 @@ fn source_hash(odt: &skriv_odf::Odt) -> u64 {
     h
 }
 
-fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<&[u8], String> {
-    if snap.len() < SNAP_HEAD || &snap[..4] != SNAP_MAGIC {
+/// The Loro state in a snapshot, and its renames.
+fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<(&[u8], BTreeMap<String, String>), String> {
+    let v1 = snap.get(..4) == Some(&SNAP_MAGIC_V1[..]);
+    if snap.len() < SNAP_HEAD || (!v1 && &snap[..4] != SNAP_MAGIC) {
         return Err("this is not a skriv snapshot".into());
     }
     let got = u64::from_le_bytes(snap[4..SNAP_HEAD].try_into().expect("8 bytes"));
     if got != want {
         return Err("this snapshot belongs to another file".into());
     }
-    Ok(&snap[SNAP_HEAD..])
+    let rest = &snap[SNAP_HEAD..];
+    if v1 {
+        return Ok((rest, BTreeMap::new()));
+    }
+    let n = rest
+        .get(..4)
+        .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
+        .ok_or("this is not a skriv snapshot")?;
+    let json = rest.get(4..4 + n).ok_or("this is not a skriv snapshot")?;
+    let renames = serde_json::from_slice(json).map_err(|_| "this is not a skriv snapshot")?;
+    Ok((&rest[4 + n..], renames))
+}
+
+/// Every node's ID in document order (body, styles, meta).
+fn node_ids(doc: &skriv_model::Document) -> Vec<String> {
+    let mut ids = Vec::new();
+    skriv_model::for_each_node_mut(&mut doc.clone(), &mut |_, m| ids.push(m.id.0.clone()));
+    ids
+}
+
+/// Give nodes the IDs `renames` names (by the ID each has now).
+fn rename_nodes(doc: &mut skriv_model::Document, renames: &BTreeMap<String, String>) {
+    if renames.is_empty() {
+        return;
+    }
+    skriv_model::for_each_node_mut(doc, &mut |_, m| {
+        if let Some(n) = renames.get(&m.id.0) {
+            m.id = NodeId(n.clone());
+        }
+    });
 }
 
 /// A peer ID for this session of the CRDT.
@@ -219,8 +311,11 @@ fn fresh_peer() -> u64 {
     h.finish() & (u64::MAX >> 1)
 }
 
-/// Everything derived from the CRDT: where paragraphs sit, the resolved
-/// styles and the layout input.
+/// Everything derived from the CRDT, the whole document at once: where
+/// paragraphs sit, the resolved styles and the layout input. The editor
+/// derives it in pieces (see [`Editor::rebuild`] and [`Editor::sync`]); this
+/// is what they must agree with ([`Editor::check_derived`]).
+#[cfg(debug_assertions)]
 fn derive(
     crdt: &LoroFlowDocument,
     base: &Baseline,
@@ -292,29 +387,29 @@ impl Editor {
             .filter(|t| !t.is_empty())
             .map(str::to_owned);
         let source_hash = source_hash(&odt);
-        let (l, base) = codec::import(&odt.doc);
+        let mut renames = BTreeMap::new();
+        let mut loro_bytes = None;
+        if let Some(snap) = snapshot {
+            let (bytes, r) = unwrap_snapshot(snap, source_hash)?;
+            loro_bytes = Some(bytes);
+            renames = r;
+        }
+        // A file saved by an earlier session reads with IDs of its own; the
+        // snapshot knows its nodes by the IDs they had in the CRDT.
+        let mut model = odt.doc.clone();
+        rename_nodes(&mut model, &renames);
+        let (l, base) = codec::import(&model);
         // Page styles, headers and footers: read from styles.xml, not edited.
         let masters = odt.masters();
-        let (crdt, places, styles, input, omitted) = match snapshot {
-            None => {
-                let (input, omitted) = from_model::build_with(&odt.doc, &masters);
-                (
-                    LoroFlowDocument::create(&l, 1),
-                    Places::of(&l),
-                    odt.doc.styles.clone(),
-                    input,
-                    omitted,
-                )
-            }
-            Some(snap) => {
-                let loro_bytes = unwrap_snapshot(snap, source_hash)?;
-                // A peer of its own: ops made now must not collide with an
-                // earlier session's (or another tab's) under the same ID.
-                let crdt = LoroFlowDocument::load(loro_bytes, fresh_peer());
-                let (places, styles, input, omitted) = derive(&crdt, &base, &masters);
-                (crdt, places, styles, input, omitted)
-            }
+        let crdt = match loro_bytes {
+            None => LoroFlowDocument::create(&l, 1),
+            // A peer of its own: ops made now must not collide with an
+            // earlier session's (or another tab's) under the same ID.
+            Some(bytes) => LoroFlowDocument::load(bytes, fresh_peer()),
         };
+        let styles = odt.doc.styles.clone();
+        let (input, omitted) = from_model::shell(&styles, &masters);
+        let places = Places::default();
         let mut undo = UndoManager::new(&crdt.doc);
         undo.set_merge_interval(0);
         let mut engine = Paginator::new(fonts);
@@ -343,9 +438,14 @@ impl Editor {
             moved: HashMap::new(),
             styles_added: false,
             source_hash,
+            renames,
+            tops: Vec::new(),
+            shell_omitted: Omissions::default(),
+            derivations: (0, 0),
+            #[cfg(debug_assertions)]
+            verify: cfg!(test),
         };
-        ed.find_locked();
-        ed.count_missing_images();
+        ed.rebuild();
         ed.relayout(&EditHint::Full);
         // A snapshot exists because the document has edits the file lacks.
         ed.edited = snapshot.is_some();
@@ -359,11 +459,20 @@ impl Editor {
     /// stack or the saved/edited flag.
     pub fn snapshot(&mut self) -> Vec<u8> {
         let body = self.crdt.save();
-        let mut out = Vec::with_capacity(body.len() + SNAP_HEAD);
+        let renames = serde_json::to_vec(&self.renames).unwrap_or_default();
+        let mut out = Vec::with_capacity(body.len() + renames.len() + SNAP_HEAD + 4);
         out.extend_from_slice(SNAP_MAGIC);
         out.extend_from_slice(&self.source_hash.to_le_bytes());
+        out.extend_from_slice(&(renames.len() as u32).to_le_bytes());
+        out.extend_from_slice(&renames);
         out.extend_from_slice(&body);
         out
+    }
+
+    /// How many structural edits (and undos) so far were derived in pieces,
+    /// and how many needed the whole document derived again.
+    pub fn derivations(&self) -> (usize, usize) {
+        self.derivations
     }
 
     pub fn input(&self) -> &input::Doc {
@@ -386,19 +495,6 @@ impl Editor {
         let bytes = self.odt.part(href)?;
         let mime = image_mime(href, &bytes, self.odt.media_type(href).as_deref())?;
         Some((bytes, mime.to_owned()))
-    }
-
-    /// Pictures the layout places but the package doesn't hold: they can't
-    /// be drawn, so they count as omitted.
-    fn count_missing_images(&mut self) {
-        let missing = self
-            .input
-            .paras()
-            .iter()
-            .flat_map(|p| &p.images)
-            .filter(|i| self.image(&i.href).is_none())
-            .count();
-        self.omitted.images += missing;
     }
 
     pub fn title(&self) -> Option<&str> {
@@ -506,22 +602,11 @@ impl Editor {
         // Join the last paragraph to the first: within one flow by removing
         // the break; across flows (list items, sections) by moving the
         // text over and removing what is left empty.
-        let joined = self.crdt.join_para(&pb);
-        if !joined {
+        if !self.crdt.join_para(&pb) {
             self.merge_into(&pa, &pb);
         }
         self.textify(&pa);
-        self.crdt.commit();
-        // Two neighbours joined in their flow: splice. Anything else: rebuild.
-        let hint = if joined && b.0 == a.0 + 1 {
-            self.splice_join(a.0)
-        } else {
-            None
-        };
-        let hint = hint.unwrap_or_else(|| {
-            self.rebuild();
-            EditHint::Full
-        });
+        let hint = self.sync();
         let caret = (a.0, self.map(a.0).to_offset(s));
         self.finish(hint, true, caret)
     }
@@ -569,7 +654,6 @@ impl Editor {
         let id = NodeId::mint().0;
         let at_end = pos >= lp.len();
         let item = self.places.items.get(&pid).cloned();
-        let simple = item.is_none();
         let ok = match item {
             Some(it) if it.paras == 1 && lp.is_empty() => {
                 // An empty item: leave the list (as LibreOffice does).
@@ -613,23 +697,9 @@ impl Editor {
         if !ok {
             return self.refuse("the paragraph can't be split here");
         }
-        if !simple {
-            // Blocks were inserted and moved: re-read the CRDT's index.
-            self.crdt.refresh();
-        }
         self.after_split(&lp, &id, at_end);
         self.textify(&pid);
-        self.crdt.commit();
-        // A paragraph split in its flow: splice. A list item: rebuild.
-        let hint = if simple {
-            self.splice_split(at.0, &id)
-        } else {
-            None
-        };
-        let hint = hint.unwrap_or_else(|| {
-            self.rebuild();
-            EditHint::Full
-        });
+        let hint = self.sync();
         let caret = self
             .input
             .paras()
@@ -685,10 +755,9 @@ impl Editor {
         if let Some(s) = step {
             self.redo_steps.push(s);
         }
-        self.crdt.refresh();
-        self.rebuild();
+        let hint = self.sync();
         let caret = step.map_or(self.caret, |s| s.0);
-        self.finish(EditHint::Full, true, caret)
+        self.finish(hint, true, caret)
     }
 
     pub fn redo(&mut self) -> Outcome {
@@ -700,10 +769,9 @@ impl Editor {
         if let Some(s) = step {
             self.undo_steps.push(s);
         }
-        self.crdt.refresh();
-        self.rebuild();
+        let hint = self.sync();
         let caret = step.map_or(self.caret, |s| s.1);
-        self.finish(EditHint::Full, true, caret)
+        self.finish(hint, true, caret)
     }
 
     /// Switch `prop` on or off from `a` to `b`. Switching off removes the
@@ -1028,10 +1096,9 @@ impl Editor {
         for id in &ids {
             self.apply_style(id, name);
         }
-        self.crdt.commit();
-        self.rebuild();
+        let hint = self.sync();
         let caret = self.caret;
-        self.finish(EditHint::Full, true, caret)
+        self.finish(hint, true, caret)
     }
 
     fn apply_style(&mut self, id: &str, name: &str) {
@@ -1110,13 +1177,61 @@ impl Editor {
         self.odt.doc = ex.doc;
         let w = self.odt.write().map_err(|e| e.to_string())?;
         self.edited = false;
+        let rebased = self.rebase(&w.bytes, &l);
         Ok(Saved {
+            rebased,
             bytes: w.bytes,
             content_xml: w.content_xml,
             styles_xml: w.styles_xml,
             meta_xml: w.meta_xml,
             touched,
         })
+    }
+
+    /// The file just written from the CRDT's state `l` becomes the baseline,
+    /// so the next save copies what is untouched from it, not from the file
+    /// opened. Undo history, caret and the CRDT are untouched.
+    ///
+    /// The file is read as a fresh open reads it; its nodes get the CRDT's
+    /// IDs (the model that was written and the one read back have the same
+    /// nodes in the same order), and the baseline records the CRDT's own
+    /// form of each (see `Baseline::rebase`). Before anything is replaced the
+    /// new baseline must reproduce the document exactly: exporting against it
+    /// changes nothing. If it doesn't (an unusual file), the old baseline
+    /// stays and this returns false.
+    fn rebase(&mut self, bytes: &[u8], l: &skriv_crdt::logical::LDoc) -> bool {
+        let Ok(mut fresh) = skriv_odf::read(bytes.to_vec()) else {
+            return false;
+        };
+        let (mine, theirs) = (node_ids(&self.odt.doc), node_ids(&fresh.doc));
+        if mine.len() != theirs.len() {
+            return false;
+        }
+        let mut renames = BTreeMap::new();
+        for (t, m) in theirs.iter().zip(&mine) {
+            if t != m
+                && renames
+                    .insert(t.clone(), m.clone())
+                    .is_some_and(|old| old != *m)
+            {
+                return false;
+            }
+        }
+        rename_nodes(&mut fresh.doc, &renames);
+        let (_, mut base) = codec::import(&fresh.doc);
+        base.rebase(l);
+        let ex = codec::export(l, &base);
+        if ex.regenerated != 0 || !ex.touched.is_empty() {
+            return false;
+        }
+        self.source_hash = source_hash(&fresh);
+        self.odt = fresh;
+        self.base = base;
+        self.renames = renames;
+        self.styles_added = false;
+        // The styles an earlier save minted are the file's own now.
+        self.rebuild();
+        true
     }
 
     /// Paragraphs whose offset map disagrees with the CRDT (a check: the
@@ -1195,16 +1310,6 @@ impl Editor {
             .map(|p| (p.id.clone(), p.map.clone()))
     }
 
-    fn find_locked(&mut self) {
-        self.locked = self
-            .input
-            .paras()
-            .iter()
-            .filter(|p| self.crdt.para_len(&p.id).is_none())
-            .map(|p| p.id.clone())
-            .collect();
-    }
-
     /// Where paragraph `flat` is in the layout input: its block, and in a
     /// table, the row, cell and index in the cell.
     fn block_of(&self, flat: usize) -> Option<(usize, Option<CellAt>)> {
@@ -1230,75 +1335,6 @@ impl Editor {
             }
         }
         None
-    }
-
-    /// After paragraph `flat` was split into it and `new_id` (in one flow):
-    /// re-derive the two and splice the new one into the layout input,
-    /// instead of rebuilding the document.
-    fn splice_split(&mut self, flat: usize, new_id: &str) -> Option<EditHint> {
-        let (b, cell) = self.block_of(flat)?;
-        let old = self.map(flat);
-        let lp = self.crdt.para(new_id)?;
-        self.rederive(flat);
-        let (mp, created) = self.exporter.para(&lp, &self.base);
-        self.styles.content_automatic.extend(created);
-        let np = from_model::para(&self.styles, &mp, None, old.list_indent);
-        match cell {
-            None => {
-                self.input.blocks.insert(b + 1, Block::Para(np));
-                Some(EditHint::Splice {
-                    first: b,
-                    removed: 1,
-                    inserted: 2,
-                    flat_delta: 1,
-                })
-            }
-            Some((r, c, k)) => {
-                let Block::Table(t) = &mut self.input.blocks[b] else {
-                    return None;
-                };
-                t.rows[r][c].paras.insert(k + 1, np);
-                Some(EditHint::Splice {
-                    first: b,
-                    removed: 1,
-                    inserted: 1,
-                    flat_delta: 1,
-                })
-            }
-        }
-    }
-
-    /// After paragraph `flat + 1` was joined into `flat` (one flow): drop
-    /// it from the layout input and re-derive `flat`.
-    fn splice_join(&mut self, flat: usize) -> Option<EditHint> {
-        let (ba, ca) = self.block_of(flat)?;
-        let (bb, cb) = self.block_of(flat + 1)?;
-        let hint = match (ca, cb) {
-            (None, None) if bb == ba + 1 => {
-                self.input.blocks.remove(bb);
-                EditHint::Splice {
-                    first: ba,
-                    removed: 2,
-                    inserted: 1,
-                    flat_delta: -1,
-                }
-            }
-            (Some((r, c, k)), Some((r2, c2, _))) if ba == bb && (r, c) == (r2, c2) => {
-                let Block::Table(t) = &mut self.input.blocks[ba] else {
-                    return None;
-                };
-                t.rows[r][c].paras.remove(k + 1);
-                EditHint::Splice {
-                    first: ba,
-                    removed: 1,
-                    inserted: 1,
-                    flat_delta: -1,
-                }
-            }
-            _ => return None,
-        };
-        self.rederive(flat);
-        Some(hint)
     }
 
     /// Whether paragraph `flat` can be edited (see [`Editor::para_at`]).
@@ -1344,33 +1380,33 @@ impl Editor {
     fn paste(&mut self, at: Pos, text: &str, now: f64) -> Outcome {
         self.end_group();
         self.begin(Kind::Structure, at, now);
-        let mut at = at;
+        let Some((mut pid, map)) = self.para_at(at.0) else {
+            return self.refuse(LOCKED);
+        };
+        let mut pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         for (i, line) in text.split('\n').enumerate() {
             if i > 0 {
-                let Some((pid, map)) = self.para_at(at.0) else {
-                    break;
-                };
-                let pos = map.to_pos(at.1, true, Snap::After);
-                if !self.crdt.split_para(&pid, pos, &NodeId::mint().0) {
+                let id = NodeId::mint().0;
+                if !self.crdt.split_para(&pid, pos, &id) {
                     break;
                 }
-                self.rebuild();
-                at = (at.0 + 1, 0);
+                (pid, pos) = (id, 0);
             }
-            if !line.is_empty()
-                && let Some((pid, map)) = self.para_at(at.0)
-            {
-                let pos = map.to_pos(at.1, true, Snap::After);
+            if !line.is_empty() {
                 self.crdt.insert_text(&pid, pos, line);
                 self.textify(&pid);
-                self.rederive(at.0);
-                at = (at.0, self.map(at.0).to_offset(pos + line.chars().count()));
+                pos += line.chars().count();
             }
         }
-        self.crdt.commit();
-        self.rebuild();
+        let hint = self.sync();
         self.end_group();
-        self.finish(EditHint::Full, true, at)
+        let caret = self
+            .input
+            .paras()
+            .iter()
+            .position(|p| p.id == pid)
+            .map_or(at, |f| (f, self.map(f).to_offset(pos)));
+        self.finish(hint, true, caret)
     }
 
     /// Open an undo step for an edit of `kind` with the caret at `caret`,
@@ -1412,9 +1448,35 @@ impl Editor {
         };
         let (mp, created) = self.exporter.para(&lp, &self.base);
         self.styles.content_automatic.extend(created);
-        let np = from_model::para(&self.styles, &mp, old.label, old.list_indent);
+        let np = from_model::para(&self.styles, &mp, old.label.clone(), old.list_indent);
+        // What the paragraph leaves out may have changed (a comment deleted).
+        let top = self.top_at(flat);
+        let missing = |ed: &Editor, p: &input::Para| {
+            p.images
+                .iter()
+                .filter(|i| ed.image(&i.href).is_none())
+                .count()
+        };
+        let had = self.input.paras().get(flat).map_or(0, |p| missing(self, p));
+        let has = missing(self, &np);
+        let mut counts = vec![&mut self.omitted];
+        if let Some(t) = top {
+            counts.push(&mut self.tops[t].omitted);
+        }
+        for o in counts {
+            o.sub(&old.omitted);
+            o.add(&np.map.omitted);
+            o.images = (o.images + has).saturating_sub(had);
+        }
         if let Some(p) = self.input.para_mut(flat) {
             *p = np;
+        }
+        // A body paragraph's hash follows its content, so a later change
+        // elsewhere in its flow doesn't find it different.
+        if let Some(t) = top
+            && self.tops[t].sig.is_some()
+        {
+            self.tops[t].sig = Some(LNode::Para(lp).sig());
         }
     }
 
@@ -1484,20 +1546,302 @@ impl Editor {
         }
     }
 
-    /// Re-derive everything from the CRDT.
+    /// Derive everything from the CRDT, the whole body: top-level block by
+    /// top-level block, as [`Editor::sync`] does for the ones that changed.
     fn rebuild(&mut self) {
-        let (places, styles, input, omitted) = derive(&self.crdt, &self.base, &self.masters);
-        self.places = places;
-        self.styles = styles;
+        let head = self.crdt.read_head();
+        self.styles = codec::styles_of(&head, &self.base);
+        let (shell, omitted) = from_model::shell(&self.styles, &self.masters);
+        self.input = shell;
+        self.shell_omitted = omitted;
         self.exporter = ParaExporter::new(&self.styles);
-        self.input = input;
-        self.omitted = omitted;
-        self.find_locked();
-        self.count_missing_images();
+        self.places = Places::default();
+        self.locked.clear();
+        self.tops.clear();
+        let mut blocks = Vec::new();
+        for root in self.crdt.top_nodes() {
+            for node in self.crdt.read_top(root) {
+                let (top, mut b) = self.derive_top(&node, root);
+                self.tops.push(top);
+                blocks.append(&mut b);
+            }
+        }
+        self.input.blocks = blocks;
+        self.sum_omitted();
+        // Everything is fresh: whatever the events said is settled.
+        self.crdt.take_touched();
+    }
+
+    /// What top-level node `node` (in tree node `root`) gives: its [`Top`]
+    /// and layout input blocks. Puts its places and locked paragraphs in.
+    fn derive_top(&mut self, node: &LNode, root: TreeID) -> (Top, Vec<Block>) {
+        let (blocks, created) = self.exporter.nodes(std::slice::from_ref(node), &self.base);
+        self.styles.content_automatic.extend(created);
+        let (blocks, mut omitted) =
+            from_model::blocks(&self.styles, self.input.page.body_width(), &blocks);
+        let (mut paras, mut missing) = (0, 0);
+        for p in blocks.iter().flat_map(input::Block::paras) {
+            paras += 1;
+            missing += p
+                .images
+                .iter()
+                .filter(|i| self.image(&i.href).is_none())
+                .count();
+            if self.crdt.para_len(&p.id).is_none() {
+                self.locked.insert(p.id.clone());
+            }
+        }
+        // Pictures the layout places but the package doesn't hold can't be
+        // drawn, so they count as omitted.
+        omitted.images += missing;
+        let keys = self.places.add(node);
+        let leaf = matches!(node, LNode::Para(_) | LNode::Embed { .. });
+        let top = Top {
+            id: node.id().to_owned(),
+            root,
+            sig: leaf.then(|| node.sig()),
+            blocks: blocks.len(),
+            paras,
+            omitted,
+            keys,
+        };
+        (top, blocks)
+    }
+
+    fn sum_omitted(&mut self) {
+        let mut all = self.shell_omitted.clone();
+        for t in &self.tops {
+            all.add(&t.omitted);
+        }
+        self.omitted = all;
+    }
+
+    /// The top-level block flat paragraph `flat` is in.
+    fn top_at(&self, flat: usize) -> Option<usize> {
+        let mut at = 0;
+        for (i, t) in self.tops.iter().enumerate() {
+            if flat < at + t.paras {
+                return Some(i);
+            }
+            at += t.paras;
+        }
+        None
+    }
+
+    /// Bring everything derived from the CRDT in line with it after a
+    /// change that [`Editor::rederive`] can't follow (blocks added, removed,
+    /// moved or changed in kind), and return what the layout must do about
+    /// it.
+    ///
+    /// The CRDT's events (see [`LoroFlowDocument::take_touched`]) name the
+    /// top-level nodes that changed. Those are read again and their top-level
+    /// blocks compared with the ones derived before, by ID and, for body
+    /// paragraphs, by content hash. What differs is one run of blocks, from
+    /// the first that differs to the last: only that run is exported,
+    /// converted to layout input (with its list numbers, which depend on
+    /// nothing outside their top-level block) and spliced in. If the events
+    /// can't say (styles changed) everything is derived again.
+    fn sync(&mut self) -> EditHint {
+        self.crdt.refresh();
+        let touched = self.crdt.take_touched();
+        if !touched.all
+            && let Some(hint) = self.resync(&touched.roots)
+        {
+            self.derivations.0 += 1;
+            return hint;
+        }
+        self.derivations.1 += 1;
+        self.rebuild();
+        EditHint::Full
+    }
+
+    fn resync(&mut self, touched: &HashSet<TreeID>) -> Option<EditHint> {
+        // What the CRDT holds now, in order: read again where touched.
+        let mut old: HashMap<TreeID, std::ops::Range<usize>> = HashMap::new();
+        for (i, t) in self.tops.iter().enumerate() {
+            old.entry(t.root)
+                .and_modify(|r| r.end = i + 1)
+                .or_insert(i..i + 1);
+        }
+        let mut cands: Vec<Cand> = Vec::new();
+        for root in self.crdt.top_nodes() {
+            match old.get(&root) {
+                Some(r) if !touched.contains(&root) => {
+                    cands.extend(self.tops[r.clone()].iter().map(|t| Cand {
+                        id: t.id.clone(),
+                        root,
+                        sig: t.sig,
+                        node: None,
+                    }));
+                }
+                _ => {
+                    for n in self.crdt.read_top(root) {
+                        let leaf = matches!(n, LNode::Para(_) | LNode::Embed { .. });
+                        cands.push(Cand {
+                            id: n.id().to_owned(),
+                            root,
+                            sig: leaf.then(|| n.sig()),
+                            node: Some(n),
+                        });
+                    }
+                }
+            }
+        }
+        // The run that differs: after the common start and before the
+        // common end.
+        let same = |t: &Top, c: &Cand| {
+            t.id == c.id && (c.node.is_none() || (c.sig.is_some() && t.sig == c.sig))
+        };
+        let (n, m) = (self.tops.len(), cands.len());
+        let mut head = 0;
+        while head < n.min(m) && same(&self.tops[head], &cands[head]) {
+            head += 1;
+        }
+        let mut tail = 0;
+        while tail < (n - head).min(m - head)
+            && same(&self.tops[n - 1 - tail], &cands[m - 1 - tail])
+        {
+            tail += 1;
+        }
+        for i in (0..head).chain(n - tail..n) {
+            let j = if i < head { i } else { m - (n - i) };
+            self.tops[i].root = cands[j].root;
+        }
+        let (old_end, new_end) = (n - tail, m - tail);
+        let first: usize = self.tops[..head].iter().map(|t| t.blocks).sum();
+        let removed_tops: Vec<Top> = self.tops.drain(head..old_end).collect();
+        let removed: usize = removed_tops.iter().map(|t| t.blocks).sum();
+        let removed_paras: usize = removed_tops.iter().map(|t| t.paras).sum();
+        for t in &removed_tops {
+            self.places.remove(&t.keys);
+        }
+        for p in self.input.blocks[first..first + removed]
+            .iter()
+            .flat_map(input::Block::paras)
+        {
+            self.locked.remove(&p.id);
+        }
+        // Derive the run.
+        let mut reread: HashMap<TreeID, Vec<LNode>> = HashMap::new();
+        let mut tops = Vec::new();
+        let mut blocks: Vec<Block> = Vec::new();
+        for c in cands.drain(head..new_end) {
+            let node = match c.node {
+                Some(node) => node,
+                None => {
+                    // Untouched, but inside a run that changed around it.
+                    let v = reread
+                        .entry(c.root)
+                        .or_insert_with(|| self.crdt.read_top(c.root));
+                    v.iter().find(|x| x.id() == c.id)?.clone()
+                }
+            };
+            let (top, mut b) = self.derive_top(&node, c.root);
+            tops.push(top);
+            blocks.append(&mut b);
+        }
+        let inserted_paras: usize = tops.iter().map(|t| t.paras).sum();
+        let (mut at, mut gone, mut came) = (first, removed, blocks.len());
+        let total = self.input.blocks.len();
+        self.input.blocks.splice(first..first + removed, blocks);
+        self.tops.splice(head..head, tops);
+        self.sum_omitted();
+        // A run only added at the end: the paginator needs a block to splice
+        // after, so the block before it goes with it.
+        if gone == 0 && came > 0 && at == total && at > 0 {
+            (at, gone, came) = (at - 1, 1, came + 1);
+        }
+        Some(EditHint::Splice {
+            first: at,
+            removed: gone,
+            inserted: came,
+            flat_delta: inserted_paras as isize - removed_paras as isize,
+        })
+    }
+
+    /// Whether what was derived step by step agrees with deriving the whole
+    /// document again: the layout input, the places, the omissions and
+    /// the locked paragraphs. For tests and diagnosis (debug builds); the
+    /// error says what differs.
+    #[cfg(debug_assertions)]
+    pub fn check_derived(&self) -> Result<(), String> {
+        let (places, _, mut input, mut omitted) = derive(&self.crdt, &self.base, &self.masters);
+        for p in input.paras() {
+            omitted.images += p
+                .images
+                .iter()
+                .filter(|i| self.image(&i.href).is_none())
+                .count();
+        }
+        if input.page != self.input.page
+            || input.formats != self.input.formats
+            || input.first_format != self.input.first_format
+        {
+            return Err("page formats differ".into());
+        }
+        if input.blocks.len() != self.input.blocks.len() {
+            return Err(format!(
+                "{} layout blocks, a fresh derivation has {}",
+                self.input.blocks.len(),
+                input.blocks.len()
+            ));
+        }
+        for (i, (a, b)) in self.input.blocks.iter().zip(&input.blocks).enumerate() {
+            if a != b {
+                return Err(format!("block {i} differs:\n  ours  {a:?}\n  fresh {b:?}"));
+            }
+        }
+        input.blocks.clear();
+        if omitted != self.omitted {
+            return Err(format!(
+                "omissions differ: ours {:?}, fresh {omitted:?}",
+                self.omitted
+            ));
+        }
+        if places != self.places {
+            return Err("places differ".into());
+        }
+        let locked: HashSet<String> = self
+            .input
+            .paras()
+            .iter()
+            .filter(|p| self.crdt.para_len(&p.id).is_none())
+            .map(|p| p.id.clone())
+            .collect();
+        if locked != self.locked {
+            return Err("locked paragraphs differ".into());
+        }
+        let blocks: usize = self.tops.iter().map(|t| t.blocks).sum();
+        let paras: usize = self.tops.iter().map(|t| t.paras).sum();
+        if blocks != self.input.blocks.len() || paras != self.input.paras().len() {
+            return Err("top-level block counts differ".into());
+        }
+        Ok(())
+    }
+
+    /// Check every edit's result against a fresh derivation (debug builds;
+    /// always on in this crate's tests). Panics at the first edit that
+    /// differs.
+    #[cfg(debug_assertions)]
+    pub fn set_verify(&mut self, on: bool) {
+        self.verify = on;
     }
 
     fn finish(&mut self, hint: EditHint, structural: bool, caret: Pos) -> Outcome {
+        // Changes inside a paragraph were followed by `rederive`: the
+        // events about them are settled.
+        self.crdt.take_touched();
         let dirty = self.relayout(&hint);
+        #[cfg(debug_assertions)]
+        if self.verify
+            && let Err(e) = self.check_derived()
+        {
+            panic!("an edit's derived state differs from a fresh one: {e}");
+        }
+        #[cfg(test)]
+        if self.verify && matches!(hint, EditHint::Splice { .. }) {
+            tests::assert_layout_fresh(self);
+        }
         let n = self.input.paras().len();
         let caret = if n == 0 {
             (0, 0)
@@ -1524,6 +1868,16 @@ impl Editor {
 
     /// Lay out again and return the pages whose content changed.
     fn relayout(&mut self, hint: &EditHint) -> Vec<usize> {
+        if matches!(
+            hint,
+            EditHint::Splice {
+                removed: 0,
+                inserted: 0,
+                ..
+            }
+        ) {
+            return Vec::new();
+        }
         let old_len = self.page_hashes.len();
         self.engine.layout(&self.input, hint);
         let pages = self.engine.pages();

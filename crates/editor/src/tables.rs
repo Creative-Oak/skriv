@@ -21,7 +21,7 @@ use skriv_layout::input::Block;
 use skriv_model::{Attrs, NodeId, NodeMeta, PropertySet, Style, StyleChild, StyleEntry};
 
 use crate::places::CellRef;
-use crate::{EditHint, Editor, Kind, LOCKED, Outcome};
+use crate::{Editor, Kind, LOCKED, Outcome};
 
 const MERGED: &str = "the table has merged cells here";
 const NOT_IN_TABLE: &str = "not in a table";
@@ -164,11 +164,9 @@ impl Editor {
     /// Commit a structural change to the table, lay out again and put the
     /// caret in cell (`row`, `col`) of table `tid`, or where it was.
     fn table_done(&mut self, tid: &str, cell: (usize, usize), was: usize) -> Outcome {
-        self.crdt.commit();
-        self.crdt.refresh();
-        self.rebuild();
+        let hint = self.sync();
         let flat = self.cell_flat(tid, cell.0, cell.1).unwrap_or(was);
-        self.finish(EditHint::Full, true, (flat, 0))
+        self.finish(hint, true, (flat, 0))
     }
 
     /// A row above or below the one holding paragraph `flat`, its cells
@@ -462,12 +460,10 @@ impl Editor {
                 },
             );
         }
-        self.crdt.commit();
-        self.crdt.refresh();
-        self.rebuild();
+        let hint = self.sync();
         let caret = first_para
             .and_then(|id| self.input.paras().iter().position(|p| p.id == id))
             .unwrap_or(flat);
-        self.finish(EditHint::Full, true, (caret, 0))
+        self.finish(hint, true, (caret, 0))
     }
 }

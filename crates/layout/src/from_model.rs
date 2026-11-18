@@ -174,9 +174,9 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
 
 /// Page size and margins from the first page layout in styles.xml (it is
 /// carried in a slot; the model doesn't type page layouts yet).
-fn page_spec(doc: &Document) -> PageSpec {
+fn page_spec(styles: &Styles) -> PageSpec {
     let mut spec = PageSpec::a4();
-    for e in doc.styles.styles_automatic.iter().chain(&doc.styles.named) {
+    for e in styles.styles_automatic.iter().chain(&styles.named) {
         let StyleEntry::Opaque(slot) = e else {
             continue;
         };
@@ -264,6 +264,59 @@ impl Omissions {
         *self == Omissions::default()
     }
 
+    /// What `self` leaves out beyond `before` (an earlier state of the same
+    /// count).
+    pub fn minus(&self, before: &Omissions) -> Omissions {
+        let mut other = BTreeMap::new();
+        for (k, v) in &self.other {
+            let n = v - before.other.get(k).copied().unwrap_or(0);
+            if n > 0 {
+                other.insert(k.clone(), n);
+            }
+        }
+        Omissions {
+            images: self.images - before.images,
+            frames: self.frames - before.frames,
+            comments: self.comments - before.comments,
+            tracked_changes: self.tracked_changes && !before.tracked_changes,
+            footnotes: self.footnotes - before.footnotes,
+            columns: self.columns - before.columns,
+            other,
+        }
+    }
+
+    /// Stop counting `other`'s omissions (counted before with
+    /// [`add`](Self::add)). `tracked_changes` is a flag, not a count, and
+    /// stays.
+    pub fn sub(&mut self, other: &Omissions) {
+        self.images = self.images.saturating_sub(other.images);
+        self.frames = self.frames.saturating_sub(other.frames);
+        self.comments = self.comments.saturating_sub(other.comments);
+        self.footnotes = self.footnotes.saturating_sub(other.footnotes);
+        self.columns = self.columns.saturating_sub(other.columns);
+        for (k, v) in &other.other {
+            if let Some(n) = self.other.get_mut(k) {
+                *n = n.saturating_sub(*v);
+                if *n == 0 {
+                    self.other.remove(k);
+                }
+            }
+        }
+    }
+
+    /// Count `other`'s omissions too.
+    pub fn add(&mut self, other: &Omissions) {
+        self.images += other.images;
+        self.frames += other.frames;
+        self.comments += other.comments;
+        self.tracked_changes |= other.tracked_changes;
+        self.footnotes += other.footnotes;
+        self.columns += other.columns;
+        for (k, v) in &other.other {
+            *self.other.entry(k.clone()).or_default() += v;
+        }
+    }
+
     fn other(&mut self, slot: &Slot) {
         // Declarations and settings that draw nothing.
         const INVISIBLE: &[&str] = &[
@@ -297,11 +350,11 @@ fn multi_column(raw: &str) -> bool {
 }
 
 /// The raw XML of the first page layout (the one [`page_spec`] reads).
-fn first_page_layout(doc: &Document) -> Option<&str> {
-    doc.styles
+fn first_page_layout(styles: &Styles) -> Option<&str> {
+    styles
         .styles_automatic
         .iter()
-        .chain(&doc.styles.named)
+        .chain(&styles.named)
         .find_map(|e| match e {
             StyleEntry::Opaque(slot) if slot.raw.contains("<style:page-layout-properties") => {
                 Some(slot.raw.as_str())
@@ -357,10 +410,23 @@ pub fn build_reporting(doc: &Document) -> (input::Doc, Omissions) {
 /// and footer. Without master pages every page is the first page layout
 /// in the styles, without header or footer.
 pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissions) {
+    let (mut out, mut omitted) = shell(&doc.styles, masters);
+    let (blocks, more) = blocks(&doc.styles, out.page.body_width(), &doc.body);
+    out.blocks = blocks;
+    omitted.add(&more);
+    (out, omitted)
+}
+
+/// A layout input with no blocks: the page styles of `masters` and the
+/// page size, which don't depend on the body, and what they leave out. The
+/// body goes in with [`blocks`], which can be called for the whole body or
+/// for a few top-level blocks of it (an editor re-deriving only what an edit
+/// changed).
+pub fn shell(styles: &Styles, masters: &[MasterPage]) -> (input::Doc, Omissions) {
     let omitted = RefCell::new(Omissions::default());
     let mut formats = Vec::new();
     for m in masters {
-        formats.push(page_format(doc, m, &omitted));
+        formats.push(page_format(styles, m, &omitted));
     }
     let first_format = masters
         .iter()
@@ -368,24 +434,15 @@ pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissi
         .unwrap_or(0);
     let page = formats
         .get(first_format)
-        .map_or_else(|| page_spec(doc), |f: &input::PageFormat| f.spec);
-    let b = Builder {
-        styles: &doc.styles,
-        body_width: page.body_width(),
-        omitted,
-        furniture: false,
-        end_section: Default::default(),
-    };
-    let mut blocks = Vec::new();
-    b.blocks(&doc.body, &mut blocks, &mut ListCtx::default());
-    let mut omitted = b.omitted.into_inner();
-    if first_page_layout(doc).is_some_and(multi_column) {
+        .map_or_else(|| page_spec(styles), |f: &input::PageFormat| f.spec);
+    let mut omitted = omitted.into_inner();
+    if first_page_layout(styles).is_some_and(multi_column) {
         omitted.columns += 1;
     }
     (
         input::Doc {
             page,
-            blocks,
+            blocks: Vec::new(),
             formats,
             first_format,
         },
@@ -393,8 +450,26 @@ pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissi
     )
 }
 
+/// The layout input for top-level model blocks, and what it leaves out.
+/// Each top-level block is converted on its own (a list's numbering starts
+/// again in the next one), so the result for a few blocks is what the same
+/// blocks give inside the whole body. `body_width` is the first page's
+/// ([`shell`]'s `page.body_width()`).
+pub fn blocks(styles: &Styles, body_width: f32, body: &[Block]) -> (Vec<input::Block>, Omissions) {
+    let b = Builder {
+        styles,
+        body_width,
+        omitted: RefCell::default(),
+        furniture: false,
+        end_section: Default::default(),
+    };
+    let mut out = Vec::new();
+    b.blocks(body, &mut out, &mut ListCtx::default());
+    (out, b.omitted.into_inner())
+}
+
 /// One master page as a layout page format.
-fn page_format(doc: &Document, m: &MasterPage, omitted: &RefCell<Omissions>) -> input::PageFormat {
+fn page_format(styles: &Styles, m: &MasterPage, omitted: &RefCell<Omissions>) -> input::PageFormat {
     let mut spec = PageSpec::a4();
     let mut mirrored = false;
     let mut header = input::Area::default();
@@ -432,7 +507,7 @@ fn page_format(doc: &Document, m: &MasterPage, omitted: &RefCell<Omissions>) -> 
         }
     }
     let b = Builder {
-        styles: &doc.styles,
+        styles,
         body_width: spec.body_width(),
         omitted: RefCell::new(Omissions::default()),
         furniture: true,
@@ -712,7 +787,16 @@ impl Builder<'_> {
         [side("top"), side("right"), side("bottom"), side("left")]
     }
 
+    /// The paragraph's layout input, with what its content leaves out in its
+    /// map ([`input::ParaMap::omitted`]).
     fn para(&self, p: &Paragraph, label: Option<String>, list_indent: f32) -> input::Para {
+        let before = self.omitted.borrow().clone();
+        let mut out = self.para_content(p, label, list_indent);
+        out.map.omitted = self.omitted.borrow().minus(&before);
+        out
+    }
+
+    fn para_content(&self, p: &Paragraph, label: Option<String>, list_indent: f32) -> input::Para {
         let label_for_map = label.clone();
         let ch = chain(self.styles, "paragraph", p.style_name());
         // A page style named on a paragraph starts a new page with it (the

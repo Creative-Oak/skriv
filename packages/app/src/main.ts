@@ -1197,7 +1197,7 @@ async function save(): Promise<void> {
       await w.close()
       setSaved(true)
       announce('Gemt')
-      local.saved(bytes, handle)
+      local.saved(bytes, handle, session.rebased())
       return
     } catch {
       // Fall through to a download.
@@ -1210,7 +1210,7 @@ async function save(): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
   setSaved(true, 'Gemt som download')
   announce('Gemt som download')
-  local.saved(bytes, null)
+  local.saved(bytes, null, session.rebased())
 }
 
 // ------------------------------------------------------------- layout and zoom

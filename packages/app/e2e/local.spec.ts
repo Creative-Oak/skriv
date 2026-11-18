@@ -184,6 +184,52 @@ test.describe('local-first', () => {
     )
   })
 
+  test('editing on after a save in the same session: the saved file is the baseline, and a reload restores it', async ({
+    app,
+    page,
+    context,
+  }, testInfo) => {
+    await edit(app)
+    const first = page.waitForEvent('download')
+    await page.locator('#save').click()
+    await first
+    await expect(app.state).toHaveText('Gemt som download')
+    await app.kept()
+
+    // Keep editing in the same session: more text, and a structural edit.
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' to')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('Ny linje')
+    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(page.locator('#st-local')).toHaveText('Gemt i browseren')
+    const edited = await app.texts()
+    expect(edited[SIGN]).toBe('Byggesagsafdelingen – og videre to')
+    expect(edited[SIGN + 1]).toBe('Ny linje')
+
+    // Reload: the stored ODT is the saved file, the snapshot belongs to it.
+    await app.start()
+    await expect(page.locator('#resume-btn')).toBeVisible()
+    await page.locator('#resume-btn').click()
+    await app.ready()
+    expect(await app.texts()).toEqual(edited)
+
+    // A second save, and it reads back with everything.
+    const second = page.waitForEvent('download')
+    await page.locator('#save').click()
+    const download = await second
+    const file = testInfo.outputPath('second.odt')
+    await download.saveAs(file)
+    const again = await context.newPage()
+    await new App(again, app.input).start()
+    await again.setInputFiles('#file', file)
+    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
+    const texts = await again.evaluate(() =>
+      window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i)),
+    )
+    expect(texts).toEqual(edited)
+  })
+
   test('saving after a reload keeps the untouched parts and the restored edits', async ({
     app,
     page,

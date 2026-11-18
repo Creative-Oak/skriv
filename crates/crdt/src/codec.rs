@@ -21,7 +21,7 @@
 //! Export re-derives automatic styles, reusing the original name when the
 //! property set matches, and minting `P…`/`T…` names otherwise.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 use skriv_model::*;
@@ -324,6 +324,10 @@ pub struct Baseline {
     cols: HashMap<String, (Props, usize, TableColumn)>,
     groups: HashMap<(String, String), TableGroup>,
     styles: BTreeMap<String, (String, StyleEntry)>,
+    /// Keys of styles the file has that the CRDT's style map doesn't: the
+    /// automatic styles an earlier save minted for direct formatting. The
+    /// nodes written with them name them, so they are part of the styles.
+    extra: BTreeSet<String>,
     meta: (String, Meta),
 }
 
@@ -455,6 +459,99 @@ impl Baseline {
 }
 
 impl Baseline {
+    /// A file was written from the CRDT's state `l` and read again (its
+    /// nodes renamed to the CRDT's IDs): make it the source file. `self` is
+    /// the baseline imported from it. Because the file *is* `l`, every
+    /// node's form is recorded as the CRDT's own (an edited node written out
+    /// and read back may be spelled a little differently, and must not count
+    /// as changed), and the styles are keyed as the CRDT keys them. The
+    /// next export then copies every node nobody touches from the new file.
+    pub fn rebase(&mut self, l: &LDoc) {
+        self.adopt(l, &|_, _| true);
+        self.rekey_styles(&l.styles);
+        // Notes: the JSON the CRDT holds, for notes of the same ID.
+        for p in l.paras() {
+            for r in &p.runs {
+                if let Some(json) = r.marks.get("obj")
+                    && let Some(Inline::Note(n)) = from_json::<Inline>(json)
+                    && let Some(e) = self.notes.get_mut(&n.meta.id.0)
+                {
+                    e.0 = json.clone();
+                }
+            }
+        }
+    }
+
+    /// Key the styles as the CRDT's style map does (`keep`: key → JSON).
+    /// A file read again numbers its styles by position, which differs from
+    /// the CRDT's keys where styles were added; styles are matched by
+    /// content. Styles the CRDT doesn't hold (automatic ones minted at
+    /// export) stay under their own keys.
+    fn rekey_styles(&mut self, keep: &BTreeMap<String, String>) {
+        let mut have = std::mem::take(&mut self.styles);
+        let mut by_json: HashMap<String, Vec<String>> = HashMap::new();
+        for (k, (j, _)) in &have {
+            by_json.entry(j.clone()).or_default().push(k.clone());
+        }
+        // Same key, same content: as it is.
+        for (k, j) in keep {
+            if have.get(k).is_some_and(|(hj, _)| hj == j)
+                && let Some(e) = have.remove(k)
+            {
+                self.styles.insert(k.clone(), e);
+            }
+        }
+        // The rest by content, in order.
+        for (k, j) in keep {
+            if self.styles.contains_key(k) {
+                continue;
+            }
+            for src in by_json.get(j).into_iter().flatten() {
+                if let Some(e) = have.remove(src) {
+                    self.styles.insert(k.clone(), e);
+                    break;
+                }
+            }
+        }
+        // Still unmatched (the same style, spelled differently after a
+        // round trip): by family and name.
+        let ident = |e: &StyleEntry| match e {
+            StyleEntry::Style(s) => s
+                .name()
+                .map(|n| (0u8, s.family().unwrap_or("").to_owned(), n.to_owned())),
+            StyleEntry::List(l) => l.name().map(|n| (1u8, String::new(), n.to_owned())),
+            StyleEntry::Opaque(_) => None,
+        };
+        for (k, j) in keep {
+            if self.styles.contains_key(k) {
+                continue;
+            }
+            let Some(want) = from_json::<StyleEntry>(j).as_ref().and_then(ident) else {
+                continue;
+            };
+            let scope = k.split_once(':').map(|(s, _)| s);
+            let found = have
+                .iter()
+                .find(|(hk, (_, e))| {
+                    hk.split_once(':').map(|(s, _)| s) == scope && ident(e).as_ref() == Some(&want)
+                })
+                .map(|(hk, _)| hk.clone());
+            if let Some(hk) = found
+                && let Some(mut e) = have.remove(&hk)
+            {
+                e.0 = j.clone();
+                self.styles.insert(k.clone(), e);
+            }
+        }
+        self.extra.clear();
+        for (k, e) in have {
+            if !keep.contains_key(&k) {
+                self.extra.insert(k.clone());
+                self.styles.insert(k, e);
+            }
+        }
+    }
+
     fn origins(&self) -> HashMap<&str, Origin> {
         let mut m = HashMap::new();
         for (id, (_, p)) in &self.paras {
@@ -940,11 +1037,9 @@ fn fresh_meta(id: &str) -> NodeMeta {
     }
 }
 
-/// Turn the CRDT's logical document back into a model document.
-pub fn export(l: &LDoc, base: &Baseline) -> Exported {
-    let mut l = l.clone();
-    l.normalize();
-    let mut touched = Vec::new();
+/// The styles of a document, as the CRDT holds them (see [`export`]);
+/// `touched` gets the origins of source styles that changed.
+fn export_styles(l: &LDoc, base: &Baseline, touched: &mut Vec<Origin>) -> Styles {
     let mut styles = Styles::default();
     for (key, json) in &l.styles {
         let entry = match base.styles.get(key) {
@@ -967,6 +1062,32 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
             _ => styles.styles_automatic.push(entry),
         }
     }
+    // Styles an earlier save minted, now part of the file.
+    for key in &base.extra {
+        if let Some((_, entry)) = base.styles.get(key) {
+            match key.split_once(':').map(|(s, _)| s) {
+                Some("named") => styles.named.push(entry.clone()),
+                Some("auto") => styles.content_automatic.push(entry.clone()),
+                _ => styles.styles_automatic.push(entry.clone()),
+            }
+        }
+    }
+    styles
+}
+
+/// The styles of `l` alone (`l.body` is not looked at): what [`export`]
+/// would give as `doc.styles` before the automatic styles it mints for
+/// direct formatting.
+pub fn styles_of(l: &LDoc, base: &Baseline) -> Styles {
+    export_styles(l, base, &mut Vec::new())
+}
+
+/// Turn the CRDT's logical document back into a model document.
+pub fn export(l: &LDoc, base: &Baseline) -> Exported {
+    let mut l = l.clone();
+    l.normalize();
+    let mut touched = Vec::new();
+    let mut styles = export_styles(&l, base, &mut touched);
     let mut ex = Exporter {
         base,
         minter: Minter {
@@ -1019,6 +1140,27 @@ impl ParaExporter {
                 created: Vec::new(),
             },
         }
+    }
+
+    /// The model blocks for top-level (or any) nodes `v`, and the automatic
+    /// styles minted for them: add those to the styles the blocks are
+    /// resolved against. `v` comes from the CRDT's reads, so its runs are
+    /// already normalized.
+    pub fn nodes(&mut self, v: &[LNode], base: &Baseline) -> (Vec<Block>, Vec<StyleEntry>) {
+        let mut ex = Exporter {
+            base,
+            minter: Minter {
+                ix: std::mem::take(&mut self.minter.ix),
+                created: Vec::new(),
+            },
+            seen: HashSet::new(),
+            touched: Vec::new(),
+            regenerated: 0,
+            reused: 0,
+        };
+        let blocks = ex.nodes(v);
+        self.minter.ix = ex.minter.ix;
+        (blocks, ex.minter.created)
     }
 
     /// The model paragraph for `p`, and the automatic styles minted for it

@@ -226,6 +226,9 @@ pub struct ParaMap {
     /// (they depend on its neighbours, not on itself).
     pub label: Option<String>,
     pub list_indent: f32,
+    /// What the paragraph's content leaves out (a comment, a frame we
+    /// can't draw), so an edit inside it can keep the document's count.
+    pub omitted: crate::from_model::Omissions,
 }
 
 /// A stretch of a paragraph: `text` characters of layout text that are
@@ -609,6 +612,21 @@ impl Para {
                 underline: false,
                 color: None,
             });
+        }
+    }
+}
+
+impl Block {
+    /// The paragraphs in this block, tables row by row (as [`Doc::paras`]).
+    pub fn paras(&self) -> Vec<&Para> {
+        match self {
+            Block::Para(p) => vec![p],
+            Block::Table(t) => t
+                .rows
+                .iter()
+                .flatten()
+                .flat_map(|c| c.paras.iter())
+                .collect(),
         }
     }
 }

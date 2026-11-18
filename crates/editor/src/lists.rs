@@ -25,7 +25,7 @@ use skriv_model::{
     Slot, StyleChild, StyleEntry, Styles,
 };
 
-use crate::{EditHint, Editor, Kind, LOCKED, Outcome, places};
+use crate::{Editor, Kind, LOCKED, Outcome, places};
 
 /// Bullets or numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -215,12 +215,10 @@ impl Editor {
         } else {
             self.wrap(&ids, kind);
         }
-        self.crdt.commit();
-        self.crdt.refresh();
-        self.rebuild();
+        let hint = self.sync();
         // The caret stays on the first paragraph's text (it may have a new ID).
         let caret = self.flat_of_text(&first_id).unwrap_or(a);
-        self.finish(EditHint::Full, true, (caret, 0))
+        self.finish(hint, true, (caret, 0))
     }
 
     /// Paragraphs (not in lists, in one flow) become the items of a new list.
@@ -407,11 +405,9 @@ impl Editor {
                 self.crdt.delete_block(&it.list);
             }
         }
-        self.crdt.commit();
-        self.crdt.refresh();
-        self.rebuild();
+        let hint = self.sync();
         let caret = self.flat_of_text(&pid).unwrap_or(flat);
-        self.finish(EditHint::Full, true, (caret, 0))
+        self.finish(hint, true, (caret, 0))
     }
 
     /// The kind of list paragraph `flat` is an item of.

@@ -30,6 +30,8 @@ use wasm_bindgen::prelude::*;
 pub struct Session {
     fonts: Vec<Vec<u8>>,
     ed: Option<Editor>,
+    /// The last save became the baseline (see [`Session::rebased`]).
+    rebased: bool,
 }
 
 /// What the view shows about an opened document.
@@ -679,7 +681,17 @@ impl Session {
             .ed
             .as_mut()
             .ok_or_else(|| JsError::new("no document"))?;
-        ed.save().map(|s| s.bytes).map_err(|e| JsError::new(&e))
+        let saved = ed.save().map_err(|e| JsError::new(&e))?;
+        self.rebased = saved.rebased;
+        Ok(saved.bytes)
+    }
+
+    /// Whether the last [`Session::save`] made the saved bytes the baseline:
+    /// the next save copies untouched elements from them, and a snapshot
+    /// taken now belongs to them. If false, the baseline is still the file
+    /// the document was opened from.
+    pub fn rebased(&self) -> bool {
+        self.rebased
     }
 
     /// The layout hash of the current pages (determinism checks).

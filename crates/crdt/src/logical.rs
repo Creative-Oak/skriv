@@ -28,13 +28,13 @@ pub type Props = BTreeMap<String, String>;
 /// The object replacement character: one inline object in the text.
 pub const OBJ: char = '\u{FFFC}';
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct Run {
     pub text: String,
     pub marks: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct Para {
     pub id: String,
     pub props: Props,
@@ -71,7 +71,7 @@ impl Para {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LNode {
     Para(Para),
     /// Carried, not edited: a slot, or a block kind the CRDT doesn't model.
@@ -90,6 +90,16 @@ pub enum LNode {
 }
 
 impl LNode {
+    /// A hash of everything in the node: two nodes with the same signature
+    /// are the same content (for comparing a node before and after a
+    /// change, within one run of the program).
+    pub fn sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut h);
+        h.finish()
+    }
+
     pub fn id(&self) -> &str {
         match self {
             LNode::Para(p) => &p.id,
@@ -99,7 +109,7 @@ impl LNode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct LTable {
     pub id: String,
     pub props: Props,
@@ -110,7 +120,7 @@ pub struct LTable {
     pub cells: Vec<Vec<LCell>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct LCell {
     pub id: String,
     pub props: Props,

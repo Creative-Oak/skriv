@@ -1576,3 +1576,308 @@ fn endnotes_go_on_pages_after_the_body() {
     let back = save_and_reopen(&mut ed);
     assert_eq!(back.pages().pages.len(), before + 1);
 }
+
+// ------------------------------------------------- structural edits, derived in pieces
+
+/// A fresh paginator's layout of the editor's input must be the layout the
+/// editor holds, after whatever incremental work got it there.
+pub(crate) fn assert_layout_fresh(ed: &Editor) {
+    let mut fresh = Paginator::new(skriv_layout::fonts::test_fonts());
+    fresh.breaker = Breaker::Greedy;
+    fresh.layout(ed.input(), &EditHint::Full);
+    let (a, b) = (ed.pages(), fresh.pages());
+    if a == b {
+        return;
+    }
+    let at = (0..a.pages.len().max(b.pages.len()))
+        .find(|i| a.pages.get(*i) != b.pages.get(*i))
+        .unwrap();
+    let (x, y) = (&a.pages[at], &b.pages[at]);
+    let what = [
+        ("lines", x.lines == y.lines),
+        ("images", x.images == y.images),
+        ("cells", x.cells == y.cells),
+        ("furniture", x.furniture == y.furniture),
+        ("notes", x.notes == y.notes),
+    ]
+    .iter()
+    .filter(|(_, same)| !same)
+    .map(|(n, _)| *n)
+    .collect::<Vec<_>>();
+    panic!(
+        "the layout differs from a fresh one at page {at} in {what:?} ({} pages, a fresh layout has {})",
+        a.pages.len(),
+        b.pages.len()
+    );
+}
+
+/// xorshift: a seeded sequence, so a failure can be run again.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// One random edit: Enter, a join, a delete or paste over several
+/// paragraphs, a list toggled or indented, a style, typing, undo or redo.
+/// Edits the document refuses do nothing. Every edit that goes through is
+/// checked against a fresh derivation inside `finish` (and its layout
+/// against a fresh layout).
+fn random_edit(ed: &mut Editor, r: &mut Rng, now: &mut f64) -> bool {
+    *now += 3000.0;
+    let n = ed.input().paras().len();
+    let f = r.below(n);
+    let at = (f, r.below(ed.para_len(f) + 1));
+    let g = (f + r.below(4)).min(n - 1);
+    let to = (g, r.below(ed.para_len(g) + 1));
+    match r.below(20) {
+        14 => ed.format(at, to, CharProp::Bold, r.below(2) == 0, *now).ok,
+        15 => ed.insert_row(f, r.below(2) == 0, *now).ok,
+        16 => {
+            if r.below(2) == 0 {
+                ed.delete_row(f, *now).ok
+            } else {
+                ed.delete_col(f, *now).ok
+            }
+        }
+        17 => ed.insert_col(f, r.below(2) == 0, *now).ok,
+        18 => ed.insert_note(at, r.below(2) == 0, *now).ok,
+        19 => ed.table_tab(f, r.below(2) == 0, *now).is_some_and(|o| o.ok),
+        0 | 1 => ed.split(at, *now).ok,
+        2 => {
+            // Backspace at the start of a paragraph.
+            let len = ed.para_len(f.saturating_sub(1));
+            f > 0 && ed.delete((f, 0), (f - 1, len), *now).ok
+        }
+        3 | 4 => ed.delete(at, to, *now).ok,
+        5 | 6 => {
+            let lines = ["a\nb", "one\ntwo\nthree", "\nx", "tail\n", "p\nq\nr\ns"];
+            ed.insert(at, lines[r.below(lines.len())], *now).ok
+        }
+        7 => {
+            let kind = if r.below(2) == 0 {
+                ListKind::Bullet
+            } else {
+                ListKind::Number
+            };
+            ed.toggle_list(f, g, kind, *now).ok
+        }
+        8 => ed.indent(f, r.below(2) == 0, *now).ok,
+        9 => {
+            let styles = ed.styles();
+            let name = styles[r.below(styles.len())].name.clone();
+            ed.set_style(f, g, &name, *now).ok
+        }
+        10 => ed.insert(at, "xyz", *now).ok,
+        11 | 12 => ed.undo().ok,
+        _ => ed.redo().ok,
+    }
+}
+
+/// Run `steps` random edits on a document; returns how many went through
+/// and how many of the structural ones were derived in pieces, and whole.
+fn random_edits(name: &str, bytes: &[u8], seed: u64, steps: usize) -> (usize, (usize, usize)) {
+    let mut ed = open(bytes);
+    let mut done = 0;
+    let mut r = Rng(seed);
+    let mut now = 0.0;
+    for step in 0..steps {
+        let r0 = r.0;
+        // A panic inside names the document, step and the generator's state.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            done += usize::from(random_edit(&mut ed, &mut r, &mut now));
+        }));
+        if let Err(e) = res {
+            let msg = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default();
+            panic!("{name}: seed {seed:#x} step {step} (rng {r0:#x}): {msg}");
+        }
+    }
+    // What was derived step by step saves and reads back as it is.
+    let before = texts(&ed);
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(texts(&back), before, "{name}: saved text");
+    (done, ed.derivations())
+}
+
+#[test]
+fn random_structural_edits_match_a_fresh_derivation_on_the_corpus() {
+    // More seeds and steps for a longer run: SKRIV_RANDOM_SEEDS, SKRIV_RANDOM_STEPS.
+    let knob = |name: &str, default: usize| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let (seeds, steps) = (
+        knob("SKRIV_RANDOM_SEEDS", 3),
+        knob("SKRIV_RANDOM_STEPS", 60),
+    );
+    let (mut done, mut pieces, mut whole) = (0, 0, 0);
+    for (i, (name, bytes)) in corpus().iter().enumerate() {
+        for seed in 0..seeds as u64 {
+            let (d, (p, w)) =
+                random_edits(name, bytes, 0x9e37_79b9 + (i as u64) * 7919 + seed, steps);
+            (done, pieces, whole) = (done + d, pieces + p, whole + w);
+        }
+    }
+    eprintln!("{done} random edits went through; {pieces} derived in pieces, {whole} whole");
+    // Most of them are structural, and nearly all go in pieces: only an edit
+    // that adds a style (the first list) derives the whole document.
+    assert!(done > 250 * seeds * steps / 60, "{done}");
+    assert!(
+        pieces > 130 * seeds * steps / 60 && whole * 8 < pieces,
+        "{pieces} {whole}"
+    );
+}
+
+#[test]
+fn random_structural_edits_match_a_fresh_derivation_on_a_long_document() {
+    // The 100-page letter is a build asset (packages/app/public/samples/large/).
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/app/public/samples/large/letter-100.odt");
+    let Ok(bytes) = std::fs::read(path) else {
+        eprintln!("no letter-100.odt: skipped");
+        return;
+    };
+    let (done, (pieces, whole)) = random_edits("letter-100", &bytes, 0x5eed, 40);
+    eprintln!("letter-100: {done} edits; {pieces} in pieces, {whole} whole");
+    assert!(pieces > 10);
+}
+
+/// Enter in a list item and its undo leave the list numbered as a fresh
+/// derivation numbers it: the labels after the item move on, and back.
+#[test]
+fn an_enter_in_a_list_item_renumbers_the_items_after_it() {
+    let mut ed = open(&letter());
+    let labels = |ed: &Editor| -> Vec<Option<String>> {
+        ed.input()
+            .paras()
+            .iter()
+            .map(|p| p.map.label.clone())
+            .collect()
+    };
+    let item = (0..ed.input().paras().len())
+        .find(|f| ed.list_kind(*f).is_some())
+        .expect("a list item");
+    let before = labels(&ed);
+    let o = ed.split((item, ed.para_len(item) / 2), 0.0);
+    assert!(o.ok && o.structural);
+    let after = labels(&ed);
+    assert_eq!(after.len(), before.len() + 1);
+    assert!(ed.undo().ok);
+    assert_eq!(labels(&ed), before);
+}
+
+// ------------------------------------------------- the saved file is the baseline
+
+/// Save, check the untouched elements against the baseline the save started
+/// from, and say whether the saved file became the baseline.
+fn save_checked(ed: &mut Editor) -> (Vec<u8>, bool) {
+    let originals: Vec<(PartKind, String)> = [PartKind::Content, PartKind::Styles, PartKind::Meta]
+        .into_iter()
+        .filter_map(|k| ed.source(k).map(|s| (k, s.to_owned())))
+        .collect();
+    let s = ed.save().unwrap();
+    let w = skriv_odf::Written {
+        bytes: s.bytes.clone(),
+        content_xml: s.content_xml.clone(),
+        styles_xml: s.styles_xml.clone(),
+        meta_xml: s.meta_xml.clone(),
+        stats: Default::default(),
+    };
+    let r = skriv_fidelity::structural::compare_edited(&originals, &w, &s.touched);
+    let (ok, total) = r
+        .untouched
+        .values()
+        .fold((0, 0), |(o, t), v| (o + v.ok, t + v.total));
+    assert_eq!(ok, total, "untouched: {:#?}", r.notes);
+    (s.bytes, s.rebased)
+}
+
+#[test]
+fn a_second_save_copies_untouched_elements_from_the_first_save() {
+    let mut ed = open(&letter());
+    let (a, b) = (long_para(&ed, 40), ed.input().paras().len() - 1);
+    assert!(ed.insert((a, 3), "første", 0.0).ok);
+    let (first, rebased) = save_checked(&mut ed);
+    assert!(rebased, "the saved file is the baseline");
+    // The baseline is the saved file now, and the history is kept.
+    assert_eq!(ed.source(PartKind::Content).unwrap().len(), {
+        let o = skriv_odf::read(first.clone()).unwrap();
+        o.source(PartKind::Content).unwrap().len()
+    });
+    assert!(ed.can_undo());
+    assert!(ed.insert((b, 0), "anden", 5000.0).ok);
+    // Compared with the first save, not the file opened.
+    let (second, rebased) = save_checked(&mut ed);
+    assert!(rebased);
+    assert_ne!(first, second);
+    // Undo still works across the save.
+    assert!(ed.undo().ok);
+    assert!(!ed.input().paras()[b].text.starts_with("anden"));
+    assert!(ed.input().paras()[a].text.contains("første"));
+}
+
+#[test]
+fn every_corpus_file_saves_twice_against_the_saved_file() {
+    let (mut rebased, mut total) = (0, 0);
+    for (name, bytes) in corpus() {
+        let mut ed = open(&bytes);
+        let Some(f) = (0..ed.input().paras().len()).find(|f| ed.editable(*f)) else {
+            continue;
+        };
+        assert!(ed.insert((f, 0), "A", 0.0).ok, "{name}");
+        let (_, r1) = save_checked(&mut ed);
+        let n = ed.input().paras().len();
+        let g = (0..n).rev().find(|f| ed.editable(*f)).unwrap();
+        assert!(ed.insert((g, 0), "B", 9000.0).ok, "{name}");
+        let (second, r2) = save_checked(&mut ed);
+        // What was typed is in the file.
+        let back = open(&second);
+        assert!(
+            texts(&back)[f].contains('A') && texts(&back)[g].contains('B'),
+            "{name}"
+        );
+        total += 1;
+        rebased += usize::from(r1 && r2);
+    }
+    eprintln!("{rebased} of {total} corpus files rebased on both saves");
+    assert!(rebased * 4 >= total * 3, "{rebased} of {total}");
+}
+
+#[test]
+fn a_snapshot_after_a_save_reopens_against_the_saved_file() {
+    let mut ed = open(&letter());
+    let a = long_para(&ed, 40);
+    assert!(ed.insert((a, 3), "første", 0.0).ok);
+    // A structural edit, so IDs and offsets move in the saved file.
+    assert!(ed.split((a, 20), 5000.0).ok);
+    let (saved, rebased) = save_checked(&mut ed);
+    assert!(rebased);
+    assert!(ed.insert((a, 0), "efter", 9000.0).ok);
+    let snap = ed.snapshot();
+    let want = texts(&ed);
+    // The saved file with the snapshot: the edits after the save are there.
+    let mut again = Editor::open_with(saved.clone(), &snap, skriv_layout::fonts::test_fonts())
+        .expect("the snapshot belongs to the saved file");
+    assert_eq!(texts(&again), want);
+    assert!(again.edited());
+    // The original file refuses it.
+    assert!(Editor::open_with(letter(), &snap, skriv_layout::fonts::test_fonts()).is_err());
+    // Saving from it copies what is untouched from the saved file.
+    let (third, rebased) = save_checked(&mut again);
+    assert!(rebased);
+    assert_eq!(texts(&open(&third)), want);
+}

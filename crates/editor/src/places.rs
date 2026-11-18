@@ -9,10 +9,12 @@
 
 use std::collections::HashMap;
 
-use skriv_crdt::logical::{LDoc, LNode, Para, Props, Run};
+#[cfg(debug_assertions)]
+use skriv_crdt::logical::LDoc;
+use skriv_crdt::logical::{LNode, Para, Props, Run};
 
 /// A paragraph that is the first in a list item.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub item: String,
     pub props: Props,
@@ -28,7 +30,7 @@ pub struct Item {
 }
 
 /// A table cell by position in its table (row and column index).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CellRef {
     pub table: String,
     pub row: usize,
@@ -37,14 +39,25 @@ pub struct CellRef {
 
 /// A list: its items (and headers) in order, and the item it is nested
 /// in, if any.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct List {
     pub props: Props,
     pub items: Vec<String>,
     pub parent_item: Option<String>,
 }
 
-#[derive(Default)]
+/// One entry of [`Places`], to take it out again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Key {
+    Valued(String),
+    Item(String),
+    Parent(String),
+    List(String),
+    ItemPara(String),
+    Cell(String),
+}
+
+#[derive(Default, Debug, PartialEq)]
 pub struct Places {
     /// Paragraph ID → its table cell, for cells holding a number, currency
     /// or date (`office:value-type`).
@@ -59,13 +72,38 @@ pub struct Places {
     pub item_para: HashMap<String, String>,
     /// Paragraph ID → the table cell holding it: table, row and column IDs.
     pub cells: HashMap<String, CellRef>,
+    /// What the current [`Places::add`] put in.
+    journal: Vec<Key>,
 }
 
 impl Places {
+    #[cfg(debug_assertions)]
     pub fn of(l: &LDoc) -> Places {
         let mut p = Places::default();
         p.walk(&l.body, None, None, None);
+        p.journal.clear();
         p
+    }
+
+    /// Add one top-level node; returns what it put in, for [`Places::remove`].
+    pub fn add(&mut self, n: &LNode) -> Vec<Key> {
+        self.journal.clear();
+        self.walk(std::slice::from_ref(n), None, None, None);
+        std::mem::take(&mut self.journal)
+    }
+
+    /// Take out what [`Places::add`] put in.
+    pub fn remove(&mut self, keys: &[Key]) {
+        for k in keys {
+            match k {
+                Key::Valued(i) => self.valued.remove(i).is_some(),
+                Key::Item(i) => self.items.remove(i).is_some(),
+                Key::Parent(i) => self.parent.remove(i).is_some(),
+                Key::List(i) => self.lists.remove(i).is_some(),
+                Key::ItemPara(i) => self.item_para.remove(i).is_some(),
+                Key::Cell(i) => self.cells.remove(i).is_some(),
+            };
+        }
     }
 
     fn walk(
@@ -80,6 +118,7 @@ impl Places {
                 LNode::Para(para) => {
                     if let Some(c) = parent {
                         self.parent.insert(para.id.clone(), c.to_owned());
+                        self.journal.push(Key::Parent(para.id.clone()));
                     }
                 }
                 LNode::Container {
@@ -89,6 +128,7 @@ impl Places {
                     children,
                 } => {
                     if kind == "list" {
+                        self.journal.push(Key::List(id.clone()));
                         self.lists.insert(
                             id.clone(),
                             List {
@@ -111,6 +151,8 @@ impl Places {
                             .count();
                         if let (Some(LNode::Para(first)), Some(list)) = (children.first(), list) {
                             self.item_para.insert(id.clone(), first.id.clone());
+                            self.journal.push(Key::ItemPara(id.clone()));
+                            self.journal.push(Key::Item(first.id.clone()));
                             self.items.insert(
                                 first.id.clone(),
                                 Item {
@@ -141,6 +183,7 @@ impl Places {
                         for (ci, c) in row.iter().enumerate() {
                             for b in &c.blocks {
                                 if let LNode::Para(p) = b {
+                                    self.journal.push(Key::Cell(p.id.clone()));
                                     self.cells.insert(
                                         p.id.clone(),
                                         CellRef {
@@ -160,6 +203,7 @@ impl Places {
                         {
                             for b in &c.blocks {
                                 if let LNode::Para(p) = b {
+                                    self.journal.push(Key::Valued(p.id.clone()));
                                     self.valued.insert(p.id.clone(), c.id.clone());
                                 }
                             }

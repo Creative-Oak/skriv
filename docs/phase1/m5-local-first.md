@@ -51,12 +51,24 @@ changed (see "After a save").
   before another document is opened. Writes are queued, so a later snapshot
   never lands before an earlier one. The snapshot is taken from the same
   synchronous call as any other core call; typing is never awaited.
-- **After a save** (to the file, or as a download): the stored ODT becomes the
-  saved bytes, the snapshot is deleted and `unsaved` is false, so the next
-  session's baseline is the saved file. The running session still holds the
-  old baseline (its CRDT was built from it), so if you keep editing, the next
-  autosave stores the old ODT again beside a new snapshot (the pair that
-  belongs together). Either way a reopened document is what you last saw.
+- **After a save** (to the file, or as a download): the saved bytes are the
+  baseline, in the core and in the store. `Editor::save` reads the file it
+  just wrote as a fresh open would, gives its nodes the CRDT's IDs (the model
+  written and the one read back have the same nodes in the same order), records
+  the CRDT's own form of every node (`Baseline::rebase`, which also re-keys the
+  styles and the notes), and checks that exporting against the new baseline
+  changes nothing before it replaces the old one. Undo history, caret and the
+  CRDT are untouched; `Session.rebased()` says whether it happened (an unusual
+  file can refuse: the old baseline stays). So a second save copies what is
+  untouched from the *saved* file, byte for byte, not from the file opened.
+  In the store the ODT becomes the saved bytes and the snapshot is dropped
+  (`unsaved` false); editing on, the next autosave writes only a snapshot, which
+  belongs to those bytes. The snapshot now carries the renames (format `SKS2`:
+  the IDs a node of the saved file gets when it is read, from where it sits in
+  it, to the IDs the CRDT knows it by), because the saved file's byte offsets
+  differ from the file opened; `SKS1` snapshots still open. When the core
+  could not rebase, the old behaviour stays: the next snapshot is stored with
+  the file the session was opened from.
 - **Opening the same file twice** (same SHA-256) with nothing unsaved in its
   entry reuses the entry. With unsaved edits it adds a second one, so the
   first is never overwritten.
@@ -130,7 +142,9 @@ snapshot buys the edits back, not speed.
   shows and opens a document and doesn't duplicate it; the unsaved marker; the
   list sits above the samples; removing (at once when clean, after a
   confirmation otherwise); saving resets "Ikke gemt i filen", the saved file is
-  the stored baseline and editing on is kept again; saving after a reload keeps
+  the stored baseline and editing on is kept again; editing on in the same
+  session after a save, then a reload, restores everything and a second save
+  reads back with it; saving after a reload keeps
   the restored edits; a failing `indexedDB.open` leaves editing alone and shows
   the note; a write that fails later does the same.
 
@@ -144,7 +158,12 @@ snapshot buys the edits back, not speed.
 - **Safari** may clear script-written storage after seven days without a
   visit, and has no file handles: the document is kept, but saving is always a
   download. Persistent storage isn't requested outside Chromium.
-- **Undo history** isn't kept across a reload (see above).
+- **Undo history** isn't kept across a reload (see above). Across a *save* it
+  is kept.
+- **Rebasing on a save** needs the saved file to read back with the nodes the
+  document was written from, in the same order. Opaque top-level blocks the
+  file gives no ID (their IDs count `e1`, `e2` in order) may not line up if
+  some were added or removed; the check then refuses and the old baseline stays.
 - **Caret and scroll position** aren't restored (the caret starts at the top).
 - **Large-document write cost**: the snapshot call is synchronous; at 100
   pages it took 14–45 ms in the app. A worker would remove it from the main

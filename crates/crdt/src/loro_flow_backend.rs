@@ -21,12 +21,15 @@
 //!   concurrent typing in it follows the split, as with Automerge.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use loro::cursor::{Cursor, Side};
+use loro::event::{Diff, DiffEvent};
 use loro::{
-    ExpandType, ExportMode, LoroDoc, LoroMap, LoroMovableList, LoroText, LoroTree, LoroValue,
-    StyleConfig, StyleConfigMap, TextDelta, TreeID, TreeParentId,
+    ContainerID, ExpandType, ExportMode, Index, LoroDoc, LoroMap, LoroMovableList, LoroText,
+    LoroTree, LoroValue, StyleConfig, StyleConfigMap, Subscription, TextDelta, TreeExternalDiff,
+    TreeID, TreeParentId,
 };
 
 use crate::logical::*;
@@ -37,10 +40,105 @@ use crate::{CrdtDoc, Peer};
 
 pub struct LoroFlowDocument {
     pub doc: LoroDoc,
-    /// Paragraph ID → (flow node, cursor on its marker).
-    paras: RefCell<HashMap<String, (TreeID, Cursor)>>,
-    /// Tree node ID (sections, tables…) → node.
-    nodes: RefCell<HashMap<String, TreeID>>,
+    /// Paragraph ID → (flow node, cursor on its marker, the flow's
+    /// top-level ancestor).
+    paras: RefCell<HashMap<String, (TreeID, Cursor, TreeID)>>,
+    /// Tree node ID (sections, tables…) → (node, its top-level ancestor).
+    nodes: RefCell<HashMap<String, (TreeID, TreeID)>>,
+    /// What changed, from Loro's events (see [`Touched`]).
+    log: Arc<Mutex<Log>>,
+    _sub: Subscription,
+}
+
+/// What changed in the tree since someone last asked, as the events said:
+/// nodes whose own data or subtree changed (to be traced up to their
+/// top-level ancestors), top-level nodes created or moved, and whether
+/// something outside the tree (styles, the meta) changed.
+#[derive(Default)]
+struct Raw {
+    nodes: HashSet<TreeID>,
+    roots: HashSet<TreeID>,
+    all: bool,
+}
+
+/// Two readers of the same events: the editor (what to re-derive) and the
+/// index (what to re-index).
+#[derive(Default)]
+struct Log {
+    editor: Raw,
+    index: Raw,
+}
+
+/// The top-level nodes (the body's children in the tree) that changed:
+/// either their own content, something below them, or their place.
+/// `all`: something outside the body changed (styles, meta), or the events
+/// couldn't say: treat everything as changed.
+#[derive(Debug, Default)]
+pub struct Touched {
+    pub roots: HashSet<TreeID>,
+    pub all: bool,
+}
+
+/// Note down what an event batch changed.
+fn record(log: &Mutex<Log>, e: &DiffEvent) {
+    let mut raw = Raw::default();
+    for cd in &e.events {
+        let root = match cd.path.first() {
+            Some((id, _)) => id,
+            None => cd.target,
+        };
+        let ContainerID::Root { name, .. } = root else {
+            raw.all = true;
+            continue;
+        };
+        match name.as_str() {
+            "blocks" => {}
+            "authors" => continue,
+            _ => {
+                raw.all = true;
+                continue;
+            }
+        }
+        if cd.is_unknown {
+            raw.all = true;
+        }
+        for (_, i) in cd.path {
+            if let Index::Node(n) = i {
+                raw.nodes.insert(*n);
+            }
+        }
+        if let Diff::Tree(t) = &cd.diff {
+            for item in &t.diff {
+                let mut note = |p: &TreeParentId| match p {
+                    TreeParentId::Root => {
+                        raw.roots.insert(item.target);
+                    }
+                    TreeParentId::Node(n) => {
+                        raw.nodes.insert(*n);
+                    }
+                    _ => {}
+                };
+                match &item.action {
+                    TreeExternalDiff::Create { parent, .. } => note(parent),
+                    TreeExternalDiff::Move {
+                        parent, old_parent, ..
+                    } => {
+                        note(parent);
+                        note(old_parent);
+                    }
+                    TreeExternalDiff::Delete { old_parent, .. } => note(old_parent),
+                }
+                raw.nodes.insert(item.target);
+            }
+        }
+    }
+    let mut guard = log.lock().unwrap();
+    let log = &mut *guard;
+    for r in [&mut log.editor, &mut log.index] {
+        r.nodes.extend(raw.nodes.iter().copied());
+        r.roots.extend(raw.roots.iter().copied());
+        r.all |= raw.all;
+    }
 }
 
 const MARKER: char = '\n';
@@ -127,6 +225,25 @@ fn read_items(t: &LoroText) -> Vec<Item> {
         if let LNode::Para(p) = &mut it.node {
             p.normalize();
         }
+    }
+    out
+}
+
+/// The markers of a flow text: (position, ID) of each paragraph and embed,
+/// without reading what is between them.
+fn read_markers(t: &LoroText) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for d in t.to_delta() {
+        let TextDelta::Insert { insert, attributes } = d else {
+            continue;
+        };
+        if insert.starts_with(MARKER)
+            && let Some(LoroValue::String(pid)) = attributes.as_ref().and_then(|a| a.get("pid"))
+        {
+            out.push((pos, pid.to_string()));
+        }
+        pos += insert.chars().count();
     }
     out
 }
@@ -231,10 +348,81 @@ fn is_flow_item(n: &LNode) -> bool {
 
 impl LoroFlowDocument {
     fn wrap(doc: LoroDoc) -> Self {
+        let log: Arc<Mutex<Log>> = Arc::default();
+        let sub = {
+            let log = log.clone();
+            doc.subscribe_root(Arc::new(move |e| record(&log, &e)))
+        };
         LoroFlowDocument {
             doc,
             paras: RefCell::new(HashMap::new()),
             nodes: RefCell::new(HashMap::new()),
+            log,
+            _sub: sub,
+        }
+    }
+
+    /// The top-level node `n` is in (or is).
+    fn root_of(&self, mut n: TreeID) -> Option<TreeID> {
+        let tree = self.tree();
+        for _ in 0..4096 {
+            match tree.parent(n)? {
+                TreeParentId::Root => return Some(n),
+                TreeParentId::Node(p) => n = p,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn resolve(&self, raw: Raw) -> Touched {
+        let mut roots = raw.roots;
+        for n in raw.nodes {
+            if let Some(r) = self.root_of(n) {
+                roots.insert(r);
+            }
+        }
+        Touched {
+            roots,
+            all: raw.all,
+        }
+    }
+
+    /// What changed in the body since this was last called (or since the
+    /// document was made), traced to top-level nodes. Commits first, so the
+    /// events of every edit so far are in.
+    pub fn take_touched(&self) -> Touched {
+        self.doc.commit();
+        let raw = std::mem::take(&mut self.log.lock().unwrap().editor);
+        self.resolve(raw)
+    }
+
+    /// The top-level nodes of the body, in order.
+    pub fn top_nodes(&self) -> Vec<TreeID> {
+        self.tree().children(TreeParentId::Root).unwrap_or_default()
+    }
+
+    /// The blocks one top-level node holds: a flow of paragraphs gives all
+    /// of them, a section, list or table one.
+    pub fn read_top(&self, n: TreeID) -> Vec<LNode> {
+        let mut out = Vec::new();
+        self.read_child(n, &mut out);
+        out
+    }
+
+    /// Styles and meta, without the body.
+    pub fn read_head(&self) -> LDoc {
+        let mut styles = BTreeMap::new();
+        self.doc.get_map("styles").for_each(|k, v| {
+            if let Some(v) = crate::loro_backend::s(&v) {
+                styles.insert(k.to_string(), v);
+            }
+        });
+        let meta = get_str(&self.doc.get_map("doc"), "meta").unwrap_or_default();
+        LDoc {
+            body: Vec::new(),
+            styles,
+            meta,
         }
     }
 
@@ -257,38 +445,66 @@ impl LoroFlowDocument {
 
     /// Rebuild both indexes: tree nodes by ID, paragraphs by ID.
     fn reindex(&self) {
+        self.log.lock().unwrap().index = Raw::default();
+        self.nodes.borrow_mut().clear();
+        self.paras.borrow_mut().clear();
+        for r in self.top_nodes() {
+            self.index_subtree(r, r);
+        }
+    }
+
+    /// Index node `n` and what is below it, which is in top-level node `root`.
+    fn index_subtree(&self, n: TreeID, root: TreeID) {
         let tree = self.tree();
-        let mut nodes = self.nodes.borrow_mut();
-        let mut paras = self.paras.borrow_mut();
-        nodes.clear();
-        paras.clear();
-        for n in tree.get_nodes(false) {
-            let m = self.meta(n.id);
-            if get_str(&m, "k").as_deref() == Some("flow") {
+        let m = self.meta(n);
+        match get_str(&m, "k").as_deref() {
+            Some("flow") => {
                 if let Some(t) = get_text(&m, "t") {
-                    for it in read_items(&t) {
-                        if it.node.id().starts_with("orphan-") {
-                            continue;
-                        }
-                        if let Some(c) = t.get_cursor(it.start, Side::Middle) {
-                            paras.entry(it.node.id().to_owned()).or_insert((n.id, c));
+                    let mut paras = self.paras.borrow_mut();
+                    for it in read_markers(&t) {
+                        if let Some(c) = t.get_cursor(it.0, Side::Middle) {
+                            paras.entry(it.1).or_insert((n, c, root));
                         }
                     }
                 }
-            } else if let Some(i) = get_str(&m, "id") {
-                nodes.entry(i).or_insert(n.id);
+            }
+            _ => {
+                if let Some(i) = get_str(&m, "id") {
+                    self.nodes.borrow_mut().entry(i).or_insert((n, root));
+                }
+            }
+        }
+        for c in tree.children(TreeParentId::Node(n)).unwrap_or_default() {
+            self.index_subtree(c, root);
+        }
+    }
+
+    /// Re-index only the top-level nodes `roots` (and drop what is indexed
+    /// for top-level nodes that are gone).
+    fn reindex_roots(&self, roots: &HashSet<TreeID>) {
+        let now: HashSet<TreeID> = self.top_nodes().into_iter().collect();
+        let keep = |r: &TreeID| now.contains(r) && !roots.contains(r);
+        self.paras.borrow_mut().retain(|_, (_, _, r)| keep(r));
+        self.nodes.borrow_mut().retain(|_, (_, r)| keep(r));
+        for r in self.top_nodes() {
+            if roots.contains(&r) {
+                self.index_subtree(r, r);
             }
         }
     }
 
     fn node(&self, id: &str) -> Option<TreeID> {
-        if let Some(n) = self.nodes.borrow().get(id).copied()
+        if let Some((n, _)) = self.nodes.borrow().get(id).copied()
             && self.alive(n)
         {
             return Some(n);
         }
+        // A paragraph's ID is not a node's: no need to look again.
+        if self.paras.borrow().contains_key(id) {
+            return None;
+        }
         self.reindex();
-        self.nodes.borrow().get(id).copied()
+        self.nodes.borrow().get(id).map(|x| x.0)
     }
 
     fn marker_at(&self, t: &LoroText, pos: usize, pid: &str) -> bool {
@@ -312,9 +528,13 @@ impl LoroFlowDocument {
     fn extent(&self, pid: &str) -> Option<(TreeID, LoroText, usize, usize)> {
         for attempt in 0..2 {
             if attempt == 1 {
+                // A node's ID is not a paragraph's: no need to look again.
+                if self.nodes.borrow().contains_key(pid) {
+                    return None;
+                }
                 self.reindex();
             }
-            let Some((flow, cursor)) = self.paras.borrow().get(pid).cloned() else {
+            let Some((flow, cursor, _)) = self.paras.borrow().get(pid).cloned() else {
                 continue;
             };
             if !self.alive(flow) {
@@ -415,7 +635,11 @@ impl LoroFlowDocument {
             }
             _ => unreachable!("paragraphs go in flows"),
         }
-        self.nodes.borrow_mut().insert(n.id().to_owned(), id);
+        if let Some(root) = self.root_of(id) {
+            self.nodes
+                .borrow_mut()
+                .insert(n.id().to_owned(), (id, root));
+        }
         id
     }
 
@@ -434,31 +658,35 @@ impl LoroFlowDocument {
     fn read_children(&self, p: TreeParentId) -> Vec<LNode> {
         let mut out = Vec::new();
         for c in self.tree().children(p).unwrap_or_default() {
-            let m = self.meta(c);
-            let Some(kind) = get_str(&m, "k") else {
-                continue;
-            };
-            match kind.as_str() {
-                "flow" => {
-                    if let Some(t) = get_text(&m, "t") {
-                        out.extend(read_items(&t).into_iter().map(|i| i.node));
-                    }
-                }
-                "cell" => {}
-                "table" => {
-                    let id = get_str(&m, "id").unwrap_or_default();
-                    let props = get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default();
-                    out.push(LNode::Table(self.read_table(c, id, props)));
-                }
-                _ => out.push(LNode::Container {
-                    id: get_str(&m, "id").unwrap_or_default(),
-                    kind,
-                    props: get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default(),
-                    children: self.read_children(TreeParentId::Node(c)),
-                }),
-            }
+            self.read_child(c, &mut out);
         }
         out
+    }
+
+    fn read_child(&self, c: TreeID, out: &mut Vec<LNode>) {
+        let m = self.meta(c);
+        let Some(kind) = get_str(&m, "k") else {
+            return;
+        };
+        match kind.as_str() {
+            "flow" => {
+                if let Some(t) = get_text(&m, "t") {
+                    out.extend(read_items(&t).into_iter().map(|i| i.node));
+                }
+            }
+            "cell" => {}
+            "table" => {
+                let id = get_str(&m, "id").unwrap_or_default();
+                let props = get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default();
+                out.push(LNode::Table(self.read_table(c, id, props)));
+            }
+            _ => out.push(LNode::Container {
+                id: get_str(&m, "id").unwrap_or_default(),
+                kind,
+                props: get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default(),
+                children: self.read_children(TreeParentId::Node(c)),
+            }),
+        }
     }
 
     fn cell_nodes(&self, table: TreeID) -> HashMap<(String, String), Vec<TreeID>> {
@@ -590,7 +818,7 @@ impl LoroFlowDocument {
         m.insert("k", "flow").unwrap();
         let t2 = m.insert_container("t", LoroText::new()).unwrap();
         t2.apply_delta(&tail).unwrap();
-        self.reindex();
+        self.refresh();
     }
 }
 
@@ -651,8 +879,17 @@ impl LoroFlowDocument {
     /// Rebuild the paragraph and node index after the document changed
     /// behind this wrapper's back (an undo or redo through Loro's
     /// `UndoManager`, say).
+    ///
+    /// Only what the events since the last refresh touched is re-indexed.
     pub fn refresh(&self) {
-        self.reindex();
+        self.doc.commit();
+        let raw = std::mem::take(&mut self.log.lock().unwrap().index);
+        let t = self.resolve(raw);
+        if t.all || self.paras.borrow().is_empty() {
+            self.reindex();
+        } else {
+            self.reindex_roots(&t.roots);
+        }
     }
 
     /// Delete the paragraph break before `pid`: its text joins the previous
@@ -680,7 +917,7 @@ impl LoroFlowDocument {
         if let Some((flow, t, m, _)) = self.extent(before) {
             if is_flow_item(n) {
                 write_items(&t, m, &[n]);
-                self.reindex();
+                self.refresh();
                 return true;
             }
             let tree = self.tree();
@@ -694,7 +931,7 @@ impl LoroFlowDocument {
                 self.split_flow(flow, &t, m);
                 self.write_node(parent, idx + 1, n);
             }
-            self.reindex();
+            self.refresh();
             return true;
         }
         let Some(b) = self.node(before) else {
@@ -713,7 +950,7 @@ impl LoroFlowDocument {
         if let Some((flow, t, m, len)) = self.extent(after) {
             if is_flow_item(n) {
                 write_items(&t, m + 1 + len, &[n]);
-                self.reindex();
+                self.refresh();
                 return true;
             }
             let tree = self.tree();
@@ -723,7 +960,7 @@ impl LoroFlowDocument {
             let idx = self.index_of(parent, flow);
             self.split_flow(flow, &t, m + 1 + len);
             self.write_node(parent, idx + 1, n);
-            self.reindex();
+            self.refresh();
             return true;
         }
         let Some(a) = self.node(after) else {
@@ -762,7 +999,7 @@ impl LoroFlowDocument {
         };
         if let Some(n) = self.node(id) {
             let ok = self.tree().mov_to(n, p, 0).is_ok();
-            self.reindex();
+            self.refresh();
             return ok;
         }
         let Some(para) = self.para(id) else {
@@ -790,7 +1027,7 @@ impl LoroFlowDocument {
         } else {
             self.write_node(parent, idx, n);
         }
-        self.reindex();
+        self.refresh();
     }
 
     /// Set (or remove) one property of a table column or row.
@@ -841,15 +1078,9 @@ impl CrdtDoc for LoroFlowDocument {
     }
 
     fn read(&self) -> LDoc {
-        let body = self.read_children(TreeParentId::Root);
-        let mut styles = BTreeMap::new();
-        self.doc.get_map("styles").for_each(|k, v| {
-            if let Some(v) = crate::loro_backend::s(&v) {
-                styles.insert(k.to_string(), v);
-            }
-        });
-        let meta = get_str(&self.doc.get_map("doc"), "meta").unwrap_or_default();
-        LDoc { body, styles, meta }
+        let mut d = self.read_head();
+        d.body = self.read_children(TreeParentId::Root);
+        d
     }
 
     fn fork(&mut self, peer: Peer) -> Self {
@@ -985,8 +1216,12 @@ impl CrdtDoc for LoroFlowDocument {
             t.mark(at..at + 1, &format!("{PARA}{}", esc(k)), v.as_str())
                 .unwrap();
         }
-        if let Some(c) = t.get_cursor(at, Side::Middle) {
-            self.paras.borrow_mut().insert(new_id.to_owned(), (flow, c));
+        if let Some(c) = t.get_cursor(at, Side::Middle)
+            && let Some(root) = self.root_of(flow)
+        {
+            self.paras
+                .borrow_mut()
+                .insert(new_id.to_owned(), (flow, c, root));
         }
         true
     }
@@ -995,8 +1230,12 @@ impl CrdtDoc for LoroFlowDocument {
         let node = LNode::Para(para.clone());
         if let Some((flow, t, m, n)) = self.extent(after) {
             write_items(&t, m + 1 + n, &[&node]);
-            if let Some(c) = t.get_cursor(m + 1 + n, Side::Middle) {
-                self.paras.borrow_mut().insert(para.id.clone(), (flow, c));
+            if let Some(c) = t.get_cursor(m + 1 + n, Side::Middle)
+                && let Some(root) = self.root_of(flow)
+            {
+                self.paras
+                    .borrow_mut()
+                    .insert(para.id.clone(), (flow, c, root));
             }
             return true;
         }
@@ -1014,7 +1253,7 @@ impl CrdtDoc for LoroFlowDocument {
             .position(|x| *x == a)
             .unwrap_or(0);
         self.write_flow(parent, idx + 1, &[&node]);
-        self.reindex();
+        self.refresh();
         true
     }
 

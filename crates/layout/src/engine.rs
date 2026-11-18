@@ -1309,18 +1309,28 @@ impl Engine for Paginator {
         if n > body || before > body {
             self.rebuilt = self.rebuilt.start.min(body)..self.rebuilt.end.max(n);
         }
-        // A page count in a header or footer changed on every page.
-        if n != before
+        // A page count in a header or footer changed on every page. Pages
+        // rebuilt while the count stayed the same were built knowing only the
+        // body's pages: with endnote pages after it, they need it again.
+        if (n != before || n > body)
             && doc
                 .formats
                 .iter()
                 .any(|f| f.header.uses_page_count() || f.footer.uses_page_count())
         {
-            for i in 0..n {
+            let all = n != before;
+            let pages = if all {
+                0..n
+            } else {
+                self.rebuilt.start..self.rebuilt.end.min(body)
+            };
+            for i in pages {
                 let (_, furniture) = self.page_furniture(doc, i, n);
                 self.pages.pages[i].furniture = furniture;
             }
-            self.rebuilt = 0..n;
+            if all {
+                self.rebuilt = 0..n;
+            }
         }
         &self.pages
     }

@@ -14,7 +14,7 @@ derived from it:
 | Edit | Path | Cost (100 pages) |
 |---|---|---|
 | Typing or deleting inside a paragraph | Loro → that paragraph exported to the model (`codec::ParaExporter`) → its layout input (`from_model::para`) → incremental layout | No input event over 16 ms while typing (Chromium, Apple M4) |
-| Enter, joins, deleting across paragraphs, paste of several lines, undo, redo | Loro → whole document read, exported, converted, laid out | ≈ 10 ms natively (Loro read 5.5, export 2.4, conversion 1.7); in the browser 46–56 ms of script and up to ≈ 230 ms to the next paint |
+| Enter, joins, deleting across paragraphs, paste of several lines, lists, styles, undo, redo | Loro's events → the top-level blocks that changed re-read, exported, converted, and spliced into the layout input and the paginator (see "Structural edits" below) | 1.3–3.5 ms natively, 2.5–6 ms in the browser's core call (was ≈ 24–44 ms and 46–56 ms) |
 | Save | Loro → `codec::export` against the import baseline → `skriv-odf` writer over the source file | — |
 
 The alternative, editing the model and adding the CRDT later, was rejected:
@@ -93,14 +93,67 @@ EditContext and the textarea path (`?input=textarea`).
   step opens, and the app says so ("Den her del af dokumentet kan ikke
   redigeres endnu").
 
+## Structural edits are incremental (2026-11-18)
+
+Everything that isn't typing inside one paragraph used to derive the whole
+document again. Now `Editor::sync` re-derives only what changed:
+
+1. **What changed.** The CRDT subscribes to Loro's events. They name tree
+   nodes, which are traced up to their top-level ancestor in the body (a
+   section, list, table, or the flow holding body paragraphs). Undo and redo
+   produce the same events, so they need no special case. An event outside the
+   tree (the styles map) means "everything".
+2. **What differs.** The editor keeps one `Top` per top-level block (a body
+   paragraph, section, list, table or embed): its ID, a content hash (body
+   paragraphs only), how many layout blocks and paragraphs it gave, what it
+   left out, and the places (list items, cells) it registered. The touched
+   nodes are read again and compared by ID and hash with the `Top`s; what
+   differs is one run from the first to the last difference.
+3. **Re-derive the run.** Only those nodes are exported
+   (`ParaExporter::nodes`), converted (`from_model::blocks`; list numbers
+   depend on nothing outside their top-level block) and put in; places, locked
+   paragraphs and omissions follow. One `EditHint::Splice` goes to the
+   paginator.
+
+Also made cheap: the CRDT's paragraph index re-indexes only the touched
+top-level nodes (it re-indexed everything, ≈ 5 ms), and looking up a node ID
+no longer re-indexes everything.
+
+**Still derives the whole document:** an edit that changes the styles map (the
+first list in a document adds a list style: ≈ 22 ms on 100 pages), an event
+the editor cannot place, a resync that can't find a node it needs, and opening.
+Typing stays on its own path (`rederive`).
+
+**Checked.** In debug builds (`Editor::check_derived`, always on in this
+crate's tests) every edit's result is compared with deriving the whole document
+afresh: layout input, places, omissions, locked paragraphs; and every spliced
+layout with a fresh paginator's. Random sequences (Enter, joins, deletes,
+paste, list toggles, indent, styles, typing, bold, table rows and columns,
+notes, undo, redo) run on the generated corpus and the 100-page letter in the
+unit tests (a 12 × 150-step run over the corpus, about 16,500 edits, also
+passed). This found one old bug: footers' "page N of M" were wrong on pages
+rebuilt incrementally when the document has endnote pages.
+
+**Timings** (100-page letter, a list of ten items in the middle, median of 7;
+Apple M4, machine busy):
+
+| | Before, native | After, native | After, Chromium (core call) |
+|---|---|---|---|
+| Enter in a list item | 31 ms | 1.4 ms | 2.8 ms |
+| Backspace joining two list items | 24 ms | 1.3 ms | 6 ms |
+| Delete across 3 paragraphs | 27.6 ms | 3.2 ms | 2.5 ms |
+| Paste of 3 paragraphs | 43.9 ms | 1.6 ms | 3.2 ms |
+| Undo of each | ≈ 23.5 ms | 1.5–3.5 ms | 2.5–6 ms |
+
+Of the native 1.3–3.5 ms, deriving is ≈ 0.2 ms; the rest is the paginator's
+splice (it rebuilds the pages after the edit). `crates/editor/examples/structural.rs`
+measures this.
+
 ## Not done
 
 - **Formatting** (bold, italic, styles), lists (Enter in a list item adds a
   paragraph to the item, not a new item), tables (rows, columns), images:
   milestone 3.
-- **Structural edits are slow on long documents**: Enter re-derives the
-  whole document. Re-deriving only the two paragraphs involved would make
-  it as fast as typing.
 - **Clipboard is plain text.**
 - **The core is 2.3 MB gzipped** (Loro and the codec added ≈ 1.4 MB to the
   viewer's 0.84 MB). Size optimisation (`opt-level = "z"`) saves only 8%;

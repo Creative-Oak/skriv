@@ -7,7 +7,9 @@
 // when the tab is hidden and when the page goes away, the core's snapshot of
 // the document is written to IndexedDB next to the original ODT (`store.ts`).
 // Opening a document from there restores both. Saving to the file makes the
-// saved bytes the stored ODT and drops the snapshot.
+// saved bytes the stored ODT and drops the snapshot; the core adopts the saved
+// bytes as its baseline too (`Session.rebased`), so later snapshots belong to
+// them and the stored ODT never has to be written again.
 //
 // Nothing here may get in the way of typing: the snapshot is taken when the
 // browser is idle, and every failure (no IndexedDB, a full disk, private
@@ -42,7 +44,7 @@ interface Rec {
   meta: Meta
   /** The ODT the session was opened from: a snapshot is only valid with it. */
   base: Uint8Array
-  /** The stored ODT is `base` (after a save it is the saved file instead). */
+  /** The stored ODT is `base` (after a save the core couldn't rebase on, it is the saved file instead). */
   storedIsBase: boolean
 }
 
@@ -188,13 +190,19 @@ export class Local {
     if (this.dirty) this.snapshotNow()
   }
 
-  /** The document was saved to its file (or as a download): the saved bytes are the baseline now. */
-  saved(bytes: Uint8Array, handle: unknown): void {
+  /**
+   * The document was saved to its file (or as a download): the saved bytes are
+   * the baseline now. `rebased`: the core adopted them as its own baseline
+   * (`Session.rebased`), so a snapshot taken from now on belongs to them.
+   */
+  saved(bytes: Uint8Array, handle: unknown, rebased: boolean): void {
     const rec = this.rec
     const store = this.store
     this.cancel()
     this.dirty = false
     if (!rec || !store) return
+    // Rebased: the saved file is the base the next snapshot belongs to.
+    if (rebased) rec.base = bytes
     rec.storedIsBase = false
     this.set('idle')
     const now = Date.now()
@@ -210,8 +218,11 @@ export class Local {
       if (handle) rec.meta.handle = handle
       await store.put({ meta: rec.meta, odt: bytes, snapshot: null })
     }).then((ok) => {
-      if (ok) this.set('stored')
-      else rec.storedIsBase = true
+      if (ok) {
+        this.set('stored')
+        // The store holds the saved bytes: that is the base when rebased.
+        rec.storedIsBase = rebased
+      } else rec.storedIsBase = !rebased
     })
   }
 
