@@ -34,7 +34,7 @@ the model and the page in both directions.
   OR LPPL-1.3+, used under MIT); on our corpus they agree with
   LibreOffice's Danish dictionary at every break point.
 - **Pagination:** widows and orphans, keep-with-next, page breaks before,
-  footnote areas, header and footer areas; table rows kept whole.
+  footnote areas, header and footer areas; table rows split across pages and header rows repeated (see `docs/phase1/m3-pages.md`).
 - **Incremental:** after an edit, re-lay out the edited paragraph and
   re-paginate from its block until a later block starts where it started
   before.

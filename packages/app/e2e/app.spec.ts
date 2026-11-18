@@ -829,3 +829,71 @@ test.describe('saving', () => {
     )
   })
 })
+
+test.describe('table rows over page breaks, and text around pictures', () => {
+  const SPLIT = 'table-rows-split-across-pages.odt'
+  const WRAP = 'wrapped-images-text-beside.odt'
+
+  test("a split row's continuation is drawn on the next page, with the header row repeated, and is clickable", async ({
+    app,
+    page,
+  }) => {
+    await app.open(SPLIT)
+    const n = await page.locator('.pages .page').count()
+    expect(n).toBeGreaterThanOrEqual(2)
+    // The header row repeats on page 2, as furniture (not in the flow).
+    await expect(page.locator('.pages .page').nth(1).locator('.furniture')).toContainText('Sag')
+    await expect(page.locator('.pages .page').nth(1).locator('.furniture')).toContainText(
+      'Afgørelse',
+    )
+    // Page 1 has the real header row, and no furniture.
+    await expect(page.locator('.pages .page').first().locator('.furniture')).toHaveCount(0)
+    // The cell's last lines are on page 2: its text there is real body text.
+    const last = page.locator('.flow span.r', { hasText: 'trin 70' }).first()
+    await last.scrollIntoViewIfNeeded()
+    await expect(last).toBeVisible()
+    const box = await last.boundingBox()
+    const paper = await page.locator('.pages .page').nth(1).boundingBox()
+    expect(box && paper).toBeTruthy()
+    expect((box?.y ?? 0) > (paper?.y ?? 1e9)).toBe(true)
+    // A click on it puts the caret in that paragraph, and typing goes there.
+    await page.mouse.click((box?.x ?? 0) + 3, (box?.y ?? 0) + (box?.height ?? 0) / 2)
+    const [flat] = await app.head()
+    expect(await app.text(flat)).toContain('trin 70')
+    await page.keyboard.type('Q')
+    await expect.poll(() => app.text(flat)).toContain('Q')
+    // The caret is drawn on page 2 too.
+    const caret = await page.locator('.caret').boundingBox()
+    expect((caret?.y ?? 0) > (paper?.y ?? 1e9)).toBe(true)
+    expect((caret?.y ?? 0) < (paper?.y ?? 0) + (paper?.height ?? 0)).toBe(true)
+  })
+
+  test('text beside a wrapped picture starts after it (or stops before it)', async ({
+    app,
+    page,
+  }) => {
+    await app.open(WRAP)
+    const images = page.locator('.flow img')
+    await expect(images).toHaveCount(3)
+    const spans = await page.locator('.flow p span.r').evaluateAll((els) =>
+      els.map((e) => {
+        const r = e.getBoundingClientRect()
+        return { x: r.x, right: r.right, y: r.y, bottom: r.bottom }
+      }),
+    )
+    // Picture 1: at the right edge, text on its left. Picture 2: at the
+    // left edge, text to its right.
+    const right = await images.nth(0).boundingBox()
+    const left = await images.nth(1).boundingBox()
+    expect(right && left).toBeTruthy()
+    const overlaps = (b: { y: number; height: number }, s: { y: number; bottom: number }) =>
+      s.bottom > b.y + 1 && s.y < b.y + b.height - 1
+    const besideRight = spans.filter((s) => overlaps(right as never, s))
+    expect(besideRight.length).toBeGreaterThan(3)
+    for (const s of besideRight) expect(s.right).toBeLessThanOrEqual((right?.x ?? 0) + 0.5)
+    const besideLeft = spans.filter((s) => overlaps(left as never, s))
+    expect(besideLeft.length).toBeGreaterThan(3)
+    for (const s of besideLeft)
+      expect(s.x).toBeGreaterThanOrEqual((left?.x ?? 0) + (left?.width ?? 0) - 0.5)
+  })
+})

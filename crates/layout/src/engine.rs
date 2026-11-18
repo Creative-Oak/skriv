@@ -14,7 +14,10 @@
 //! - **Hyphenation**: TeX patterns through `hypher` (Danish: Frank Jensen's
 //!   patterns, MIT OR LPPL-1.3+), as flagged penalties.
 //! - **Pagination**: widows and orphans, keep-with-next, page breaks before;
-//!   table rows are kept whole.
+//!   table rows split at line boundaries inside each cell (unless the row
+//!   or table says not), with the header rows repeated; text goes around
+//!   pictures (rectangular wrap), line by line with a width that depends on
+//!   where the line falls.
 //! - **Incremental**: paragraph layouts are cached by content and width.
 //!   After an edit, pagination restarts at the edited block and stops as
 //!   soon as a later block starts where it started before; everything after
@@ -66,6 +69,8 @@ pub struct Paginator {
     placed_img: Vec<Vec<(usize, PlacedImage)>>,
     /// Per block: the table cell boxes it placed.
     placed_cells: Vec<Vec<(usize, CellBox)>>,
+    /// Per block: the header rows of a table it repeats, with their page.
+    placed_rep: Vec<Vec<(usize, Furniture)>>,
     /// Per page: the page style it is in, and whether it is the first page
     /// in it (where a first-page header applies).
     page_info: Vec<(usize, bool)>,
@@ -82,14 +87,30 @@ pub struct Stats {
     pub pages_rebuilt: usize,
 }
 
-/// A table row: its height and, per paragraph, (x, y within the row,
-/// layout, flat offset within the table).
-type TableRowBox = (f32, Vec<(f32, f32, Arc<ParaBox>, usize)>);
+/// A paragraph in a table row: its x and its y within the row, its
+/// layout, its flat offset within the table, and the cell (index in the
+/// row) it is in.
+struct RowPara {
+    x: f32,
+    y: f32,
+    bx: Arc<ParaBox>,
+    flat: usize,
+    cell: usize,
+}
+
+/// A table row: its height and its paragraphs (cell by cell), the
+/// padding of each cell (top, bottom), and whether it may not be split.
+struct RowBox {
+    h: f32,
+    paras: Vec<RowPara>,
+    pads: Vec<(f32, f32)>,
+    keep: bool,
+}
 
 /// A table laid out: rows, the cells' geometry, and which rows hold
 /// together (rows joined by a row span are never split over pages).
 struct TableBox {
-    rows: Vec<TableRowBox>,
+    rows: Vec<RowBox>,
     cells: Vec<CellGeo>,
     /// Row ranges, in order, covering all rows.
     groups: Vec<Range<usize>>,
@@ -111,6 +132,8 @@ struct CellGeo {
 struct Flow {
     page: usize,
     y: f32,
+    /// Pictures on this page that text is set beside, still ahead of `y`.
+    obs: [Option<Obstacle>; MAX_OBS],
     /// Height of the footnote area already used on this page.
     notes: f32,
     /// The page style the page is in (an index into `Doc::formats`), and
@@ -118,6 +141,25 @@ struct Flow {
     master: usize,
     first: bool,
 }
+
+/// How many wrapped pictures one page keeps track of at a time.
+const MAX_OBS: usize = 3;
+
+/// A picture the text goes around (`style:wrap` left, right, parallel,
+/// dynamic or biggest): its frame with margins, from the body's left edge
+/// and top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Obstacle {
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    wrap: crate::input::Wrap,
+}
+
+/// A line needs at least this much room beside a picture, else the text
+/// skips below it (LibreOffice's minimum is about the same).
+const MIN_BESIDE: f32 = 28.35;
 
 /// A page's geometry cache while paginating: (page, master, first) and the
 /// page's spec with the space its header and footer take.
@@ -156,6 +198,9 @@ pub struct LineImg {
 #[derive(Clone, Debug)]
 pub struct PLine {
     pub range: Range<usize>,
+    /// Space above the line: a line that could not sit beside a wrapped
+    /// picture waits below it.
+    pub pre: f32,
     pub height: f32,
     pub baseline: f32,
     pub carets: Vec<f32>,
@@ -220,6 +265,7 @@ impl Paginator {
             placed: Vec::new(),
             placed_img: Vec::new(),
             placed_cells: Vec::new(),
+            placed_rep: Vec::new(),
             page_info: Vec::new(),
             pages: Pages::default(),
             stats: Stats::default(),
@@ -261,9 +307,23 @@ impl Paginator {
             return b.clone();
         }
         self.stats.paras_laid_out += 1;
-        let b = Arc::new(self.break_para(p, width));
+        let b = Arc::new(self.break_para(p, width, None));
         self.cache.insert(k, b.clone());
         b
+    }
+
+    /// Lay out one paragraph at `width` with text going around the
+    /// pictures `obs` (its first line's top is `top` from the body's top).
+    /// Not cached: the lines depend on where the paragraph sits.
+    fn para_box_wrapped(
+        &mut self,
+        p: &Para,
+        width: f32,
+        top: f32,
+        obs: &[Obstacle],
+    ) -> Arc<ParaBox> {
+        self.stats.paras_laid_out += 1;
+        Arc::new(self.break_para(p, width, Some((top, obs))))
     }
 
     fn shape(&mut self, p: &Para) -> Vec<Cl> {
@@ -408,7 +468,86 @@ impl Paginator {
         size * 0.333
     }
 
-    fn break_para(&mut self, p: &Para, width: f32) -> ParaBox {
+    /// The height of a line holding `seg`: (ascent, descent, leading,
+    /// natural height, height).
+    fn line_metrics(
+        &mut self,
+        st: &crate::input::ParaStyle,
+        seg: &[Cl],
+    ) -> (f32, f32, f32, f32, f32) {
+        let strut = self.strut(&st.font, st.size);
+        let (asc, desc, lead) = seg.iter().fold(strut, |a, c| {
+            (a.0.max(c.ascent), a.1.max(c.descent), a.2.max(c.leading))
+        });
+        let natural_h = asc + desc + lead;
+        // Proportional spacing above 100 % scales the text, not a
+        // picture standing in the line (as in LibreOffice).
+        let text_h = if seg.iter().any(|c| c.object) {
+            let (a, d, l) = seg.iter().filter(|c| !c.object).fold(strut, |a, c| {
+                (a.0.max(c.ascent), a.1.max(c.descent), a.2.max(c.leading))
+            });
+            a + d + l
+        } else {
+            natural_h
+        };
+        let height = match st.line_height {
+            LineHeight::Proportional(f) if f > 1.0 => (text_h * f).max(natural_h),
+            LineHeight::Proportional(f) => natural_h * f,
+            LineHeight::Exact(v) => v,
+            LineHeight::AtLeast(v) => natural_h.max(v),
+        };
+        (asc, desc, lead, natural_h, height)
+    }
+
+    /// First-fit line breaks with the width of each line decided by the
+    /// pictures the text goes around: a line's width and left edge depend
+    /// on where it falls. `top` is the first line's top; `geo` gets each
+    /// line's place.
+    #[allow(clippy::too_many_arguments)]
+    fn wrapped_breaks(
+        &mut self,
+        p: &Para,
+        cls: &[Cl],
+        items: &[Item],
+        width: f32,
+        top: f32,
+        obs: &[Obstacle],
+        geo: &mut Vec<LineGeo>,
+    ) -> Vec<(usize, bool, bool)> {
+        let st = &p.style;
+        let strut = self.strut(&st.font, st.size);
+        let band = strut.0 + strut.1 + strut.2;
+        let mut bottom = top;
+        let mut prev: Option<(usize, f32)> = None;
+        let mut width_of = |li: usize, start: usize| -> f32 {
+            if let Some((ps, line_top)) = prev {
+                bottom = line_top + self.line_metrics(st, &cls[ps..start]).4;
+            }
+            let l0 = st.indent_left + if li == 0 { st.first_line } else { 0.0 };
+            let r0 = width - st.indent_right;
+            let mut y = bottom;
+            let (mut l, mut r) = (l0, r0);
+            for _ in 0..16 {
+                match beside(obs, y, y + band, l0, r0) {
+                    Ok((a, b)) => {
+                        (l, r) = (a, b);
+                        break;
+                    }
+                    Err(below) => y = below.max(y + 0.01),
+                }
+            }
+            geo.push(LineGeo {
+                l,
+                avail: r - l,
+                pre: y - bottom,
+            });
+            prev = Some((start, y));
+            r - l
+        };
+        greedy_by(cls, items, &mut width_of)
+    }
+
+    fn break_para(&mut self, p: &Para, width: f32, wrap: Option<(f32, &[Obstacle])>) -> ParaBox {
         let st = &p.style;
         let cls = self.shape(p);
         let first_width = width - st.indent_left - st.indent_right - st.first_line;
@@ -417,15 +556,6 @@ impl Paginator {
         // Break candidates: (cluster index where the next line starts,
         // width if breaking here adds, penalty, flagged, is glue).
         let items = self.items(p, &cls);
-        let breaks = if justify && self.breaker == Breaker::Optimal {
-            knuth_plass(&cls, &items, first_width, rest_width, self.shrink)
-                .unwrap_or_else(|| greedy(&cls, &items, first_width, rest_width))
-        } else {
-            greedy(&cls, &items, first_width, rest_width)
-        };
-        let text_len = p.char_len();
-        let mut lines = Vec::new();
-        let mut start = 0usize;
         // Pictures anchored to the paragraph: those the text goes below
         // stack at its top, one under the other.
         let mut lead = 0.0f32;
@@ -435,16 +565,40 @@ impl Paginator {
                 YPos::From(v) if im.anchor == ImgAnchor::Para => v,
                 _ => 0.0,
             };
-            if im.anchor == ImgAnchor::Para && im.reserve {
-                anchored.push((im.clone(), lead + dy));
-                lead += dy.max(0.0) + im.h;
+            let beside = wrap.is_some() && im.wrap.beside();
+            if im.anchor == ImgAnchor::Para && im.reserve && !beside {
+                anchored.push((im.clone(), lead + dy + im.margin[0]));
+                lead += dy.max(0.0) + im.margin[0] + im.h + im.margin[2];
             } else {
-                anchored.push((im.clone(), dy));
+                let mt = if beside && im.anchor == ImgAnchor::Para {
+                    im.margin[0]
+                } else {
+                    0.0
+                };
+                anchored.push((im.clone(), dy + mt));
             }
         }
+        let mut geo: Vec<LineGeo> = Vec::new();
+        let breaks = if let Some((top, obs)) = wrap {
+            self.wrapped_breaks(p, &cls, &items, width, top + lead, obs, &mut geo)
+        } else if justify && self.breaker == Breaker::Optimal {
+            knuth_plass(&cls, &items, first_width, rest_width, self.shrink)
+                .unwrap_or_else(|| greedy(&cls, &items, first_width, rest_width))
+        } else {
+            greedy(&cls, &items, first_width, rest_width)
+        };
+        let text_len = p.char_len();
+        let mut lines = Vec::new();
+        let mut start = 0usize;
         for (li, &(end, hyphen, hard)) in breaks.iter().enumerate() {
             let last = li + 1 == breaks.len();
-            let avail = if li == 0 { first_width } else { rest_width };
+            let g = geo.get(li);
+            let avail = g.map_or(if li == 0 { first_width } else { rest_width }, |g| g.avail);
+            let base_x = g.map_or(
+                st.indent_left + if li == 0 { st.first_line } else { 0.0 },
+                |g| g.l,
+            );
+            let pre = g.map_or(0.0, |g| g.pre);
             let seg = &cls[start..end];
             // Trailing spaces hang.
             let mut vis = seg.len();
@@ -464,8 +618,7 @@ impl Paginator {
             } else {
                 0.0
             };
-            let x0 = st.indent_left
-                + if li == 0 { st.first_line } else { 0.0 }
+            let x0 = base_x
                 + match st.align {
                     Align::Center => ((avail - natural) / 2.0).max(0.0),
                     Align::End => (avail - natural).max(0.0),
@@ -560,29 +713,10 @@ impl Paginator {
                 carets.push(x);
             }
             carets.push(x);
-            let strut = self.strut(&st.font, st.size);
-            let (asc, desc, lead) = seg.iter().fold(strut, |a, c| {
-                (a.0.max(c.ascent), a.1.max(c.descent), a.2.max(c.leading))
-            });
-            let natural_h = asc + desc + lead;
-            // Proportional spacing above 100 % scales the text, not a
-            // picture standing in the line (as in LibreOffice).
-            let text_h = if seg.iter().any(|c| c.object) {
-                let (a, d, l) = seg.iter().filter(|c| !c.object).fold(strut, |a, c| {
-                    (a.0.max(c.ascent), a.1.max(c.descent), a.2.max(c.leading))
-                });
-                a + d + l
-            } else {
-                natural_h
-            };
-            let height = match st.line_height {
-                LineHeight::Proportional(f) if f > 1.0 => (text_h * f).max(natural_h),
-                LineHeight::Proportional(f) => natural_h * f,
-                LineHeight::Exact(v) => v,
-                LineHeight::AtLeast(v) => natural_h.max(v),
-            };
+            let (asc, _desc, lead, natural_h, height) = self.line_metrics(st, seg);
             lines.push(PLine {
                 range: chars_start..chars_end,
+                pre,
                 height,
                 baseline: lead / 2.0 + asc + (height - natural_h) / 2.0,
                 carets,
@@ -683,24 +817,40 @@ impl Paginator {
         let nrows = t.rows.len();
         let mut flat = 0;
         let mut heights = vec![0.0f32; nrows];
-        let mut rows: Vec<TableRowBox> = Vec::new();
+        let mut rows: Vec<RowBox> = Vec::new();
         let mut cells_geo = Vec::new();
         // Cells that span rows: (row, span, height needed).
         let mut spanning: Vec<(usize, usize, f32)> = Vec::new();
         for (r, row) in t.rows.iter().enumerate() {
             let mut col = 0;
-            let mut cells = Vec::new();
+            let mut cells: Vec<RowPara> = Vec::new();
+            let mut pads: Vec<(f32, f32)> = Vec::new();
             for cell in row {
                 let c0 = cell.col.unwrap_or(col).min(t.cols.len());
                 let c1 = (c0 + cell.colspan.max(1)).min(t.cols.len());
                 let x: f32 = t.cols[..c0].iter().sum();
                 let w: f32 = t.cols[c0..c1].iter().sum();
-                let [pt, pr, pb, pl] = cell.padding;
+                // A border takes room inside the cell, before the padding.
+                let bw = |i: usize| cell.borders[i].as_ref().map_or(0.0, |b| b.width);
+                let [pt, pr, pb, pl] = [
+                    cell.padding[0] + bw(0),
+                    cell.padding[1] + bw(1),
+                    cell.padding[2] + bw(2),
+                    cell.padding[3] + bw(3),
+                ];
                 let mut y = pt;
+                let ci = pads.len();
+                pads.push((pt, pb));
                 for p in &cell.paras {
                     let b = self.para_box(p, (w - pl - pr).max(10.0));
                     y += b.space_before + b.lead;
-                    cells.push((x + pl, y, b.clone(), flat));
+                    cells.push(RowPara {
+                        x: x + pl,
+                        y,
+                        bx: b.clone(),
+                        flat,
+                        cell: ci,
+                    });
                     y += b.lines.iter().map(|l| l.height).sum::<f32>() + b.space_after;
                     flat += 1;
                 }
@@ -723,7 +873,12 @@ impl Paginator {
                 }
                 col = c1;
             }
-            rows.push((0.0, cells));
+            rows.push(RowBox {
+                h: 0.0,
+                paras: cells,
+                pads,
+                keep: t.keep_rows.get(r).copied().unwrap_or(false),
+            });
         }
         // A cell spanning rows grows the last row it spans, if it needs to.
         for (r, span, need) in spanning {
@@ -733,7 +888,7 @@ impl Paginator {
             }
         }
         for (row, h) in rows.iter_mut().zip(&heights) {
-            row.0 = *h;
+            row.h = *h;
         }
         // Rows held together by row spans.
         let mut spans_to = (0..nrows).collect::<Vec<_>>();
@@ -782,8 +937,11 @@ impl Paginator {
         self.placed_img.resize(doc.blocks.len(), Vec::new());
         self.placed_cells.truncate(doc.blocks.len().max(from));
         self.placed_cells.resize(doc.blocks.len(), Vec::new());
+        self.placed_rep.truncate(doc.blocks.len().max(from));
+        self.placed_rep.resize(doc.blocks.len(), Vec::new());
         let mut b = from;
         while b < doc.blocks.len() {
+            state.forget_passed();
             if stop_after.is_some_and(|e| b > e) && old_starts.get(b) == Some(&state) {
                 starts.extend_from_slice(&old_starts[b..]);
                 self.starts = starts;
@@ -791,267 +949,501 @@ impl Paginator {
             }
             starts.push(state);
             self.stats.blocks_paginated += 1;
-            let mut lines: Vec<(usize, Line)> = Vec::new();
-            let mut imgs: Vec<(usize, PlacedImage)> = Vec::new();
-            let mut cell_boxes: Vec<(usize, CellBox)> = Vec::new();
+            let mut out = Placed::default();
             match &doc.blocks[b] {
                 Block::Para(p) => {
-                    let mut bx = self.para_box(p, spec.body_width());
-                    // Keep with next: this paragraph's last line and the next
-                    // block's first lines must share a page.
-                    let need_next = if bx.keep_with_next {
-                        match doc.blocks.get(b + 1) {
-                            Some(Block::Para(n)) => {
-                                let nb = self.para_box(n, spec.body_width());
-                                nb.space_before
-                                    + nb.lines
-                                        .iter()
-                                        .take(nb.orphans)
-                                        .map(|l| l.height)
-                                        .sum::<f32>()
-                            }
-                            Some(Block::Table(t)) => {
-                                let tb = self.table_rows(t);
-                                tb.rows.first().map_or(0.0, |r| r.0)
-                            }
-                            None => 0.0,
-                        }
-                    } else {
-                        0.0
-                    };
-                    // A paragraph that names a page style starts a page in it
-                    // (on an empty page it only changes that page's style).
-                    let named = doc.format_named(p.master.as_deref());
-                    if let Some(m) = named {
-                        state = Self::switch(&state, m);
-                        spec = self.spec_for(doc, &state, &mut memo);
-                        bx = self.para_box(p, spec.body_width());
-                    } else if bx.page_break_before && state.y > 0.0 {
-                        state = self.turn(doc, &state, false);
-                        spec = self.spec_for(doc, &state, &mut memo);
-                        bx = self.para_box(p, spec.body_width());
-                    }
-                    let total: f32 = bx.lead + bx.lines.iter().map(|l| l.height).sum::<f32>();
-                    let before = if state.y > 0.0 { bx.space_before } else { 0.0 };
-                    if bx.keep_with_next
-                        && state.y > 0.0
-                        && state.y + before + total + need_next + state.notes > spec.body_height()
-                    {
-                        state = self.turn(doc, &state, true);
-                        spec = self.spec_for(doc, &state, &mut memo);
-                        bx = self.para_box(p, spec.body_width());
-                    }
-                    state.y += if state.y > 0.0 { bx.space_before } else { 0.0 };
-                    // Decide page breaks inside the paragraph.
-                    let n = bx.lines.len();
-                    // Footnote height each line brings (its citations' notes).
-                    let note_h: Vec<f32> = bx
-                        .lines
-                        .iter()
-                        .map(|l| {
-                            p.notes
-                                .iter()
-                                .filter(|nt| !nt.endnote && l.range.contains(&nt.at))
-                                .map(|nt| self.note_height(nt, spec.body_width()))
-                                .sum()
-                        })
-                        .collect();
-                    let mut i = 0;
-                    while i < n {
-                        let room = spec.body_height() - state.y;
-                        let mut fit = 0;
-                        // The pictures the text starts below go with the
-                        // first line.
-                        let lead = if i == 0 { bx.lead } else { 0.0 };
-                        let mut used = lead;
-                        let mut notes = state.notes;
-                        while i + fit < n {
-                            let nh = note_h[i + fit];
-                            let sep = if nh > 0.0 && notes == 0.0 {
-                                NOTE_SEPARATOR
-                            } else {
-                                0.0
-                            };
-                            if used + bx.lines[i + fit].height + notes + nh + sep > room + 0.01 {
-                                break;
-                            }
-                            used += bx.lines[i + fit].height;
-                            notes += nh + sep;
-                            fit += 1;
-                        }
-                        if fit < n - i {
-                            // Orphans: too few lines would stay here.
-                            if i == 0 && fit < bx.orphans.min(n) && state.y > 0.0 {
-                                fit = 0;
-                            }
-                            // Widows: too few lines would go to the next page.
-                            // Pull lines over; if that leaves too few behind
-                            // (orphans), the whole paragraph moves.
-                            let left = n - i - fit;
-                            if fit > 0 && left < bx.widows {
-                                let keep = fit.saturating_sub(bx.widows - left);
-                                let min_here = if i == 0 { bx.orphans } else { 1 };
-                                fit = if keep >= min_here || state.y == 0.0 {
-                                    keep.max(1)
-                                } else {
-                                    0
-                                };
-                            }
-                            if fit == 0 && state.y == 0.0 {
-                                fit = 1; // a line taller than the page
-                            }
-                        }
-                        if i == 0 && fit > 0 {
-                            place_anchored(
-                                &bx,
-                                &spec,
-                                (spec.left, state.y),
-                                state.page,
-                                (starts_flat[b], &p.id),
-                                &mut imgs,
-                            );
-                            state.y += bx.lead;
-                        }
-                        for (k, l) in bx.lines[i..i + fit].iter().enumerate() {
-                            lines.push((
-                                state.page,
-                                line_at(l, &spec, state.y, starts_flat[b], &p.id, 0.0),
-                            ));
-                            place_line_images(
-                                l,
-                                &spec,
-                                (0.0, state.y),
-                                state.page,
-                                (starts_flat[b], &p.id),
-                                &mut imgs,
-                            );
-                            state.y += l.height;
-                            let nh = note_h[i + k];
-                            if nh > 0.0 {
-                                state.notes += nh
-                                    + if state.notes == 0.0 {
-                                        NOTE_SEPARATOR
-                                    } else {
-                                        0.0
-                                    };
-                            }
-                        }
-                        i += fit;
-                        if i < n {
-                            state = self.turn(doc, &state, true);
-                            spec = self.spec_for(doc, &state, &mut memo);
-                        }
-                    }
-                    state.y += bx.space_after;
+                    self.place_para(
+                        doc,
+                        (b, starts_flat[b]),
+                        p,
+                        &mut state,
+                        &mut spec,
+                        &mut memo,
+                        &mut out,
+                    );
                 }
                 Block::Table(t) => {
-                    if let Some(m) = doc.format_named(t.master.as_deref()) {
-                        state = Self::switch(&state, m);
-                        spec = self.spec_for(doc, &state, &mut memo);
-                    }
-                    let tb = self.table_rows(t);
-                    let paras: Vec<&Para> = t
-                        .rows
-                        .iter()
-                        .flatten()
-                        .flat_map(|c| c.paras.iter())
-                        .collect();
-                    for g in &tb.groups {
-                        let h: f32 = tb.rows[g.clone()].iter().map(|r| r.0).sum();
-                        // The footnotes of the paragraphs in these rows.
-                        let mut gn = 0.0;
-                        for (_, cells) in &tb.rows[g.clone()] {
-                            for (_, _, _, k) in cells {
-                                for nt in paras[*k].notes.iter().filter(|n| !n.endnote) {
-                                    gn += self.note_height(nt, spec.body_width());
-                                }
-                            }
-                        }
-                        let sep = if gn > 0.0 && state.notes == 0.0 {
-                            NOTE_SEPARATOR
-                        } else {
-                            0.0
-                        };
-                        if state.y > 0.0
-                            && state.y + h + state.notes + gn + sep > spec.body_height()
-                        {
-                            state = self.turn(doc, &state, true);
-                            spec = self.spec_for(doc, &state, &mut memo);
-                        }
-                        let mut top = state.y;
-                        let mut row_tops = Vec::new();
-                        for r in g.clone() {
-                            row_tops.push(top);
-                            let (rh, cells) = &tb.rows[r];
-                            for (x, y, bx, k) in cells {
-                                let mut yy = top + y;
-                                let who = (starts_flat[b] + k, paras[*k].id.as_str());
-                                place_anchored(
-                                    bx,
-                                    &spec,
-                                    (spec.left + *x, yy - bx.lead),
-                                    state.page,
-                                    who,
-                                    &mut imgs,
-                                );
-                                for l in &bx.lines {
-                                    lines.push((
-                                        state.page,
-                                        line_at(
-                                            l,
-                                            &spec,
-                                            yy,
-                                            starts_flat[b] + k,
-                                            &paras[*k].id,
-                                            *x,
-                                        ),
-                                    ));
-                                    place_line_images(
-                                        l,
-                                        &spec,
-                                        (*x, yy),
-                                        state.page,
-                                        who,
-                                        &mut imgs,
-                                    );
-                                    yy += l.height;
-                                }
-                            }
-                            top += rh;
-                        }
-                        for c in tb.cells.iter().filter(|c| g.contains(&c.row)) {
-                            let y0 = row_tops[c.row - g.start];
-                            let y1 = (c.row..(c.row + c.span).min(g.end))
-                                .map(|r| tb.rows[r].0)
-                                .sum::<f32>();
-                            let [top_b, right_b, bottom_b, left_b] = c.borders.clone();
-                            cell_boxes.push((
-                                state.page,
-                                CellBox {
-                                    x: spec.left + c.x,
-                                    y: spec.body_top() + y0,
-                                    w: c.w,
-                                    h: y1,
-                                    top: top_b,
-                                    bottom: bottom_b,
-                                    left: left_b,
-                                    right: right_b,
-                                    background: c.background.clone(),
-                                },
-                            ));
-                        }
-                        state.y += h;
-                        state.notes += gn + sep;
-                    }
+                    self.place_table(
+                        doc,
+                        (b, starts_flat[b]),
+                        t,
+                        &mut state,
+                        &mut spec,
+                        &mut memo,
+                        &mut out,
+                    );
                 }
             }
-            self.placed[b] = lines;
-            self.placed_img[b] = imgs;
-            self.placed_cells[b] = cell_boxes;
+            self.placed[b] = out.lines;
+            self.placed_img[b] = out.imgs;
+            self.placed_cells[b] = out.cells;
+            self.placed_rep[b] = out.rep;
             b += 1;
         }
         self.starts = starts;
         doc.blocks.len()
+    }
+
+    /// The layout of a body paragraph at the current place: text goes
+    /// around the pictures on the page (its own and those above it).
+    fn body_box(&mut self, p: &Para, spec: &PageSpec, st: &Flow) -> Arc<ParaBox> {
+        let before = if st.y > 0.0 {
+            p.style.space_before
+        } else {
+            0.0
+        };
+        let top = st.y + before;
+        let width = spec.body_width();
+        let own = own_obstacles(p, spec, top, st.page);
+        let has_beside = p
+            .images
+            .iter()
+            .any(|i| i.anchor != ImgAnchor::AsChar && i.wrap.beside());
+        let mut obs: Vec<Obstacle> = st.obs.iter().flatten().copied().collect();
+        obs.extend(own);
+        if !has_beside && obs.is_empty() {
+            return self.para_box(p, width);
+        }
+        if !has_beside {
+            // Pictures from above: only paragraphs they reach are affected.
+            let plain = self.para_box(p, width);
+            let h = plain.lead + plain.lines.iter().map(|l| l.height).sum::<f32>();
+            if !obs.iter().any(|o| o.y0 < top + h && o.y1 > top) {
+                return plain;
+            }
+        }
+        self.para_box_wrapped(p, width, top, &obs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_para(
+        &mut self,
+        doc: &Doc,
+        (b, flat0): (usize, usize),
+        p: &Para,
+        state: &mut Flow,
+        spec: &mut PageSpec,
+        memo: &mut SpecMemo,
+        out: &mut Placed,
+    ) {
+        let mut bx = self.body_box(p, spec, state);
+        // Keep with next: this paragraph's last line and the next
+        // block's first lines must share a page.
+        let need_next = if bx.keep_with_next {
+            match doc.blocks.get(b + 1) {
+                Some(Block::Para(n)) => {
+                    let nb = self.para_box(n, spec.body_width());
+                    nb.space_before
+                        + nb.lines
+                            .iter()
+                            .take(nb.orphans)
+                            .map(|l| l.height)
+                            .sum::<f32>()
+                }
+                Some(Block::Table(t)) => {
+                    let tb = self.table_rows(t);
+                    tb.rows.first().map_or(0.0, |r| r.h)
+                }
+                None => 0.0,
+            }
+        } else {
+            0.0
+        };
+        // A paragraph that names a page style starts a page in it
+        // (on an empty page it only changes that page's style).
+        let named = doc.format_named(p.master.as_deref());
+        if let Some(m) = named {
+            *state = Self::switch(state, m);
+            *spec = self.spec_for(doc, state, memo);
+            bx = self.body_box(p, spec, state);
+        } else if bx.page_break_before && state.y > 0.0 {
+            *state = self.turn(doc, state, false);
+            *spec = self.spec_for(doc, state, memo);
+            bx = self.body_box(p, spec, state);
+        }
+        let total: f32 = bx.lead + bx.lines.iter().map(|l| l.pre + l.height).sum::<f32>();
+        let before = if state.y > 0.0 { bx.space_before } else { 0.0 };
+        if bx.keep_with_next
+            && state.y > 0.0
+            && state.y + before + total + need_next + state.notes > spec.body_height()
+        {
+            *state = self.turn(doc, state, true);
+            *spec = self.spec_for(doc, state, memo);
+            bx = self.body_box(p, spec, state);
+        }
+        state.y += if state.y > 0.0 { bx.space_before } else { 0.0 };
+        // Decide page breaks inside the paragraph.
+        let n = bx.lines.len();
+        // Footnote height each line brings (its citations' notes).
+        let note_h: Vec<f32> = bx
+            .lines
+            .iter()
+            .map(|l| {
+                p.notes
+                    .iter()
+                    .filter(|nt| !nt.endnote && l.range.contains(&nt.at))
+                    .map(|nt| self.note_height(nt, spec.body_width()))
+                    .sum()
+            })
+            .collect();
+        let mut i = 0;
+        while i < n {
+            let room = spec.body_height() - state.y;
+            let mut fit = 0;
+            // The pictures the text starts below go with the
+            // first line.
+            let lead = if i == 0 { bx.lead } else { 0.0 };
+            let mut used = lead;
+            let mut notes = state.notes;
+            while i + fit < n {
+                let nh = note_h[i + fit];
+                let sep = if nh > 0.0 && notes == 0.0 {
+                    NOTE_SEPARATOR
+                } else {
+                    0.0
+                };
+                // A line waiting below a picture doesn't wait at the top
+                // of a page.
+                let pre = if state.y <= 0.0 && used <= 0.0 {
+                    0.0
+                } else {
+                    bx.lines[i + fit].pre
+                };
+                let h = pre + bx.lines[i + fit].height;
+                if used + h + notes + nh + sep > room + 0.01 {
+                    break;
+                }
+                used += h;
+                notes += nh + sep;
+                fit += 1;
+            }
+            if fit < n - i {
+                // Orphans: too few lines would stay here.
+                if i == 0 && fit < bx.orphans.min(n) && state.y > 0.0 {
+                    fit = 0;
+                }
+                // Widows: too few lines would go to the next page.
+                // Pull lines over; if that leaves too few behind
+                // (orphans), the whole paragraph moves.
+                let left = n - i - fit;
+                if fit > 0 && left < bx.widows {
+                    let keep = fit.saturating_sub(bx.widows - left);
+                    let min_here = if i == 0 { bx.orphans } else { 1 };
+                    fit = if keep >= min_here || state.y == 0.0 {
+                        keep.max(1)
+                    } else {
+                        0
+                    };
+                }
+                if fit == 0 && state.y == 0.0 {
+                    fit = 1; // a line taller than the page
+                }
+            }
+            if i == 0 && fit > 0 {
+                place_anchored(
+                    &bx,
+                    spec,
+                    (spec.left, state.y),
+                    state.page,
+                    (flat0, &p.id),
+                    &mut out.imgs,
+                );
+                for o in own_obstacles(p, spec, state.y, state.page) {
+                    state.add_obstacle(o);
+                }
+                state.y += bx.lead;
+            }
+            for (k, l) in bx.lines[i..i + fit].iter().enumerate() {
+                if state.y > 0.0 {
+                    state.y += l.pre;
+                }
+                out.lines
+                    .push((state.page, line_at(l, spec, state.y, flat0, &p.id, 0.0)));
+                place_line_images(
+                    l,
+                    spec,
+                    (0.0, state.y),
+                    state.page,
+                    (flat0, &p.id),
+                    &mut out.imgs,
+                );
+                state.y += l.height;
+                let nh = note_h[i + k];
+                if nh > 0.0 {
+                    state.notes += nh
+                        + if state.notes == 0.0 {
+                            NOTE_SEPARATOR
+                        } else {
+                            0.0
+                        };
+                }
+            }
+            i += fit;
+            if i < n {
+                *state = self.turn(doc, state, true);
+                *spec = self.spec_for(doc, state, memo);
+            }
+        }
+        state.y += bx.space_after;
+    }
+
+    /// The footnotes cited in lines `lines` of the paragraphs of a table.
+    fn table_notes(&mut self, notes: &[&crate::input::Note], width: f32) -> f32 {
+        notes.iter().map(|n| self.note_height(n, width)).sum()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_table(
+        &mut self,
+        doc: &Doc,
+        (b, flat0): (usize, usize),
+        t: &crate::input::Table,
+        state: &mut Flow,
+        spec: &mut PageSpec,
+        memo: &mut SpecMemo,
+        out: &mut Placed,
+    ) {
+        if let Some(m) = doc.format_named(t.master.as_deref()) {
+            *state = Self::switch(state, m);
+            *spec = self.spec_for(doc, state, memo);
+        }
+        let tb = self.table_rows(t);
+        let paras: Vec<&Para> = t
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|c| c.paras.iter())
+            .collect();
+        let nrows = t.rows.len();
+        // Header rows repeat on the pages the table goes on over (not all
+        // of its rows).
+        let header = if t.header_rows < nrows {
+            t.header_rows
+        } else {
+            0
+        };
+        let table_h: f32 = tb.rows.iter().map(|r| r.h).sum();
+        let whole = t.no_split && table_h <= spec.body_height();
+        let groups: Vec<Range<usize>> = if whole {
+            std::iter::once(0..nrows).collect()
+        } else {
+            tb.groups.clone()
+        };
+        let mut cx = TableCx {
+            doc,
+            b,
+            flat0,
+            tb: &tb,
+            paras: &paras,
+            header,
+            started: false,
+            floor: 0.0,
+        };
+        for g in &groups {
+            let h: f32 = tb.rows[g.clone()].iter().map(|r| r.h).sum();
+            // The footnotes of the paragraphs in these rows.
+            let mut gn_notes: Vec<&crate::input::Note> = Vec::new();
+            for r in &tb.rows[g.clone()] {
+                for rp in &r.paras {
+                    gn_notes.extend(paras[rp.flat].notes.iter().filter(|n| !n.endnote));
+                }
+            }
+            let gn = self.table_notes(&gn_notes, spec.body_width());
+            let sep = if gn > 0.0 && state.notes == 0.0 {
+                NOTE_SEPARATOR
+            } else {
+                0.0
+            };
+            let fits = state.y + h + state.notes + gn + sep <= spec.body_height();
+            let splittable = g.len() == 1 && !tb.rows[g.start].keep && !whole;
+            if !fits && splittable {
+                self.split_row(&mut cx, g.start, state, spec, memo, out);
+                cx.started = true;
+                continue;
+            }
+            if !fits && state.y > cx.floor + 0.01 {
+                self.table_turn(&mut cx, g.start, state, spec, memo, out);
+            }
+            // The rows go on the page, one under the other.
+            let mut top = state.y;
+            let mut row_tops = Vec::new();
+            for r in g.clone() {
+                row_tops.push(top);
+                let row = &tb.rows[r];
+                let part = RowPart::whole(row);
+                let from = vec![0; row.paras.len()];
+                let (lines, imgs) = place_part(row, &part, &from, spec, top, state.page, &|k| {
+                    (flat0 + k, paras[k].id.clone())
+                });
+                out.lines
+                    .extend(lines.into_iter().map(|(_, l)| (state.page, l)));
+                out.imgs.extend(imgs);
+                top += row.h;
+            }
+            for c in tb.cells.iter().filter(|c| g.contains(&c.row)) {
+                let y0 = row_tops[c.row - g.start];
+                let y1 = (c.row..(c.row + c.span).min(g.end))
+                    .map(|r| tb.rows[r].h)
+                    .sum::<f32>();
+                out.cells.push((state.page, cell_box(c, spec, y0, y1)));
+            }
+            state.y += h;
+            state.notes += gn + sep;
+            cx.started = true;
+        }
+    }
+
+    /// Go on to the next page in the middle of a table: the header rows
+    /// repeat there, if the table is past them.
+    fn table_turn(
+        &mut self,
+        cx: &mut TableCx,
+        row: usize,
+        state: &mut Flow,
+        spec: &mut PageSpec,
+        memo: &mut SpecMemo,
+        out: &mut Placed,
+    ) {
+        *state = self.turn(cx.doc, state, true);
+        *spec = self.spec_for(cx.doc, state, memo);
+        cx.floor = 0.0;
+        if cx.started && cx.header > 0 && row >= cx.header {
+            let mut f = Furniture::default();
+            let mut imgs = Vec::new();
+            let mut top = 0.0f32;
+            let mut tops = Vec::new();
+            for r in 0..cx.header {
+                tops.push(top);
+                let row = &cx.tb.rows[r];
+                let part = RowPart::whole(row);
+                let from = vec![0; row.paras.len()];
+                let (lines, im) = place_part(row, &part, &from, spec, top, state.page, &|k| {
+                    (crate::FURNITURE, format!("hf:t{}.{}.{}", cx.b, r, k))
+                });
+                for (k, l) in lines {
+                    f.texts.push(cx.paras[k].text.clone());
+                    f.lines.push(l);
+                }
+                imgs.extend(im);
+                top += row.h;
+            }
+            f.images = imgs.into_iter().map(|(_, i)| i).collect();
+            for c in cx.tb.cells.iter().filter(|c| c.row < cx.header) {
+                let y1 = (c.row..(c.row + c.span).min(cx.header))
+                    .map(|r| cx.tb.rows[r].h)
+                    .sum::<f32>();
+                f.cells.push(cell_box(c, spec, tops[c.row], y1));
+            }
+            state.y = top;
+            cx.floor = top;
+            out.rep.push((state.page, f));
+        }
+    }
+
+    /// Place one row that doesn't fit in what is left of the page, in
+    /// parts: each cell's lines go on while they fit, the rest of the row
+    /// goes on the next page.
+    #[allow(clippy::too_many_arguments)]
+    fn split_row(
+        &mut self,
+        cx: &mut TableCx,
+        r: usize,
+        state: &mut Flow,
+        spec: &mut PageSpec,
+        memo: &mut SpecMemo,
+        out: &mut Placed,
+    ) {
+        let tb = cx.tb;
+        let row = &tb.rows[r];
+        let mut from = vec![0usize; row.paras.len()];
+        loop {
+            let at_top = state.y <= cx.floor + 0.01;
+            let room = spec.body_height() - state.y - state.notes;
+            let mut avail = room;
+            let mut chosen: Option<(RowPart, f32, f32)> = None;
+            // The footnotes the lines bring take room too: shrink the part
+            // until the lines and their notes fit together.
+            for _ in 0..8 {
+                let part = RowPart::split(row, &from, avail, false);
+                if part.take.iter().all(|&n| n == 0) {
+                    break;
+                }
+                let (gn, sep) = self.part_notes(cx, row, &part, &from, state.notes, spec);
+                let over = part.h + gn + sep - room;
+                if over <= 0.01 {
+                    chosen = Some((part, gn, sep));
+                    break;
+                }
+                avail -= over;
+                if avail <= 0.0 {
+                    break;
+                }
+            }
+            let (part, gn, sep) = match chosen {
+                Some(c) => c,
+                None if !at_top => {
+                    self.table_turn(cx, r, state, spec, memo, out);
+                    continue;
+                }
+                None => {
+                    // Nothing fits even on an empty page: one line each.
+                    let part = RowPart::split(row, &from, room, true);
+                    let (gn, sep) = self.part_notes(cx, row, &part, &from, state.notes, spec);
+                    (part, gn, sep)
+                }
+            };
+            let page = state.page;
+            let (lines, imgs) = place_part(row, &part, &from, spec, state.y, page, &|k| {
+                (cx.flat0 + k, cx.paras[k].id.clone())
+            });
+            out.lines.extend(lines.into_iter().map(|(_, l)| (page, l)));
+            out.imgs.extend(imgs);
+            for c in cx.tb.cells.iter().filter(|c| c.row == r) {
+                out.cells.push((page, cell_box(c, spec, state.y, part.h)));
+            }
+            state.y += part.h;
+            state.notes += gn + sep;
+            if part.done {
+                return;
+            }
+            for (f, t) in from.iter_mut().zip(&part.take) {
+                *f += t;
+            }
+            cx.started = true;
+            self.table_turn(cx, r, state, spec, memo, out);
+        }
+    }
+
+    /// The height the footnotes of the lines in a row part take.
+    fn part_notes(
+        &mut self,
+        cx: &TableCx,
+        row: &RowBox,
+        part: &RowPart,
+        from: &[usize],
+        have: f32,
+        spec: &PageSpec,
+    ) -> (f32, f32) {
+        let mut notes: Vec<&crate::input::Note> = Vec::new();
+        for (i, rp) in row.paras.iter().enumerate() {
+            if part.take[i] == 0 {
+                continue;
+            }
+            let lines = &rp.bx.lines[from[i]..from[i] + part.take[i]];
+            notes.extend(
+                cx.paras[rp.flat]
+                    .notes
+                    .iter()
+                    .filter(|n| !n.endnote && lines.iter().any(|l| l.range.contains(&n.at))),
+            );
+        }
+        let gn = self.table_notes(&notes, spec.body_width());
+        let sep = if gn > 0.0 && have == 0.0 {
+            NOTE_SEPARATOR
+        } else {
+            0.0
+        };
+        (gn, sep)
     }
 
     /// Rebuild pages `first..=last` from the placed lines.
@@ -1087,6 +1479,8 @@ impl Paginator {
         self.placed_img
             .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
         self.placed_cells
+            .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
+        self.placed_rep
             .splice(first..after, std::iter::repeat_n(Vec::new(), inserted));
         // A keep-with-next paragraph before the splice depends on it.
         let mut b = first;
@@ -1142,6 +1536,15 @@ impl Paginator {
                     self.pages.pages[*pg].cells.push(c.clone());
                 }
             }
+            for (pg, f) in &self.placed_rep[b] {
+                if (first..=last).contains(pg) {
+                    let r = &mut self.pages.pages[*pg].repeated;
+                    r.lines.extend(f.lines.iter().cloned());
+                    r.texts.extend(f.texts.iter().cloned());
+                    r.images.extend(f.images.iter().cloned());
+                    r.cells.extend(f.cells.iter().cloned());
+                }
+            }
         }
         // A picture can be fixed to a page other than its paragraph's, so
         // every block's pictures are looked at (there are few).
@@ -1177,6 +1580,48 @@ impl Paginator {
     }
 }
 
+/// Where a picture anchored to a paragraph or a page is: x, y from the
+/// page's top-left, and the page. `at` is the container's left edge and
+/// the top of the space reserved for the pictures (from the body's top),
+/// `width` the container's width, `dy` the offset from that top.
+fn anchor_pos(
+    im: &Img,
+    dy: f32,
+    spec: &crate::input::PageSpec,
+    at: (f32, f32),
+    width: f32,
+    page: usize,
+) -> (f32, f32, usize) {
+    let (cx, cw) = if im.x_page {
+        (0.0, spec.width)
+    } else {
+        (at.0, width)
+    };
+    let x = cx
+        + match im.x {
+            XPos::From(v) => v,
+            XPos::Center => (cw - im.w) / 2.0,
+            XPos::End => cw - im.w,
+        };
+    let (y, pg) = if im.anchor == ImgAnchor::Page {
+        let (cy, ch) = if im.y_page {
+            (0.0, spec.height)
+        } else {
+            (spec.body_top(), spec.body_height())
+        };
+        let y = cy
+            + match im.y {
+                YPos::From(v) => v,
+                YPos::Middle => (ch - im.h) / 2.0,
+                YPos::End => ch - im.h,
+            };
+        (y, im.page.unwrap_or(page))
+    } else {
+        (spec.body_top() + at.1 + dy, page)
+    };
+    (x, y, pg)
+}
+
 /// The pictures anchored to a paragraph (not in a line), once the page and
 /// the top of its picture space are known. `at` is the container's left
 /// edge and the top of the space reserved for them.
@@ -1189,33 +1634,7 @@ fn place_anchored(
     out: &mut Vec<(usize, PlacedImage)>,
 ) {
     for (im, dy) in &bx.anchored {
-        let (cx, cw) = if im.x_page {
-            (0.0, spec.width)
-        } else {
-            (at.0, bx.width)
-        };
-        let x = cx
-            + match im.x {
-                XPos::From(v) => v,
-                XPos::Center => (cw - im.w) / 2.0,
-                XPos::End => cw - im.w,
-            };
-        let (y, pg) = if im.anchor == ImgAnchor::Page {
-            let (cy, ch) = if im.y_page {
-                (0.0, spec.height)
-            } else {
-                (spec.body_top(), spec.body_height())
-            };
-            let y = cy
-                + match im.y {
-                    YPos::From(v) => v,
-                    YPos::Middle => (ch - im.h) / 2.0,
-                    YPos::End => ch - im.h,
-                };
-            (y, im.page.unwrap_or(page))
-        } else {
-            (spec.body_top() + at.1 + dy, page)
-        };
+        let (x, y, pg) = anchor_pos(im, *dy, spec, at, bx.width, page);
         out.push((
             pg,
             PlacedImage {
@@ -1383,6 +1802,7 @@ impl Paginator {
                 self.placed.clear();
                 self.placed_img.clear();
                 self.placed_cells.clear();
+                self.placed_rep.clear();
                 self.pages.pages.clear();
                 self.paginate_from(
                     doc,
@@ -1390,6 +1810,7 @@ impl Paginator {
                     Flow {
                         page: 0,
                         y: 0.0,
+                        obs: [None; MAX_OBS],
                         notes: 0.0,
                         master: doc.first_format.min(doc.formats.len().saturating_sub(1)),
                         first: true,
@@ -1422,6 +1843,7 @@ impl Paginator {
             Flow {
                 page: st.page + 1,
                 y: 0.0,
+                obs: [None; MAX_OBS],
                 notes: 0.0,
                 master: m,
                 first: true,
@@ -1452,6 +1874,7 @@ impl Paginator {
         Flow {
             page: st.page + 1,
             y: 0.0,
+            obs: [None; MAX_OBS],
             notes: 0.0,
             master,
             first,
@@ -1598,32 +2021,33 @@ impl Paginator {
                         .collect();
                     let mut row_top = y;
                     let mut row_tops = Vec::new();
-                    for (rh, cells) in &tb.rows {
+                    for row in &tb.rows {
                         row_tops.push(row_top);
-                        for (x, dy, bx, k) in cells {
+                        for rp in &row.paras {
+                            let (x, bx, k) = (rp.x, &rp.bx, rp.flat);
                             let id = format!("hf:{tag}{bi}.{k}");
-                            let mut yy = row_top + dy;
+                            let mut yy = row_top + rp.y;
                             place_anchored(
                                 bx,
                                 &fs,
-                                (fs.left + *x, yy - bx.lead),
+                                (fs.left + x, yy - bx.lead),
                                 0,
                                 (FURNITURE, &id),
                                 &mut imgs,
                             );
                             for l in &bx.lines {
-                                out.lines.push(line_at(l, &fs, yy, FURNITURE, &id, *x));
-                                out.texts.push(paras[*k].text.clone());
-                                place_line_images(l, &fs, (*x, yy), 0, (FURNITURE, &id), &mut imgs);
+                                out.lines.push(line_at(l, &fs, yy, FURNITURE, &id, x));
+                                out.texts.push(paras[k].text.clone());
+                                place_line_images(l, &fs, (x, yy), 0, (FURNITURE, &id), &mut imgs);
                                 yy += l.height;
                             }
                         }
-                        row_top += rh;
+                        row_top += row.h;
                     }
                     for c in &tb.cells {
                         let y1: f32 = tb.rows[c.row..(c.row + c.span).min(tb.rows.len())]
                             .iter()
-                            .map(|r| r.0)
+                            .map(|r| r.h)
                             .sum();
                         let [t_, r_, b_, l_] = c.borders.clone();
                         out.cells.push(CellBox {
@@ -1888,13 +2312,67 @@ fn measure(cls: &[Cl], a: usize, b: usize) -> (f32, f32, f32) {
     (w, st, sh)
 }
 
+/// Where a line sits when the text goes around pictures: its left edge
+/// and width (from the body's left edge), and the space above it.
+#[derive(Clone, Copy, Debug)]
+struct LineGeo {
+    l: f32,
+    avail: f32,
+    pre: f32,
+}
+
+/// The room for a line spanning `y0..y1` between `left` and `right`, with
+/// text going around `obs`; or, if there is too little, `Err(y)`: the
+/// line goes below the picture, to `y`.
+fn beside(obs: &[Obstacle], y0: f32, y1: f32, left: f32, right: f32) -> Result<(f32, f32), f32> {
+    use crate::input::Wrap;
+    let (mut l, mut r) = (left, right);
+    let mut below: Option<f32> = None;
+    for o in obs.iter().filter(|o| o.y0 < y1 && o.y1 > y0) {
+        if o.x1 <= l || o.x0 >= r {
+            continue;
+        }
+        let lp = (o.x0 - l).max(0.0);
+        let rp = (r - o.x1).max(0.0);
+        let left_side = match o.wrap {
+            Wrap::Left => true,
+            Wrap::Right => false,
+            _ => lp >= rp,
+        };
+        let (room, new) = if left_side {
+            (lp, (l, l + lp))
+        } else {
+            (rp, (r - rp, r))
+        };
+        if room < MIN_BESIDE {
+            below = Some(below.map_or(o.y1, |b: f32| b.max(o.y1)));
+        } else {
+            (l, r) = new;
+        }
+    }
+    match below {
+        Some(y) => Err(y),
+        None => Ok((l, r)),
+    }
+}
+
 /// First fit. Returns (end cluster, hyphenated, hard break) per line.
 fn greedy(cls: &[Cl], items: &[Item], first: f32, rest: f32) -> Vec<(usize, bool, bool)> {
+    greedy_by(cls, items, &mut |li, _| if li == 0 { first } else { rest })
+}
+
+/// First fit with the width of each line given by `width_of(line index,
+/// the cluster it starts at)`, called once per line, in order.
+fn greedy_by(
+    cls: &[Cl],
+    items: &[Item],
+    width_of: &mut dyn FnMut(usize, usize) -> f32,
+) -> Vec<(usize, bool, bool)> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut k = 0;
     while start < cls.len() {
-        let width = if out.is_empty() { first } else { rest };
+        let width = width_of(out.len(), start);
         let mut best: Option<usize> = None;
         while k < items.len() && items[k].at <= start {
             k += 1;
@@ -2073,4 +2551,244 @@ fn knuth_plass(
     }
     out.reverse();
     Some(out)
+}
+
+/// What one block placed.
+#[derive(Default)]
+struct Placed {
+    lines: Vec<(usize, Line)>,
+    imgs: Vec<(usize, PlacedImage)>,
+    cells: Vec<(usize, CellBox)>,
+    /// A table's header rows repeated on the pages it goes on over.
+    rep: Vec<(usize, Furniture)>,
+}
+
+/// A table being placed.
+struct TableCx<'a> {
+    doc: &'a Doc,
+    b: usize,
+    flat0: usize,
+    tb: &'a TableBox,
+    paras: &'a [&'a Para],
+    header: usize,
+    /// Something of the table is on a page already.
+    started: bool,
+    /// Where the rows start on this page (below repeated header rows).
+    floor: f32,
+}
+
+/// The part of a row that goes on one page: per paragraph of the row, the
+/// y of its first line here (within the part) and how many of its lines
+/// go here.
+struct RowPart {
+    ys: Vec<f32>,
+    take: Vec<usize>,
+    h: f32,
+    /// Nothing of the row is left for another page.
+    done: bool,
+}
+
+impl RowPart {
+    fn whole(row: &RowBox) -> RowPart {
+        RowPart {
+            ys: row.paras.iter().map(|p| p.y).collect(),
+            take: row.paras.iter().map(|p| p.bx.lines.len()).collect(),
+            h: row.h,
+            done: true,
+        }
+    }
+
+    /// As much of the row, from line `from[i]` of each paragraph, as fits in
+    /// `avail` points (padding included): in each cell the paragraphs and
+    /// lines go on in order until one doesn't fit; widows and orphans
+    /// hold. `force`: at least one line in each cell, whatever the room.
+    fn split(row: &RowBox, from: &[usize], avail: f32, force: bool) -> RowPart {
+        let nc = row.pads.len();
+        let mut cursor: Vec<f32> = row.pads.iter().map(|p| p.0).collect();
+        let mut blocked = vec![false; nc];
+        let mut started = vec![false; nc];
+        let mut ys = vec![0.0f32; row.paras.len()];
+        let mut take = vec![0usize; row.paras.len()];
+        for (i, rp) in row.paras.iter().enumerate() {
+            let c = rp.cell;
+            let bx = &rp.bx;
+            let n = bx.lines.len();
+            let a = from[i];
+            ys[i] = cursor[c];
+            if a >= n || blocked[c] {
+                continue;
+            }
+            let fresh = a == 0;
+            let pre = if fresh {
+                bx.space_before + bx.lead
+            } else {
+                0.0
+            };
+            let limit = avail - row.pads[c].1;
+            let top = cursor[c] + pre;
+            let mut y = top;
+            let mut fit = 0;
+            while a + fit < n && y + bx.lines[a + fit].height <= limit + 0.01 {
+                y += bx.lines[a + fit].height;
+                fit += 1;
+            }
+            let rest = n - a;
+            if fit < rest {
+                if fresh && fit < bx.orphans.min(n) {
+                    fit = 0;
+                }
+                let left = rest - fit;
+                if fit > 0 && left < bx.widows {
+                    let keep = fit.saturating_sub(bx.widows - left);
+                    let min_here = if fresh { bx.orphans } else { 1 };
+                    fit = if keep >= min_here { keep } else { 0 };
+                }
+            }
+            if fit == 0 && force && !started[c] {
+                fit = 1;
+            }
+            started[c] |= fit > 0;
+            ys[i] = top;
+            take[i] = fit;
+            let end = top + bx.lines[a..a + fit].iter().map(|l| l.height).sum::<f32>();
+            if fit < rest {
+                blocked[c] = true;
+                if fit > 0 {
+                    cursor[c] = end;
+                }
+            } else {
+                cursor[c] = end + bx.space_after;
+            }
+        }
+        let mut h = (0..nc)
+            .map(|c| cursor[c] + row.pads[c].1)
+            .fold(0.0f32, f32::max);
+        if !force {
+            h = h.min(avail);
+        }
+        let done = row
+            .paras
+            .iter()
+            .enumerate()
+            .all(|(i, rp)| from[i] + take[i] >= rp.bx.lines.len());
+        RowPart { ys, take, h, done }
+    }
+}
+
+/// Lines (with the index in the table of their paragraph) and pictures.
+type PartPlaced = (Vec<(usize, Line)>, Vec<(usize, PlacedImage)>);
+
+/// The lines and pictures of a row part, `top` from the body's top.
+/// `who(k)` gives the paragraph (flat index, id) a line belongs to, k
+/// being its index in the table.
+fn place_part(
+    row: &RowBox,
+    part: &RowPart,
+    from: &[usize],
+    spec: &PageSpec,
+    top: f32,
+    page: usize,
+    who: &dyn Fn(usize) -> (usize, String),
+) -> PartPlaced {
+    let mut lines = Vec::new();
+    let mut imgs = Vec::new();
+    for (i, rp) in row.paras.iter().enumerate() {
+        let take = part.take[i];
+        if take == 0 {
+            continue;
+        }
+        let (para, id) = who(rp.flat);
+        let mut yy = top + part.ys[i];
+        if from[i] == 0 {
+            place_anchored(
+                &rp.bx,
+                spec,
+                (spec.left + rp.x, yy - rp.bx.lead),
+                page,
+                (para, &id),
+                &mut imgs,
+            );
+        }
+        for l in &rp.bx.lines[from[i]..from[i] + take] {
+            lines.push((rp.flat, line_at(l, spec, yy, para, &id, rp.x)));
+            place_line_images(l, spec, (rp.x, yy), page, (para, &id), &mut imgs);
+            yy += l.height;
+        }
+    }
+    (lines, imgs)
+}
+
+/// A cell's box on the page, `y0` from the body's top and `h` high.
+fn cell_box(c: &CellGeo, spec: &PageSpec, y0: f32, h: f32) -> CellBox {
+    let [top, right, bottom, left] = c.borders.clone();
+    CellBox {
+        x: spec.left + c.x,
+        y: spec.body_top() + y0,
+        w: c.w,
+        h,
+        top,
+        bottom,
+        left,
+        right,
+        background: c.background.clone(),
+    }
+}
+
+/// The pictures a paragraph has text go beside (`style:wrap` left, right,
+/// parallel, dynamic, biggest), as frames from the body's left edge and
+/// top, if the paragraph's text starts at `top` on `page`.
+fn own_obstacles(p: &Para, spec: &PageSpec, top: f32, page: usize) -> Vec<Obstacle> {
+    let mut out = Vec::new();
+    for im in p
+        .images
+        .iter()
+        .filter(|i| i.anchor != ImgAnchor::AsChar && i.wrap.beside())
+    {
+        let dy = match im.y {
+            YPos::From(v) if im.anchor == ImgAnchor::Para => v + im.margin[0],
+            _ => 0.0,
+        };
+        let (x, y, pg) = anchor_pos(im, dy, spec, (spec.left, top), spec.body_width(), page);
+        if pg != page {
+            continue;
+        }
+        let [mt, mr, mb, ml] = im.margin;
+        out.push(Obstacle {
+            // LibreOffice keeps the margins on both sides of the frame
+            // clear of text (measured: 17 pt for 0.3 cm margins each side).
+            x0: x - spec.left - ml - mr,
+            x1: x + im.w - spec.left + ml + mr,
+            y0: y - spec.body_top() - mt,
+            y1: y + im.h - spec.body_top() + mb,
+            wrap: im.wrap,
+        });
+    }
+    out
+}
+
+impl Flow {
+    /// Forget pictures the text has gone past.
+    fn forget_passed(&mut self) {
+        let mut keep = [None; MAX_OBS];
+        let mut n = 0;
+        for o in self.obs.iter().flatten() {
+            if o.y1 > self.y + 0.01 {
+                keep[n] = Some(*o);
+                n += 1;
+            }
+        }
+        self.obs = keep;
+    }
+
+    fn add_obstacle(&mut self, o: Obstacle) {
+        if let Some(slot) = self.obs.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(o);
+        } else if let Some(slot) = self
+            .obs
+            .iter_mut()
+            .min_by(|a, b| a.map_or(0.0, |o| o.y1).total_cmp(&b.map_or(0.0, |o| o.y1)))
+        {
+            *slot = Some(o);
+        }
+    }
 }

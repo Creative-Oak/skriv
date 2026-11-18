@@ -133,6 +133,9 @@ pub fn small(n: usize, justify: bool) -> Doc {
                 id: format!("t{i}"),
                 cols: vec![200.0, 281.0],
                 rows: vec![vec![cell(0), cell(2)], vec![cell(4), cell(6)]],
+                header_rows: 0,
+                no_split: false,
+                keep_rows: Vec::new(),
             }));
         }
     }

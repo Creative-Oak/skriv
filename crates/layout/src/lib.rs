@@ -90,6 +90,12 @@ pub struct Page {
     /// them. `lines[i]` shows `texts[i]`.
     #[serde(default)]
     pub notes: Furniture,
+    /// The header rows of a table that goes on over this page, repeated
+    /// (`table:table-header-rows`): drawn like furniture (`para` is
+    /// [`FURNITURE`], ids start `hf:t`), so the caret, `hit` and editing
+    /// stay with the real header rows where the table starts.
+    #[serde(default)]
+    pub repeated: Furniture,
 }
 
 /// What a page shows outside its body: the header and footer.
@@ -326,6 +332,7 @@ pub fn layout_hash(pages: &Pages) -> u64 {
         (q(p.width), q(p.height)).hash(&mut h);
         hash_furniture(&p.furniture, &mut h);
         hash_furniture(&p.notes, &mut h);
+        hash_furniture(&p.repeated, &mut h);
         u(p.images.len()).hash(&mut h);
         for i in &p.images {
             (u(i.para), i.anchor as u8, &i.href).hash(&mut h);
@@ -427,6 +434,7 @@ mod tests {
                 images: Vec::new(),
                 furniture: Furniture::default(),
                 notes: Furniture::default(),
+                repeated: Furniture::default(),
             }],
         };
         for (para, len) in [(0, 20), (1, 5)] {
@@ -453,6 +461,7 @@ mod tests {
                 images: Vec::new(),
                 furniture: Furniture::default(),
                 notes: Furniture::default(),
+                repeated: Furniture::default(),
             }],
         };
         let c = locate(&pages, 0, 11).unwrap();
@@ -470,6 +479,7 @@ mod tests {
                 images: Vec::new(),
                 furniture: Furniture::default(),
                 notes: Furniture::default(),
+                repeated: Furniture::default(),
             }],
         };
         let mut b = a.clone();

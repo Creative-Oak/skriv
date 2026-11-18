@@ -253,7 +253,16 @@ impl Session {
     /// as in [`Session::page_cells`].
     pub fn page_furniture(&self, index: usize) -> String {
         match (&self.ed, self.pages().pages.get(index)) {
-            (Some(_), Some(page)) => furniture_json(&page.furniture),
+            (Some(_), Some(page)) => {
+                // The header rows of a table that goes on over this page are
+                // drawn with the header and footer.
+                let mut f = page.furniture.clone();
+                f.lines.extend(page.repeated.lines.iter().cloned());
+                f.texts.extend(page.repeated.texts.iter().cloned());
+                f.images.extend(page.repeated.images.iter().cloned());
+                f.cells.extend(page.repeated.cells.iter().cloned());
+                furniture_json(&f)
+            }
             _ => furniture_json(&Default::default()),
         }
     }

@@ -691,11 +691,11 @@ impl Builder<'_> {
             let n = cols.len().max(1) as f32;
             cols.iter_mut().for_each(|c| *c = self.body_width / n);
         }
-        let rows = t
+        let rows: Vec<Vec<input::Cell>> = t
             .rows()
             .iter()
             .map(|r| {
-                // The grid column each entry starts in: every entry takes a
+                // The grid column each entry starts in: every cell takes a
                 // column (a spanning cell is followed by covered ones).
                 let mut grid = 0usize;
                 r.cells
@@ -709,7 +709,8 @@ impl Builder<'_> {
                                 .and_then(|v| v.parse::<usize>().ok())
                                 .unwrap_or(1)
                                 .clamp(1, 1024),
-                            CellChild::Opaque(_) => 1,
+                            // Whitespace between cells, annotations: no column.
+                            CellChild::Opaque(_) => 0,
                         };
                         match c {
                             CellChild::Cell(c) if !c.covered => Some((col, c)),
@@ -747,11 +748,65 @@ impl Builder<'_> {
             })
             .filter(|m| !m.is_empty())
             .map(str::to_owned);
+        // Header rows: the leading rows in `table:table-header-rows`.
+        fn header(children: &[TableChild]) -> usize {
+            let mut n = 0;
+            for c in children {
+                match c {
+                    TableChild::Group(g) if g.name == "table:table-header-rows" => {
+                        n += g
+                            .children
+                            .iter()
+                            .filter(|c| matches!(c, TableChild::Row(_)))
+                            .count();
+                    }
+                    TableChild::Group(g) => n += header(&g.children),
+                    _ => {}
+                }
+            }
+            n
+        }
+        let no_split = t
+            .attrs
+            .get("table:style-name")
+            .and_then(|n| {
+                self.styles.resolve(
+                    "table",
+                    n,
+                    "style:table-properties",
+                    "style:may-break-between-rows",
+                )
+            })
+            .is_some_and(|r| r.value == "false");
+        let keep_rows: Vec<bool> = t
+            .rows()
+            .iter()
+            .map(|r| {
+                r.attrs
+                    .get("table:style-name")
+                    .and_then(|n| {
+                        self.styles.resolve(
+                            "table-row",
+                            n,
+                            "style:table-row-properties",
+                            "fo:keep-together",
+                        )
+                    })
+                    .is_some_and(|r| r.value == "always")
+            })
+            .collect();
         input::Table {
             id: t.meta.id.0.clone(),
             master,
             cols,
+            header_rows: header(&t.children).min(rows.len()),
             rows,
+            no_split,
+            keep_rows: if keep_rows.contains(&true) {
+                keep_rows
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -1110,10 +1165,13 @@ impl Builder<'_> {
     /// A frame around a picture, placed as the file anchors it; none if we
     /// can't draw it (a linked file, no size, anchored to another frame).
     ///
-    /// Approximations: text doesn't wrap around a picture. One anchored to
-    /// a paragraph or character (without `style:wrap="run-through"`) takes
-    /// the full width: the paragraph's text starts below it. One on the
-    /// page, or running through the text, takes no space.
+    /// Text goes around a picture in the body (`style:wrap` left, right,
+    /// parallel, dynamic, biggest: [`input::Wrap`]) as a rectangle, with the
+    /// frame's margins kept clear. Without that (`none`, or no wrap named)
+    /// a picture anchored to a paragraph or character takes the full width:
+    /// the paragraph's text starts below it. One running through the text
+    /// (`run-through`) or fixed to the page takes no room. Contour wrap
+    /// (`style:wrap-contour`) is not followed.
     fn image(&self, f: &Frame, at: usize) -> Option<input::Img> {
         use input::{ImgAnchor, XPos, YPos};
         let href = f.children.iter().find_map(|c| match c {
@@ -1183,6 +1241,26 @@ impl Builder<'_> {
             y,
             y_page,
             reserve: anchor == ImgAnchor::Para && wrap != Some("run-through"),
+            wrap: match wrap {
+                Some("left") => input::Wrap::Left,
+                Some("right") => input::Wrap::Right,
+                Some("parallel") => input::Wrap::Parallel,
+                Some("dynamic") => input::Wrap::Dynamic,
+                Some("biggest") => input::Wrap::Biggest,
+                Some("run-through") => input::Wrap::RunThrough,
+                _ => input::Wrap::None,
+            },
+            margin: {
+                let all = gp("fo:margin").and_then(length);
+                let side = |n: &str| {
+                    gp(&format!("fo:margin-{n}"))
+                        .and_then(length)
+                        .or(all)
+                        .unwrap_or(0.0)
+                        .max(0.0)
+                };
+                [side("top"), side("right"), side("bottom"), side("left")]
+            },
             page: f
                 .attrs
                 .get("text:anchor-page-number")

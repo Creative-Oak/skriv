@@ -1881,3 +1881,100 @@ fn a_snapshot_after_a_save_reopens_against_the_saved_file() {
     assert!(rebased);
     assert_eq!(texts(&open(&third)), want);
 }
+
+fn corpus_file(name: &str) -> Vec<u8> {
+    std::fs::read(corpus_dir().join(name)).unwrap()
+}
+
+/// Typing, Enter and undo in a table row that goes over a page break (the
+/// continuation is on the next page, the header row repeats there) and next
+/// to a picture the text goes around: every edit leaves the derived state
+/// and the layout as a fresh one would have it (`check_derived` runs in
+/// debug tests, `assert_layout_fresh` after splices).
+#[test]
+fn edits_in_a_split_row_and_beside_a_wrapped_picture_stay_consistent() {
+    // The split row.
+    let mut ed = open(&corpus_file("table-rows-split-across-pages.odt"));
+    let pages = ed.pages().pages.len();
+    assert!(pages >= 2);
+    assert!(
+        ed.pages().pages[1]
+            .repeated
+            .texts
+            .iter()
+            .any(|t| t == "Sag"),
+        "the header row repeats on the continuation page"
+    );
+    let find = |ed: &Editor, text: &str| {
+        ed.input()
+            .paras()
+            .iter()
+            .position(|p| p.text.starts_with(text))
+            .unwrap_or_else(|| panic!("{text}"))
+    };
+    // The cell with 70 steps is one paragraph with line breaks, split between
+    // the pages: edit near its start (page one) and near its end (page two).
+    let f = find(&ed, "Forløb, trin 1");
+    let len = ed.input().paras()[f].text.chars().count();
+    for at in [2usize, len - 6] {
+        let before = texts(&ed);
+        assert!(ed.insert((f, at), "æøå", 0.0).ok, "type at {at}");
+        assert!(ed.split((f, at + 1), 1.0).ok, "Enter at {at}");
+        assert!(ed.insert((f + 1, 0), "x", 2.0).ok);
+        for _ in 0..8 {
+            if texts(&ed) == before {
+                break;
+            }
+            assert!(ed.undo().ok);
+        }
+        assert_eq!(texts(&ed), before, "undone at {at}");
+    }
+    // Many new lines in the first cell move the break; they go away again.
+    let f = find(&ed, "Forløb, trin 1");
+    let before = texts(&ed);
+    for i in 0..30 {
+        assert!(ed.split((f, 3), 100.0 + i as f64 * 5000.0).ok);
+    }
+    assert!(ed.pages().pages.len() >= pages);
+    for _ in 0..30 {
+        assert!(ed.undo().ok);
+    }
+    assert_eq!(texts(&ed), before);
+
+    // The wrapped pictures.
+    let mut ed = open(&corpus_file("wrapped-images-text-beside.odt"));
+    let imgs: usize = ed.pages().pages.iter().map(|p| p.images.len()).sum();
+    assert_eq!(imgs, 3);
+    let beside: Vec<usize> = ed
+        .input()
+        .paras()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.images.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(beside.len(), 3);
+    for &f in &beside {
+        let before = texts(&ed);
+        assert!(ed.insert((f, 5), "billede ", 0.0).ok);
+        assert!(ed.split((f, 20), 1.0).ok);
+        assert!(ed.insert((f + 1, 3), "tekst", 2.0).ok);
+        for _ in 0..8 {
+            if texts(&ed) == before {
+                break;
+            }
+            assert!(ed.undo().ok);
+        }
+        assert_eq!(texts(&ed), before);
+    }
+    // The first picture's paragraph is set beside it: its lines stop
+    // before the picture.
+    let page = &ed.pages().pages[0];
+    let pic = &page.images[0];
+    assert!(
+        page.lines
+            .iter()
+            .any(|l| l.para == beside[0] && *l.carets.last().unwrap() <= pic.x),
+        "text beside the picture"
+    );
+}

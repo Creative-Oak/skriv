@@ -85,3 +85,100 @@ portrait pages).
   number, the first page has the logo; a click in the header puts the caret in
   the body; the landscape sample has wider pages, cumulative tops, a correct
   status row and caret.
+
+# Tables over page breaks, and text around pictures
+
+Two gaps in the paginator (`crates/layout`, 2026-11-18) are closed for the
+common case.
+
+## Rows split across pages
+
+| | How |
+|---|---|
+| **Splitting** | A row that doesn't fit in what is left of the page is placed in parts (`Paginator::split_row`, `RowPart::split`): in each cell the paragraphs and lines go on while they fit, widows and orphans of each paragraph hold, and the rest of the cell goes on the next page from the line where it stopped (a cell with nothing left only keeps its padding). A row that fits nowhere on an empty page gets one line per cell, so it always progresses. Rows joined by a row span are never split (they still move whole). |
+| **What stops it** | `fo:keep-together="always"` in the row's `style:table-row-properties` (`Table.keep_rows`); `style:may-break-between-rows="false"` on the table (`Table.no_split`: the whole table moves to the next page if it fits on one; otherwise it splits as usual). |
+| **Header rows** | `table:table-header-rows` (`Table.header_rows`) repeat at the top of every page the table goes on over, once any row of it is placed. They are `Page.repeated` (a `Furniture`: lines with `para` = `FURNITURE`, ids `hf:t…`, cell boxes, pictures), not body lines: the caret, `hit`, selection and editing stay with the real header rows where the table starts, and the view draws them with the header and footer (aria-hidden, `Session::page_furniture` merges them). `layout_hash` and the editor's page hash cover them. |
+| **Borders** | Each part of a split row is a full cell box: the first part has its bottom border at the last line, the continuation its top border, as LibreOffice draws it. A part is as tall as its tallest cell's content plus padding. |
+| **Notes** | The footnotes of the lines in a part are reserved with the part (the part is shrunk until lines and notes fit together), and `Page.notes` takes them from the lines on each page as before. |
+| **Caret and hit** | A cell paragraph split between pages is a body paragraph over two pages: `locate`, `hit`, `vertical` and selection work as they do for any paragraph that runs over a page break. |
+| **Incremental** | `place_table` is part of `paginate_from`, so `EditHint::Para` and `Splice` treat a table like any block; header repeats are kept per block (`placed_rep`). Tests: spliced and incremental layout equals a fresh one with a split row (typing in both parts and in the header, Enter before the table, joining back); editor tests type, press Enter and undo in both parts of a split cell. |
+
+Two related fixes that the samples showed: a cell's **border width** now takes
+room inside the cell (LibreOffice: border, then padding), which the layout left
+out before; and whitespace between cells in a pretty-printed file no longer
+counts as a table column (`CellChild::Opaque` took a grid column, so every cell
+of such a table was one or two columns to the right, with width 0).
+
+## Text around pictures
+
+| | How |
+|---|---|
+| **Wrap modes** | `style:wrap` is read (`input::Wrap`) with `fo:margin-*` (`Img.margin`). `left`, `right`, `parallel`, `dynamic` and `biggest` put text beside a picture in the body (rectangular; `style:wrap-contour` ignored): `right` text to the right of the frame, `left` to its left, the others on the side with more room. `none` (and no wrap named) keeps the text below the picture (now with its top and bottom margins), `run-through` takes no room. Pictures in headers, notes and table cells are not wrapped around (as before). |
+| **How lines are broken** | There is no per-line width in Parley, but line breaking is ours: `wrapped_breaks` runs first-fit with a width per line, from where the line falls (its top from the paragraph's top and the heights of the lines before it; the band is the paragraph's own line height). A line beside a picture gets a left edge and a width; if less than 1 cm would be left, the line waits below the picture (`PLine.pre`, the gap above it). Alignment works inside the free piece. Justified paragraphs use first-fit here. |
+| **Across paragraphs** | The pictures on a page that text still has to pass are in the pagination state (`Flow.obs`, up to 3 per page, dropped at a page break and once passed): a paragraph below the one the picture is anchored to is set around it too. An anchored picture's own paragraph is set around it from its first line. Page-anchored pictures count from the paragraph they are anchored in. |
+| **LibreOffice's measure** | Measured against its PDF: the margins of the frame are kept clear on **both** sides by their sum (0.3 cm margins left and right: text stops 0.6 cm from the picture, not 0.3), and above and below by the single top and bottom margin. The picture sits below its top margin. |
+| **Incremental** | The obstacle list is part of `Flow`, so the early stop ("a later block starts where it started before") only triggers when the pictures ahead are the same too. Tests: spliced and incremental layout equals a fresh one with a wrapped picture (typing in the anchor paragraph, beside it and below it; Enter in the anchor paragraph and the one after). |
+
+## Against LibreOffice
+
+New samples in `fidelity/corpus/generated` (made by
+`generate_corpus.py --only table_split_rows,wrapped_images`, CC0):
+`table-rows-split-across-pages.odt` (a header row, a 70-line cell next to a
+24-line one that splits, a row kept whole, a last row) and
+`wrapped-images-text-beside.odt` (a picture at the right edge with text on
+both sides, one at the left edge with text to its right, one with no text
+beside it). `fidelity/scripts/compare_positions.py` lays a file out with
+`crates/layout/examples/dump.rs`, converts it with LibreOffice and compares
+every line's position with `pdftotext -bbox`:
+
+| File | Pages (skriv / LibreOffice) | Lines compared | Result |
+|---|---|---|---|
+| `wrapped-images-text-beside.odt` | 2 / 2 | 44 of 44 matched | every line beside and below the pictures breaks and sits as in LibreOffice (within 0.3 pt after the first page's top spacing; see below) |
+| `table-rows-split-across-pages.odt` | 2 / 2 | 128 matched | the header repeats, the tall row splits where LibreOffice's does within one line: LibreOffice puts the last fitting line (line 37 of the 70) on the next page, skriv keeps it (about 1.2 pt of room it doesn't use; not explained) |
+| hand-made table with header row and two splits | 3 / 3 | 203 of 203 | all within 0.3 pt |
+| hand-made pictures, `parallel`/`left`/`right`/`none` | 1 / 1 and 2 / 2 | 54 of 54 | all within 0.3 pt |
+
+On the first page LibreOffice keeps the first paragraph's space before; skriv
+drops it at the top of a page (not changed here), so the first page is a
+constant 12 pt off in these samples, and the script takes the offset per page.
+
+Page counts over LibreOffice's corpus (`page_parity.py`, 475 compared): **430
+the same (was 426)**; off by one 28 (was 32).
+
+- Same now (6): `extras-layout__fdo56797-2-min` 3 to 2, `tdf128966-2-min` 6 to
+  5, `extras-odfexport__tdf132642_keepWithNextTable` 3 to 2, `tdf152710` 3 to 2,
+  `extras-uiwriter__lines-in-section-in-table` 3 to 2, `tdf108524` 3 to 2.
+  Closer: `tdf134965` 22 to 30 (LibreOffice 29, was 7 off).
+- No longer the same (2): `extras-layout__tdf148897` 5 to 4 (LibreOffice 5): five
+  frames with `wrap` left, dynamic and none, relative sizes and a picture that
+  is almost as wide as the text; LibreOffice flows differently around them
+  (it breaks a paragraph beside a wide picture later than we do).
+  `extras-odfexport__tdf156905` 4 to 5 (LibreOffice 4): the table's 136 rows now
+  match LibreOffice's positions to 1 pt over four pages, and the last page
+  holds only the empty paragraph after the table, which has
+  `text:display="none"` and LibreOffice doesn't lay out; it fitted before by
+  luck (rows 3 pt higher). Hiding such paragraphs is not done.
+- Further from LibreOffice, neither was the same before (2):
+  `extras-layout__abi11870-2` 28 to 27 (LibreOffice 29) and
+  `tdf150606-1-min` 8 to 9 (LibreOffice 5, a 313-row table: both far off).
+- Edit round trip: untouched elements 140,887 of 140,887; 3,113 of 3,113
+  insertions found; 0 panics.
+- `cargo test --workspace`: 162 tests (155 before).
+
+## Left
+
+- Text **on both sides** of a picture in the same line (a centred picture with
+  `parallel`/`dynamic`) is not done: the text goes on the wider side only.
+  `style:wrap-contour`, `style:number-wrapped-paragraphs`, `wrap-influence-on-position`
+  and anchored text frames are not followed.
+- Pictures in table cells, headers and notes still don't have text set beside
+  them (the text starts below them), and a wrapped picture only affects text
+  after its anchor paragraph (not text above it on the same page, which
+  LibreOffice sets again).
+- A paragraph that breaks to the next page beside a picture keeps the line
+  widths it had; a picture taller than the rest of the page isn't carried over
+  the page break.
+- A split row needs one line more room than skriv gives it in one sample (above);
+  the border drawing of a split part with double borders is not checked.
+- Table cells with a row span are not split between pages (the rows move whole).
+- `text:display="none"` paragraphs still take room.
