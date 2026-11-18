@@ -26,12 +26,14 @@ OUT = os.path.join(HERE, "..", "corpus", "generated")
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--soffice", default=os.environ.get("SKRIV_SOFFICE", "soffice"))
+    ap.add_argument("--only", default="", help="comma-separated generator names: make just these, keep the other files")
     args = ap.parse_args()
     out = os.path.abspath(OUT)
     os.makedirs(out, exist_ok=True)
-    for f in os.listdir(out):
-        if f.endswith(".odt"):
-            os.remove(os.path.join(out, f))
+    if not args.only:
+        for f in os.listdir(out):
+            if f.endswith(".odt"):
+                os.remove(os.path.join(out, f))
     profile = tempfile.mkdtemp(prefix="skriv-gen-profile-")
     try:
         subprocess.run([args.soffice, f"-env:UserInstallation=file://{profile}", "--headless", "--terminate_after_init"],
@@ -42,7 +44,7 @@ def main():
         subprocess.run(
             [args.soffice, f"-env:UserInstallation=file://{profile}", "--headless", "--invisible", "--norestore",
              "vnd.sun.star.script:skriv_generate.py$run?language=Python&location=user"],
-            env=dict(os.environ, SKRIV_OUT=out), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, SKRIV_OUT=out, SKRIV_ONLY=args.only), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=600, check=False,
         )
     finally:

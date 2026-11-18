@@ -384,6 +384,23 @@ button.chip:hover {
 .flow {
   color: var(--doc-ink);
 }
+/* A page's header and footer: part of the paper, not of the text flow. */
+.page > .furniture {
+  position: absolute;
+  inset: 0;
+  color: var(--doc-ink);
+  pointer-events: none;
+  user-select: none;
+}
+.furniture .r {
+  position: absolute;
+  white-space: pre;
+  line-height: 1;
+}
+.furniture img {
+  position: absolute;
+  max-width: none;
+}
 /* Each paragraph is its own layout boundary at the document's origin; its
    runs are placed absolutely by the engine. */
 .flow :is(p, h1, h2, h3, h4, h5, h6) {

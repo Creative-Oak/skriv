@@ -56,13 +56,32 @@ fn lay_out(f: &Path, fonts: &[Vec<u8>]) -> Result<String, String> {
     let bytes = std::fs::read(f).map_err(|e| e.to_string())?;
     let t = Instant::now();
     let odt = skriv_odf::read(bytes).map_err(|e| e.to_string())?;
-    let (doc, omitted) = skriv_layout::from_model::build_reporting(&odt.doc);
+    let masters = odt.masters();
+    let (doc, omitted) = skriv_layout::from_model::build_with(&odt.doc, &masters);
     let mut e = Paginator::new(fonts.iter().cloned());
     e.breaker = Breaker::Greedy;
     let pages = e.layout(&doc, &EditHint::Full).pages.len();
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     let mut v = serde_json::json!({ "file": f.display().to_string(), "pages": pages, "ms": ms });
     v["omitted"] = serde_json::to_value(&omitted).map_err(|e| e.to_string())?;
+    // What the file uses that is drawn now: for the parity report's rows.
+    let switches = doc
+        .blocks
+        .iter()
+        .skip(1)
+        .filter(|b| match b {
+            skriv_layout::input::Block::Para(p) => p.master.is_some(),
+            skriv_layout::input::Block::Table(t) => t.master.is_some(),
+        })
+        .count();
+    let headers = doc.formats.iter().any(|f| {
+        [&f.header, &f.footer].iter().any(|a| {
+            a.pick(false, false).is_some()
+                || a.pick(true, false).is_some()
+                || a.pick(false, true).is_some()
+        })
+    });
+    v["features"] = serde_json::json!({ "page_styles": switches, "header_footer": headers });
     Ok(v.to_string())
 }
 

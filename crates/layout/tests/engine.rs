@@ -92,7 +92,7 @@ fn generated_corpus_lays_out() {
             continue;
         }
         let odt = skriv_odf::read(std::fs::read(&path).unwrap()).unwrap();
-        let input = skriv_layout::from_model::build(&odt.doc);
+        let input = skriv_layout::from_model::build_with(&odt.doc, &odt.masters()).0;
         let mut e = Paginator::new(test_fonts());
         e.breaker = Breaker::Greedy;
         let pages = e.layout(&input, &EditHint::Full);
@@ -529,4 +529,253 @@ fn bordered_tables_give_cell_boxes() {
         .layout(&doc, &EditHint::Full)
         .clone();
     assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+}
+
+// ------------------------------------------------- page styles, furniture
+
+mod page_styles {
+    use super::*;
+    use skriv_layout::input::{
+        Area, Block, Content, Doc, PageField, PageFieldKind, PageFormat, PageSpec, Para, Span,
+    };
+
+    /// A header or footer paragraph: `text` with page fields at
+    /// (char offset, length, kind), their cached text in place.
+    fn furniture_para(text: &str, fields: &[(usize, usize, PageFieldKind)]) -> Para {
+        let mut p = small(1, false).paras()[0].clone();
+        p.id = "hf".into();
+        p.text = text.into();
+        p.spans = vec![Span {
+            range: 0..text.chars().count(),
+            font: "Liberation Serif".into(),
+            size: 10.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            color: None,
+        }];
+        p.style.size = 10.0;
+        p.style.space_before = 0.0;
+        p.style.space_after = 0.0;
+        p.fields = fields
+            .iter()
+            .map(|&(at, len, kind)| PageField {
+                at,
+                len,
+                kind,
+                format: "1".into(),
+                offset: 0,
+            })
+            .collect();
+        p
+    }
+
+    fn format(name: &str, spec: PageSpec, next: Option<&str>, furniture: bool) -> PageFormat {
+        let mut f = PageFormat {
+            name: name.into(),
+            spec,
+            next: next.map(str::to_owned),
+            ..PageFormat::default()
+        };
+        if furniture {
+            f.header = Area {
+                min: 20.0,
+                gap: 8.0,
+                normal: Content::Blocks(vec![Block::Para(furniture_para("Letterhead", &[]))]),
+                ..Area::default()
+            };
+            f.footer = Area {
+                min: 12.0,
+                gap: 8.0,
+                normal: Content::Blocks(vec![Block::Para(furniture_para(
+                    "Side 1 af 1",
+                    &[(5, 1, PageFieldKind::Number), (10, 1, PageFieldKind::Count)],
+                ))]),
+                ..Area::default()
+            };
+        }
+        f
+    }
+
+    fn landscape() -> PageSpec {
+        let a4 = PageSpec::a4();
+        PageSpec {
+            width: a4.height,
+            height: a4.width,
+            ..a4
+        }
+    }
+
+    /// A4 pages with a header and footer, a landscape stretch in the
+    /// middle (paragraphs 30 to 44), then A4 again.
+    fn doc() -> Doc {
+        let mut doc = small(70, false);
+        doc.formats = vec![
+            format("Standard", PageSpec::a4(), None, true),
+            format("Landscape", landscape(), None, false),
+        ];
+        for (b, m) in [(30, "Landscape"), (45, "Standard")] {
+            let Some(Block::Para(p)) = doc.blocks.get_mut(b) else {
+                panic!("block {b} is not a paragraph");
+            };
+            p.master = Some(m.into());
+        }
+        doc
+    }
+
+    fn footer_text(page: &skriv_layout::Page) -> Option<String> {
+        let i = page
+            .furniture
+            .lines
+            .iter()
+            .position(|l| l.id.starts_with("hf:f"))?;
+        Some(page.furniture.texts[i].clone())
+    }
+
+    fn fresh(doc: &Doc) -> skriv_layout::Pages {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(doc, &EditHint::Full).clone()
+    }
+
+    #[test]
+    fn pages_take_their_size_from_their_page_style() {
+        let doc = doc();
+        let pages = fresh(&doc);
+        let kinds: Vec<bool> = pages.pages.iter().map(|p| p.width > p.height).collect();
+        assert!(kinds.contains(&true) && kinds.contains(&false), "{kinds:?}");
+        // Portrait, landscape, portrait: one stretch of landscape pages.
+        let first = kinds.iter().position(|&k| k).unwrap();
+        let last = kinds.iter().rposition(|&k| k).unwrap();
+        assert!(first > 0 && last < kinds.len() - 1, "{kinds:?}");
+        assert!(kinds[first..=last].iter().all(|&k| k), "{kinds:?}");
+        // The landscape page is as wide as its body says: text uses it.
+        let wide = &pages.pages[first];
+        let right = wide
+            .lines
+            .iter()
+            .flat_map(|l| l.carets.last())
+            .fold(0.0f32, |a, &b| a.max(b));
+        assert!(right > PageSpec::a4().height - 200.0, "{right}");
+        assert!(
+            wide.furniture.lines.is_empty(),
+            "the landscape style has no header"
+        );
+        // The block the style names starts the page.
+        assert_eq!(wide.lines[0].para, doc.block_starts()[30]);
+    }
+
+    #[test]
+    fn page_numbers_and_counts_are_filled_in_per_page() {
+        let pages = fresh(&doc());
+        let total = pages.pages.len();
+        let mut seen = 0;
+        for (i, p) in pages.pages.iter().enumerate() {
+            if p.width > p.height {
+                continue;
+            }
+            assert_eq!(
+                footer_text(p).as_deref(),
+                Some(format!("Side {} af {}", i + 1, total).as_str())
+            );
+            // Furniture is not body: its lines don't have a paragraph.
+            assert!(
+                p.furniture
+                    .lines
+                    .iter()
+                    .all(|l| l.para == skriv_layout::FURNITURE)
+            );
+            // The body starts below the header and ends above the footer.
+            let header = p
+                .furniture
+                .lines
+                .iter()
+                .find(|l| l.id.starts_with("hf:h"))
+                .unwrap();
+            let footer = p
+                .furniture
+                .lines
+                .iter()
+                .find(|l| l.id.starts_with("hf:f"))
+                .unwrap();
+            assert!(p.lines.iter().all(|l| l.y >= header.y + header.height));
+            assert!(p.lines.iter().all(|l| l.y + l.height <= footer.y + 0.01));
+            seen += 1;
+        }
+        assert!(seen >= 3);
+        // locate and hit never see furniture.
+        assert!(locate(&pages, skriv_layout::FURNITURE, 0).is_none());
+    }
+
+    #[test]
+    fn a_header_takes_space_from_the_body() {
+        let mut plain = small(70, false);
+        let mut with = plain.clone();
+        plain.formats = vec![format("Standard", PageSpec::a4(), None, false)];
+        with.formats = vec![format("Standard", PageSpec::a4(), None, true)];
+        assert!(fresh(&with).pages.len() > fresh(&plain).pages.len());
+    }
+
+    #[test]
+    fn a_page_style_without_a_naming_paragraph_ends_with_its_next_style() {
+        let mut doc = doc();
+        doc.formats[1].next = Some("Standard".into());
+        if let Some(Block::Para(p)) = doc.blocks.get_mut(45) {
+            p.master = None;
+        }
+        let pages = fresh(&doc);
+        let kinds: Vec<bool> = pages.pages.iter().map(|p| p.width > p.height).collect();
+        let last = kinds.iter().rposition(|&k| k).unwrap();
+        assert!(last < kinds.len() - 1, "{kinds:?}");
+    }
+
+    #[test]
+    fn incremental_equals_fresh_with_headers_and_page_styles() {
+        let mut doc = doc();
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        // Type into paragraphs before, inside and after the landscape stretch.
+        for para in [5usize, 33, 60] {
+            for i in 0..60 {
+                let off = doc.paras()[para].char_len() / 2 + i;
+                doc.para_mut(para)
+                    .unwrap()
+                    .insert(off, if i % 6 == 5 { ' ' } else { 'æ' });
+                e.layout(&doc, &EditHint::Para(para));
+            }
+            let f = fresh(&doc);
+            assert_eq!(
+                layout_hash(e.pages()),
+                layout_hash(&f),
+                "after typing in paragraph {para}"
+            );
+            assert_eq!(e.pages().pages.len(), f.pages.len());
+        }
+        // Enough new paragraphs that the page count (in every footer) changes.
+        let before = e.pages().pages.len();
+        for k in 0..40 {
+            let mut q = doc.paras()[3].clone();
+            q.id = format!("new-{k}");
+            doc.blocks.insert(4, Block::Para(q));
+            e.layout(
+                &doc,
+                &EditHint::Splice {
+                    first: 3,
+                    removed: 1,
+                    inserted: 2,
+                    flat_delta: 1,
+                },
+            );
+            assert_eq!(
+                layout_hash(e.pages()),
+                layout_hash(&fresh(&doc)),
+                "splice {k}"
+            );
+        }
+        let total = e.pages().pages.len();
+        assert!(total > before);
+        let p = e.pages().pages.iter().find(|p| p.width < p.height).unwrap();
+        assert!(footer_text(p).unwrap().ends_with(&format!("af {total}")));
+    }
 }

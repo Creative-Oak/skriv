@@ -145,7 +145,7 @@ export class Editing {
     if (c.length < 5) return
     const [page, , x, y, h] = c as unknown as number[]
     const left = (x as number) * PX
-    const top = pageTop(this.doc.spec, page as number) + (y as number) * PX
+    const top = pageTop(page as number) + (y as number) * PX
     const height = (h as number) * PX
     Object.assign(this.caretEl.style, {
       left: `${left}px`,
@@ -185,7 +185,7 @@ export class Editing {
       const page = rs[i] as number
       Object.assign(el.style, {
         left: `${(rs[i + 1] as number) * PX}px`,
-        top: `${pageTop(this.doc.spec, page) + (rs[i + 2] as number) * PX}px`,
+        top: `${pageTop(page) + (rs[i + 2] as number) * PX}px`,
         width: `${(rs[i + 3] as number) * PX}px`,
         height: `${(rs[i + 4] as number) * PX}px`,
       })
@@ -709,7 +709,7 @@ class EditContextSurface implements Surface {
         rects.push(
           new DOMRect(
             base.left + (x as number) * PX,
-            base.top + pageTop(ed.doc.spec, pg as number) + (y as number) * PX,
+            base.top + pageTop(pg as number) + (y as number) * PX,
             Math.max(1, x2 - (x as number) * PX),
             (h as number) * PX,
           ),

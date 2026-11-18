@@ -272,7 +272,9 @@ pub fn find(doc: &LDoc, snippet: &str) -> Option<(String, usize, usize)> {
     for p in doc.paras() {
         let t = p.text();
         if let Some(i) = t.find(snippet) {
-            if hit.is_some() || t[i + 1..].contains(snippet) {
+            // The next character boundary (the snippet may start with a multi-byte letter).
+            let next = i + t[i..].chars().next().map_or(1, char::len_utf8);
+            if hit.is_some() || t[next..].contains(snippet) {
                 return None;
             }
             hit = Some((

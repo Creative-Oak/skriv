@@ -77,7 +77,29 @@ pub struct Page {
     /// behind the text.
     #[serde(default)]
     pub cells: Vec<CellBox>,
+    /// The page's header and footer, placed. Not part of the body: its
+    /// lines have `para: usize::MAX` (and IDs starting `hf:`), so
+    /// [`locate`], [`hit`] and editing, which look at `lines`, never see
+    /// them.
+    #[serde(default)]
+    pub furniture: Furniture,
 }
+
+/// What a page shows outside its body: the header and footer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Furniture {
+    pub lines: Vec<Line>,
+    /// For each line, the text of its paragraph as shown on this page
+    /// (page numbers filled in): `range` and the runs index into it.
+    pub texts: Vec<String>,
+    /// Pictures in the header or footer (`para` is `usize::MAX`).
+    pub images: Vec<PlacedImage>,
+    /// Cells of tables in the header or footer.
+    pub cells: Vec<CellBox>,
+}
+
+/// The `para` of a line or picture that belongs to a header or footer.
+pub const FURNITURE: usize = usize::MAX;
 
 /// A picture placed on a page, in points from the page's top-left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -282,6 +304,8 @@ pub fn layout_hash(pages: &Pages) -> u64 {
                 q(*c).hash(&mut h);
             }
         }
+        (q(p.width), q(p.height)).hash(&mut h);
+        hash_furniture(&p.furniture, &mut h);
         u(p.images.len()).hash(&mut h);
         for i in &p.images {
             (u(i.para), i.anchor as u8, &i.href).hash(&mut h);
@@ -302,6 +326,33 @@ pub fn layout_hash(pages: &Pages) -> u64 {
         }
     }
     h.finish()
+}
+
+fn hash_furniture(f: &Furniture, h: &mut impl Hasher) {
+    if f.lines.is_empty() && f.images.is_empty() && f.cells.is_empty() {
+        return;
+    }
+    let q = |v: f32| (v * 64.0).round() as i64;
+    (
+        f.lines.len() as u64,
+        f.images.len() as u64,
+        f.cells.len() as u64,
+    )
+        .hash(h);
+    for l in &f.lines {
+        (&l.id, l.range.start as u64, l.range.end as u64).hash(h);
+        (q(l.y), q(l.height), q(l.baseline)).hash(h);
+        for c in &l.carets {
+            q(*c).hash(h);
+        }
+    }
+    f.texts.hash(h);
+    for i in &f.images {
+        (&i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(h);
+    }
+    for c in &f.cells {
+        (q(c.x), q(c.y), q(c.w), q(c.h), &c.background).hash(h);
+    }
 }
 
 /// Flat paragraph indices that live in tables.
@@ -349,6 +400,7 @@ mod tests {
                     line(1, 50.0, 0..5, 300.0),
                 ],
                 images: Vec::new(),
+                furniture: Furniture::default(),
             }],
         };
         for (para, len) in [(0, 20), (1, 5)] {
@@ -373,6 +425,7 @@ mod tests {
                 height: 842.0,
                 lines: vec![line(0, 50.0, 0..10, 60.0), line(0, 64.0, 12..20, 60.0)],
                 images: Vec::new(),
+                furniture: Furniture::default(),
             }],
         };
         let c = locate(&pages, 0, 11).unwrap();
@@ -388,6 +441,7 @@ mod tests {
                 height: 1.0,
                 lines: vec![line(0, 50.0, 0..10, 60.0)],
                 images: Vec::new(),
+                furniture: Furniture::default(),
             }],
         };
         let mut b = a.clone();

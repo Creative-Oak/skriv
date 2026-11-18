@@ -135,6 +135,9 @@ pub struct Saved {
 
 pub struct Editor {
     odt: skriv_odf::Odt,
+    /// The master pages as read (page styles are read-only: they are not
+    /// in the CRDT, and stay in the source bytes when saving).
+    masters: Vec<skriv_model::MasterPage>,
     base: Baseline,
     crdt: LoroFlowDocument,
     undo: UndoManager,
@@ -197,7 +200,8 @@ impl Editor {
         let places = Places::of(&l);
         let mut undo = UndoManager::new(&crdt.doc);
         undo.set_merge_interval(0);
-        let (input, omitted) = from_model::build_reporting(&odt.doc);
+        let masters = odt.masters();
+        let (input, omitted) = from_model::build_with(&odt.doc, &masters);
         let styles = odt.doc.styles.clone();
         let mut engine = Paginator::new(fonts);
         // Greedy breaking everywhere: LibreOffice's own (ADR 0007).
@@ -205,6 +209,7 @@ impl Editor {
         let mut ed = Editor {
             exporter: ParaExporter::new(&styles),
             odt,
+            masters,
             base,
             crdt,
             undo,
@@ -1316,7 +1321,7 @@ impl Editor {
         let l = self.crdt.read();
         self.places = Places::of(&l);
         let ex = codec::export(&l, &self.base);
-        let (input, omitted) = from_model::build_reporting(&ex.doc);
+        let (input, omitted) = from_model::build_with(&ex.doc, &self.masters);
         self.styles = ex.doc.styles;
         self.exporter = ParaExporter::new(&self.styles);
         self.input = input;
@@ -1433,6 +1438,18 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
     for i in &p.images {
         (&i.id, &i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
     }
+    (p.width.to_bits(), p.height.to_bits()).hash(&mut h);
+    for l in &p.furniture.lines {
+        (&l.id, l.range.start, l.range.end).hash(&mut h);
+        (q(l.y), q(l.height)).hash(&mut h);
+        for c in &l.carets {
+            q(*c).hash(&mut h);
+        }
+    }
+    for i in &p.furniture.images {
+        (&i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+    }
+    p.furniture.cells.len().hash(&mut h);
     p.cells.len().hash(&mut h);
     for c in &p.cells {
         (q(c.x), q(c.y), q(c.w), q(c.h), &c.background).hash(&mut h);

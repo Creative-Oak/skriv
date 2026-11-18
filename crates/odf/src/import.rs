@@ -35,7 +35,7 @@ impl<'a> Importer<'a> {
         }
     }
 
-    fn attrs(&self, i: usize) -> Attrs {
+    pub(crate) fn attrs(&self, i: usize) -> Attrs {
         Attrs(
             self.tree
                 .node(i)

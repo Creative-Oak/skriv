@@ -8,6 +8,7 @@
 // From Spike 2's view B (`prototypes/view/web/src/shared/engine.ts`).
 
 import init, { Session } from '@skriv/core'
+import { setPages } from './geometry'
 
 /**
  * A run on a line: x, width, text, start offset, font, size, bold, italic,
@@ -78,6 +79,16 @@ export interface CellBox {
   background: string | null
 }
 
+/**
+ * A page's header and footer, placed (page furniture, not body text): lines
+ * as for the body, with `p` of -1, pictures and table cells in page points.
+ */
+export interface Furniture {
+  lines: Line[]
+  images: PageImage[]
+  cells: CellBox[]
+}
+
 export interface ParaInfo {
   id: string
   flat: number
@@ -120,10 +131,8 @@ export interface Omissions {
   frames: number
   comments: number
   tracked_changes: boolean
-  header_footer: boolean
   footnotes: number
   columns: number
-  page_styles: number
   other: Record<string, number>
 }
 
@@ -244,6 +253,13 @@ export class Doc {
   /** Counts up when the pictures fixed to pages change (the view redraws them). */
   pageImages = 0
   private urls = new Map<string, string | null>()
+  /** Every page's size in points (pages differ with page styles). */
+  sizes: [number, number][] = []
+  /** Counts up when pages that were there change size or position. */
+  sizesVersion = 0
+  /** Header and footer per page. */
+  furniture: Furniture[] = []
+  private furnitureSigs: string[] = []
   /** Table cells to draw, per page. */
   cells: CellBox[][] = []
   /** Pages whose cells changed since the view last drew them. */
@@ -262,6 +278,7 @@ export class Doc {
     this.summary = JSON.parse(s.open(bytes))
     this.spec = JSON.parse(s.page_spec())
     this.readStructure()
+    this.readSizes()
     const n = s.page_count()
     for (let i = 0; i < n; i++) this.readPage(i)
   }
@@ -287,6 +304,26 @@ export class Doc {
       if (was !== undefined && was !== `${p.label}|${p.h}|${p.indent}`) changed.add(p.id)
     }
     return changed
+  }
+
+  /**
+   * Read the pages' sizes (and tell the geometry). Returns the first page
+   * that was there before and now has another size, or -1.
+   */
+  readSizes(): number {
+    const now: [number, number][] = JSON.parse(this.s.page_sizes())
+    let k = -1
+    for (let i = 0; i < Math.min(now.length, this.sizes.length); i++) {
+      const [a, b] = [this.sizes[i] as [number, number], now[i] as [number, number]]
+      if (a[0] !== b[0] || a[1] !== b[1]) {
+        k = i
+        break
+      }
+    }
+    this.sizes = now
+    setPages(now)
+    if (k >= 0) this.sizesVersion++
+    return k
   }
 
   /** Read the summary again (word count): not on every keystroke. */
@@ -317,6 +354,12 @@ export class Doc {
     if (cellsJson !== this.cellSigs[i]) {
       this.cellSigs[i] = cellsJson
       this.cells[i] = JSON.parse(cellsJson)
+      this.cellsDirty.add(i)
+    }
+    const furnitureJson = this.s.page_furniture(i)
+    if (furnitureJson !== this.furnitureSigs[i]) {
+      this.furnitureSigs[i] = furnitureJson
+      this.furniture[i] = JSON.parse(furnitureJson)
       this.cellsDirty.add(i)
     }
     for (const l of old) this.paraPages.get(l.id)?.delete(i)
@@ -410,7 +453,19 @@ export class Doc {
     this.images.length = Math.min(this.images.length, out.pages)
     this.cells.length = this.pages.length
     this.cellSigs.length = this.pages.length
+    this.furniture.length = this.pages.length
+    this.furnitureSigs.length = this.pages.length
+    const moved = this.readSizes()
     for (const i of out.dirty) this.readPage(i, touched)
+    // Pages after one that changed size moved: everything on them is
+    // drawn again, and the pictures fixed to pages.
+    if (moved >= 0) {
+      for (let i = moved; i < this.pages.length; i++) {
+        for (const l of this.pages[i] ?? []) touched.add(l.id)
+        for (const im of this.images[i] ?? []) touched.add(im.id)
+      }
+      this.pageImages++
+    }
     return touched
   }
 

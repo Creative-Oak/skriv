@@ -16,6 +16,7 @@
 
 pub mod export;
 pub mod import;
+mod masters;
 pub mod package;
 pub mod xml;
 
@@ -260,6 +261,15 @@ impl Odt {
                 Some(e[s..s + n].to_owned())
             })?
         })
+    }
+
+    /// The master pages in `styles.xml` with their page layouts, headers
+    /// and footers: read-only (the document model and the writer don't
+    /// see them; they stay in the source bytes). Empty if there are none.
+    pub fn masters(&self) -> Vec<skriv_model::MasterPage> {
+        self.styles
+            .as_ref()
+            .map_or_else(Vec::new, |s| masters::read(&s.text))
     }
 
     /// The original text of a part as read.

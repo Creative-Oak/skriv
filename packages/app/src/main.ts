@@ -11,7 +11,7 @@ import './style.css'
 import { type Align, Doc, type Omissions, type Outcome, start } from './core'
 import { Editing, type TableOp } from './editing'
 import { Flow } from './flow'
-import { GAP, PX, PX_100, pageTop, setScale } from './geometry'
+import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -765,7 +765,7 @@ function scaleNow(): number {
   const style = getComputedStyle(ui.scroller)
   const avail =
     ui.scroller.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-  return Math.min(PX_100, avail / current.spec.width)
+  return Math.min(PX_100, avail / Math.max(1, ...current.sizes.map(([w]) => w)))
 }
 
 function showZoom(): void {
@@ -867,7 +867,7 @@ function goTo(id: string): void {
   if (!doc || flat === undefined) return
   const at = doc.where(flat)
   if (!at) return
-  ui.scroller.scrollTop = ui.doc.offsetTop + pageTop(doc.spec, at.page) + at.y * PX - 16
+  ui.scroller.scrollTop = ui.doc.offsetTop + pageTop(at.page) + at.y * PX - 16
   editing?.measure()
   editing?.select([flat, 0], [flat, 0], false, false)
   editing?.focus()
@@ -880,16 +880,15 @@ ui.scroller.addEventListener('scroll', () => requestAnimationFrame(onScroll), { 
 function onScroll(): void {
   const doc = current
   if (!doc) return
-  const ph = doc.spec.height * PX + GAP
   const probe = ui.scroller.scrollTop - ui.doc.offsetTop + ui.scroller.clientHeight / 3
-  const page = Math.max(0, Math.min(doc.pages.length - 1, Math.floor(probe / ph)))
+  const page = Math.max(0, Math.min(doc.pages.length - 1, pageAt(probe)))
   ui.stPage.textContent = `Side ${num.format(page + 1)} af ${num.format(doc.pages.length)}`
   // The outline marks the last heading above the reading line.
   let active: string | null = null
   for (const h of doc.outline) {
     const at = doc.where(h.flat)
     if (!at) continue
-    if (pageTop(doc.spec, at.page) + at.y * PX <= probe) active = h.id
+    if (pageTop(at.page) + at.y * PX <= probe) active = h.id
     else break
   }
   for (const a of ui.outlineList.querySelectorAll<HTMLElement>('a')) {
@@ -922,8 +921,6 @@ function omissionItems(o: Omissions): string[] {
   if (o.comments) out.push(plural(o.comments, 'kommentar', 'kommentarer'))
   if (o.footnotes) out.push(`teksten i ${plural(o.footnotes, 'fodnote', 'fodnoter')}`)
   if (o.columns) out.push(`spalter (${plural(o.columns, 'sted', 'steder')} vist som én spalte)`)
-  if (o.page_styles) out.push(`skift af sidetypografi (${plural(o.page_styles, 'sted', 'steder')})`)
-  if (o.header_footer) out.push('sidehoved og sidefod')
   if (o.tracked_changes) out.push('registrerede ændringer (slettet tekst)')
   for (const [k, n] of Object.entries(o.other)) {
     const name = ELEMENT_NAMES[k] ?? `andet indhold (${k})`

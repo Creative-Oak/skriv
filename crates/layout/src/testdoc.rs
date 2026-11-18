@@ -70,6 +70,8 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
         },
         notes: Vec::new(),
         images: Vec::new(),
+        master: None,
+        fields: Vec::new(),
         map: crate::input::ParaMap {
             segs: vec![crate::input::Seg {
                 text: n,
@@ -127,6 +129,7 @@ pub fn small(n: usize, justify: bool) -> Doc {
                 ..Default::default()
             };
             blocks.push(Block::Table(Table {
+                master: None,
                 id: format!("t{i}"),
                 cols: vec![200.0, 281.0],
                 rows: vec![vec![cell(0), cell(2)], vec![cell(4), cell(6)]],
@@ -136,5 +139,7 @@ pub fn small(n: usize, justify: bool) -> Doc {
     Doc {
         page: PageSpec::a4(),
         blocks,
+        formats: Vec::new(),
+        first_format: 0,
     }
 }
