@@ -571,14 +571,30 @@ impl Builder<'_> {
             let last0 = acc.map.segs.last().copied();
             let mut plain = false;
             match i {
+                Inline::Text(t) if !t.text.contains(['\n', '\u{FFFC}']) => {
+                    plain = true;
+                    Self::push(acc, &t.text, cs);
+                }
+                // Pieces as the CRDT stores them (`text_pieces`): white space
+                // with a line break shows as ODF collapses it, one space, or
+                // none at the start of a paragraph or after a space.
                 Inline::Text(t) => {
-                    plain = !t.text.contains(['\n', '\u{FFFC}']);
-                    let clean: String = t
-                        .text
-                        .chars()
-                        .map(|c| if c == '\n' { ' ' } else { c })
-                        .collect();
-                    Self::push(acc, &clean, cs);
+                    for (piece, object) in text_pieces(&t.text) {
+                        let before = acc.len;
+                        if !object {
+                            Self::push(acc, piece, cs);
+                            acc.map.text(acc.len - before);
+                        } else {
+                            if piece != "\u{FFFC}"
+                                && acc.len > 0
+                                && !acc.text.ends_with([' ', '\n'])
+                            {
+                                Self::push(acc, " ", cs);
+                            }
+                            acc.map.atom(acc.len - before);
+                        }
+                    }
+                    continue;
                 }
                 Inline::Control(c) => match c.kind {
                     ControlKind::Space => Self::push(acc, &" ".repeat(c.count()), cs),

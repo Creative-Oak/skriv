@@ -18,7 +18,9 @@ file byte for byte: over 476 of LibreOffice's own test files, edited and
 saved, 147,225 of 147,225 untouched elements survived, and LibreOffice
 found every edit. See [docs/phase1/m2-editing.md](docs/phase1/m2-editing.md)
 and, for the viewer, [docs/phase1/m1-viewer.md](docs/phase1/m1-viewer.md).
-Next: formatting, lists and tables (milestone 3).
+Milestone 3 is under way: bold, italic, paragraph styles and lists work
+through the design's typography pill; see
+[docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md).
 
 ```bash
 crates/layout/fetch-fonts.sh

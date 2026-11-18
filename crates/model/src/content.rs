@@ -381,6 +381,50 @@ impl Text {
     }
 }
 
+/// Split text into pieces an editor can type into (`false`) and pieces it
+/// carries whole (`true`): a run of white space that holds a line break
+/// (the indentation of pretty-printed XML, which ODF collapses), or an
+/// object replacement character (U+FFFC). The CRDT keeps the second kind
+/// as inline objects, since a line break there marks a paragraph; layout
+/// shows them as ODF does. Both use this one rule, so their positions agree.
+pub fn text_pieces(s: &str) -> Vec<(&str, bool)> {
+    let ws = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
+    let mut out: Vec<(&str, bool)> = Vec::new();
+    let mut start = 0;
+    let mut iter = s.char_indices().peekable();
+    while let Some((i, c)) = iter.next() {
+        let piece = if c == '\u{FFFC}' {
+            Some((i, i + c.len_utf8()))
+        } else if ws(c) {
+            // The whole white-space run; an object only if it has a break.
+            let mut end = i + c.len_utf8();
+            let mut brk = c == '\n';
+            while let Some(&(j, d)) = iter.peek() {
+                if !ws(d) {
+                    break;
+                }
+                brk |= d == '\n';
+                end = j + d.len_utf8();
+                iter.next();
+            }
+            brk.then_some((i, end))
+        } else {
+            None
+        };
+        if let Some((a, b)) = piece {
+            if start < a {
+                out.push((&s[start..a], false));
+            }
+            out.push((&s[a..b], true));
+            start = b;
+        }
+    }
+    if start < s.len() {
+        out.push((&s[start..], false));
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlKind {
     Space,

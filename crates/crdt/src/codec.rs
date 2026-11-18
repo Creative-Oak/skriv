@@ -642,6 +642,26 @@ impl Importer<'_> {
                     text: t.text.clone(),
                     marks: marks.clone(),
                 }),
+                // Text holding a line break (pretty-printed indentation): the
+                // white space around the break is an object, the rest stays
+                // text people can edit (see `skriv_model::text_pieces`).
+                Inline::Text(t) => {
+                    for (piece, object) in skriv_model::text_pieces(&t.text) {
+                        if object {
+                            let mut m = marks.clone();
+                            m.insert("obj".into(), to_json(&Inline::Text(Text::new(piece))));
+                            out.push(Run {
+                                text: OBJ.to_string(),
+                                marks: m,
+                            });
+                        } else {
+                            out.push(Run {
+                                text: piece.to_owned(),
+                                marks: marks.clone(),
+                            });
+                        }
+                    }
+                }
                 // A mark needs characters to sit on. An empty span (LibreOffice
                 // writes them for the format of an empty paragraph) rides as
                 // an inline object instead.

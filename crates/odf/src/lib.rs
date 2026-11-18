@@ -295,9 +295,19 @@ impl Odt {
                 Ok(())
             }
         };
+        // A file without automatic styles (or with an empty element for
+        // them) gets an `office:automatic-styles` where ODF puts it.
+        let content = if !self.doc.styles.content_automatic.is_empty()
+            && !has(&self.content, HoleKind::ContentAutoStyles)
+        {
+            auto_styles_hole(&self.content)
+        } else {
+            None
+        };
+        let content_src = content.as_ref().unwrap_or(&self.content);
         unplaced(
             !self.doc.styles.content_automatic.is_empty()
-                && !has(&self.content, HoleKind::ContentAutoStyles),
+                && !has(content_src, HoleKind::ContentAutoStyles),
             "automatic styles",
         )?;
         unplaced(
@@ -305,7 +315,7 @@ impl Odt {
             "metadata",
         )?;
 
-        let content_xml = part(&self.content)?;
+        let content_xml = part(content_src)?;
         let styles_xml = self.styles.as_ref().map(&mut part).transpose()?;
         let meta_xml = self.meta.as_ref().map(&mut part).transpose()?;
 
@@ -332,6 +342,53 @@ impl Odt {
             stats,
         })
     }
+}
+
+/// `src` with a place for automatic styles: an empty
+/// `<office:automatic-styles/>` opened up, or a new element just before
+/// `<office:body>` (ODF's order: scripts, font declarations, automatic
+/// styles, body). None if neither can be found.
+fn auto_styles_hole(src: &Source) -> Option<Source> {
+    const OPEN: &str = "<office:automatic-styles>";
+    const CLOSE: &str = "</office:automatic-styles>";
+    let text = &src.text;
+    let (at, removed, insert) = match text.find("<office:automatic-styles") {
+        Some(i) => {
+            let end = i + text[i..].find('>')? + 1;
+            if !text[i..end].ends_with("/>") {
+                return None;
+            }
+            (i, end - i, format!("{OPEN}{CLOSE}"))
+        }
+        None => (text.find("<office:body")?, 0, format!("{OPEN}{CLOSE}")),
+    };
+    let mut out = String::with_capacity(text.len() + insert.len());
+    out.push_str(&text[..at]);
+    out.push_str(&insert);
+    out.push_str(&text[at + removed..]);
+    let shift = insert.len() as isize - removed as isize;
+    let moved = |p: usize| {
+        if p >= at + removed {
+            (p as isize + shift) as usize
+        } else {
+            p
+        }
+    };
+    let mut holes: Vec<Hole> = src
+        .holes
+        .iter()
+        .map(|h| Hole {
+            kind: h.kind,
+            range: moved(h.range.start)..moved(h.range.end),
+        })
+        .collect();
+    let inner = at + OPEN.len();
+    holes.push(Hole {
+        kind: HoleKind::ContentAutoStyles,
+        range: inner..inner,
+    });
+    holes.sort_by_key(|h| h.range.start);
+    Some(Source { text: out, holes })
 }
 
 fn merge(into: &mut WriteStats, from: WriteStats) {

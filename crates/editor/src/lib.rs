@@ -21,15 +21,18 @@
 //! an inline object (a field, a footnote, a bookmark) is one position.
 //!
 //! **Undo** is Loro's `UndoManager`, in steps the editor groups: a burst of
-//! typing (or of deleting) is one step; Enter, a join or a paste is one.
+//! typing (or of deleting) is one step; Enter, a join, a paste or a change
+//! of formatting is one.
 
-use std::collections::HashMap;
+mod format;
+mod places;
+
 use std::hash::{Hash, Hasher};
 
 use serde::Serialize;
 use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec::{self, Baseline, ParaExporter};
-use skriv_crdt::logical::{LDoc, LNode};
+use skriv_crdt::logical::{LNode, Para};
 use skriv_crdt::loro_flow_backend::LoroFlowDocument;
 use skriv_layout::engine::{Breaker, Paginator};
 use skriv_layout::from_model::{self, Omissions};
@@ -37,7 +40,9 @@ use skriv_layout::input::{self, Block, ParaMap, Snap};
 use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
+pub use format::{CharProp, StyleInfo};
 pub use loro::UndoManager;
+use places::Places;
 
 /// A caret: flat paragraph index and character offset.
 pub type Pos = (usize, usize);
@@ -52,6 +57,18 @@ enum Kind {
     Type,
     Delete,
     Structure,
+    Format,
+}
+
+/// A paragraph's style, for the view: "Brødtekst +2".
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct ParaStyle {
+    /// The named style (`Text_20_body`), if any.
+    pub name: Option<String>,
+    /// What people see (`Brødtekst`).
+    pub display: String,
+    /// Direct formatting on top of the style, by property (`font-weight`).
+    pub direct: Vec<String>,
 }
 
 struct Group {
@@ -109,9 +126,8 @@ pub struct Editor {
     caret: Pos,
     /// Edits since the last save.
     edited: bool,
-    /// Paragraph ID → its table cell, for cells holding a number, currency
-    /// or date (`office:value-type`). Editing the text makes the cell text.
-    valued: HashMap<String, String>,
+    /// Where paragraphs sit: number cells, list items (see [`Places`]).
+    places: Places,
 }
 
 /// A cell's value attributes: a cell that has them shows its value, not
@@ -126,36 +142,6 @@ const VALUE_ATTRS: &[&str] = &[
     "office:string-value",
     "calcext:value-type",
 ];
-
-/// Paragraphs in cells that hold a value other than a string.
-fn valued_cells(l: &LDoc) -> HashMap<String, String> {
-    fn walk(nodes: &[LNode], out: &mut HashMap<String, String>) {
-        for n in nodes {
-            match n {
-                LNode::Container { children, .. } => walk(children, out),
-                LNode::Table(t) => {
-                    for c in t.cells.iter().flatten() {
-                        if c.props
-                            .get("office:value-type")
-                            .is_some_and(|v| v != "string")
-                        {
-                            for b in &c.blocks {
-                                if let LNode::Para(p) = b {
-                                    out.insert(p.id.clone(), c.id.clone());
-                                }
-                            }
-                        }
-                        walk(&c.blocks, out);
-                    }
-                }
-                LNode::Para(_) | LNode::Embed { .. } => {}
-            }
-        }
-    }
-    let mut out = HashMap::new();
-    walk(&l.body, &mut out);
-    out
-}
 
 impl Editor {
     /// Open an ODT and lay it out with `fonts` (see `skriv_layout::fonts`).
@@ -174,7 +160,7 @@ impl Editor {
             .map(str::to_owned);
         let (l, base) = codec::import(&odt.doc);
         let crdt = LoroFlowDocument::create(&l, 1);
-        let valued = valued_cells(&l);
+        let places = Places::of(&l);
         let mut undo = UndoManager::new(&crdt.doc);
         undo.set_merge_interval(0);
         let (input, omitted) = from_model::build_reporting(&odt.doc);
@@ -199,7 +185,7 @@ impl Editor {
             redo_steps: Vec::new(),
             caret: (0, 0),
             edited: false,
-            valued,
+            places,
         };
         ed.relayout(&EditHint::Full);
         Ok(ed)
@@ -319,9 +305,12 @@ impl Editor {
         for id in &middle {
             self.crdt.delete_block(id);
         }
-        // Join the last paragraph to the first. Across list items this
-        // fails, and the two stay apart.
-        self.crdt.join_para(&pb);
+        // Join the last paragraph to the first: within one flow by removing
+        // the break; across flows (list items, sections) by moving the
+        // text over and removing what is left empty.
+        if !self.crdt.join_para(&pb) {
+            self.merge_into(&pa, &pb);
+        }
         self.textify(&pa);
         self.crdt.commit();
         self.rebuild();
@@ -329,21 +318,103 @@ impl Editor {
         self.finish(EditHint::Full, true, caret)
     }
 
-    /// Split the paragraph at `at` (Enter).
+    /// Split the paragraph at `at` (Enter). In a list item, the text after
+    /// the caret becomes a new item; Enter in an empty last item leaves the
+    /// list. At the end of a paragraph, the new one takes its style's next
+    /// style (a heading is followed by body text).
     pub fn split(&mut self, at: Pos, now: f64) -> Outcome {
         let Some((pid, map)) = self.para_at(at.0) else {
+            return self.refuse(LOCKED);
+        };
+        let Some(lp) = self.crdt.para(&pid) else {
             return self.refuse(LOCKED);
         };
         self.begin(Kind::Structure, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         let id = NodeId::mint().0;
-        if !self.crdt.split_para(&pid, pos, &id) {
+        let at_end = pos >= lp.len();
+        let item = self.places.items.get(&pid).cloned();
+        let ok = match item {
+            Some(it) if it.paras == 1 && lp.is_empty() => {
+                // An empty item: leave the list (as LibreOffice does).
+                let para = Para {
+                    id: id.clone(),
+                    props: places::copy_props(&lp.props),
+                    runs: Vec::new(),
+                };
+                self.crdt.delete_block(&it.item);
+                self.crdt.insert_after(&it.list, &LNode::Para(para))
+            }
+            Some(it) => {
+                // The tail becomes a new item after this one.
+                let runs = places::tail(&lp, pos);
+                if pos < lp.len() {
+                    self.crdt.delete_text(&pid, pos, lp.len() - pos);
+                }
+                let node = LNode::Container {
+                    id: NodeId::mint().0,
+                    kind: "item".into(),
+                    props: places::copy_props(&it.props),
+                    children: vec![LNode::Para(Para {
+                        id: id.clone(),
+                        props: places::copy_props(&lp.props),
+                        runs,
+                    })],
+                };
+                let ok = self.crdt.insert_after(&it.item, &node);
+                // What followed the paragraph in its item (a nested list)
+                // now follows it in the new item, as in LibreOffice.
+                let mut after = id.clone();
+                for r in &it.rest {
+                    if self.crdt.move_block_after(r, &after) {
+                        after = r.clone();
+                    }
+                }
+                ok
+            }
+            None => self.crdt.split_para(&pid, pos, &id),
+        };
+        if !ok {
             return self.refuse("the paragraph can't be split here");
         }
+        self.crdt.refresh();
+        self.after_split(&lp, &id, at_end);
         self.textify(&pid);
         self.crdt.commit();
         self.rebuild();
-        self.finish(EditHint::Full, true, (at.0 + 1, 0))
+        let caret = self
+            .input
+            .paras()
+            .iter()
+            .position(|p| p.id == id)
+            .map_or((at.0 + 1, 0), |f| (f, 0));
+        self.finish(EditHint::Full, true, caret)
+    }
+
+    /// The new paragraph `id` split from `from`: a heading split in the
+    /// middle stays a heading; at the end, the next style takes over.
+    fn after_split(&mut self, from: &Para, id: &str, at_end: bool) {
+        let heading = from.props.contains_key("@h");
+        let style = format::style_of(&from.props).map(str::to_owned);
+        let next = style
+            .as_deref()
+            .and_then(|s| format::style_attr(&self.styles, s, "style:next-style-name"))
+            .map(str::to_owned);
+        match next {
+            Some(next) if at_end && Some(next.as_str()) != style.as_deref() => {
+                self.apply_style(id, &next);
+                // The new paragraph starts clean: no direct formatting.
+                if let Some(p) = self.crdt.para(id) {
+                    for k in p.props.keys().filter(|k| k.starts_with('Δ')) {
+                        self.crdt.set_para_prop(id, k, None);
+                    }
+                }
+            }
+            _ if heading => {
+                self.crdt.set_para_prop(id, "@h", Some("1"));
+            }
+            _ => {}
+        }
     }
 
     pub fn undo(&mut self) -> Outcome {
@@ -377,6 +448,192 @@ impl Editor {
         self.finish(EditHint::Full, true, caret)
     }
 
+    /// Switch `prop` on or off from `a` to `b`. Switching off removes the
+    /// direct formatting; where the style itself sets the property, it is
+    /// overridden ("normal").
+    pub fn format(&mut self, a: Pos, b: Pos, prop: CharProp, on: bool, now: f64) -> Outcome {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if a == b {
+            return self.refuse("nothing selected");
+        }
+        let ranges = self.ranges(a, b);
+        if ranges.is_empty() {
+            return self.refuse(LOCKED);
+        }
+        self.begin(Kind::Format, b, now);
+        for (_, pid, s, e) in &ranges {
+            for k in prop.keys() {
+                if on {
+                    self.crdt.mark(pid, *s, *e, &k, Some(prop.value(true)));
+                } else {
+                    self.crdt.mark(pid, *s, *e, &k, None);
+                }
+            }
+        }
+        self.crdt.commit();
+        for (flat, ..) in &ranges {
+            self.rederive(*flat);
+        }
+        if !on && self.has(a, b, prop) {
+            // The style sets it: override.
+            for (_, pid, s, e) in &ranges {
+                for k in prop.keys() {
+                    self.crdt.mark(pid, *s, *e, &k, Some(prop.value(false)));
+                }
+            }
+            self.crdt.commit();
+            for (flat, ..) in &ranges {
+                self.rederive(*flat);
+            }
+        }
+        let hint = if a.0 == b.0 {
+            EditHint::Para(a.0)
+        } else {
+            EditHint::Full
+        };
+        self.finish(hint, false, b)
+    }
+
+    /// Type `text` at `at` with `prop` set as given: formatting chosen at a
+    /// caret applies to what is typed next.
+    pub fn insert_formatted(
+        &mut self,
+        at: Pos,
+        text: &str,
+        props: &[(CharProp, bool)],
+        now: f64,
+    ) -> Outcome {
+        let n = text.chars().count();
+        let out = self.insert(at, text, now);
+        if !out.ok || props.is_empty() || text.contains('\n') {
+            return out;
+        }
+        let Some((pid, map)) = self.para_at(at.0) else {
+            return out;
+        };
+        let e = map.to_pos(out.caret.1, false, Snap::After);
+        let s = e.saturating_sub(n);
+        for (prop, on) in props {
+            for k in prop.keys() {
+                self.crdt.mark(&pid, s, e, &k, Some(prop.value(*on)));
+            }
+        }
+        self.crdt.commit();
+        self.rederive(at.0);
+        self.finish(EditHint::Para(at.0), false, out.caret)
+    }
+
+    /// Whether every character from `a` to `b` has `prop` (with `a == b`,
+    /// the character before the caret, or after it at a paragraph's start).
+    pub fn has(&self, a: Pos, b: Pos, prop: CharProp) -> bool {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let paras = self.input.paras();
+        let test = |s: &input::Span| match prop {
+            CharProp::Bold => s.bold,
+            CharProp::Italic => s.italic,
+        };
+        if a == b {
+            let Some(p) = paras.get(a.0) else {
+                return false;
+            };
+            let at = if a.1 > 0 { a.1 - 1 } else { 0 };
+            return p
+                .spans
+                .iter()
+                .find(|s| s.range.contains(&at))
+                .or(p.spans.last())
+                .is_some_and(test);
+        }
+        let mut any = false;
+        for f in a.0..=b.0 {
+            let Some(p) = paras.get(f) else { continue };
+            let lo = if f == a.0 { a.1 } else { 0 };
+            let hi = if f == b.0 { b.1 } else { usize::MAX };
+            for s in &p.spans {
+                if s.range.end > lo && s.range.start < hi && !s.range.is_empty() {
+                    any = true;
+                    if !test(s) {
+                        return false;
+                    }
+                }
+            }
+        }
+        any
+    }
+
+    /// The style of paragraph `flat`, and its direct formatting.
+    pub fn para_style(&self, flat: usize) -> ParaStyle {
+        let Some(p) = self.para_at(flat).and_then(|(id, _)| self.crdt.para(&id)) else {
+            return ParaStyle::default();
+        };
+        let name = format::style_of(&p.props).map(str::to_owned);
+        ParaStyle {
+            display: name
+                .as_deref()
+                .map(|n| format::display(&self.styles, n))
+                .unwrap_or_default(),
+            name,
+            direct: format::direct(&p),
+        }
+    }
+
+    /// Every named paragraph style, for the style menu.
+    pub fn styles(&self) -> Vec<StyleInfo> {
+        format::styles(&self.styles)
+    }
+
+    /// Give paragraphs `a` to `b` the named style `name`. Their direct
+    /// formatting stays; headings follow the style's outline level.
+    pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> Outcome {
+        let (a, b) = (a.min(b), a.max(b));
+        if self.styles.find("paragraph", name).is_none() {
+            return self.refuse("no such style");
+        }
+        let ids: Vec<String> = (a..=b)
+            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
+            .collect();
+        if ids.is_empty() {
+            return self.refuse(LOCKED);
+        }
+        self.begin(Kind::Format, (a, 0), now);
+        for id in &ids {
+            self.apply_style(id, name);
+        }
+        self.crdt.commit();
+        self.rebuild();
+        let caret = self.caret;
+        self.finish(EditHint::Full, true, caret)
+    }
+
+    fn apply_style(&mut self, id: &str, name: &str) {
+        self.crdt.set_para_prop(id, "@style", Some(name));
+        match format::outline_level(&self.styles, name) {
+            Some(level) => {
+                self.crdt.set_para_prop(id, "@h", Some("1"));
+                self.crdt
+                    .set_para_prop(id, "text:outline-level", Some(&level.to_string()));
+            }
+            None => {
+                self.crdt.set_para_prop(id, "@h", None);
+                self.crdt.set_para_prop(id, "text:outline-level", None);
+            }
+        }
+    }
+
+    /// For a range: each editable paragraph's flat index, ID and CRDT range.
+    fn ranges(&self, a: Pos, b: Pos) -> Vec<(usize, String, usize, usize)> {
+        (a.0..=b.0)
+            .filter_map(|f| {
+                let (id, map) = self.para_at(f)?;
+                let lo = if f == a.0 { a.1 } else { 0 };
+                let hi = if f == b.0 { b.1 } else { self.para_len(f) };
+                let s = map.to_pos(lo, true, Snap::Before);
+                let e = map.to_pos(hi, false, Snap::After);
+                (e > s).then_some((f, id, s, e))
+            })
+            .collect()
+    }
+
     /// The document as ODT: the source file, with every edited node
     /// regenerated and everything else copied byte for byte.
     pub fn save(&mut self) -> Result<Saved, String> {
@@ -384,9 +641,13 @@ impl Editor {
         let l = self.crdt.read();
         let ex = codec::export(&l, &self.base);
         let mut touched = ex.touched;
+        // New automatic styles change their container, or, where the file
+        // had none, the root the writer adds one to.
         if ex.styles_added > 0
             && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
-            && let Some(start) = src.find("<office:automatic-styles")
+            && let Some(start) = src
+                .find("<office:automatic-styles")
+                .or_else(|| src.find("<office:document-content"))
         {
             touched.push(Origin {
                 part: skriv_model::PartKind::Content,
@@ -620,21 +881,76 @@ impl Editor {
         }
     }
 
+    /// Move paragraph `b`'s text (with its formatting) to the end of `a`,
+    /// and remove `b`, or the list item it was alone in.
+    fn merge_into(&mut self, a: &str, b: &str) {
+        let (Some(pb), Some(len)) = (self.crdt.para(b), self.crdt.para_len(a)) else {
+            return;
+        };
+        let mut at = len;
+        for r in &pb.runs {
+            let n = r.text.chars().count();
+            if n == 0 {
+                continue;
+            }
+            self.crdt.insert_text(a, at, &r.text);
+            // Clear marks the inserted text inherited, then set its own.
+            if let Some(pa) = self.crdt.para(a) {
+                let keys: Vec<String> = pa
+                    .runs
+                    .iter()
+                    .flat_map(|r| r.marks.keys().cloned())
+                    .collect();
+                for k in keys {
+                    if !r.marks.contains_key(&k) {
+                        self.crdt.mark(a, at, at + n, &k, None);
+                    }
+                }
+            }
+            for (k, v) in &r.marks {
+                self.crdt.mark(a, at, at + n, k, Some(v));
+            }
+            at += n;
+        }
+        match self.places.items.get(b).cloned() {
+            Some(it) if it.paras == 1 => {
+                // The item's other children (a nested list) go to the end
+                // of the item `a` is in, before the emptied item goes.
+                let mut after = self
+                    .places
+                    .items
+                    .get(a)
+                    .and_then(|ia| ia.rest.last().cloned())
+                    .unwrap_or_else(|| a.to_owned());
+                for r in &it.rest {
+                    if self.crdt.move_block_after(r, &after) {
+                        after = r.clone();
+                    }
+                }
+                self.crdt.delete_block(&it.item);
+            }
+            _ => {
+                self.crdt.delete_block(b);
+            }
+        }
+        self.crdt.refresh();
+    }
+
     /// The text of a number-valued cell was edited: it is a text cell now,
     /// as when someone types text into such a cell in LibreOffice.
     fn textify(&mut self, pid: &str) {
-        if let Some(cell) = self.valued.remove(pid) {
+        if let Some(cell) = self.places.valued.remove(pid) {
             for k in VALUE_ATTRS {
                 self.crdt.set_container_prop(&cell, k, None);
             }
-            self.valued.retain(|_, c| *c != cell);
+            self.places.valued.retain(|_, c| *c != cell);
         }
     }
 
     /// Re-derive everything from the CRDT.
     fn rebuild(&mut self) {
         let l = self.crdt.read();
-        self.valued = valued_cells(&l);
+        self.places = Places::of(&l);
         let ex = codec::export(&l, &self.base);
         let (input, omitted) = from_model::build_reporting(&ex.doc);
         self.styles = ex.doc.styles;

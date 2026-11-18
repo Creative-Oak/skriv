@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use skriv_editor::Editor;
+use skriv_editor::{CharProp, Editor};
 use skriv_model::PartKind;
 
 const MARK: &str = "ÆØÅskriv";
@@ -71,22 +71,39 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
     let locked = ed.locked();
     let n = ed.input().paras().len();
     let mut now = 0.0;
-    let (mut typed, mut split, mut joined) = (0, 0, 0);
-    // Type into every fifth paragraph, in the middle.
+    let (mut typed, mut split, mut joined, mut bold, mut items) = (0, 0, 0, 0, 0);
+    // Type into every fifth paragraph, in the middle, and make it bold.
     let mut flat = 0;
+    let marks = MARK.chars().count();
     while flat < n {
         now += 50.0;
         let len = ed.para_len(flat);
-        if ed.insert((flat, len / 2), MARK, now).ok {
+        let out = ed.insert((flat, len / 2), MARK, now);
+        if out.ok {
             typed += 1;
+            now += 2000.0;
+            let start = (flat, out.caret.1 - marks);
+            if ed.format(start, out.caret, CharProp::Bold, true, now).ok {
+                bold += 1;
+            }
         }
         flat += 5;
+    }
+    // Enter in the middle of the first list item that has text, if any.
+    if let Some(f) = (0..ed.input().paras().len()).find(|f| {
+        let p = &ed.input().paras()[*f];
+        p.style.label.is_some() && ed.para_len(*f) > 4 && ed.editable(*f) && !p.text.contains(MARK)
+    }) {
+        now += 2000.0;
+        if ed.split((f, 2), now).ok {
+            items += 1;
+        }
     }
     // Enter in the middle of the longest paragraph not typed into (or at
     // the start of the first), then Backspace it away and press Enter again
     // (so the file has one new paragraph).
     let longest = (0..ed.input().paras().len())
-        .filter(|f| f % 5 != 0)
+        .filter(|f| !ed.input().paras()[*f].text.contains(MARK))
         .max_by_key(|f| ed.para_len(*f));
     let target = longest
         .map(|f| (f, ed.para_len(f) / 2))
@@ -123,15 +140,25 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
         .values()
         .fold((0, 0), |(o, t), v| (o + v.ok, t + v.total));
     std::fs::write(out.join(name(f)), &s.bytes).unwrap();
-    let reopened = Editor::open(s.bytes.clone(), fonts.iter().cloned())
-        .map(|e| {
-            e.input()
-                .paras()
-                .iter()
-                .map(|p| p.text.matches(MARK).count())
-                .sum::<usize>()
-        })
-        .map_err(|e| e.to_string());
+    let reopened = Editor::open(s.bytes.clone(), fonts.iter().cloned()).map_err(|e| e.to_string());
+    // Every marker in the saved file, and how many of them are bold.
+    let (found, found_bold) = reopened.as_ref().map_or((0, 0), |e| {
+        let mut n = 0;
+        let mut b = 0;
+        for (f, p) in e.input().paras().iter().enumerate() {
+            let chars: Vec<char> = p.text.chars().collect();
+            let m: Vec<char> = MARK.chars().collect();
+            for i in 0..chars.len().saturating_sub(m.len() - 1) {
+                if chars[i..i + m.len()] == m[..] {
+                    n += 1;
+                    if e.has((f, i), (f, i + m.len()), CharProp::Bold) {
+                        b += 1;
+                    }
+                }
+            }
+        }
+        (n, b)
+    });
     serde_json::json!({
         "file": name(f),
         "paras": n,
@@ -142,7 +169,10 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
         "joined": joined,
         "untouched": [ok, total],
         "notes": r.notes.iter().take(3).collect::<Vec<_>>(),
-        "reopened": reopened.as_ref().ok(),
+        "bold": bold,
+        "items": items,
+        "reopened": reopened.is_ok().then_some(found),
+        "reopened_bold": found_bold,
         "reopen_error": reopened.err(),
     })
 }

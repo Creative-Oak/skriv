@@ -90,6 +90,26 @@ export interface Summary {
 /** A caret: flat paragraph index and character offset. */
 export type Pos = [number, number]
 
+/** A paragraph's style and the direct formatting on top of it. */
+export interface ParaStyle {
+  name: string | null
+  display: string
+  /** Properties set directly (`font-weight`), not by the style. */
+  direct: string[]
+}
+
+export interface StyleInfo {
+  name: string
+  display: string
+  level: number | null
+}
+
+/** Formatting chosen at a caret, for what is typed next. */
+export interface Pending {
+  bold?: boolean
+  italic?: boolean
+}
+
 export interface Outcome {
   ok: boolean
   error?: string
@@ -247,8 +267,36 @@ export class Doc {
   }
 
   // Edits: `now` groups typing into undo steps (ms).
-  insert(at: Pos, text: string, now: number): Outcome {
-    return JSON.parse(this.s.insert(at[0], at[1], text, now))
+  insert(at: Pos, text: string, now: number, pending: Pending = {}): Outcome {
+    if (pending.bold === undefined && pending.italic === undefined)
+      return JSON.parse(this.s.insert(at[0], at[1], text, now))
+    const v = (b?: boolean) => (b === undefined ? -1 : b ? 1 : 0)
+    return JSON.parse(
+      this.s.insert_formatted(at[0], at[1], text, v(pending.bold), v(pending.italic), now),
+    )
+  }
+
+  /** Bold (0) or italic (1) on or off over a range. */
+  format(a: Pos, b: Pos, prop: 0 | 1, on: boolean, now: number): Outcome {
+    return JSON.parse(this.s.format(a[0], a[1], b[0], b[1], prop, on, now))
+  }
+
+  /** Bold and italic over a range (all of it) or at a caret. */
+  charState(a: Pos, b: Pos): { bold: boolean; italic: boolean } {
+    const [bold, italic] = this.s.char_state(a[0], a[1], b[0], b[1])
+    return { bold: bold === 1, italic: italic === 1 }
+  }
+
+  paraStyle(flat: number): ParaStyle | null {
+    return JSON.parse(this.s.para_style(flat))
+  }
+
+  styles(): StyleInfo[] {
+    return JSON.parse(this.s.styles())
+  }
+
+  setStyle(a: number, b: number, name: string, now: number): Outcome {
+    return JSON.parse(this.s.set_style(a, b, name, now))
   }
 
   delete(a: Pos, b: Pos, now: number): Outcome {

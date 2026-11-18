@@ -59,6 +59,7 @@
           <span class="outline-head">Indhold</span>
           <ol id="outline-list"></ol>
         </nav>
+        <div class="main-wrap">
         <main class="scroller" id="scroller" aria-label="Dokument">
           <section class="welcome" id="welcome" aria-labelledby="welcome-h">
             <h2 id="welcome-h">Åbn et dokument</h2>
@@ -74,6 +75,23 @@
             <div class="overlay" aria-hidden="true"></div>
           </div>
         </main>
+        <div class="pill" id="pill" role="toolbar" aria-label="Typografi og tekst" hidden>
+          <button type="button" class="style-btn" id="style-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="style-menu">
+            <span class="aa" aria-hidden="true">Aa</span>
+            <span id="style-name">Brødtekst</span>
+            <span class="direct" id="style-direct" hidden></span>
+            <svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"></path></svg>
+          </button>
+          <span class="pill-sep" aria-hidden="true"></span>
+          <button type="button" class="pill-icon" id="bold" aria-pressed="false" aria-label="Fed" title="Fed (Ctrl+B)">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z"></path></svg>
+          </button>
+          <button type="button" class="pill-icon" id="italic" aria-pressed="false" aria-label="Kursiv" title="Kursiv (Ctrl+I)">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5h8M6 19h8M14 5l-4 14"></path></svg>
+          </button>
+          <div class="style-menu" id="style-menu" role="menu" aria-label="Typografier" hidden></div>
+        </div>
+        </div>
       </div>
 
       <footer class="status" id="status">

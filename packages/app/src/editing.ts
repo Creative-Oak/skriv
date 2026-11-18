@@ -19,7 +19,7 @@
 // paragraph's start, deleting a selection) are handled here. Every edit
 // goes to the core, which answers with the pages to redraw.
 
-import type { Doc, Outcome, Pos } from './core'
+import type { Doc, Outcome, Pending, Pos } from './core'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
 
@@ -33,6 +33,8 @@ export interface Host {
   /** An edit the core refused (a locked part of the document, say). */
   refused(why: string): void
   save(): void
+  /** The caret or selection moved, or its formatting changed. */
+  selection(): void
 }
 
 const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
@@ -47,6 +49,8 @@ export class Editing {
   head: Pos = [0, 0]
   goalX: number | null = null
   composing: Pos | null = null
+  /** Formatting chosen at the caret, for what is typed next. */
+  pending: Pending = {}
   readonly surface: Surface
   readonly useEC: boolean
   private caretEl = document.createElement('div')
@@ -80,6 +84,7 @@ export class Editing {
     this.doc = doc
     this.view = view
     this.composing = null
+    this.pending = {}
     this.measure()
     const first = Math.max(
       0,
@@ -149,6 +154,7 @@ export class Editing {
     if (scroll) this.reveal(rect)
     this.surface.place(rect)
     this.surface.mirror()
+    this.host.selection()
   }
 
   /** Scroll the scroller so `rect` (on screen) is comfortably in view. */
@@ -179,6 +185,7 @@ export class Editing {
   }
 
   select(a: Pos, h: Pos = a, keepGoal = false, scroll = true): void {
+    if (cmp(a, this.anchor) !== 0 || cmp(h, this.head) !== 0) this.pending = {}
     this.anchor = a
     this.head = h
     if (!keepGoal) this.goalX = null
@@ -222,7 +229,62 @@ export class Editing {
 
   typeText(text: string, now: number): void {
     this.deleteSelection(now)
-    this.edit(() => this.doc.insert(this.head, text, now))
+    this.edit(() => this.insertAt(this.head, text, now))
+  }
+
+  /** Insert with the formatting chosen at the caret, if any. */
+  insertAt(at: Pos, text: string, now: number): Outcome {
+    return this.doc.insert(at, text, now, this.pending)
+  }
+
+  /**
+   * Bold or italic. Over a selection: on unless all of it has it already.
+   * At a caret inside a word: the word. Elsewhere: what is typed next.
+   */
+  toggle(prop: 'bold' | 'italic', now: number): void {
+    const idx = prop === 'bold' ? 0 : 1
+    if (this.collapsed()) {
+      const [p, o] = this.head
+      const text = [...this.doc.text(p)]
+      let s = o
+      let t = o
+      while (s > 0 && /[\p{L}\p{N}]/u.test(text[s - 1] ?? '')) s--
+      while (t < text.length && /[\p{L}\p{N}]/u.test(text[t] ?? '')) t++
+      if (s < o && o < t) {
+        const on = !this.doc.charState([p, s], [p, t])[prop]
+        this.keep(() => this.doc.format([p, s], [p, t], idx, on, now), this.anchor, this.head)
+        return
+      }
+      const current = this.pending[prop] ?? this.doc.charState(this.head, this.head)[prop]
+      this.pending = { ...this.pending, [prop]: !current }
+      this.host.selection()
+      return
+    }
+    const [a, b] = this.ordered()
+    const on = !this.doc.charState(a, b)[prop]
+    this.keep(() => this.doc.format(a, b, idx, on, now), this.anchor, this.head)
+  }
+
+  /** Give the selected paragraphs a style. */
+  setStyle(name: string, now: number): void {
+    const [a, b] = this.ordered()
+    this.keep(() => this.doc.setStyle(a[0], b[0], name, now), this.anchor, this.head)
+  }
+
+  /** The formatting at the caret or over the selection (pending included). */
+  state(): { bold: boolean; italic: boolean } {
+    const [a, b] = this.ordered()
+    const s = this.doc.charState(a, b)
+    return { bold: this.pending.bold ?? s.bold, italic: this.pending.italic ?? s.italic }
+  }
+
+  /** An edit that keeps the selection where it was (formatting). */
+  private keep(f: () => Outcome, anchor: Pos, head: Pos): void {
+    if (!this.apply(f())) return
+    this.anchor = anchor
+    this.head = head
+    this.surface.sync()
+    this.draw(false)
   }
 
   enter(now: number): void {
@@ -378,6 +440,10 @@ export class Editing {
     if (mod && k === 's') {
       e.preventDefault()
       return this.host.save()
+    }
+    if (mod && (k === 'b' || k === 'i') && !e.altKey) {
+      e.preventDefault()
+      return this.toggle(k === 'b' ? 'bold' : 'italic', now)
     }
     // Typing over a selection that spans paragraphs: the surface only
     // holds one, so delete it here first and let the key through.
@@ -553,7 +619,7 @@ class EditContextSurface implements Surface {
     const p = this.para
     let out: Outcome | null = null
     if (b > a) out = ed.doc.delete([p, a], [p, b], e.timeStamp)
-    if (e.text && (!out || out.ok)) out = ed.doc.insert([p, a], e.text, e.timeStamp)
+    if (e.text && (!out || out.ok)) out = ed.insertAt([p, a], e.text, e.timeStamp)
     if (out && ed.apply(out)) {
       const caret: Pos = [p, toChars(this.ec.text, e.selectionEnd)]
       this.text = this.ec.text
@@ -700,7 +766,7 @@ class TextareaSurface implements Surface {
     const ts = e.timeStamp ?? performance.now()
     let out: Outcome | null = null
     if (b > a) out = ed.doc.delete([p, a], [p, b], ts)
-    if (ins && (!out || out.ok)) out = ed.doc.insert([p, a], ins, ts)
+    if (ins && (!out || out.ok)) out = ed.insertAt([p, a], ins, ts)
     if (out && ed.apply(out)) {
       if (ed.doc.text(p) !== now) {
         // The core changed it differently (a paste split it): trust the core.

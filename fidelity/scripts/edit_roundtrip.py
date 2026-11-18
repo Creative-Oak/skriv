@@ -79,7 +79,10 @@ def main():
         f" skriv could not open: {sum('error' in r for r in rows)};"
         f" panics: {sum('panic' in r for r in rows)}",
         f"- Edits: {typed} insertions, {sum(r['split'] for r in edited)} Enters,"
-        f" {sum(r['joined'] for r in edited)} joins",
+        f" {sum(r['joined'] for r in edited)} joins, {sum(r.get('bold', 0) for r in edited)}"
+        f" made bold, {sum(r.get('items', 0) for r in edited)} new list items",
+        f"- Reopened by skriv: {sum(r.get('reopened') or 0 for r in edited)} of {typed}"
+        f" insertions found, {sum(r.get('reopened_bold', 0) for r in edited)} of them bold",
         f"- **Untouched elements preserved byte for byte: {untouched[0]} of {untouched[1]}**",
         f"- Offset maps that disagree with the CRDT: {sum(r['maps'] for r in edited)};"
         f" paragraphs not editable (held as opaque blocks):"

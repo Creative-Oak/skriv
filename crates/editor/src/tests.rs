@@ -288,10 +288,10 @@ fn typing_into_a_number_cell_makes_it_text() {
     };
     let mut ed = open(&bytes);
     let flat = (0..ed.input().paras().len())
-        .find(|f| ed.valued.contains_key(&ed.input().paras()[*f].id))
+        .find(|f| ed.places.valued.contains_key(&ed.input().paras()[*f].id))
         .expect("a paragraph in a number cell");
     assert!(ed.insert((flat, 1), "QQQ", 0.0).ok);
-    assert!(!ed.valued.contains_key(&ed.input().paras()[flat].id));
+    assert!(!ed.places.valued.contains_key(&ed.input().paras()[flat].id));
     let saved = ed.save().unwrap();
     let cell_start = saved.content_xml[..saved.content_xml.find("QQQ").unwrap()]
         .rfind("<table:table-cell")
@@ -306,4 +306,246 @@ fn typing_into_a_number_cell_makes_it_text() {
         saved.content_xml.contains("office:value-type=\"currency\"")
             || saved.content_xml.contains("office:value-type=\"float\"")
     );
+}
+
+fn sample(name: &str) -> Editor {
+    open(&std::fs::read(corpus_dir().join(name)).unwrap())
+}
+
+/// Save, open the result again, and check every untouched element survived.
+fn save_and_reopen(ed: &mut Editor) -> Editor {
+    let originals: Vec<(PartKind, String)> = [PartKind::Content, PartKind::Styles, PartKind::Meta]
+        .into_iter()
+        .filter_map(|k| ed.source(k).map(|s| (k, s.to_owned())))
+        .collect();
+    let s = ed.save().unwrap();
+    let w = skriv_odf::Written {
+        bytes: s.bytes.clone(),
+        content_xml: s.content_xml.clone(),
+        styles_xml: s.styles_xml.clone(),
+        meta_xml: s.meta_xml.clone(),
+        stats: Default::default(),
+    };
+    let r = skriv_fidelity::structural::compare_edited(&originals, &w, &s.touched);
+    let (ok, total) = r
+        .untouched
+        .values()
+        .fold((0, 0), |(o, t), v| (o + v.ok, t + v.total));
+    assert_eq!(ok, total, "untouched: {:#?}", r.notes);
+    open(&s.bytes)
+}
+
+#[test]
+fn bold_and_italic_on_and_off_survive_saving() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    assert!(!ed.has((flat, 0), (flat, 8), CharProp::Bold));
+    let out = ed.format((flat, 0), (flat, 8), CharProp::Bold, true, 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert!(ed.has((flat, 0), (flat, 8), CharProp::Bold));
+    assert!(
+        !ed.has((flat, 0), (flat, 9), CharProp::Bold),
+        "only the selection"
+    );
+    ed.format((flat, 4), (flat, 12), CharProp::Italic, true, 10.0);
+    assert!(
+        ed.para_style(flat)
+            .direct
+            .contains(&"font-weight".to_owned())
+    );
+    let back = save_and_reopen(&mut ed);
+    assert!(back.has((flat, 0), (flat, 8), CharProp::Bold));
+    assert!(back.has((flat, 4), (flat, 12), CharProp::Italic));
+    assert!(!back.has((flat, 0), (flat, 12), CharProp::Italic));
+    // Off again.
+    ed.format((flat, 0), (flat, 8), CharProp::Bold, false, 20.0);
+    assert!(!ed.has((flat, 0), (flat, 1), CharProp::Bold));
+    // Undo puts it back.
+    ed.undo();
+    assert!(ed.has((flat, 0), (flat, 8), CharProp::Bold));
+}
+
+#[test]
+fn unbolding_a_bold_heading_overrides_the_style() {
+    let mut ed = open(&letter());
+    let h = ed
+        .input()
+        .paras()
+        .iter()
+        .position(|p| p.style.heading.is_some())
+        .unwrap();
+    assert!(
+        ed.has((h, 0), (h, 5), CharProp::Bold),
+        "headings are bold by style"
+    );
+    ed.format((h, 0), (h, 5), CharProp::Bold, false, 0.0);
+    assert!(!ed.has((h, 0), (h, 5), CharProp::Bold));
+    let back = save_and_reopen(&mut ed);
+    assert!(!back.has((h, 0), (h, 5), CharProp::Bold));
+    assert!(back.has((h, 5), (h, 8), CharProp::Bold));
+}
+
+#[test]
+fn typing_with_formatting_chosen_at_the_caret() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    let out = ed.insert_formatted((flat, 3), "fed", &[(CharProp::Bold, true)], 0.0);
+    assert!(out.ok);
+    assert!(ed.has((flat, 3), (flat, 6), CharProp::Bold));
+    assert!(!ed.has((flat, 6), (flat, 7), CharProp::Bold));
+}
+
+#[test]
+fn styles_change_the_paragraph_and_headings_follow() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    let styles = ed.styles();
+    let h2 = styles
+        .iter()
+        .find(|s| s.level == Some(2))
+        .expect("a level 2 heading style");
+    assert!(!styles.is_empty());
+    let out = ed.set_style(flat, flat, &h2.name.clone(), 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(ed.input().paras()[flat].style.heading, Some(2));
+    assert_eq!(ed.para_style(flat).display, "Overskrift 2");
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(back.input().paras()[flat].style.heading, Some(2));
+    // Back to body text.
+    let body = ed
+        .styles()
+        .into_iter()
+        .find(|s| s.name == "Text_20_body")
+        .map(|s| s.name)
+        .unwrap_or_else(|| "Standard".into());
+    ed.set_style(flat, flat, &body, 10.0);
+    assert_eq!(ed.input().paras()[flat].style.heading, None);
+}
+
+#[test]
+fn enter_at_the_end_of_a_heading_gives_body_text() {
+    let mut ed = open(&letter());
+    let h = ed
+        .input()
+        .paras()
+        .iter()
+        .position(|p| p.style.heading.is_some())
+        .unwrap();
+    let len = ed.para_len(h);
+    let out = ed.split((h, len), 0.0);
+    assert!(out.ok);
+    let p = &ed.input().paras()[h + 1];
+    assert_eq!(p.style.heading, None, "the next paragraph isn't a heading");
+    // In the middle, both halves stay headings.
+    let out = ed.split((h, 3), 10_000.0);
+    assert!(out.ok);
+    assert!(ed.input().paras()[h].style.heading.is_some());
+    assert!(ed.input().paras()[h + 1].style.heading.is_some());
+}
+
+#[test]
+fn enter_in_a_list_makes_a_new_item_and_backspace_joins_items() {
+    let mut ed = sample("lists-multilevel-numbering.odt");
+    let labels = |ed: &Editor| -> Vec<Option<String>> {
+        ed.input()
+            .paras()
+            .iter()
+            .map(|p| p.style.label.clone())
+            .collect()
+    };
+    let flat = ed
+        .input()
+        .paras()
+        .iter()
+        .position(|p| p.style.label.as_deref() == Some("1.") && p.text.len() > 8)
+        .expect("a numbered item");
+    let text = ed.input().paras()[flat].text.clone();
+    let before = labels(&ed);
+    let out = ed.split((flat, 5), 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    let after = labels(&ed);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(
+        after[flat + 1].as_deref(),
+        Some("2."),
+        "a new numbered item"
+    );
+    assert_eq!(
+        ed.input().paras()[flat + 1].text,
+        text.chars().skip(5).collect::<String>()
+    );
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(labels(&back)[flat + 1].as_deref(), Some("2."));
+    // Backspace at the new item's start: the items join again.
+    let out = ed.delete((flat, 5), (flat + 1, 0), 10_000.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(ed.input().paras()[flat].text, text);
+    assert_eq!(labels(&ed), before);
+}
+
+#[test]
+fn enter_in_an_empty_last_item_leaves_the_list() {
+    let mut ed = sample("lists-multilevel-numbering.odt");
+    // The sample ends with an empty bullet item.
+    let last = ed
+        .input()
+        .paras()
+        .iter()
+        .rposition(|p| p.style.label.is_some())
+        .unwrap();
+    assert!(ed.input().paras()[last].text.is_empty());
+    let n = ed.input().paras().len();
+    let out = ed.split((last, 0), 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(ed.input().paras().len(), n, "the item became a paragraph");
+    let p = &ed.input().paras()[last];
+    assert!(
+        p.style.label.is_none(),
+        "out of the list: {:?}",
+        p.style.label
+    );
+    assert_eq!(out.caret, (last, 0));
+    save_and_reopen(&mut ed);
+}
+
+/// Text typed next to pretty-printed white space (a line break between
+/// tags, which the CRDT holds as an object) stays text: it can be
+/// formatted, and it is still editable text after saving and opening again.
+#[test]
+fn typing_beside_indentation_stays_editable_text() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fidelity/corpus/libreoffice/extras-uiwriter__shape-textbox.odt");
+    let Ok(bytes) = std::fs::read(&path) else {
+        eprintln!("skipped: run fidelity/scripts/fetch-lo-corpus.sh");
+        return;
+    };
+    let mut ed = open(&bytes);
+    let out = ed.insert((0, 0), "Hej", 0.0);
+    assert!(out.ok);
+    assert!(ed.format((0, 0), (0, 3), CharProp::Bold, true, 2000.0).ok);
+    assert!(ed.has((0, 0), (0, 3), CharProp::Bold));
+    assert_eq!(ed.map_mismatches(), 0);
+    let mut back = save_and_reopen(&mut ed);
+    assert!(back.has((0, 0), (0, 3), CharProp::Bold));
+    // Still text, not part of an object: it can be edited.
+    assert!(back.delete((0, 0), (0, 1), 0.0).ok);
+    assert_eq!(&back.input().paras()[0].text[..2], "ej");
+}
+
+#[test]
+fn line_breaks_in_text_are_objects_only_where_white_space_breaks() {
+    use skriv_model::text_pieces;
+    assert_eq!(
+        text_pieces("\n        Hej  med\tdig\n  "),
+        vec![
+            ("\n        ", true),
+            ("Hej  med\tdig", false),
+            ("\n  ", true)
+        ]
+    );
+    assert_eq!(
+        text_pieces("a\u{FFFC}b"),
+        vec![("a", false), ("\u{FFFC}", true), ("b", false)]
+    );
+    assert_eq!(text_pieces("plain"), vec![("plain", false)]);
 }

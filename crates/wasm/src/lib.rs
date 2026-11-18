@@ -19,7 +19,7 @@
 //! rendering and input handling the app reuses.
 
 use serde::Serialize;
-use skriv_editor::{Editor, Outcome};
+use skriv_editor::{CharProp, Editor, Outcome};
 use skriv_layout::from_model::Omissions;
 use skriv_layout::input::Block;
 use skriv_layout::{Line, Pages};
@@ -349,6 +349,79 @@ impl Session {
     /// Delete from (fa, oa) to (fb, ob).
     pub fn delete(&mut self, fa: usize, oa: usize, fb: usize, ob: usize, now: f64) -> String {
         self.edit(|e| e.delete((fa, oa), (fb, ob), now))
+    }
+
+    /// Type `text` with formatting chosen at the caret: `bold` and
+    /// `italic` are 1 (on), 0 (off) or -1 (as the text around it).
+    pub fn insert_formatted(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        text: &str,
+        bold: i32,
+        italic: i32,
+        now: f64,
+    ) -> String {
+        let mut props = Vec::new();
+        for (v, p) in [(bold, CharProp::Bold), (italic, CharProp::Italic)] {
+            if v >= 0 {
+                props.push((p, v == 1));
+            }
+        }
+        self.edit(|e| e.insert_formatted((flat, offset), text, &props, now))
+    }
+
+    /// Switch bold (`prop` 0) or italic (1) on or off from (fa, oa) to (fb, ob).
+    #[allow(clippy::too_many_arguments)]
+    pub fn format(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        prop: u8,
+        on: bool,
+        now: f64,
+    ) -> String {
+        let p = if prop == 0 {
+            CharProp::Bold
+        } else {
+            CharProp::Italic
+        };
+        self.edit(|e| e.format((fa, oa), (fb, ob), p, on, now))
+    }
+
+    /// Bold and italic from (fa, oa) to (fb, ob) (all of it), or at a
+    /// caret: `[bold, italic]`.
+    pub fn char_state(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> Vec<u8> {
+        let Some(e) = &self.ed else {
+            return vec![0, 0];
+        };
+        [CharProp::Bold, CharProp::Italic]
+            .iter()
+            .map(|p| u8::from(e.has((fa, oa), (fb, ob), *p)))
+            .collect()
+    }
+
+    /// Paragraph `flat`'s style (JSON): `{name, display, direct: [..]}`.
+    pub fn para_style(&self, flat: usize) -> String {
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.para_style(flat)))
+            .unwrap_or_else(|| "null".into())
+    }
+
+    /// The document's paragraph styles (JSON): `[{name, display, level}]`.
+    pub fn styles(&self) -> String {
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.styles()))
+            .unwrap_or_else(|| "[]".into())
+    }
+
+    /// Give paragraphs `a` to `b` the paragraph style `name`.
+    pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> String {
+        self.edit(|e| e.set_style(a, b, name, now))
     }
 
     /// Split the paragraph at (flat, offset) (Enter).

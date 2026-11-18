@@ -261,4 +261,11 @@ No pushing or GitHub repo creation unless asked.
     Results in `docs/phase1/m2-editing.md`.
   - Next: milestone 3 (formatting, lists, tables); incremental structural
     edits; core size.
+- 2026-11-18: Milestone 3, part 1: bold and italic, paragraph styles with
+  direct formatting shown ("Brødtekst +1"), Enter after headings, Enter and
+  Backspace in lists; the typography pill in the app. Fixed: the writer adds
+  `office:automatic-styles` where a file has none; text beside
+  pretty-printed indentation stays editable (`text_pieces`). Corpus round
+  trip: 3,113 bold insertions all survive; 146,008 of 146,008 untouched
+  elements byte-identical. `docs/phase1/m3-formatting.md`.
 

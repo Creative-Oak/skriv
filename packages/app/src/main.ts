@@ -43,6 +43,13 @@ const ui = {
   stFormat: $('st-format'),
   omittedPanel: $('omitted-panel'),
   drop: $('drop'),
+  pill: $('pill'),
+  styleBtn: $<HTMLButtonElement>('style-btn'),
+  styleName: $('style-name'),
+  styleDirect: $('style-direct'),
+  styleMenu: $('style-menu'),
+  bold: $<HTMLButtonElement>('bold'),
+  italic: $<HTMLButtonElement>('italic'),
 }
 const pagesEl = ui.doc.querySelector('.pages') as HTMLElement
 const flowEl = ui.doc.querySelector('.flow') as HTMLElement
@@ -159,6 +166,8 @@ function open(bytes: Uint8Array, name: string): boolean {
   ui.welcome.hidden = true
   ui.doc.hidden = false
   ui.save.hidden = false
+  ui.pill.hidden = false
+  closeMenu(false)
   const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
   ui.title.textContent = title
   document.title = `${title} — skriv`
@@ -281,8 +290,140 @@ function host() {
       if (msg) note(msg)
     },
     save: () => void save(),
+    selection: () => schedulePill(),
   }
 }
+
+// ------------------------------------------------------------- typography pill
+
+/** Danish names for direct formatting, as the pill's note shows them. */
+const PROPS: Record<string, string> = {
+  'font-weight': 'fed',
+  'font-style': 'kursiv',
+  'font-size': 'skriftstørrelse',
+  'font-name': 'skrifttype',
+  'font-family': 'skrifttype',
+  color: 'farve',
+  'background-color': 'baggrund',
+  'text-underline-style': 'understregning',
+  'text-line-through-style': 'gennemstregning',
+  'text-align': 'justering',
+  'margin-left': 'indrykning',
+  'margin-right': 'indrykning',
+  'text-indent': 'indrykning af første linje',
+  'margin-top': 'afstand over',
+  'margin-bottom': 'afstand under',
+  'line-height': 'linjeafstand',
+  'break-before': 'sideskift',
+  'keep-with-next': 'hold sammen med næste',
+}
+const propName = (p: string) => PROPS[p] ?? p
+
+let pillFrame = 0
+function schedulePill(): void {
+  if (pillFrame) return
+  pillFrame = requestAnimationFrame(() => {
+    pillFrame = 0
+    updatePill()
+  })
+}
+
+function updatePill(): void {
+  if (!current || !editing) return
+  const st = current.paraStyle(editing.head[0])
+  ui.styleName.textContent = st?.display || 'Ingen typografi'
+  const direct = [...new Set((st?.direct ?? []).map(propName))]
+  ui.styleDirect.hidden = direct.length === 0
+  ui.styleDirect.textContent = `+${direct.length}`
+  ui.styleBtn.setAttribute(
+    'aria-label',
+    `Typografi: ${st?.display || 'ingen'}${direct.length ? `, direkte formatering: ${direct.join(', ')}` : ''}`,
+  )
+  const s = editing.state()
+  ui.bold.setAttribute('aria-pressed', `${s.bold}`)
+  ui.italic.setAttribute('aria-pressed', `${s.italic}`)
+}
+
+// The pill's buttons act on the document without taking focus from it.
+for (const b of [ui.bold, ui.italic, ui.styleBtn])
+  b.addEventListener('mousedown', (e) => e.preventDefault())
+ui.bold.addEventListener('click', () => editing?.toggle('bold', performance.now()))
+ui.italic.addEventListener('click', () => editing?.toggle('italic', performance.now()))
+
+ui.styleBtn.addEventListener('click', () => {
+  if (ui.styleMenu.hidden) openMenu()
+  else closeMenu(true)
+})
+
+function openMenu(): void {
+  if (!current || !editing) return
+  const st = current.paraStyle(editing.head[0])
+  const items: HTMLElement[] = []
+  const direct = [...new Set((st?.direct ?? []).map(propName))]
+  if (direct.length) {
+    const note = document.createElement('div')
+    note.className = 'menu-note'
+    note.textContent = `${st?.display || 'Afsnittet'} med direkte formatering: ${direct.join(', ')}.`
+    items.push(note)
+  }
+  for (const s of current.styles()) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.setAttribute('role', 'menuitemradio')
+    b.setAttribute('aria-checked', `${s.name === st?.name}`)
+    const label = document.createElement('span')
+    label.textContent = s.display
+    b.append(label)
+    if (s.level) {
+      const lvl = document.createElement('span')
+      lvl.className = 'lvl'
+      lvl.textContent = `Niveau ${s.level}`
+      b.append(lvl)
+    }
+    b.addEventListener('click', () => {
+      closeMenu(false)
+      editing?.setStyle(s.name, performance.now())
+      editing?.focus()
+    })
+    items.push(b)
+  }
+  ui.styleMenu.replaceChildren(...items)
+  ui.styleMenu.hidden = false
+  ui.styleBtn.setAttribute('aria-expanded', 'true')
+  const checked = ui.styleMenu.querySelector<HTMLElement>('[aria-checked="true"]')
+  const first = ui.styleMenu.querySelector<HTMLElement>('button')
+  ;(checked ?? first)?.focus()
+  checked?.scrollIntoView({ block: 'nearest' })
+}
+
+function closeMenu(refocus: boolean): void {
+  if (ui.styleMenu.hidden) return
+  ui.styleMenu.hidden = true
+  ui.styleBtn.setAttribute('aria-expanded', 'false')
+  if (refocus) ui.styleBtn.focus()
+}
+
+ui.styleMenu.addEventListener('keydown', (e) => {
+  const buttons = [...ui.styleMenu.querySelectorAll<HTMLElement>('button')]
+  const i = buttons.indexOf(document.activeElement as HTMLElement)
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault()
+    const n = buttons.length
+    buttons[(i + (e.key === 'ArrowDown' ? 1 : n - 1) + n) % n]?.focus()
+  } else if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault()
+    buttons[e.key === 'Home' ? 0 : buttons.length - 1]?.focus()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    closeMenu(false)
+    editing?.focus()
+  } else if (e.key === 'Tab') {
+    closeMenu(false)
+  }
+})
+addEventListener('pointerdown', (e) => {
+  if (!ui.pill.contains(e.target as Node)) closeMenu(false)
+})
 
 ui.undo.addEventListener('click', () => {
   editing?.undo()
