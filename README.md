@@ -21,7 +21,10 @@ and, for the viewer, [docs/phase1/m1-viewer.md](docs/phase1/m1-viewer.md).
 Milestone 3 is under way: bold, italic, paragraph styles and lists
 (making, removing, levels) work through the design's typography pill, and
 Enter is fast on long documents; see
-[docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md).
+[docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md). Pages now
+follow the document's page styles (size, margins, landscape sections) and
+show their headers and footers with page numbers; see
+[docs/phase1/m3-pages.md](docs/phase1/m3-pages.md).
 Spell checking while typing, Danish and English together (a word is right
 if either dictionary knows it), works in the app, in a worker, with
 suggestions on right-click; see

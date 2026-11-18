@@ -449,3 +449,30 @@ fn deleting_a_child_of_a_clean_node_takes_effect() {
     let w = odt.write().unwrap();
     assert!(w.content_xml.contains("replacement") && !w.content_xml.contains("in section"));
 }
+
+/// Master pages are read for layout only: reading them changes nothing, and
+/// editing the body leaves `styles.xml` byte for byte as it was.
+#[test]
+fn master_pages_are_read_and_styles_xml_stays_untouched() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fidelity/corpus/generated/letterhead-letter-first-page.odt");
+    let bytes = std::fs::read(path).unwrap();
+    let mut odt = read(bytes.clone()).unwrap();
+    let masters = odt.masters();
+    let m = masters.iter().find(|m| m.name == "Standard").unwrap();
+    assert!(m.header.is_some() && m.header_first.is_some());
+    assert!(m.footer.is_some() && m.footer_first.is_some());
+    assert!(m.layout.as_ref().unwrap().header.is_some());
+    // The first-page header holds a paragraph with a picture frame.
+    let first = m.header_first.as_ref().unwrap();
+    assert!(first.display && !first.blocks.is_empty());
+    // Edit the body and write: styles.xml is copied raw.
+    let target = paragraphs_mut(&mut odt.doc)
+        .into_iter()
+        .find(|p| p.plain_text().starts_with("Anne"))
+        .unwrap();
+    target.content.push(Inline::Text(Text::new("!")));
+    target.meta.dirty = true;
+    let w = odt.write().unwrap();
+    assert_eq!(entry(&w.bytes, "styles.xml"), entry(&bytes, "styles.xml"));
+}

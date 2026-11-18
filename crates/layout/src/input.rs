@@ -11,11 +11,129 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Doc {
+    /// The first page's size and margins (also what a document without
+    /// `formats` uses for every page).
     pub page: PageSpec,
     pub blocks: Vec<Block>,
+    /// The page styles (ODF master pages), if the document has any; a
+    /// paragraph naming one ([`Para::master`]) starts a new page in it.
+    /// Empty: every page is `page`, without header or footer.
+    #[serde(default)]
+    pub formats: Vec<PageFormat>,
+    /// The format of the first page, if the first paragraph names none.
+    #[serde(default)]
+    pub first_format: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// One page style: a master page with its page layout. Header and footer
+/// content is laid out on every page (page furniture, not part of the
+/// flat paragraph list: see [`crate::Page::furniture`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PageFormat {
+    pub name: String,
+    /// Size and margins. `header` and `footer` are unused here: the space
+    /// they take comes from their content, per page.
+    pub spec: PageSpec,
+    /// Left and right pages swap their side margins (`style:page-usage`
+    /// "mirrored").
+    #[serde(default)]
+    pub mirrored: bool,
+    /// The format of the page after this one's last (`style:next-style-name`),
+    /// by name; none: the same.
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub header: Area,
+    #[serde(default)]
+    pub footer: Area,
+}
+
+/// A header or footer: the space it needs at least and between it and the
+/// body, and its content on first, left and other pages.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    /// `fo:min-height` of the content area.
+    #[serde(default)]
+    pub min: f32,
+    /// Spacing between the area and the body.
+    #[serde(default)]
+    pub gap: f32,
+    /// Right (and, where there is no left, all) pages.
+    #[serde(default)]
+    pub normal: Content,
+    #[serde(default)]
+    pub left: Content,
+    #[serde(default)]
+    pub first: Content,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Content {
+    /// The master page has no such element: the next variant applies.
+    #[default]
+    Absent,
+    /// `style:display="false"`: no header or footer on these pages.
+    Hidden,
+    Blocks(Vec<Block>),
+}
+
+impl Area {
+    /// The content for a page: first page, then left page, then the rest.
+    pub fn pick(&self, first: bool, left: bool) -> Option<&[Block]> {
+        fn one(c: &Content) -> Option<Option<&[Block]>> {
+            match c {
+                Content::Blocks(b) => Some(Some(b.as_slice())),
+                Content::Hidden => Some(None),
+                Content::Absent => None,
+            }
+        }
+        if first && let Some(r) = one(&self.first) {
+            return r;
+        }
+        if left && let Some(r) = one(&self.left) {
+            return r;
+        }
+        one(&self.normal).flatten()
+    }
+
+    /// Some variant shows a page count.
+    pub fn uses_page_count(&self) -> bool {
+        [&self.normal, &self.left, &self.first]
+            .iter()
+            .any(|c| match c {
+                Content::Blocks(b) => b.iter().any(|b| match b {
+                    Block::Para(p) => p.has_count(),
+                    Block::Table(t) => t
+                        .rows
+                        .iter()
+                        .flatten()
+                        .any(|c| c.paras.iter().any(Para::has_count)),
+                }),
+                _ => false,
+            })
+    }
+}
+
+/// A field in a header or footer whose text depends on the page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PageField {
+    /// Where its cached text is in the paragraph's text, in characters.
+    pub at: usize,
+    pub len: usize,
+    pub kind: PageFieldKind,
+    /// `style:num-format`: "1", "a", "A", "i", "I".
+    pub format: String,
+    /// `text:select-page` previous (-1) or next (1), plus `text:page-adjust`.
+    pub offset: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageFieldKind {
+    Number,
+    Count,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PageSpec {
     pub width: f32,
     pub height: f32,
@@ -60,6 +178,8 @@ impl PageSpec {
     }
 }
 
+// A paragraph is by far the commonest block: boxing it would only add a hop.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Block {
     Para(Para),
@@ -80,6 +200,13 @@ pub struct Para {
     /// Pictures anchored in this paragraph (see [`Img`]).
     #[serde(default)]
     pub images: Vec<Img>,
+    /// The page style this paragraph starts a new page in
+    /// (`style:master-page-name`), by name.
+    #[serde(default)]
+    pub master: Option<String>,
+    /// Page number and page count fields (header and footer paragraphs).
+    #[serde(default)]
+    pub fields: Vec<PageField>,
     /// How the text lines up with the paragraph's positions in the
     /// document store (see [`ParaMap`]). Not part of the layout.
     #[serde(skip)]
@@ -316,6 +443,10 @@ pub struct ParaStyle {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
     pub id: String,
+    /// The page style the table starts a new page in (`style:master-page-name`
+    /// on the table's style), by name.
+    #[serde(default)]
+    pub master: Option<String>,
     pub cols: Vec<f32>,
     pub rows: Vec<Vec<Cell>>,
 }
@@ -354,6 +485,63 @@ pub struct Border {
 }
 
 impl Para {
+    fn has_count(&self) -> bool {
+        self.fields.iter().any(|f| f.kind == PageFieldKind::Count)
+    }
+
+    /// This paragraph on page `page` (from 0) of `total`: page fields
+    /// replaced by their values.
+    pub fn on_page(&self, page: usize, total: usize) -> Para {
+        let mut p = self.clone();
+        p.fields.clear();
+        for f in self.fields.iter().rev() {
+            let n = match f.kind {
+                PageFieldKind::Number => (page as i64 + 1 + i64::from(f.offset)).max(0) as usize,
+                PageFieldKind::Count => total,
+            };
+            p.replace(f.at, f.len, &number_text(n, &f.format));
+        }
+        p
+    }
+
+    /// Replace `len` characters at `at` with `with`, keeping spans, pictures
+    /// and notes in step: the new text takes the style of what was there.
+    fn replace(&mut self, at: usize, len: usize, with: &str) {
+        let new = with.chars().count();
+        let byte = |t: &str, c: usize| t.char_indices().nth(c).map_or(t.len(), |(b, _)| b);
+        let (b0, b1) = (byte(&self.text, at), byte(&self.text, at + len));
+        self.text.replace_range(b0..b1, with);
+        let map = |pos: usize| {
+            if pos <= at {
+                pos
+            } else if pos >= at + len {
+                pos + new - len
+            } else {
+                at + (pos - at).min(new)
+            }
+        };
+        for s in &mut self.spans {
+            s.range = map(s.range.start)..map(s.range.end);
+        }
+        // Keep the runs contiguous over the whole text.
+        let total = self.text.chars().count();
+        let mut end = 0;
+        for s in &mut self.spans {
+            s.range.start = end;
+            s.range.end = s.range.end.max(end);
+            end = s.range.end;
+        }
+        if let Some(l) = self.spans.last_mut() {
+            l.range.end = total;
+        }
+        for i in &mut self.images {
+            i.at = map(i.at);
+        }
+        for n in &mut self.notes {
+            n.at = map(n.at);
+        }
+    }
+
     pub fn char_len(&self) -> usize {
         self.text.chars().count()
     }
@@ -413,6 +601,12 @@ impl Para {
 }
 
 impl Doc {
+    /// The index of the page format with this name, if there is one.
+    pub fn format_named(&self, name: Option<&str>) -> Option<usize> {
+        let n = name?;
+        self.formats.iter().position(|f| f.name == n)
+    }
+
     /// Every paragraph in document order, tables row by row; the index in
     /// this list is the paragraph's flat index ([`crate::Line::para`]).
     pub fn paras(&self) -> Vec<&Para> {
@@ -471,5 +665,54 @@ impl Doc {
             };
         }
         out
+    }
+}
+
+/// A number as page-number text: `style:num-format` "1", "a", "A", "i",
+/// "I" (anything else, and "", plain digits).
+pub fn number_text(n: usize, format: &str) -> String {
+    match format {
+        "a" | "A" => {
+            if n == 0 {
+                return String::new();
+            }
+            let mut n = n;
+            let mut out = Vec::new();
+            while n > 0 {
+                n -= 1;
+                out.push(b'a' + (n % 26) as u8);
+                n /= 26;
+            }
+            out.reverse();
+            let s = String::from_utf8(out).unwrap_or_default();
+            if format == "A" { s.to_uppercase() } else { s }
+        }
+        "i" | "I" => {
+            const R: [(usize, &str); 13] = [
+                (1000, "m"),
+                (900, "cm"),
+                (500, "d"),
+                (400, "cd"),
+                (100, "c"),
+                (90, "xc"),
+                (50, "l"),
+                (40, "xl"),
+                (10, "x"),
+                (9, "ix"),
+                (5, "v"),
+                (4, "iv"),
+                (1, "i"),
+            ];
+            let mut n = n.min(3999);
+            let mut s = String::new();
+            for (v, t) in R {
+                while n >= v {
+                    s.push_str(t);
+                    n -= v;
+                }
+            }
+            if format == "I" { s.to_uppercase() } else { s }
+        }
+        _ => n.to_string(),
     }
 }

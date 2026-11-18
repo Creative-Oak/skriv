@@ -357,6 +357,95 @@ def danish_letter(desktop, out):
     save(doc, out, "danish-municipal-letter.odt")
 
 
+def letterhead_letter(desktop, out):
+    """A municipal letter: a letterhead with a logo on the first page, a
+    running head on the others, and "Side X af Y" in every footer."""
+    doc = new_doc(desktop)
+    pages = doc.StyleFamilies.getByName("PageStyles")
+    page = pages.getByName("Standard" if pages.hasByName("Standard") else "Default Page Style")
+    page.HeaderIsOn = True
+    page.FooterIsOn = True
+    page.FirstIsShared = False
+    page.HeaderHeight = 1400
+    page.HeaderBodyDistance = 400
+    page.FooterBodyDistance = 300
+    # First page: letterhead with a logo and the sender, one line each.
+    head = page.HeaderTextFirst
+    logo = os.path.join(os.environ["SKRIV_OUT"], "logo.tmp.png")
+    png(logo, 96, 48)
+    img = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    img.GraphicURL = uno.systemPathToFileUrl(logo)
+    img.AnchorType = AS_CHARACTER
+    img.Width = 2400
+    img.Height = 1200
+    img.Name = "Logo"
+    head.insertTextContent(head.getEnd(), img, False)
+    head.insertString(head.getEnd(), "  Teknik og Miljø, Byggesagsafdelingen", False)
+    # The other pages: a running head.
+    page.HeaderText.setString("Byggesag 2026-0193 · Afgørelse om byggetilladelse")
+    for ft in (page.FooterText, page.FooterTextFirst):
+        ft.setString("Side ")
+        pn = doc.createInstance("com.sun.star.text.TextField.PageNumber")
+        pn.NumberingType = 4
+        pn.SubType = uno.Enum("com.sun.star.text.PageNumberType", "CURRENT")
+        ft.insertTextContent(ft.getEnd(), pn, False)
+        ft.insertString(ft.getEnd(), " af ", False)
+        pc = doc.createInstance("com.sun.star.text.TextField.PageCount")
+        pc.NumberingType = 4
+        ft.insertTextContent(ft.getEnd(), pc, False)
+    t = doc.Text
+    para(t, "Anne Østergaard, Søndergade 12, 8000 Aarhus C", "Text Body")
+    para(t, "Afgørelse om byggetilladelse", "Heading 1")
+    for i in range(14):
+        para(t, DANISH, "Text Body")
+        if i == 6:
+            para(t, "Vurdering", "Heading 2")
+    para(t, "Med venlig hilsen", "Text Body")
+    para(t, "Byggesagsafdelingen", "Text Body")
+    save(doc, out, "letterhead-letter-first-page.odt")
+    os.remove(logo)
+
+
+def landscape_section(desktop, out):
+    """Portrait pages with a landscape one in the middle, and a page number
+    in the header of both page styles."""
+    doc = new_doc(desktop)
+    pages = doc.StyleFamilies.getByName("PageStyles")
+    std = pages.getByName("Standard" if pages.hasByName("Standard") else "Default Page Style")
+    wide = doc.createInstance("com.sun.star.style.PageStyle")
+    pages.insertByName("Bred side", wide)
+    wide.IsLandscape = True
+    wide.Width, wide.Height = std.Height, std.Width
+    wide.LeftMargin = wide.RightMargin = std.LeftMargin
+    wide.TopMargin = wide.BottomMargin = std.TopMargin
+    wide.FollowStyle = std.Name
+    for ps in (std, wide):
+        ps.FooterIsOn = True
+        ft = ps.FooterText
+        ft.setString("Side ")
+        pn = doc.createInstance("com.sun.star.text.TextField.PageNumber")
+        pn.NumberingType = 4
+        pn.SubType = uno.Enum("com.sun.star.text.PageNumberType", "CURRENT")
+        ft.insertTextContent(ft.getEnd(), pn, False)
+    t = doc.Text
+    para(t, "Rapport", "Heading 1")
+    for _ in range(5):
+        para(t, DANISH, "Text Body")
+    cur = para(t, "Bilag: oversigt i bred tabel", "Heading 1")
+    cur.PageDescName = "Bred side"
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(3, 6)
+    t.insertTextContent(t.getEnd(), tbl, False)
+    for r in range(3):
+        for c in range(6):
+            tbl.getCellByPosition(c, r).setString(f"Række {r + 1}, kolonne {c + 1}")
+    cur = para(t, "Tilbage på stående side", "Heading 1")
+    cur.PageDescName = std.Name
+    for _ in range(4):
+        para(t, DANISH, "Text Body")
+    save(doc, out, "landscape-page-in-the-middle.odt")
+
+
 def toc(desktop, out):
     doc = new_doc(desktop)
     t = doc.Text
@@ -370,7 +459,19 @@ def toc(desktop, out):
     save(doc, out, "table-of-contents.odt")
 
 
-GENERATORS = [styles_and_direct, lists, sections, tables, figures_and_fields, comments, tracked_changes, danish_letter, toc]
+GENERATORS = [
+    styles_and_direct,
+    lists,
+    sections,
+    tables,
+    figures_and_fields,
+    comments,
+    tracked_changes,
+    danish_letter,
+    toc,
+    letterhead_letter,
+    landscape_section,
+]
 
 
 def run(*_args):
@@ -378,7 +479,10 @@ def run(*_args):
     desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     out = os.environ["SKRIV_OUT"]
     log = []
+    only = [n for n in os.environ.get("SKRIV_ONLY", "").split(",") if n]
     for g in GENERATORS:
+        if only and g.__name__ not in only:
+            continue
         try:
             g(desktop, out)
             log.append({"generator": g.__name__, "ok": True})

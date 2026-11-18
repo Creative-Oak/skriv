@@ -13,7 +13,7 @@
 // time.
 
 import type { BlockInfo, Doc, PageImage, ParaInfo, Run } from './core'
-import { cellsSvg, drawPages, font, GAP, PX, pageTop, runBox } from './geometry'
+import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runPos } from './geometry'
 
 export class Flow {
   readonly paraEls = new Map<string, HTMLElement>()
@@ -24,6 +24,7 @@ export class Flow {
   /** Pictures fixed to pages: above the paper, below the text. */
   private layer: HTMLElement
   private layerVersion = -1
+  private sizesSeen = 0
 
   constructor(
     public doc: Doc,
@@ -44,8 +45,46 @@ export class Flow {
     el.src = src
     el.alt = im.alt
     el.draggable = false
-    el.style.cssText = `left:${im.x * PX}px;top:${pageTop(this.doc.spec, page) + im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
+    el.style.cssText = `left:${im.x * PX}px;top:${pageTop(page) + im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
     return el
+  }
+
+  /**
+   * A page's header and footer, inside its paper (the paper layer is hidden
+   * from assistive technology: repeated furniture is decoration, not part
+   * of the reading order; the body is). Not editable: a click on it puts the
+   * caret in the nearest body text.
+   */
+  private drawFurniture(page: HTMLElement, i: number): void {
+    page.querySelector(':scope > .furniture')?.remove()
+    const f = this.doc.furniture[i]
+    if (!f || (!f.lines.length && !f.images.length)) return
+    const host = document.createElement('div')
+    host.className = 'furniture'
+    for (const im of f.images) {
+      const src = this.doc.imageUrl(im.href)
+      if (!src) continue
+      const el = document.createElement('img')
+      el.src = src
+      el.alt = ''
+      el.draggable = false
+      el.style.cssText = `left:${im.x * PX}px;top:${im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
+      host.append(el)
+    }
+    for (const l of f.lines) {
+      for (const r of l.runs) {
+        const span = document.createElement('span')
+        span.className = 'r'
+        span.textContent = r[2]
+        const { x, y } = runPos(l, r)
+        const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
+        const deco = r[9] ? ';text-decoration:underline' : ''
+        const col = r[10] ? `;color:${r[10]}` : ''
+        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${deco}${col}`
+        host.append(span)
+      }
+    }
+    page.append(host)
   }
 
   private drawLayer(): void {
@@ -66,7 +105,8 @@ export class Flow {
     this.queue.clear()
     this.cellQueue.clear()
     this.doc.cellsDirty.clear()
-    drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
+    this.sizesSeen = this.doc.sizesVersion
+    drawPages(this.pagesEl, this.doc.pages.length)
     for (let i = 0; i < this.doc.pages.length; i++) this.drawCells(i)
     this.reconcile()
     for (const id of this.paraEls.keys()) this.renderPara(id)
@@ -147,7 +187,6 @@ export class Flow {
     if (!el) return
     const flat = this.doc.flatOf.get(id)
     const info = flat === undefined ? undefined : this.doc.paras[flat]
-    const spec = this.doc.spec
     const out: HTMLElement[] = []
     // Pictures at the paragraph come first, in reading order; those in a
     // line go with its text, by position.
@@ -180,7 +219,7 @@ export class Flow {
           false,
           null,
         ]
-        const box = runBox(spec, page, l, r0)
+        const box = runBox(page, l, r0)
         Object.assign(lab.style, {
           left: `${box.x - 28 * PX}px`,
           top: `${box.y}px`,
@@ -202,7 +241,7 @@ export class Flow {
         span.className = 'r'
         span.dataset.s = `${r[3]}`
         span.textContent = r[2]
-        const { x, y } = runBox(spec, page, l, r)
+        const { x, y } = runBox(page, l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
         const deco = r[9] ? ';text-decoration:underline' : ''
         const col = r[10] ? `;color:${r[10]}` : ''
@@ -220,7 +259,7 @@ export class Flow {
         hy.className = 'hy'
         hy.setAttribute('aria-hidden', 'true')
         hy.textContent = '-'
-        const { y } = runBox(spec, page, l, last)
+        const { y } = runBox(page, l, last)
         hy.style.cssText = `left:${(last[0] + last[1]) * PX}px;top:${y}px;font:${font(last)}${last[10] ? `;color:${last[10]}` : ''}`
         out.push(hy)
       }
@@ -232,15 +271,17 @@ export class Flow {
   /** Pages (indices) currently on screen, plus one either side. */
   visiblePages(): [number, number] {
     const top = -this.docEl.getBoundingClientRect().top
-    const ph = this.doc.spec.height * PX + GAP
-    const a = Math.max(0, Math.floor(top / ph) - 1)
-    const b = Math.floor((top + window.innerHeight) / ph) + 1
+    const a = Math.max(0, pageAt(top) - 1)
+    const b = pageAt(top + window.innerHeight) + 1
     return [a, b]
   }
 
   /** Redraw touched paragraphs: those in view now, the rest when idle. */
   update(touched: Set<string>, pageCountChanged: boolean): void {
-    if (pageCountChanged) drawPages(this.pagesEl, this.doc.spec, this.doc.pages.length)
+    if (pageCountChanged || this.sizesSeen !== this.doc.sizesVersion) {
+      this.sizesSeen = this.doc.sizesVersion
+      drawPages(this.pagesEl, this.doc.pages.length)
+    }
     if (this.layerVersion !== this.doc.pageImages) this.drawLayer()
     const [a, b] = this.visiblePages()
     // Table cells: pages in view now, the rest when idle.
@@ -263,7 +304,8 @@ export class Flow {
     this.cellQueue.delete(i)
     const page = this.pagesEl.children[i] as HTMLElement | undefined
     if (!page) return
-    const cells = this.doc.cells[i] ?? []
+    this.drawFurniture(page, i)
+    const cells = [...(this.doc.cells[i] ?? []), ...(this.doc.furniture[i]?.cells ?? [])]
     let svg = page.querySelector('svg.cells')
     if (!cells.length) {
       svg?.remove()
@@ -272,7 +314,7 @@ export class Flow {
     if (!svg) {
       svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       svg.setAttribute('class', 'cells')
-      page.append(svg)
+      page.prepend(svg)
     }
     svg.innerHTML = cellsSvg(cells)
   }
@@ -300,8 +342,7 @@ export class Flow {
 
   /** Document point (CSS px from the doc's top-left) → page and point in pt. */
   toPage(xDoc: number, yDoc: number): { page: number; x: number; y: number } {
-    const ph = this.doc.spec.height * PX + GAP
-    const page = Math.max(0, Math.min(this.doc.pages.length - 1, Math.floor(yDoc / ph)))
-    return { page, x: xDoc / PX, y: (yDoc - pageTop(this.doc.spec, page)) / PX }
+    const page = Math.max(0, Math.min(this.doc.pages.length - 1, pageAt(yDoc)))
+    return { page, x: xDoc / PX, y: (yDoc - pageTop(page)) / PX }
   }
 }

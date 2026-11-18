@@ -570,6 +570,84 @@ test.describe('view', () => {
   })
 })
 
+test.describe('page styles, headers and footers', () => {
+  const HEAD = 'letterhead-letter-first-page.odt'
+  const WIDE = 'landscape-page-in-the-middle.odt'
+
+  test('every page shows its footer with its own page number', async ({ app, page }) => {
+    await app.open(HEAD)
+    const n = await page.locator('.pages .page').count()
+    expect(n).toBeGreaterThanOrEqual(2)
+    for (let i = 0; i < n; i++) {
+      await expect(page.locator('.pages .page').nth(i).locator('.furniture')).toContainText(
+        `Side ${i + 1} af ${n}`,
+      )
+    }
+    // The first page has the letterhead with its logo, the others the running head.
+    const first = page.locator('.pages .page').first().locator('.furniture')
+    await expect(first).toContainText('Teknik og Miljø')
+    await expect(first.locator('img')).toHaveCount(1)
+    await expect(page.locator('.pages .page').nth(1).locator('.furniture')).toContainText(
+      'Byggesag 2026-0193',
+    )
+    // Furniture is not text of the document: not in the flow, hidden from readers.
+    await expect(page.locator('.flow')).not.toContainText('Side 1 af')
+    await expect(page.locator('.pages')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  test('a click in the header puts the caret in the body', async ({ app, page }) => {
+    await app.open(HEAD)
+    const box = await page
+      .locator('.pages .page')
+      .first()
+      .locator('.furniture span')
+      .first()
+      .boundingBox()
+    expect(box).not.toBeNull()
+    await page.mouse.click((box?.x ?? 0) + 4, (box?.y ?? 0) + 4)
+    const [flat] = await app.head()
+    expect(flat).toBeGreaterThanOrEqual(0)
+    await page.keyboard.type('x')
+    await expect.poll(() => app.text(flat)).toContain('x')
+  })
+
+  test('a landscape page is wider, and the page count follows the sizes', async ({ app, page }) => {
+    await app.open(WIDE)
+    const widths = await page
+      .locator('.pages .page')
+      .evaluateAll((els) => els.map((e) => (e as HTMLElement).offsetWidth))
+    const heights = await page
+      .locator('.pages .page')
+      .evaluateAll((els) => els.map((e) => (e as HTMLElement).offsetHeight))
+    expect(new Set(widths).size).toBe(2)
+    const wide = widths.indexOf(Math.max(...widths))
+    expect(widths[wide]).toBeGreaterThan(heights[wide] as number)
+    expect(widths[0]).toBeLessThan(heights[0] as number)
+    // Every page sits below the one before, whatever its size.
+    const tops = await page
+      .locator('.pages .page')
+      .evaluateAll((els) => els.map((e) => (e as HTMLElement).offsetTop))
+    for (let i = 1; i < tops.length; i++)
+      expect(tops[i]).toBeGreaterThan((tops[i - 1] as number) + (heights[i - 1] as number) - 1)
+    // The status row names the page in view.
+    await page.locator('#scroller').evaluate((el, y) => {
+      el.scrollTop = y
+    }, tops[wide] as number)
+    await expect(page.locator('#st-page')).toHaveText(`Side ${wide + 1} af ${widths.length}`)
+    // The caret and text on the landscape page are placed on it.
+    const heading = await page.evaluate(() =>
+      window.skriv.doc.paras.findIndex((_, i) =>
+        window.skriv.doc.text(i).startsWith('Række 1, kolonne 1'),
+      ),
+    )
+    await app.select([heading, 2])
+    const pageBox = await page.locator('.pages .page').nth(wide).boundingBox()
+    const caret = await page.locator('.caret').boundingBox()
+    expect(caret?.y ?? 0).toBeGreaterThan(pageBox?.y ?? 0)
+    expect(caret?.y ?? 0).toBeLessThan((pageBox?.y ?? 0) + (pageBox?.height ?? 0))
+  })
+})
+
 test.describe('saving', () => {
   test('Gem downloads an ODT that opens again with the edits', async ({
     app,

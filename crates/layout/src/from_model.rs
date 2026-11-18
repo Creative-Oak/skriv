@@ -250,15 +250,10 @@ pub struct Omissions {
     pub comments: usize,
     /// The document records tracked changes (deleted text is not shown).
     pub tracked_changes: bool,
-    /// Pages have a header or footer: its space is kept, its text not drawn.
-    pub header_footer: bool,
     /// Footnotes: the citation is shown, the note's text is not.
     pub footnotes: usize,
     /// Sections or pages set in more than one column (laid out as one).
     pub columns: usize,
-    /// Paragraphs that switch to another page style (the first page
-    /// style is used throughout).
-    pub page_styles: usize,
     /// Everything else not laid out, by ODF element name.
     pub other: BTreeMap<String, usize>,
 }
@@ -318,7 +313,9 @@ struct Builder<'a> {
     styles: &'a Styles,
     body_width: f32,
     omitted: RefCell<Omissions>,
-    paras_seen: std::cell::Cell<usize>,
+    /// Building a header or footer: page number and count fields are
+    /// recorded ([`input::Para::fields`]).
+    furniture: bool,
 }
 
 /// One paragraph's layout input (with its [`input::ParaMap`]), resolved
@@ -335,7 +332,7 @@ pub fn para(
         styles,
         body_width: 0.0,
         omitted: RefCell::default(),
-        paras_seen: std::cell::Cell::new(1),
+        furniture: false,
     };
     b.para(p, label, list_indent)
 }
@@ -346,21 +343,126 @@ pub fn build(doc: &Document) -> input::Doc {
 
 /// The layout input, and what it leaves out.
 pub fn build_reporting(doc: &Document) -> (input::Doc, Omissions) {
-    let page = page_spec(doc);
+    build_with(doc, &[])
+}
+
+/// The layout input with the page styles of `masters` (see
+/// `skriv_odf::Odt::masters`): pages get their own size, margins, header
+/// and footer. Without master pages every page is the first page layout
+/// in the styles, without header or footer.
+pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissions) {
+    let omitted = RefCell::new(Omissions::default());
+    let mut formats = Vec::new();
+    for m in masters {
+        formats.push(page_format(doc, m, &omitted));
+    }
+    let first_format = masters
+        .iter()
+        .position(|m| m.name == "Standard")
+        .unwrap_or(0);
+    let page = formats
+        .get(first_format)
+        .map_or_else(|| page_spec(doc), |f: &input::PageFormat| f.spec);
     let b = Builder {
         styles: &doc.styles,
         body_width: page.body_width(),
-        omitted: RefCell::default(),
-        paras_seen: Default::default(),
+        omitted,
+        furniture: false,
     };
     let mut blocks = Vec::new();
     b.blocks(&doc.body, &mut blocks, &mut ListCtx::default());
     let mut omitted = b.omitted.into_inner();
-    omitted.header_footer = page.header > 0.0 || page.footer > 0.0;
     if first_page_layout(doc).is_some_and(multi_column) {
         omitted.columns += 1;
     }
-    (input::Doc { page, blocks }, omitted)
+    (
+        input::Doc {
+            page,
+            blocks,
+            formats,
+            first_format,
+        },
+        omitted,
+    )
+}
+
+/// One master page as a layout page format.
+fn page_format(doc: &Document, m: &MasterPage, omitted: &RefCell<Omissions>) -> input::PageFormat {
+    let mut spec = PageSpec::a4();
+    let mut mirrored = false;
+    let mut header = input::Area::default();
+    let mut footer = input::Area::default();
+    if let Some(l) = &m.layout {
+        let at = |n: &str| l.attrs.get(n).and_then(length);
+        let (w, h) = (at("fo:page-width"), at("fo:page-height"));
+        if let (Some(w), Some(h)) = (w, h) {
+            spec.width = w;
+            spec.height = h;
+        } else if l.attrs.get("style:print-orientation") == Some("landscape") {
+            std::mem::swap(&mut spec.width, &mut spec.height);
+        }
+        let all = at("fo:margin");
+        let side = |n: &str, d: f32| at(&format!("fo:margin-{n}")).or(all).unwrap_or(d);
+        spec.top = side("top", spec.top);
+        spec.bottom = side("bottom", spec.bottom);
+        spec.left = side("left", spec.left);
+        spec.right = side("right", spec.right);
+        mirrored = l.usage.as_deref() == Some("mirrored");
+        let area = |a: &Attrs, gap: &str| {
+            (
+                a.get("fo:min-height")
+                    .or_else(|| a.get("svg:height"))
+                    .and_then(length)
+                    .unwrap_or(0.0),
+                a.get(gap).and_then(length).unwrap_or(0.0),
+            )
+        };
+        if let Some(a) = &l.header {
+            (header.min, header.gap) = area(a, "fo:margin-bottom");
+        }
+        if let Some(a) = &l.footer {
+            (footer.min, footer.gap) = area(a, "fo:margin-top");
+        }
+    }
+    let b = Builder {
+        styles: &doc.styles,
+        body_width: spec.body_width(),
+        omitted: RefCell::new(Omissions::default()),
+        furniture: true,
+    };
+    let content = |hf: &Option<HeaderFooter>| match hf {
+        None => input::Content::Absent,
+        Some(h) if !h.display => input::Content::Hidden,
+        Some(h) => {
+            let mut out = Vec::new();
+            b.blocks(&h.blocks, &mut out, &mut ListCtx::default());
+            input::Content::Blocks(out)
+        }
+    };
+    header.normal = content(&m.header);
+    header.left = content(&m.header_left);
+    header.first = content(&m.header_first);
+    footer.normal = content(&m.footer);
+    footer.left = content(&m.footer_left);
+    footer.first = content(&m.footer_first);
+    // What the furniture leaves out is left out of the document too.
+    let o = b.omitted.into_inner();
+    let mut all = omitted.borrow_mut();
+    all.images += o.images;
+    all.frames += o.frames;
+    all.comments += o.comments;
+    all.footnotes += o.footnotes;
+    for (k, v) in o.other {
+        *all.other.entry(k).or_default() += v;
+    }
+    input::PageFormat {
+        name: m.name.clone(),
+        spec,
+        mirrored,
+        next: m.next.clone().filter(|n| !n.is_empty()),
+        header,
+        footer,
+    }
 }
 
 #[derive(Default)]
@@ -508,8 +610,19 @@ impl Builder<'_> {
                     .collect()
             })
             .collect();
+        let master = t
+            .attrs
+            .get("table:style-name")
+            .and_then(|n| {
+                chain(self.styles, "table", Some(n))
+                    .iter()
+                    .find_map(|st| st.attrs.get("style:master-page-name"))
+            })
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned);
         input::Table {
             id: t.meta.id.0.clone(),
+            master,
             cols,
             rows,
         }
@@ -550,18 +663,14 @@ impl Builder<'_> {
     fn para(&self, p: &Paragraph, label: Option<String>, list_indent: f32) -> input::Para {
         let label_for_map = label.clone();
         let ch = chain(self.styles, "paragraph", p.style_name());
-        // A page style named on a paragraph starts a new page with it; on
-        // the very first paragraph it only names the first page's style.
-        let first = self.paras_seen.get() == 0;
-        self.paras_seen.set(self.paras_seen.get() + 1);
-        if !first
-            && ch
-                .iter()
-                .find_map(|st| st.attrs.get("style:master-page-name"))
-                .is_some_and(|m| !m.is_empty())
-        {
-            self.omitted.borrow_mut().page_styles += 1;
-        }
+        // A page style named on a paragraph starts a new page with it (the
+        // layout engine decides: on the first paragraph it only names the
+        // first page's style).
+        let master = ch
+            .iter()
+            .find_map(|st| st.attrs.get("style:master-page-name"))
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned);
         let pp = |attr| get(&ch, "style:paragraph-properties", attr);
         let len = |attr| pp(attr).and_then(length).unwrap_or(0.0);
         let base = char_style(
@@ -619,6 +728,8 @@ impl Builder<'_> {
             style,
             notes: acc.notes,
             images: acc.images,
+            master,
+            fields: acc.fields,
             map: acc.map,
         }
     }
@@ -708,7 +819,34 @@ impl Builder<'_> {
                         continue;
                     }
                 }
-                Inline::Field(f) => self.inlines(&f.display, cs, acc),
+                Inline::Field(f) => {
+                    let at = acc.len;
+                    self.inlines(&f.display, cs, acc);
+                    let kind = match f.kind {
+                        FieldKind::PageNumber => Some(input::PageFieldKind::Number),
+                        FieldKind::PageCount => Some(input::PageFieldKind::Count),
+                        _ => None,
+                    };
+                    if let (true, Some(kind)) = (self.furniture, kind) {
+                        let adjust = f
+                            .attrs
+                            .get("text:page-adjust")
+                            .and_then(|v| v.parse::<i32>().ok())
+                            .unwrap_or(0);
+                        let select = match f.attrs.get("text:select-page") {
+                            Some("previous") => -1,
+                            Some("next") => 1,
+                            _ => 0,
+                        };
+                        acc.fields.push(input::PageField {
+                            at,
+                            len: acc.len - at,
+                            kind,
+                            format: f.attrs.get("style:num-format").unwrap_or("1").to_owned(),
+                            offset: adjust + select,
+                        });
+                    }
+                }
                 Inline::Opaque(slot) if slot.name.as_deref() == Some("text:note") => {
                     // The citation, as a small figure.
                     let raw = &slot.raw;
@@ -874,5 +1012,6 @@ struct Acc {
     spans: Vec<input::Span>,
     notes: Vec<input::Note>,
     images: Vec<input::Img>,
+    fields: Vec<input::PageField>,
     map: input::ParaMap,
 }

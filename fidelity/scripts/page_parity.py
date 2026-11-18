@@ -89,13 +89,22 @@ def gaps(omitted):
     """The layout gaps a file hits, as short names."""
     if not omitted:
         return []
-    g = [k for k in ("images", "frames", "comments", "footnotes", "table_borders", "columns", "page_styles") if omitted.get(k)]
+    g = [k for k in ("images", "frames", "comments", "footnotes", "table_borders", "columns") if omitted.get(k)]
     if omitted.get("tracked_changes"):
         g.append("tracked_changes")
-    if omitted.get("header_footer"):
-        g.append("header_footer")
     g += sorted(omitted.get("other", {}))
     return g
+
+
+def features(o):
+    """What a file uses that the layout draws: page-style switches, headers and footers."""
+    f = o.get("features") or {}
+    out = []
+    if f.get("page_styles"):
+        out.append("page_styles")
+    if f.get("header_footer"):
+        out.append("header_footer")
+    return out
 
 
 def main():
@@ -126,6 +135,7 @@ def main():
                 "error": o.get("error"),
                 "ms": o.get("ms"),
                 "gaps": gaps(o.get("omitted")),
+                "features": features(o),
             }
         )
     both = [r for r in rows if r["skriv"] is not None and r["libreoffice"] is not None]
@@ -137,6 +147,8 @@ def main():
     clean_same = [r for r in clean if r["skriv"] == r["libreoffice"]]
     gap_count = Counter(g for r in both for g in r["gaps"])
     gap_miss = Counter(g for r in both if r["skriv"] != r["libreoffice"] for g in r["gaps"])
+    feat_count = Counter(g for r in both for g in r["features"])
+    feat_miss = Counter(g for r in both if r["skriv"] != r["libreoffice"] for g in r["features"])
 
     version = lo_version(soffice)
     pct = lambda a, b: f"{100 * len(a) / max(1, len(b)):.1f}%"  # noqa: E731
@@ -156,6 +168,12 @@ def main():
         "| Gap | Files | Of which differ |",
         "|---|---|---|",
         *[f"| {g} | {n} | {gap_miss.get(g, 0)} |" for g, n in gap_count.most_common()],
+        "",
+        "## Page styles and headers/footers (drawn): how often used, and among files whose count differs",
+        "",
+        "| Feature | Files | Of which differ |",
+        "|---|---|---|",
+        *[f"| {g} | {n} | {feat_miss.get(g, 0)} |" for g, n in feat_count.most_common()],
         "",
         "## Differences",
         "",

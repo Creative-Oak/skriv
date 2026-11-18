@@ -207,46 +207,50 @@ impl Session {
             .map(|l| {
                 let text: Vec<char> = paras[l.para].text.chars().collect();
                 let next = next_line_start(pages, index, l).unwrap_or(text.len());
-                let n = l.runs.len();
-                let runs: Vec<_> = l
-                    .runs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| {
-                        let end = if i + 1 == n {
-                            next.max(r.range.end)
-                        } else {
-                            r.range.end
-                        };
-                        // A picture in the line is one U+FFFC: the view draws
-                        // it as an image, and the text keeps its length.
-                        let s: String = text[r.range.start.min(text.len())..end.min(text.len())]
-                            .iter()
-                            .map(|&c| if c == '\u{FFFC}' { '\u{200B}' } else { c })
-                            .collect();
-                        serde_json::json!([
-                            r.x,
-                            r.width,
-                            s,
-                            r.range.start,
-                            r.font,
-                            r.size,
-                            r.bold,
-                            r.italic,
-                            r.word_spacing,
-                            r.underline,
-                            r.color
-                        ])
-                    })
-                    .collect();
-                serde_json::json!({
-                    "id": l.id, "p": l.para, "y": l.y, "h": l.height, "b": l.baseline,
-                    "s": l.range.start, "e": next.max(l.range.end), "hy": l.hyphen,
-                    "x0": l.carets.first(), "runs": runs,
-                })
+                line_json(l, &text, next)
             })
             .collect();
         serde_json::Value::from(lines).to_string()
+    }
+
+    /// Every page's size in points (JSON): `[[width, height], ...]`. Pages
+    /// can differ (page styles).
+    pub fn page_sizes(&self) -> String {
+        if self.ed.is_none() {
+            return "[]".into();
+        }
+        let sizes: Vec<_> = self
+            .pages()
+            .pages
+            .iter()
+            .map(|p| [p.width, p.height])
+            .collect();
+        serde_json::to_string(&sizes).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// One page's header and footer (JSON): `{lines, images, cells}`, the
+    /// lines as in [`Session::page`] (their `p` is -1: they are not body
+    /// paragraphs), the pictures as in [`Session::page_images`], the cells
+    /// as in [`Session::page_cells`].
+    pub fn page_furniture(&self, index: usize) -> String {
+        let empty = || r#"{"lines":[],"images":[],"cells":[]}"#.to_owned();
+        let (Some(_), Some(page)) = (&self.ed, self.pages().pages.get(index)) else {
+            return empty();
+        };
+        let f = &page.furniture;
+        let lines: Vec<_> = f
+            .lines
+            .iter()
+            .zip(&f.texts)
+            .map(|(l, t)| {
+                let text: Vec<char> = t.chars().collect();
+                let mut v = line_json(l, &text, text.len());
+                v["p"] = (-1).into();
+                v
+            })
+            .collect();
+        let images: Vec<_> = f.images.iter().map(image_json).collect();
+        serde_json::json!({ "lines": lines, "images": images, "cells": f.cells }).to_string()
     }
 
     /// One page's pictures (JSON): `[{id, p, a, x, y, w, h, href, alt}]`, in
@@ -256,21 +260,7 @@ impl Session {
         let Some(page) = self.pages().pages.get(index) else {
             return "[]".into();
         };
-        let images: Vec<_> = page
-            .images
-            .iter()
-            .map(|i| {
-                serde_json::json!({
-                    "id": i.id, "p": i.para,
-                    "a": match i.anchor {
-                        skriv_layout::input::ImgAnchor::AsChar => "char",
-                        skriv_layout::input::ImgAnchor::Para => "para",
-                        skriv_layout::input::ImgAnchor::Page => "page",
-                    },
-                    "x": i.x, "y": i.y, "w": i.w, "h": i.h, "href": i.href, "alt": i.alt,
-                })
-            })
-            .collect();
+        let images: Vec<_> = page.images.iter().map(image_json).collect();
         serde_json::Value::from(images).to_string()
     }
 
@@ -679,6 +669,61 @@ fn next_line_start(pages: &Pages, page: usize, l: &Line) -> Option<usize> {
         })
         .map(|m| m.range.start)
         .min()
+}
+
+/// A line as the view reads it (see [`Session::page`]); `next` is where the
+/// next line of its paragraph starts, so the last run carries the
+/// whitespace collapsed at the end of the line.
+fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
+    let n = l.runs.len();
+    let runs: Vec<_> = l
+        .runs
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let end = if i + 1 == n {
+                next.max(r.range.end)
+            } else {
+                r.range.end
+            };
+            // A picture in the line is one U+FFFC: the view draws
+            // it as an image, and the text keeps its length.
+            let s: String = text[r.range.start.min(text.len())..end.min(text.len())]
+                .iter()
+                .map(|&c| if c == '\u{FFFC}' { '\u{200B}' } else { c })
+                .collect();
+            serde_json::json!([
+                r.x,
+                r.width,
+                s,
+                r.range.start,
+                r.font,
+                r.size,
+                r.bold,
+                r.italic,
+                r.word_spacing,
+                r.underline,
+                r.color
+            ])
+        })
+        .collect();
+    serde_json::json!({
+        "id": l.id, "p": l.para, "y": l.y, "h": l.height, "b": l.baseline,
+        "s": l.range.start, "e": next.max(l.range.end), "hy": l.hyphen,
+        "x0": l.carets.first(), "runs": runs,
+    })
+}
+
+fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {
+    serde_json::json!({
+        "id": i.id, "p": if i.para == skriv_layout::FURNITURE { -1 } else { i.para as i64 },
+        "a": match i.anchor {
+            skriv_layout::input::ImgAnchor::AsChar => "char",
+            skriv_layout::input::ImgAnchor::Para => "para",
+            skriv_layout::input::ImgAnchor::Page => "page",
+        },
+        "x": i.x, "y": i.y, "w": i.w, "h": i.h, "href": i.href, "alt": i.alt,
+    })
 }
 
 #[cfg(test)]

@@ -306,7 +306,7 @@ export class Proofing {
           const el = document.createElement('div')
           el.className = 'squig'
           const page = rs[k] as number
-          const y = pageTop(doc.spec, page) + ((rs[k + 2] as number) + (rs[k + 4] as number)) * PX
+          const y = pageTop(page) + ((rs[k + 2] as number) + (rs[k + 4] as number)) * PX
           Object.assign(el.style, {
             left: `${(rs[k + 1] as number) * PX}px`,
             top: `${y - 3}px`,
@@ -384,8 +384,7 @@ export class Proofing {
     // Under the word's first line.
     const r = this.h.docEl.getBoundingClientRect()
     const x = r.left + (rs[1] as number) * PX
-    const y =
-      r.top + pageTop(doc.spec, rs[0] as number) + ((rs[2] as number) + (rs[4] as number)) * PX
+    const y = r.top + pageTop(rs[0] as number) + ((rs[2] as number) + (rs[4] as number)) * PX
     this.open_(flag, x, y)
   }
 

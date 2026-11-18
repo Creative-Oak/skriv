@@ -17,11 +17,13 @@
 
 pub mod content;
 pub mod document;
+pub mod master;
 pub mod node;
 pub mod style;
 
 pub use content::*;
 pub use document::*;
+pub use master::*;
 pub use node::*;
 pub use style::*;
 

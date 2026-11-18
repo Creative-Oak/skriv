@@ -19,3 +19,7 @@ Content is our own. Licence: CC0-1.0.
 | `tracked-changes-pending.odt` | pending insertion, deletion and format change |
 | `danish-municipal-letter.odt` | header/footer page fields, address table, footnote, numbered complaint guidance, Danish text |
 | `table-of-contents.odt` | a generated table of contents |
+| `letterhead-letter-first-page.odt` | a different first-page header with a logo, a running head on later pages, "Side X af Y" in every footer |
+| `landscape-page-in-the-middle.odt` | a landscape page style in the middle of portrait pages (set on a table), a page number in each footer |
+
+These two were added with `generate_corpus.py --only letterhead_letter,landscape_section`, which leaves the other files as they were.

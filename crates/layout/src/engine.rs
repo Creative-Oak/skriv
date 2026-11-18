@@ -29,8 +29,9 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::input::PageSpec;
 use crate::input::{Align, Block, Doc, Img, ImgAnchor, LineHeight, Para, XPos, YPos};
-use crate::{CellBox, EditHint, Engine, Line, Page, Pages, PlacedImage, Run};
+use crate::{CellBox, EditHint, Engine, Furniture, Line, Page, Pages, PlacedImage, Run};
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
     StyleProperty,
@@ -64,6 +65,9 @@ pub struct Paginator {
     placed_img: Vec<Vec<(usize, PlacedImage)>>,
     /// Per block: the table cell boxes it placed.
     placed_cells: Vec<Vec<(usize, CellBox)>>,
+    /// Per page: the page style it is in, and whether it is the first page
+    /// in it (where a first-page header applies).
+    page_info: Vec<(usize, bool)>,
     pages: Pages,
     pub stats: Stats,
     /// Pages the last `layout` call rebuilt (the view repaints only these).
@@ -108,7 +112,15 @@ struct Flow {
     y: f32,
     /// Height of the footnote area already used on this page.
     notes: f32,
+    /// The page style the page is in (an index into `Doc::formats`), and
+    /// whether it is the first page in it.
+    master: usize,
+    first: bool,
 }
+
+/// A page's geometry cache while paginating: (page, master, first) and the
+/// page's spec with the space its header and footer take.
+type SpecMemo = Option<((usize, usize, bool), PageSpec)>;
 
 /// One paragraph broken into lines, positions relative to its own top-left
 /// (x relative to the body's left edge).
@@ -207,6 +219,7 @@ impl Paginator {
             placed: Vec::new(),
             placed_img: Vec::new(),
             placed_cells: Vec::new(),
+            page_info: Vec::new(),
             pages: Pages::default(),
             stats: Stats::default(),
             rebuilt: 0..0,
@@ -757,9 +770,8 @@ impl Paginator {
         mut state: Flow,
         stop_after: Option<usize>,
     ) -> usize {
-        let spec = doc.page;
-        let body_h = spec.body_height();
-        let width = spec.body_width();
+        let mut memo: SpecMemo = None;
+        let mut spec = self.spec_for(doc, &state, &mut memo);
         let starts_flat = doc.block_starts();
         let old_starts = std::mem::take(&mut self.starts);
         let mut starts = old_starts[..from.min(old_starts.len())].to_vec();
@@ -783,13 +795,13 @@ impl Paginator {
             let mut cell_boxes: Vec<(usize, CellBox)> = Vec::new();
             match &doc.blocks[b] {
                 Block::Para(p) => {
-                    let bx = self.para_box(p, width);
+                    let mut bx = self.para_box(p, spec.body_width());
                     // Keep with next: this paragraph's last line and the next
                     // block's first lines must share a page.
                     let need_next = if bx.keep_with_next {
                         match doc.blocks.get(b + 1) {
                             Some(Block::Para(n)) => {
-                                let nb = self.para_box(n, width);
+                                let nb = self.para_box(n, spec.body_width());
                                 nb.space_before
                                     + nb.lines
                                         .iter()
@@ -806,24 +818,27 @@ impl Paginator {
                     } else {
                         0.0
                     };
-                    if bx.page_break_before && state.y > 0.0 {
-                        state = Flow {
-                            page: state.page + 1,
-                            y: 0.0,
-                            notes: 0.0,
-                        };
+                    // A paragraph that names a page style starts a page in it
+                    // (on an empty page it only changes that page's style).
+                    let named = doc.format_named(p.master.as_deref());
+                    if let Some(m) = named {
+                        state = Self::switch(&state, m);
+                        spec = self.spec_for(doc, &state, &mut memo);
+                        bx = self.para_box(p, spec.body_width());
+                    } else if bx.page_break_before && state.y > 0.0 {
+                        state = self.turn(doc, &state, false);
+                        spec = self.spec_for(doc, &state, &mut memo);
+                        bx = self.para_box(p, spec.body_width());
                     }
                     let total: f32 = bx.lead + bx.lines.iter().map(|l| l.height).sum::<f32>();
                     let before = if state.y > 0.0 { bx.space_before } else { 0.0 };
                     if bx.keep_with_next
                         && state.y > 0.0
-                        && state.y + before + total + need_next + state.notes > body_h
+                        && state.y + before + total + need_next + state.notes > spec.body_height()
                     {
-                        state = Flow {
-                            page: state.page + 1,
-                            y: 0.0,
-                            notes: 0.0,
-                        };
+                        state = self.turn(doc, &state, true);
+                        spec = self.spec_for(doc, &state, &mut memo);
+                        bx = self.para_box(p, spec.body_width());
                     }
                     state.y += if state.y > 0.0 { bx.space_before } else { 0.0 };
                     // Decide page breaks inside the paragraph.
@@ -836,13 +851,13 @@ impl Paginator {
                             p.notes
                                 .iter()
                                 .filter(|nt| l.range.contains(&nt.at))
-                                .map(|nt| self.note_height(nt, p, width))
+                                .map(|nt| self.note_height(nt, p, spec.body_width()))
                                 .sum()
                         })
                         .collect();
                     let mut i = 0;
                     while i < n {
-                        let room = body_h - state.y;
+                        let room = spec.body_height() - state.y;
                         let mut fit = 0;
                         // The pictures the text starts below go with the
                         // first line.
@@ -922,16 +937,17 @@ impl Paginator {
                         }
                         i += fit;
                         if i < n {
-                            state = Flow {
-                                page: state.page + 1,
-                                y: 0.0,
-                                notes: 0.0,
-                            };
+                            state = self.turn(doc, &state, true);
+                            spec = self.spec_for(doc, &state, &mut memo);
                         }
                     }
                     state.y += bx.space_after;
                 }
                 Block::Table(t) => {
+                    if let Some(m) = doc.format_named(t.master.as_deref()) {
+                        state = Self::switch(&state, m);
+                        spec = self.spec_for(doc, &state, &mut memo);
+                    }
                     let tb = self.table_rows(t);
                     let paras: Vec<&Para> = t
                         .rows
@@ -941,12 +957,9 @@ impl Paginator {
                         .collect();
                     for g in &tb.groups {
                         let h: f32 = tb.rows[g.clone()].iter().map(|r| r.0).sum();
-                        if state.y > 0.0 && state.y + h + state.notes > body_h {
-                            state = Flow {
-                                page: state.page + 1,
-                                y: 0.0,
-                                notes: 0.0,
-                            };
+                        if state.y > 0.0 && state.y + h + state.notes > spec.body_height() {
+                            state = self.turn(doc, &state, true);
+                            spec = self.spec_for(doc, &state, &mut memo);
                         }
                         let mut top = state.y;
                         let mut row_tops = Vec::new();
@@ -1079,16 +1092,17 @@ impl Paginator {
             .map_or(1, |p| p + 1);
         let last = last.unwrap_or(total_pages - 1).min(total_pages - 1);
         self.pages.pages.truncate(total_pages);
+        self.page_info.truncate(total_pages);
         while self.pages.pages.len() < total_pages {
             self.pages.pages.push(Page::default());
         }
-        for page in &mut self.pages.pages[first..=last] {
-            *page = Page {
-                width: doc.page.width,
-                height: doc.page.height,
-                lines: Vec::new(),
-                images: Vec::new(),
-                cells: Vec::new(),
+        for i in first..=last {
+            let (spec, furniture) = self.page_furniture(doc, i, total_pages);
+            self.pages.pages[i] = Page {
+                width: spec.width,
+                height: spec.height,
+                furniture,
+                ..Page::default()
             };
         }
         // Blocks that can have lines on those pages.
@@ -1246,6 +1260,33 @@ impl Engine for Paginator {
     }
 
     fn layout(&mut self, doc: &Doc, hint: &EditHint) -> &Pages {
+        let before = self.pages.pages.len();
+        self.layout_core(doc, hint);
+        let n = self.pages.pages.len();
+        // A page count in a header or footer changed on every page.
+        if n != before
+            && doc
+                .formats
+                .iter()
+                .any(|f| f.header.uses_page_count() || f.footer.uses_page_count())
+        {
+            for i in 0..n {
+                let (_, furniture) = self.page_furniture(doc, i, n);
+                self.pages.pages[i].furniture = furniture;
+            }
+            self.rebuilt = 0..n;
+        }
+        &self.pages
+    }
+}
+
+/// Rule and spacing above the first footnote on a page (LibreOffice's
+/// default: 0.101 cm, a 0.018 cm rule, 0.101 cm).
+const NOTE_SEPARATOR: f32 = (0.101 + 0.018 + 0.101) * 72.0 / 2.54;
+
+impl Paginator {
+    /// [`Engine::layout`] without the page furniture's follow-up.
+    fn layout_core(&mut self, doc: &Doc, hint: &EditHint) {
         if let EditHint::Splice {
             first,
             removed,
@@ -1256,7 +1297,8 @@ impl Engine for Paginator {
             && self.starts.len() + inserted == doc.blocks.len() + removed
             && first + removed <= self.starts.len()
         {
-            return self.splice(doc, first, removed, inserted, flat_delta);
+            self.splice(doc, first, removed, inserted, flat_delta);
+            return;
         }
         let from = match hint {
             EditHint::Para(flat)
@@ -1278,6 +1320,7 @@ impl Engine for Paginator {
         match from {
             None => {
                 self.starts.clear();
+                self.page_info.clear();
                 self.placed.clear();
                 self.placed_img.clear();
                 self.placed_cells.clear();
@@ -1289,6 +1332,8 @@ impl Engine for Paginator {
                         page: 0,
                         y: 0.0,
                         notes: 0.0,
+                        master: doc.first_format.min(doc.formats.len().saturating_sub(1)),
+                        first: true,
                     },
                     None,
                 );
@@ -1309,13 +1354,239 @@ impl Engine for Paginator {
             }
         }
         let _ = &self.keys;
-        &self.pages
+    }
+
+    /// A block names page style `m`: it starts a page in it (on an empty
+    /// page it only changes that page's style).
+    fn switch(st: &Flow, m: usize) -> Flow {
+        if st.y > 0.0 {
+            Flow {
+                page: st.page + 1,
+                y: 0.0,
+                notes: 0.0,
+                master: m,
+                first: true,
+            }
+        } else {
+            Flow {
+                master: m,
+                first: true,
+                ..*st
+            }
+        }
+    }
+
+    /// The page after `st`'s: automatic (the text ran over) takes the page
+    /// style's next style, a manual break stays in the same one.
+    fn turn(&self, doc: &Doc, st: &Flow, auto: bool) -> Flow {
+        let (mut master, mut first) = (st.master, false);
+        if auto
+            && let Some(next) = doc
+                .formats
+                .get(st.master)
+                .and_then(|f| f.next.as_deref())
+                .and_then(|n| doc.formats.iter().position(|f| f.name == n))
+            && next != st.master
+        {
+            (master, first) = (next, true);
+        }
+        Flow {
+            page: st.page + 1,
+            y: 0.0,
+            notes: 0.0,
+            master,
+            first,
+        }
+    }
+
+    /// The page's size and margins with the space its header and footer
+    /// take, remembering which page style the page is in.
+    fn spec_for(&mut self, doc: &Doc, st: &Flow, memo: &mut SpecMemo) -> PageSpec {
+        let key = (st.page, st.master, st.first);
+        if let Some((k, s)) = memo
+            && *k == key
+        {
+            return *s;
+        }
+        if self.page_info.len() <= st.page {
+            self.page_info.resize(st.page + 1, (0, false));
+        }
+        self.page_info[st.page] = (st.master, st.first);
+        let (spec, _) = self.furniture(doc, st.page, st.master, st.first, st.page + 1);
+        *memo = Some((key, spec));
+        spec
+    }
+
+    /// Page `page` of `total`: its spec and its header and footer placed.
+    fn page_furniture(&mut self, doc: &Doc, page: usize, total: usize) -> (PageSpec, Furniture) {
+        let (master, first) = self
+            .page_info
+            .get(page)
+            .copied()
+            .unwrap_or((doc.first_format, page == 0));
+        self.furniture(doc, page, master, first, total)
+    }
+
+    fn furniture(
+        &mut self,
+        doc: &Doc,
+        page: usize,
+        master: usize,
+        first: bool,
+        total: usize,
+    ) -> (PageSpec, Furniture) {
+        let Some(fmt) = doc.formats.get(master) else {
+            return (doc.page, Furniture::default());
+        };
+        let left = page % 2 == 1;
+        let mut spec = fmt.spec;
+        spec.header = 0.0;
+        spec.footer = 0.0;
+        if fmt.mirrored && left {
+            std::mem::swap(&mut spec.left, &mut spec.right);
+        }
+        let mut out = Furniture::default();
+        if let Some(blocks) = fmt.header.pick(first, left) {
+            let h = self.place_blocks(blocks, &spec, spec.top, (page, total), "h", &mut out);
+            spec.header = h.max(fmt.header.min) + fmt.header.gap;
+        }
+        if let Some(blocks) = fmt.footer.pick(first, left) {
+            let mut tmp = Furniture::default();
+            let h = self.place_blocks(blocks, &spec, 0.0, (page, total), "f", &mut tmp);
+            let content = h.max(fmt.footer.min);
+            spec.footer = content + fmt.footer.gap;
+            let dy = spec.height - spec.bottom - content;
+            out.texts.extend(std::mem::take(&mut tmp.texts));
+            for l in &mut tmp.lines {
+                l.y += dy;
+                l.baseline += dy;
+            }
+            for i in &mut tmp.images {
+                i.y += dy;
+            }
+            for c in &mut tmp.cells {
+                c.y += dy;
+            }
+            out.lines.extend(tmp.lines);
+            out.images.extend(tmp.images);
+            out.cells.extend(tmp.cells);
+        }
+        // A header and footer that leave the body nothing (a huge picture, a
+        // runaway table) are held to 60% of the page: the body must go on.
+        let avail = spec.height - spec.top - spec.bottom;
+        let used = spec.header + spec.footer;
+        if used > 0.6 * avail {
+            let k = 0.6 * avail / used;
+            spec.header *= k;
+            spec.footer *= k;
+        }
+        (spec, out)
+    }
+
+    /// Lay out a header or footer's blocks from `top`, one under the other;
+    /// returns their height. `at` is (page, page count) for the fields.
+    fn place_blocks(
+        &mut self,
+        blocks: &[Block],
+        spec: &PageSpec,
+        top: f32,
+        at: (usize, usize),
+        tag: &str,
+        out: &mut Furniture,
+    ) -> f32 {
+        use crate::FURNITURE;
+        let width = spec.body_width();
+        // Placement helpers measure from the body's top: make that `top`.
+        let fs = PageSpec {
+            top,
+            header: 0.0,
+            ..*spec
+        };
+        let mut y = 0.0f32;
+        let mut imgs: Vec<(usize, PlacedImage)> = Vec::new();
+        for (bi, b) in blocks.iter().enumerate() {
+            match b {
+                Block::Para(p) => {
+                    let p = p.on_page(at.0, at.1);
+                    let bx = self.para_box(&p, width);
+                    let id = format!("hf:{tag}{bi}");
+                    y += bx.space_before;
+                    // Pictures anchored to a header paragraph overlay the body
+                    // (LibreOffice's header doesn't grow for them): the text
+                    // doesn't start below them, and they take no height.
+                    place_anchored(&bx, &fs, (fs.left, y), 0, (FURNITURE, &id), &mut imgs);
+                    for l in &bx.lines {
+                        out.lines.push(line_at(l, &fs, y, FURNITURE, &id, 0.0));
+                        out.texts.push(p.text.clone());
+                        place_line_images(l, &fs, (0.0, y), 0, (FURNITURE, &id), &mut imgs);
+                        y += l.height;
+                    }
+                    y += bx.space_after;
+                }
+                Block::Table(t) => {
+                    let mut t = t.clone();
+                    for c in t.rows.iter_mut().flatten() {
+                        for p in &mut c.paras {
+                            *p = p.on_page(at.0, at.1);
+                        }
+                    }
+                    let tb = self.table_rows(&t);
+                    let paras: Vec<&Para> = t
+                        .rows
+                        .iter()
+                        .flatten()
+                        .flat_map(|c| c.paras.iter())
+                        .collect();
+                    let mut row_top = y;
+                    let mut row_tops = Vec::new();
+                    for (rh, cells) in &tb.rows {
+                        row_tops.push(row_top);
+                        for (x, dy, bx, k) in cells {
+                            let id = format!("hf:{tag}{bi}.{k}");
+                            let mut yy = row_top + dy;
+                            place_anchored(
+                                bx,
+                                &fs,
+                                (fs.left + *x, yy - bx.lead),
+                                0,
+                                (FURNITURE, &id),
+                                &mut imgs,
+                            );
+                            for l in &bx.lines {
+                                out.lines.push(line_at(l, &fs, yy, FURNITURE, &id, *x));
+                                out.texts.push(paras[*k].text.clone());
+                                place_line_images(l, &fs, (*x, yy), 0, (FURNITURE, &id), &mut imgs);
+                                yy += l.height;
+                            }
+                        }
+                        row_top += rh;
+                    }
+                    for c in &tb.cells {
+                        let y1: f32 = tb.rows[c.row..(c.row + c.span).min(tb.rows.len())]
+                            .iter()
+                            .map(|r| r.0)
+                            .sum();
+                        let [t_, r_, b_, l_] = c.borders.clone();
+                        out.cells.push(CellBox {
+                            x: fs.left + c.x,
+                            y: top + row_tops[c.row],
+                            w: c.w,
+                            h: y1,
+                            top: t_,
+                            bottom: b_,
+                            left: l_,
+                            right: r_,
+                            background: c.background.clone(),
+                        });
+                    }
+                    y = row_top;
+                }
+            }
+        }
+        out.images.extend(imgs.into_iter().map(|(_, i)| i));
+        y
     }
 }
-
-/// Rule and spacing above the first footnote on a page (LibreOffice's
-/// default: 0.101 cm, a 0.018 cm rule, 0.101 cm).
-const NOTE_SEPARATOR: f32 = (0.101 + 0.018 + 0.101) * 72.0 / 2.54;
 
 impl Paginator {
     /// Height of a footnote laid out at the foot of the page, in 10 pt text.
@@ -1345,6 +1616,8 @@ impl Paginator {
             style,
             notes: Vec::new(),
             images: Vec::new(),
+            master: None,
+            fields: Vec::new(),
             map: Default::default(),
         };
         self.para_box(&note, width)
