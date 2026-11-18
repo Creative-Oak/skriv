@@ -26,3 +26,6 @@ __pycache__/
 /packages/core/pkg/
 /packages/app/public/fonts/
 /packages/app/public/samples/
+/packages/app/test-results/
+/packages/app/playwright-report/
+/packages/app/blob-report/

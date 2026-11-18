@@ -1,0 +1,172 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Shared helpers: open a sample, read the app's state through the
+// development hook (`window.skriv`), and place the caret. Edits themselves
+// are driven with real keyboard and mouse input in the tests.
+
+import { test as base, expect, type Locator, type Page } from '@playwright/test'
+
+export interface Options {
+  /** `textarea` opens documents with `?input=textarea`. */
+  input: 'default' | 'textarea'
+}
+
+/** The state the dev build exposes; only what the tests read. */
+interface Hook {
+  doc: {
+    paras: { label: string | null; indent: number; h: number; locked: boolean }[]
+    pages: unknown[]
+    text(flat: number): string
+    listKind(flat: number): 'none' | 'bullet' | 'number'
+    charState(a: [number, number], b: [number, number]): { bold: boolean; italic: boolean }
+    paraStyle(flat: number): { name: string | null; display: string } | null
+  }
+  editing: {
+    anchor: [number, number]
+    head: [number, number]
+    useEC: boolean
+    surface: { name: string }
+    focus(): void
+    select(a: [number, number], h?: [number, number], keepGoal?: boolean, scroll?: boolean): void
+  }
+}
+
+declare global {
+  interface Window {
+    skriv: Hook
+  }
+}
+
+export const MOD = 'ControlOrMeta'
+
+export class App {
+  readonly state: Locator
+  readonly note: Locator
+  readonly bold: Locator
+  readonly italic: Locator
+  readonly bullets: Locator
+  readonly numbers: Locator
+  readonly undo: Locator
+  readonly redo: Locator
+  readonly zoom: Locator
+  readonly outline: Locator
+
+  constructor(
+    readonly page: Page,
+    readonly input: Options['input'],
+  ) {
+    this.state = page.locator('#state-text')
+    this.note = page.locator('#st-note')
+    this.bold = page.locator('#bold')
+    this.italic = page.locator('#italic')
+    this.bullets = page.locator('#bullets')
+    this.numbers = page.locator('#numbers')
+    this.undo = page.locator('#undo')
+    this.redo = page.locator('#redo')
+    this.zoom = page.locator('#zoom-fit')
+    this.outline = page.locator('#outline-list')
+  }
+
+  /** Open a sample from the generated corpus and wait until it is laid out. */
+  async open(name: string): Promise<void> {
+    const q = this.input === 'textarea' ? '&input=textarea' : ''
+    await this.page.goto(`/?doc=samples/${name}${q}`)
+    await this.ready()
+  }
+
+  /** The start screen, with the core started and the app's handlers attached. */
+  async start(): Promise<void> {
+    await this.page.goto('/')
+    await expect(this.page.locator('#samples a').first()).toBeVisible()
+  }
+
+  async ready(): Promise<void> {
+    await this.page.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
+    await expect(this.page.locator('#doc')).toBeVisible()
+  }
+
+  /** The text of paragraph `flat`. */
+  text(flat: number): Promise<string> {
+    return this.page.evaluate((i) => window.skriv.doc.text(i), flat)
+  }
+
+  paraCount(): Promise<number> {
+    return this.page.evaluate(() => window.skriv.doc.paras.length)
+  }
+
+  /** The whole document's text, a paragraph per element. */
+  async texts(): Promise<string[]> {
+    return this.page.evaluate(() => window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i)))
+  }
+
+  head(): Promise<[number, number]> {
+    return this.page.evaluate(() => window.skriv.editing.head)
+  }
+
+  anchor(): Promise<[number, number]> {
+    return this.page.evaluate(() => window.skriv.editing.anchor)
+  }
+
+  /** Put the caret (or a selection) at flat paragraph / character offsets. */
+  async select(
+    head: [number, number],
+    anchor: [number, number] = head,
+    scroll = true,
+  ): Promise<void> {
+    await this.page.evaluate(
+      ([a, h, s]) => {
+        window.skriv.editing.focus()
+        window.skriv.editing.select(a, h, false, s)
+      },
+      [anchor, head, scroll] as const,
+    )
+  }
+
+  /** Caret at the end of paragraph `flat`. */
+  async caretAtEnd(flat: number): Promise<void> {
+    const n = [...(await this.text(flat))].length
+    await this.select([flat, n])
+  }
+
+  /** The first paragraph that is plain, unlocked text of at least `min` characters. */
+  async findPara(min = 20): Promise<number> {
+    return this.page.evaluate((m) => {
+      const { doc } = window.skriv
+      return doc.paras.findIndex(
+        (p, i) => !p.locked && !p.h && !p.label && [...doc.text(i)].length >= m,
+      )
+    }, min)
+  }
+
+  label(flat: number): Promise<string | null> {
+    return this.page.evaluate((i) => window.skriv.doc.paras[i]?.label ?? null, flat)
+  }
+
+  indent(flat: number): Promise<number> {
+    return this.page.evaluate((i) => window.skriv.doc.paras[i]?.indent ?? 0, flat)
+  }
+
+  charState(a: [number, number], b: [number, number]): Promise<{ bold: boolean; italic: boolean }> {
+    return this.page.evaluate(([x, y]) => window.skriv.doc.charState(x, y), [a, b] as const)
+  }
+
+  /** Screen coordinates of a position in the text, via the caret the view draws. */
+  async pointAt(flat: number, offset: number): Promise<{ x: number; y: number }> {
+    await this.select([flat, offset])
+    const caret: Locator = this.page.locator('#doc .caret')
+    const box = await caret.boundingBox()
+    if (!box) throw new Error('no caret to measure')
+    return { x: box.x, y: box.y + box.height / 2 }
+  }
+}
+
+export const test = base.extend<Options & { app: App }>({
+  input: ['default', { option: true }],
+  app: async ({ page, input }, use) => {
+    await use(new App(page, input))
+  },
+})
+
+export { expect }

@@ -1,0 +1,518 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What users depend on in the editor, driven with real keyboard and mouse
+// input in Chromium (EditContext and `?input=textarea`) and WebKit.
+
+import { App, expect, MOD, test } from './fixtures'
+
+const LETTER = 'danish-municipal-letter.odt'
+const LISTS = 'lists-multilevel-numbering.odt'
+/** In the letter: the signature, a plain paragraph near the end. */
+const SIGN = 15
+/** In the letter: a long body paragraph. */
+const BODY = 3
+
+test.describe('opening', () => {
+  test('the start screen lists samples and opens one', async ({ app, page }) => {
+    await page.goto('/')
+    await expect(page.locator('#welcome')).toBeVisible()
+    await expect(page.locator('#doc')).toBeHidden()
+    await expect(page.locator('#save')).toBeHidden()
+    const links = page.locator('#samples a')
+    await expect(links.first()).toBeVisible()
+    expect(await links.count()).toBeGreaterThanOrEqual(5)
+
+    await page.locator('#samples a', { hasText: 'danish municipal letter' }).click()
+    await app.ready()
+    await expect(page.locator('#welcome')).toBeHidden()
+    await expect(page.locator('#save')).toBeVisible()
+    await expect(page.locator('#pill')).toBeVisible()
+    await expect(app.state).toHaveText('Gemt')
+    await expect(page.locator('#st-page')).toHaveText(/^Side 1 af \d+$/)
+    await expect(page.locator('#st-format')).toHaveText('ODF-tekst (.odt)')
+    expect(await app.text(SIGN)).toBe('Byggesagsafdelingen')
+  })
+
+  test('uses the input path the project asks for', async ({ app, page, input, browserName }) => {
+    await app.open(LETTER)
+    const expected = browserName === 'chromium' && input === 'default' ? 'EditContext' : 'textarea'
+    const used = await page.evaluate(() => window.skriv.editing.surface.name)
+    expect(used.toLowerCase()).toBe(expected.toLowerCase())
+  })
+
+  test('a file that is not an ODT gets a Danish error', async ({ app, page }) => {
+    await app.start()
+    await page.setInputFiles('#file', {
+      name: 'regneark.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('hej'),
+    })
+    await expect(page.locator('#error')).toContainText('er ikke en .odt-fil')
+  })
+})
+
+test.describe('typing', () => {
+  test('Danish letters land in the document and the state turns "Ikke gemt"', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const before = await app.text(SIGN)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' blåbærgrød på øen')
+    await expect.poll(() => app.text(SIGN)).toBe(`${before} blåbærgrød på øen`)
+    await expect(app.state).toHaveText('Ikke gemt')
+    expect(await app.head()).toEqual([SIGN, [...`${before} blåbærgrød på øen`].length])
+    await expect(app.undo).toBeEnabled()
+  })
+
+  test('typing in the middle of a paragraph inserts at the caret', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 4])
+    await page.keyboard.type('ÆØÅ')
+    await expect.poll(() => app.text(SIGN)).toBe('ByggÆØÅesagsafdelingen')
+  })
+
+  test('Enter splits a paragraph and Backspace joins it again', async ({ app, page }) => {
+    await app.open(LETTER)
+    const n = await app.paraCount()
+    await app.select([SIGN, 4])
+    await page.keyboard.press('Enter')
+    await expect.poll(() => app.paraCount()).toBe(n + 1)
+    expect(await app.text(SIGN)).toBe('Bygg')
+    expect(await app.text(SIGN + 1)).toBe('esagsafdelingen')
+    expect(await app.head()).toEqual([SIGN + 1, 0])
+
+    await page.keyboard.press('Backspace')
+    await expect.poll(() => app.paraCount()).toBe(n)
+    expect(await app.text(SIGN)).toBe('Byggesagsafdelingen')
+    expect(await app.head()).toEqual([SIGN, 4])
+  })
+
+  test('Backspace and Delete remove single characters', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 4])
+    await page.keyboard.press('Backspace')
+    await expect.poll(() => app.text(SIGN)).toBe('Bygesagsafdelingen')
+    await page.keyboard.press('Delete')
+    await expect.poll(() => app.text(SIGN)).toBe('Bygsagsafdelingen')
+  })
+})
+
+test.describe('selection', () => {
+  test('a mouse drag selects text, and Delete removes it', async ({ app, page }) => {
+    await app.open(LETTER)
+    const before = [...(await app.text(BODY))]
+    const from = await app.pointAt(BODY, 8)
+    const to = await app.pointAt(BODY, 20)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move((from.x + to.x) / 2, to.y, { steps: 4 })
+    await page.mouse.move(to.x, to.y, { steps: 4 })
+    await page.mouse.up()
+    expect(await app.anchor()).toEqual([BODY, 8])
+    expect(await app.head()).toEqual([BODY, 20])
+    await expect(page.locator('#doc .sel').first()).toBeVisible()
+
+    await page.keyboard.press('Delete')
+    const after = [...before.slice(0, 8), ...before.slice(20)].join('')
+    await expect.poll(() => app.text(BODY)).toBe(after)
+    expect(await app.head()).toEqual([BODY, 8])
+    await expect(page.locator('#doc .sel')).toHaveCount(0)
+  })
+
+  test('a click places the caret', async ({ app, page }) => {
+    await app.open(LETTER)
+    const at = await app.pointAt(BODY, 12)
+    await app.select([BODY, 0], [BODY, 0], false) // no scrolling: the point stays valid
+    await page.mouse.click(at.x, at.y)
+    expect(await app.head()).toEqual([BODY, 12])
+    expect(await app.anchor()).toEqual([BODY, 12])
+  })
+
+  test('Shift+arrows extend the selection, and typing replaces it', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 0])
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight')
+    expect(await app.anchor()).toEqual([SIGN, 0])
+    expect(await app.head()).toEqual([SIGN, 5])
+    await page.keyboard.type('Æ')
+    await expect.poll(() => app.text(SIGN)).toBe('Æsagsafdelingen')
+  })
+
+  test('Shift+arrows then Backspace delete the selection', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 0])
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight')
+    await page.keyboard.press('Backspace')
+    await expect.poll(() => app.text(SIGN)).toBe('sagsafdelingen')
+    expect(await app.head()).toEqual([SIGN, 0])
+  })
+
+  test('a selection across paragraphs is deleted as one', async ({ app, page }) => {
+    await app.open(LETTER)
+    const n = await app.paraCount()
+    const tail = [...(await app.text(SIGN - 1))].length
+    await app.select([SIGN - 1, tail - 3]) // "Med venlig hilsen": the last 3 letters
+    // Three letters to the end, then one step into the next paragraph and one more.
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight')
+    expect(await app.head()).toEqual([SIGN, 1])
+    await page.keyboard.press('Backspace')
+    await expect.poll(() => app.paraCount()).toBe(n - 1)
+    expect(await app.text(SIGN - 1)).toBe('Med venlig hilyggesagsafdelingen')
+  })
+
+  test('Select all selects the whole document', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 0])
+    await page.keyboard.press(`${MOD}+a`)
+    expect(await app.anchor()).toEqual([0, 0])
+    const last = (await app.paraCount()) - 1
+    expect(await app.head()).toEqual([last, [...(await app.text(last))].length])
+  })
+})
+
+test.describe('undo and redo', () => {
+  test('a typing burst is one step; redo brings it back', async ({ app, page }) => {
+    await app.open(LETTER)
+    const before = await app.text(SIGN)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' og så videre')
+    await expect.poll(() => app.text(SIGN)).toBe(`${before} og så videre`)
+
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => app.text(SIGN)).toBe(before)
+    await expect(app.redo).toBeEnabled()
+
+    await page.keyboard.press(`${MOD}+Shift+z`)
+    await expect.poll(() => app.text(SIGN)).toBe(`${before} og så videre`)
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => app.text(SIGN)).toBe(before)
+    await page.keyboard.press(`${MOD}+y`)
+    await expect.poll(() => app.text(SIGN)).toBe(`${before} og så videre`)
+  })
+
+  test('Enter is a step of its own', async ({ app, page }) => {
+    await app.open(LETTER)
+    const n = await app.paraCount()
+    const before = await app.text(SIGN)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type('xx')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('yy')
+    await expect.poll(() => app.paraCount()).toBe(n + 1)
+    expect(await app.text(SIGN + 1)).toBe('yy')
+
+    // First step back: the second burst.
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => app.text(SIGN + 1)).toBe('')
+    expect(await app.paraCount()).toBe(n + 1)
+    // Then the Enter.
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => app.paraCount()).toBe(n)
+    expect(await app.text(SIGN)).toBe(`${before}xx`)
+    // Then the first burst.
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => app.text(SIGN)).toBe(before)
+
+    // And forward again: burst, Enter, burst.
+    await page.keyboard.press(`${MOD}+y`)
+    await expect.poll(() => app.text(SIGN)).toBe(`${before}xx`)
+    await page.keyboard.press(`${MOD}+y`)
+    await expect.poll(() => app.paraCount()).toBe(n + 1)
+    await page.keyboard.press(`${MOD}+y`)
+    await expect.poll(() => app.text(SIGN + 1)).toBe('yy')
+  })
+
+  test('the toolbar buttons undo and redo', async ({ app, page }) => {
+    await app.open(LETTER)
+    await expect(app.undo).toBeDisabled()
+    await expect(app.redo).toBeDisabled()
+    const before = await app.text(SIGN)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type('!')
+    await expect(app.undo).toBeEnabled()
+    await app.undo.click()
+    await expect.poll(() => app.text(SIGN)).toBe(before)
+    await expect(app.undo).toBeDisabled()
+    await app.redo.click()
+    await expect.poll(() => app.text(SIGN)).toBe(`${before}!`)
+    await expect(app.redo).toBeDisabled()
+  })
+})
+
+test.describe('formatting', () => {
+  test('Ctrl/Cmd+B makes a selection bold, and again takes it off', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 0])
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight')
+    expect((await app.charState([SIGN, 0], [SIGN, 5])).bold).toBe(false)
+    await expect(app.bold).toHaveAttribute('aria-pressed', 'false')
+
+    await page.keyboard.press(`${MOD}+b`)
+    await expect.poll(async () => (await app.charState([SIGN, 0], [SIGN, 5])).bold).toBe(true)
+    await expect(app.bold).toHaveAttribute('aria-pressed', 'true')
+    // Only the selection: the rest of the paragraph is untouched.
+    expect((await app.charState([SIGN, 6], [SIGN, 12])).bold).toBe(false)
+    // The selection stays, and the text is unchanged.
+    expect(await app.head()).toEqual([SIGN, 5])
+    expect(await app.text(SIGN)).toBe('Byggesagsafdelingen')
+    await expect(app.state).toHaveText('Ikke gemt')
+
+    await page.keyboard.press(`${MOD}+b`)
+    await expect.poll(async () => (await app.charState([SIGN, 0], [SIGN, 5])).bold).toBe(false)
+    await expect(app.bold).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  test('the bold and italic buttons act on the selection', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 0])
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight')
+    await app.bold.click()
+    await app.italic.click()
+    await expect
+      .poll(() => app.charState([SIGN, 0], [SIGN, 5]))
+      .toEqual({ bold: true, italic: true })
+    await expect(app.italic).toHaveAttribute('aria-pressed', 'true')
+    // Formatting is its own undo step.
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(async () => (await app.charState([SIGN, 0], [SIGN, 5])).italic).toBe(false)
+  })
+
+  test('the style menu applies "Overskrift 2" and the outline gains the heading', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const items = app.outline.locator('li a')
+    const headings = await items.count()
+    expect(headings).toBeGreaterThanOrEqual(2)
+
+    await app.select([SIGN - 1, 0]) // "Med venlig hilsen"
+    await expect(page.locator('#style-name')).not.toHaveText('Overskrift 2')
+    await page.locator('#style-btn').click()
+    await expect(page.locator('#style-menu')).toBeVisible()
+    await page.locator('#style-menu button', { hasText: /^Overskrift 2/ }).click()
+
+    await expect(page.locator('#style-name')).toHaveText('Overskrift 2')
+    await expect(items).toHaveCount(headings + 1)
+    await expect(app.outline).toContainText('Med venlig hilsen')
+    await expect(page.locator('#style-menu')).toBeHidden()
+    expect(await page.evaluate((i) => window.skriv.doc.paras[i]?.h, SIGN - 1)).toBe(2)
+  })
+
+  test('a heading in the outline moves the caret there', async ({ app }) => {
+    await app.open(LETTER)
+    await app.outline.locator('a', { hasText: 'Klagevejledning' }).click()
+    expect(await app.head()).toEqual([10, 0])
+  })
+})
+
+test.describe('lists', () => {
+  /** Three new paragraphs after the signature, typed for real, selected. */
+  async function threeParagraphs(
+    app: import('./fixtures').App,
+    page: import('@playwright/test').Page,
+  ) {
+    await app.caretAtEnd(SIGN)
+    for (const w of ['æble', 'pære', 'blomme']) {
+      await page.keyboard.press('Enter')
+      await page.keyboard.type(w)
+    }
+    await expect.poll(() => app.text(SIGN + 3)).toBe('blomme')
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowUp')
+    await page.keyboard.press('Shift+Home')
+  }
+
+  test('three paragraphs become a bulleted list; Tab and Shift+Tab change level', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await threeParagraphs(app, page)
+    await app.bullets.click()
+    for (const i of [1, 2, 3]) await expect.poll(() => app.label(SIGN + i)).toBe('•')
+    await expect(app.bullets).toHaveAttribute('aria-pressed', 'true')
+    await expect(app.numbers).toHaveAttribute('aria-pressed', 'false')
+    expect(await app.label(SIGN)).toBeNull()
+    const level0 = await app.indent(SIGN + 2)
+
+    await app.select([SIGN + 2, 2])
+    await page.keyboard.press('Tab')
+    await expect.poll(() => app.indent(SIGN + 2)).toBeGreaterThan(level0)
+    // The neighbours stay where they were.
+    expect(await app.indent(SIGN + 1)).toBe(level0)
+    expect(await app.indent(SIGN + 3)).toBe(level0)
+
+    await page.keyboard.press('Shift+Tab')
+    await expect.poll(() => app.indent(SIGN + 2)).toBe(level0)
+
+    // Pressing the button again takes the list off.
+    await app.bullets.click()
+    await expect.poll(() => app.label(SIGN + 2)).toBeNull()
+    await expect(app.bullets).toHaveAttribute('aria-pressed', 'false')
+    expect(await app.label(SIGN + 1)).toBe('•')
+    expect(await app.label(SIGN + 3)).toBe('•')
+  })
+
+  test('numbered lists count', async ({ app, page }) => {
+    await app.open(LETTER)
+    await threeParagraphs(app, page)
+    await app.numbers.click()
+    await expect.poll(() => app.label(SIGN + 1)).toBe('1.')
+    expect(await app.label(SIGN + 2)).toBe('2.')
+    expect(await app.label(SIGN + 3)).toBe('3.')
+    await expect(app.numbers).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('Tab on the first item is refused in Danish', async ({ app, page }) => {
+    await app.open(LETTER)
+    await threeParagraphs(app, page)
+    await app.bullets.click()
+    await expect.poll(() => app.label(SIGN + 1)).toBe('•')
+    await app.select([SIGN + 1, 1])
+    await page.keyboard.press('Tab')
+    await expect(app.note).toHaveText('Det første punkt i en liste kan ikke rykkes ind.')
+    expect(await app.indent(SIGN + 1)).toBe(await app.indent(SIGN + 3))
+  })
+
+  test('lists in a sample keep their numbering and levels', async ({ app }) => {
+    await app.open(LISTS)
+    expect(await app.label(1)).toBe('1.')
+    expect(await app.label(7)).toBe('•')
+    expect(await app.indent(4)).toBeGreaterThan(await app.indent(2))
+    await app.select([3, 0])
+    await expect(app.numbers).toHaveAttribute('aria-pressed', 'true')
+    await app.select([8, 0])
+    await expect(app.bullets).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('a list in a table is refused in Danish', async ({ app, page }) => {
+    await app.open('tables-widths-merged.odt')
+    await app.select([1, 0]) // "Sagstype", in the table
+    await app.bullets.click()
+    await expect(app.note).toHaveText('Lister i tabeller kan ikke laves endnu.')
+    expect(await app.label(1)).toBeNull()
+    await expect(page.locator('#state-text')).toHaveText('Gemt')
+  })
+})
+
+test.describe('view', () => {
+  test('the zoom buttons change the percentage', async ({ app }) => {
+    await app.open(LETTER)
+    const pct = async () => Number.parseInt((await app.zoom.textContent()) ?? '', 10)
+    const start = await pct()
+    expect(start).toBeGreaterThan(0)
+
+    await app.page.locator('#zoom-in').click()
+    await expect.poll(pct).toBeGreaterThan(start)
+    await app.page.locator('#zoom-out').click()
+    await app.page.locator('#zoom-out').click()
+    await expect.poll(pct).toBeLessThan(start)
+    await app.page.locator('#zoom-fit').click()
+    await expect.poll(pct).toBe(start)
+    // The text still reads the same after re-laying out.
+    expect(await app.text(SIGN)).toBe('Byggesagsafdelingen')
+  })
+
+  test('editing still works after zooming', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.locator('#zoom-out').click()
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type('å')
+    await expect.poll(() => app.text(SIGN)).toBe('Byggesagsafdelingenå')
+  })
+
+  test('the outline can be hidden', async ({ app, page }) => {
+    await app.open(LETTER)
+    await expect(page.locator('#outline')).toBeVisible()
+    await page.locator('#toggle-outline').click()
+    await expect(page.locator('#outline')).toBeHidden()
+    await expect(page.locator('#toggle-outline')).toHaveAttribute('aria-pressed', 'false')
+    expect(await app.outline.count()).toBe(1)
+  })
+})
+
+test.describe('saving', () => {
+  test('Gem downloads an ODT that opens again with the edits', async ({
+    app,
+    page,
+    context,
+  }, testInfo) => {
+    await app.open(LETTER)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' – gemt med æøå')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('Ny linje')
+    await app.select([SIGN - 1, 0])
+    await page.keyboard.press('Shift+End')
+    await page.keyboard.press(`${MOD}+b`)
+    await expect(app.state).toHaveText('Ikke gemt')
+    const edited = await app.texts()
+
+    const downloading = page.waitForEvent('download')
+    await page.locator('#save').click()
+    const download = await downloading
+    expect(download.suggestedFilename()).toBe(LETTER)
+    await expect(app.state).toHaveText('Gemt som download')
+    const file = testInfo.outputPath('saved.odt')
+    await download.saveAs(file)
+
+    // A fresh page, the file through the (hidden) file input.
+    const again = await context.newPage()
+    await new App(again, app.input).start()
+    await again.setInputFiles('#file', file)
+    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
+    const reopened = await again.evaluate(() =>
+      window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i)),
+    )
+    expect(reopened).toEqual(edited)
+    expect(reopened[SIGN]).toBe('Byggesagsafdelingen – gemt med æøå')
+    expect(reopened[SIGN + 1]).toBe('Ny linje')
+    const bold = await again.evaluate(
+      (i) => window.skriv.doc.charState([i, 0], [i, 3]).bold,
+      SIGN - 1,
+    )
+    expect(bold).toBe(true)
+    await expect(again.locator('#state-text')).toHaveText('Gemt')
+    await expect(again.locator('#title')).not.toHaveText('skriv')
+  })
+
+  test('Ctrl/Cmd+S saves too', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type('s')
+    const downloading = page.waitForEvent('download')
+    await page.keyboard.press(`${MOD}+s`)
+    const download = await downloading
+    expect(download.suggestedFilename()).toBe(LETTER)
+    await expect(app.state).toHaveText('Gemt som download')
+  })
+
+  test('an untouched document saves and reopens unchanged', async ({
+    app,
+    page,
+    context,
+  }, testInfo) => {
+    await app.open(LISTS)
+    const before = await app.texts()
+    const downloading = page.waitForEvent('download')
+    await page.locator('#save').click()
+    const file = testInfo.outputPath('same.odt')
+    await (await downloading).saveAs(file)
+    const again = await context.newPage()
+    await new App(again, app.input).start()
+    await again.setInputFiles('#file', file)
+    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
+    expect(
+      await again.evaluate(() => window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i))),
+    ).toEqual(before)
+    expect(
+      await again.evaluate(() => window.skriv.doc.paras.map((p) => `${p.label}|${p.indent}`)),
+    ).toEqual(
+      await page.evaluate(() => window.skriv.doc.paras.map((p) => `${p.label}|${p.indent}`)),
+    )
+  })
+})

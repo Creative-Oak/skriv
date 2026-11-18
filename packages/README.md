@@ -8,3 +8,11 @@
 The `@skriv/*` packages are how birk will embed skriv: as a git or file
 dependency in birk's pnpm workspace. Tooling (pnpm 10, Node 22+, TypeScript
 7, Biome 2.6, Vitest 5) matches birk's on purpose.
+
+End-to-end tests for the app (`app/e2e/`, Playwright) drive the real app in
+Chromium (EditContext), Chromium with `?input=textarea` and WebKit (both the
+hidden-textarea input path). They need the built core (`pnpm --filter
+@skriv/core build`) and the fonts. One-time setup:
+`pnpm --filter @skriv/app exec playwright install chromium webkit`; then
+`pnpm --filter @skriv/app e2e` (add `--project=chromium` for one browser,
+`--ui` to watch). The tests start their own Vite on port 5191.
