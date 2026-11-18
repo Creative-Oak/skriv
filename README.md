@@ -22,10 +22,15 @@ Milestone 3 is under way: bold, italic, paragraph styles and lists
 (making, removing, levels) work through the design's typography pill, and
 Enter is fast on long documents; see
 [docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md).
+Spell checking while typing, Danish and English together (a word is right
+if either dictionary knows it), works in the app, in a worker, with
+suggestions on right-click; see
+[docs/phase1/m4-proofing.md](docs/phase1/m4-proofing.md).
 
 ```bash
 crates/layout/fetch-fonts.sh
-pnpm install && pnpm --filter @skriv/core build
+crates/proofing/fetch-dicts.sh        # Danish and English spelling dictionaries
+pnpm install && pnpm --filter @skriv/core build && pnpm --filter @skriv/proofing build
 pnpm --filter @skriv/app dev          # http://localhost:5190
 ```
 
@@ -68,9 +73,11 @@ crates/wasm       the core for the browser, published as @skriv/core
 crates/odf        ODT reader/writer: projection with preservation
 crates/fidelity   round-trip fidelity harness, with LibreOffice as oracle (CLI: skriv-fidelity)
 crates/crdt       Spike 3: the model in Loro and Automerge behind one trait
+crates/proofing-wasm  the spell checker for the browser, published as @skriv/proofing
 crates/proofing   Spike 6: language per paragraph and spell checking (spellbook, da_DK, en_US)
 prototypes/       spike prototypes outside the workspace (crdt-wasm-size, proofing-wasm)
 packages/core     @skriv/core: crates/wasm built with wasm-bindgen
+packages/proofing @skriv/proofing: crates/proofing-wasm built with wasm-bindgen
 packages/app      @skriv/app: skriv in the browser (open, edit, save)
 fidelity/         corpus, scripts, reports
 docs/adr          architecture decision records

@@ -3,7 +3,9 @@
 - Status: **proposed** (draft from Spike 6; needs a decision, including the
   data-licence rule below)
 - Date: 2026-11-18
-- Implemented in: `crates/proofing` (spike code)
+- Implemented in: `crates/proofing` (spike code); the spelling half in the
+  browser as `crates/proofing-wasm` and `packages/app/src/proofing`
+  ([`docs/phase1/m4-proofing.md`](../phase1/m4-proofing.md))
 - Evidence: [`docs/spikes/06-results.md`](../spikes/06-results.md)
 
 ## Context

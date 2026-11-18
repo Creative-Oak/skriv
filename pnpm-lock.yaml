@@ -23,6 +23,9 @@ importers:
       '@skriv/core':
         specifier: workspace:*
         version: link:../core
+      '@skriv/proofing':
+        specifier: workspace:*
+        version: link:../proofing
     devDependencies:
       '@playwright/test':
         specifier: 1.56.1
@@ -38,6 +41,8 @@ importers:
         version: 8.3.8(@types/node@22.20.5)
 
   packages/core: {}
+
+  packages/proofing: {}
 
 packages:
 

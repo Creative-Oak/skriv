@@ -415,6 +415,11 @@ impl Session {
         self.edit(|e| e.delete((fa, oa), (fb, ob), now))
     }
 
+    /// Replace (fa, oa)..(fa, ob) with `text` as one undo step.
+    pub fn replace(&mut self, flat: usize, oa: usize, ob: usize, text: &str, now: f64) -> String {
+        self.edit(|e| e.replace((flat, oa), (flat, ob), text, now))
+    }
+
     /// Type `text` with formatting chosen at the caret. `pending` is JSON:
     /// `{bold?, italic?, underline?: bool, size?: number|null, color?:
     /// string|null}`; what it leaves out is as the text around it (null

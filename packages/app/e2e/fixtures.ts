@@ -33,6 +33,11 @@ interface Hook {
     focus(): void
     select(a: [number, number], h?: [number, number], keepGoal?: boolean, scroll?: boolean): void
   }
+  proofing: {
+    state: 'off' | 'loading' | 'ready' | 'failed'
+    stats: { checked: number; bulkMs: number | null }
+    worker: { loaded: { ms: number; fetchMs: number; parseMs: number } | null }
+  }
 }
 
 declare global {

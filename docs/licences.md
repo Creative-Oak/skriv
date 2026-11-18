@@ -208,6 +208,42 @@ The Wikipedia part (CC BY-SA 4.0) is not committed: `fetch_wiki.py`
 downloads pinned revisions listed with their titles in `wiki-manifest.tsv`
 (the attribution), and `build_wiki.py` mixes them locally.
 
+## Milestone 4: spell checking in the browser (verified 2026-11-18)
+
+**Rust crates.** `crates/proofing-wasm` (`@skriv/proofing`) depends on
+`skriv-proofing` with its default features off (so no lingua, no whatlang,
+no language models in the browser bundle) and on `wasm-bindgen` 0.2.130.
+Its normal dependencies on wasm32 are `spellbook` 0.4.2 (MPL-2.0),
+`hashbrown` (MIT OR Apache-2.0), `foldhash` (Zlib), `serde`/`serde_json`
+(MIT OR Apache-2.0, through `skriv-proofing`), `memchr` (Unlicense OR MIT),
+`itoa`, `zmij` (MIT) and `wasm-bindgen` with its macro crates, `syn`,
+`quote`, `proc-macro2`, `bumpalo`, `cfg-if` and `unicode-ident`
+(MIT OR Apache-2.0, the last also Unicode-3.0). All are in `deny.toml`'s
+allow list; `cargo deny` was not installed where this was done, so the list
+comes from `cargo tree -p skriv-proofing-wasm --target wasm32-unknown-unknown
+-e normal --format "{p} {l}"`, checked by hand against the allow list
+(the new package is the only change to `Cargo.lock`). Run
+`cargo deny check licenses` before merging.
+
+**Dictionaries as shipped data.** The app serves four dictionary files from
+`public/dicts/`, copied by `packages/app/scripts/assets.mjs` from
+`crates/proofing/dicts/` (fetched, not committed, by
+`crates/proofing/fetch-dicts.sh`, pinned to LibreOffice `dictionaries`
+commit `c0865a85eb67`), each with its README, which carries the licence:
+
+| File | Licence, as in the Spike 6 analysis above | Shipped as |
+|---|---|---|
+| `da_DK.aff`, `da_DK.dic`, `README_da_DK.txt` | Stavekontrolden 2.9.101: GPL-2.0 / LGPL-2.1 / MPL-1.1 tri-licence, used **under its MPL-1.1 option** (file-level copyleft, like MPL-2.0) | Unmodified, separate, replaceable files; the three unparseable lines are escaped in memory at load time, not on disk |
+| `en_US.aff`, `en_US.dic`, `README_en_US.txt` | SCOWL 2020.12.07, SCOWL's permissive licence (MIT-like); affix file BSD (Ispell) | Unmodified, with `README_en_US.txt` (the notice to keep) |
+
+`en_GB` (LGPL) is **not shipped**: it needs the data-licence decision in
+[ADR 0009](adr/0009-proofing.md). The "proposed rule for data files" there
+(file-level copyleft data may ship as separate, unmodified, replaceable
+files with licence and source noted) is what the `da_DK` MPL-1.1 reading
+relies on; it is still a proposal, to be settled before a release that
+ships these files. The dictionaries are also in the production bundle
+(`dist/dicts/`): a release must keep the README files next to them.
+
 ## To verify before adoption (from the report, not checked yet)
 - **Spike 2:** ProseMirror.
 - **Later:** Hayagriva; Tauri.

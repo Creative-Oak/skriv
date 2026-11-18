@@ -12,7 +12,8 @@
     "e2e": "playwright test"
   },
   "dependencies": {
-    "@skriv/core": "workspace:*"
+    "@skriv/core": "workspace:*",
+    "@skriv/proofing": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "1.56.1",

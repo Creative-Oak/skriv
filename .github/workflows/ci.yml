@@ -69,6 +69,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @skriv/core build
+      # Spell-checking: the checker (crates/proofing-wasm) and the da_DK and
+      # en_US dictionaries (pinned, hash-checked; the app serves them).
+      - run: crates/proofing/fetch-dicts.sh
+      - run: pnpm --filter @skriv/proofing build
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm --filter @skriv/app build

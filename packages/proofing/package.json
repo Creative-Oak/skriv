@@ -1,0 +1,20 @@
+{
+  "name": "@skriv/proofing",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "skriv's spell checker (crates/proofing-wasm) for the browser: Danish and English dictionaries loaded from bytes, checking and suggestions.",
+  "main": "./pkg/skriv_proofing_wasm.js",
+  "types": "./pkg/skriv_proofing_wasm.d.ts",
+  "exports": {
+    ".": "./pkg/skriv_proofing_wasm.js",
+    "./skriv_proofing_wasm_bg.wasm": "./pkg/skriv_proofing_wasm_bg.wasm"
+  },
+  "files": [
+    "pkg"
+  ],
+  "scripts": {
+    "build": "sh build.sh"
+  },
+  "license": "MPL-2.0"
+}

@@ -28,8 +28,8 @@ export interface Host {
   flowEl: HTMLElement
   overlay: HTMLElement
   scroller: HTMLElement
-  /** After every applied edit. */
-  changed(out: Outcome): void
+  /** After every applied edit; `touched`: paragraphs whose lines moved. */
+  changed(out: Outcome, touched: Set<string>): void
   /** An edit the core refused (a locked part of the document, say). */
   refused(why: string): void
   save(): void
@@ -218,7 +218,7 @@ export class Editing {
     this.anchor = out.caret
     this.head = out.caret
     this.goalX = null
-    this.host.changed(out)
+    this.host.changed(out, touched)
     return true
   }
 
@@ -235,6 +235,11 @@ export class Editing {
     const [a, b] = this.ordered()
     this.edit(() => this.doc.delete(a, b, now))
     return true
+  }
+
+  /** Replace a range of one paragraph (a spelling correction): one undo step. */
+  replaceRange(flat: number, a: number, b: number, text: string, now: number): void {
+    this.edit(() => this.doc.replace(flat, a, b, text, now))
   }
 
   typeText(text: string, now: number): void {
@@ -563,7 +568,7 @@ export class Editing {
 
   // ------------------------------------------------------------- mouse
 
-  private posAt(e: PointerEvent): Pos | null {
+  posAt(e: { clientX: number; clientY: number }): Pos | null {
     const r = this.host.docEl.getBoundingClientRect()
     const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
     const h = this.doc.s.hit(page, x, y)
