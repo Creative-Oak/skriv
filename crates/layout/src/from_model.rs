@@ -517,7 +517,13 @@ impl Builder<'_> {
                             } else {
                                 format!("{n}.")
                             };
-                            let indent = f32::from(lvl) * 0.635 * 72.0 / 2.54;
+                            let indent = lists
+                                .styles
+                                .last()
+                                .cloned()
+                                .flatten()
+                                .and_then(|n| self.list_indent(&n, lvl))
+                                .unwrap_or(f32::from(lvl) * 0.635 * 72.0 / 2.54);
                             let mut first = true;
                             for b in &item.blocks {
                                 match b {
@@ -539,6 +545,33 @@ impl Builder<'_> {
                 Block::Opaque(slot) => self.omitted.borrow_mut().other(slot),
             }
         }
+    }
+
+    /// Where list level `level`'s text starts, from list style `name`: the
+    /// label alignment's `fo:margin-left` (LibreOffice's mode since 3.x),
+    /// or the older `text:space-before` + `text:min-label-width`.
+    fn list_indent(&self, name: &str, level: u8) -> Option<f32> {
+        let lv = self.styles.list_style(name)?.level(level)?;
+        lv.children.iter().find_map(|c| {
+            let StyleChild::Props(p) = c else {
+                return None;
+            };
+            if p.name != "style:list-level-properties" {
+                return None;
+            }
+            let margin = p.children.iter().find_map(|slot| {
+                let raw = &slot.raw;
+                let k = "fo:margin-left=\"";
+                let i = raw.find(k)? + k.len();
+                length(&raw[i..i + raw[i..].find('"')?])
+            });
+            margin.or_else(|| {
+                let before = p.attrs.get("text:space-before").and_then(length);
+                let width = p.attrs.get("text:min-label-width").and_then(length);
+                (before.is_some() || width.is_some())
+                    .then(|| before.unwrap_or(0.0) + width.unwrap_or(0.0))
+            })
+        })
     }
 
     fn table(&self, t: &Table) -> input::Table {

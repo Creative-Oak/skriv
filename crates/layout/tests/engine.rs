@@ -779,3 +779,24 @@ mod page_styles {
         assert!(footer_text(p).unwrap().ends_with(&format!("af {total}")));
     }
 }
+
+/// List items are indented as their list style says (LibreOffice's
+/// "Numbering 123": text at 1.33 cm on level 1), not by a fixed step.
+#[test]
+fn list_indent_comes_from_the_list_style() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fidelity/corpus/generated/danish-municipal-letter.odt");
+    let odt = skriv_odf::read(std::fs::read(path).unwrap()).unwrap();
+    let input = skriv_layout::from_model::build(&odt.doc);
+    let first = input
+        .paras()
+        .into_iter()
+        .find(|p| p.style.label.as_deref() == Some("1."))
+        .expect("a numbered item");
+    let cm = 72.0 / 2.54;
+    assert!(
+        (first.style.indent_left - 1.33 * cm).abs() < 0.5,
+        "{} pt",
+        first.style.indent_left
+    );
+}
