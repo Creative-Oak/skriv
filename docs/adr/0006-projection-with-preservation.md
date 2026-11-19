@@ -41,7 +41,9 @@ preserve what they don't change.
   minimal ordering table (`skriv_model::ORDER_SENSITIVE`) until they can
   follow LibreOffice's full serialisation order.
 - **ID stamping is optional and minimal.** Writing our IDs as `xml:id` on
-  paragraphs, headings and sections patches only the start tag.
+  paragraphs, headings and sections patches only the start tag. IDs are
+  written only on elements skriv regenerates anyway, so untouched elements
+  stay byte-identical (ADR 0010).
 - **Refusal over guessing.** If a namespace prefix we rely on is bound to an
   unexpected URI, the file is refused rather than misread. Encrypted packages
   are refused with a clear error.
