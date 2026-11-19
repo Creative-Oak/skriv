@@ -54,6 +54,19 @@ impl Para {
         self.len() == 0
     }
 
+    /// The link (`href`) on the character at `pos`, if it has one.
+    pub fn link_at(&self, pos: usize) -> Option<String> {
+        let mut at = 0;
+        for r in &self.runs {
+            let n = r.text.chars().count();
+            if pos < at + n {
+                return r.marks.get("link").cloned();
+            }
+            at += n;
+        }
+        None
+    }
+
     /// Merge adjacent runs with the same marks and drop empty ones, so two
     /// encodings of the same text compare equal.
     pub fn normalize(&mut self) {

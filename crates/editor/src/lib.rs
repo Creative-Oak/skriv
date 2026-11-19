@@ -162,6 +162,16 @@ pub struct Outcome {
     pub caret: Pos,
 }
 
+/// What [`Editor::replace_all`] did.
+#[derive(Debug, Clone)]
+pub struct Replaced {
+    pub outcome: Outcome,
+    /// Ranges replaced.
+    pub replaced: usize,
+    /// Ranges left alone: in paragraphs that can't be edited, or overlapping.
+    pub skipped: usize,
+}
+
 /// A saved file, and what changed in it (for fidelity checks).
 pub struct Saved {
     pub bytes: Vec<u8>,
@@ -753,6 +763,88 @@ impl Editor {
         self.rederive(a.0);
         let caret = (a.0, self.map(a.0).to_offset(s + text.chars().count()));
         self.finish(EditHint::Para(a.0), false, caret)
+    }
+
+    /// Replace each of `ranges` (inside one paragraph each: found text)
+    /// with `text` as one undo step and one derivation: the edits are made
+    /// back to front, so earlier positions stay valid, and the document is
+    /// synchronised once. Each replacement keeps the character formatting
+    /// of the first character it replaces. An empty `text` deletes. Ranges
+    /// in paragraphs that can't be edited (locked, hidden) and ranges that
+    /// overlap an earlier one are skipped; the caret goes after the last
+    /// replacement made.
+    pub fn replace_all(&mut self, ranges: &[(Pos, Pos)], text: &str, now: f64) -> Replaced {
+        let fail = |ed: &Editor, why: &str| Replaced {
+            outcome: ed.refuse(why),
+            replaced: 0,
+            skipped: ranges.len(),
+        };
+        if text.chars().any(char::is_control) {
+            return fail(self, "can't replace this");
+        }
+        let mut sorted: Vec<(Pos, Pos)> = ranges
+            .iter()
+            .map(|&(a, b)| if a <= b { (a, b) } else { (b, a) })
+            .filter(|(a, b)| a.0 == b.0 && a != b)
+            .collect();
+        sorted.sort_unstable();
+        // Per paragraph: its ranges in CRDT positions.
+        type Plan = (usize, String, Vec<(usize, usize)>);
+        let mut plans: Vec<Plan> = Vec::new();
+        let mut last_end: Option<Pos> = None;
+        let mut done = 0;
+        for (a, b) in sorted {
+            if last_end.is_some_and(|l| a < l) {
+                continue;
+            }
+            if plans.last().is_none_or(|p| p.0 != a.0) {
+                let Some((pid, _)) = self.para_at(a.0) else {
+                    continue;
+                };
+                plans.push((a.0, pid, Vec::new()));
+            }
+            let Some(plan) = plans.last_mut().filter(|p| p.0 == a.0) else {
+                continue;
+            };
+            let Some(map) = self.input.paras().get(a.0).map(|p| &p.map) else {
+                continue;
+            };
+            let s = map.to_pos(a.1, true, Snap::Before);
+            let e = map.to_pos(b.1, false, Snap::After);
+            if e <= s {
+                continue;
+            }
+            plan.2.push((s, e));
+            last_end = Some(b);
+            done += 1;
+        }
+        plans.retain(|p| !p.2.is_empty());
+        if done == 0 {
+            return fail(self, "nothing to replace");
+        }
+        let first = plans.first().map_or((0, 0), |p| (p.0, p.2[0].0));
+        self.begin(Kind::Structure, first, now);
+        let n = text.chars().count();
+        // Back to front, so positions that are still to come stay valid.
+        for (_, pid, rs) in plans.iter().rev() {
+            if !self.crdt.replace_ranges(pid, rs, text) {
+                self.end_group();
+                return fail(self, "the document refused the replacement");
+            }
+            self.textify(pid);
+        }
+        self.crdt.commit();
+        let hint = self.sync();
+        let (flat, at) = plans
+            .last()
+            .and_then(|(f, _, rs)| rs.last().map(|r| (*f, r.0 + n)))
+            .unwrap_or_default();
+        let caret = (flat, self.map(flat).to_offset(at));
+        Replaced {
+            outcome: self.finish(hint, false, caret),
+            replaced: done,
+            skipped: ranges.len() - done,
+        }
     }
 
     /// Split the paragraph at `at` (Enter). In a list item, the text after
@@ -1829,23 +1921,61 @@ impl Editor {
         }
         let (old_end, new_end) = (n - tail, m - tail);
         let first: usize = self.tops[..head].iter().map(|t| t.blocks).sum();
-        let removed_tops: Vec<Top> = self.tops.drain(head..old_end).collect();
-        let removed: usize = removed_tops.iter().map(|t| t.blocks).sum();
-        let removed_paras: usize = removed_tops.iter().map(|t| t.paras).sum();
-        for t in &removed_tops {
-            self.places.remove(&t.keys);
+        let mut removed_tops: Vec<Option<Top>> = self.tops.drain(head..old_end).map(Some).collect();
+        let removed: usize = removed_tops.iter().flatten().map(|t| t.blocks).sum();
+        let removed_paras: usize = removed_tops.iter().flatten().map(|t| t.paras).sum();
+        // A paragraph inside the run that came out the same (its flow was
+        // touched, it was not) keeps what was derived from it: only the
+        // ones that changed are converted again.
+        let mut at_block = Vec::with_capacity(removed_tops.len());
+        let mut by_id: HashMap<&str, usize> = HashMap::new();
+        let mut off = 0;
+        for (i, t) in removed_tops.iter().enumerate() {
+            let t = t.as_ref()?;
+            at_block.push(off);
+            off += t.blocks;
+            if t.sig.is_some() {
+                by_id.insert(t.id.as_str(), i);
+            }
         }
-        for p in self.input.blocks[first..first + removed]
+        let reuse: Vec<Option<usize>> = cands[head..new_end]
             .iter()
-            .flat_map(input::Block::paras)
-        {
-            self.locked.remove(&p.id);
+            .map(|c| {
+                let i = *by_id.get(c.id.as_str())?;
+                let t = removed_tops[i].as_ref()?;
+                (c.sig.is_some() && t.sig == c.sig).then_some(i)
+            })
+            .collect();
+        drop(by_id);
+        let kept: HashSet<usize> = reuse.iter().flatten().copied().collect();
+        for (i, t) in removed_tops.iter().enumerate() {
+            if let Some(t) = t
+                && !kept.contains(&i)
+            {
+                self.places.remove(&t.keys);
+                let b = first + at_block[i];
+                for p in self.input.blocks[b..b + t.blocks]
+                    .iter()
+                    .flat_map(input::Block::paras)
+                {
+                    self.locked.remove(&p.id);
+                }
+            }
         }
         // Derive the run.
         let mut reread: HashMap<TreeID, Vec<LNode>> = HashMap::new();
         let mut tops = Vec::new();
         let mut blocks: Vec<Block> = Vec::new();
-        for c in cands.drain(head..new_end) {
+        for (k, c) in cands.drain(head..new_end).enumerate() {
+            if let Some(i) = reuse[k]
+                && let Some(mut t) = removed_tops[i].take()
+            {
+                let b = first + at_block[i];
+                blocks.extend_from_slice(&self.input.blocks[b..b + t.blocks]);
+                t.root = c.root;
+                tops.push(t);
+                continue;
+            }
             let node = match c.node {
                 Some(node) => node,
                 None => {

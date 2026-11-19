@@ -1156,6 +1156,47 @@ impl CrdtDoc for LoroFlowDocument {
         t.delete(m + 1 + pos, len.min(n - pos)).is_ok()
     }
 
+    /// As the trait's, with the paragraph found once, not once per edit.
+    fn replace_ranges(&mut self, pid: &str, ranges: &[(usize, usize)], text: &str) -> bool {
+        let Some((_, t, m, n)) = self.extent(pid) else {
+            return false;
+        };
+        let base = m + 1;
+        let len = text.chars().count();
+        for &(s, e) in ranges.iter().rev() {
+            let (s, e) = (s.min(n), e.min(n));
+            if e <= s {
+                continue;
+            }
+            if len == 0 {
+                if t.delete(base + s, e - s).is_err() {
+                    return false;
+                }
+                continue;
+            }
+            let link = t
+                .slice_delta(base + s, base + s + 1, loro::cursor::PosType::Unicode)
+                .ok()
+                .into_iter()
+                .flatten()
+                .find_map(|d| match d {
+                    TextDelta::Insert { attributes, .. } => {
+                        attributes.and_then(|a| a.get("link").cloned())
+                    }
+                    _ => None,
+                });
+            let ok =
+                t.splice(base + s + 1, e - s - 1, text).is_ok() && t.delete(base + s, 1).is_ok();
+            if !ok {
+                return false;
+            }
+            if let Some(v) = link {
+                let _ = t.mark(base + s..base + s + len, "link", v);
+            }
+        }
+        true
+    }
+
     fn mark(
         &mut self,
         pid: &str,

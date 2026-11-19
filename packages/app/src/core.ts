@@ -206,6 +206,12 @@ export interface Outcome {
   caret: Pos
 }
 
+/** What replacing many ranges did: the outcome, and how many were replaced and left alone. */
+export interface ReplaceOutcome extends Outcome {
+  replaced: number
+  skipped: number
+}
+
 /** The layout fonts: the files the engine lays out with, drawn by the browser too. */
 const FONTS: [file: string, family: string, weight: string, style: string][] = [
   ['LiberationSerif-Regular.ttf', 'Liberation Serif', 'normal', 'normal'],
@@ -708,6 +714,24 @@ export class Doc {
   /** Replace characters `a` to `b` of paragraph `flat` with `text`: one undo step. */
   replace(flat: number, a: number, b: number, text: string, now: number): Outcome {
     return JSON.parse(this.s.replace(flat, a, b, text, now))
+  }
+
+  /** Every paragraph's text, in order (one call across the wasm boundary). */
+  allTexts(): string[] {
+    return this.s.texts().split('\0')
+  }
+
+  /**
+   * Replace ranges (`[flat, from, to]` in characters, each inside one
+   * paragraph) with `text`: one undo step, one derivation. Ranges in
+   * paragraphs that can't be edited are skipped.
+   */
+  replaceAll(ranges: [number, number, number][], text: string, now: number): ReplaceOutcome {
+    const flat = new Uint32Array(ranges.length * 3)
+    ranges.forEach((r, i) => {
+      flat.set(r, i * 3)
+    })
+    return JSON.parse(this.s.replace_all(flat, text, now))
   }
 
   split(at: Pos, now: number): Outcome {

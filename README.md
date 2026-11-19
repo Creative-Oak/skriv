@@ -45,6 +45,11 @@ changes are announced through one live region, and F6 / Ctrl+/ (shortcuts)
 make it usable without a mouse; the test with VoiceOver and NVDA is still to
 do (the open risk from Spike 2); see
 [docs/phase1/m7-accessibility.md](docs/phase1/m7-accessibility.md).
+Find and replace ("Søg og erstat", Ctrl/Cmd+F and Ctrl+H): a bar above the
+pages with a count, next and previous, case and whole-word options that know
+the Danish letters, every match highlighted, and "Erstat alle" as one undo
+step in one call to the core; see
+[docs/phase1/m9-find.md](docs/phase1/m9-find.md).
 The core is 1.98 MB gzipped (1.44 MB brotli, down from 2.54 MB) and the build
 writes precompressed `.br` and `.gz` files for the host to serve; see
 [docs/phase1/m8-size.md](docs/phase1/m8-size.md).

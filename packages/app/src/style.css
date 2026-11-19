@@ -289,11 +289,13 @@ button.chip:hover {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
+  flex-direction: column;
 }
 .scroller {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
   padding: 12px 24px 48px;
 }
@@ -818,6 +820,131 @@ button.chip:hover {
   margin: 4px 0;
   border: 0;
   border-top: 1px solid #e6e9ed;
+}
+
+/* Find and replace: a bar docked above the pages (the tray's tonal
+   surface), and the matches in the overlay's paper layer, under the
+   selection and the spelling lines. */
+.find {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--tray);
+  box-shadow: 0 0 0 1px var(--hairline);
+  font-size: 12.5px;
+}
+.find[hidden],
+.find [hidden] {
+  display: none;
+}
+.find-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.find-input {
+  flex: 0 1 240px;
+  min-width: 120px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--sep);
+  border-radius: 5px;
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.find-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.find-count {
+  min-width: 78px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.find-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.find-icon:hover {
+  background: var(--chip-strong);
+}
+.find-icon:focus-visible,
+.find-btn:focus-visible,
+.find-opt input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.find-toggle svg {
+  transition: transform 0.12s;
+}
+.find-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.find-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.find-opt input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.find-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--chip);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.find-btn:hover {
+  background: var(--sep);
+}
+.find #find-replace-row {
+  padding-left: 34px;
+}
+.overlay .finds {
+  position: absolute;
+  inset: 0;
+}
+.find-hit {
+  position: absolute;
+  border-radius: 2px;
+  background: rgb(242 201 76 / 0.5);
+}
+.find-hit.cur {
+  background: rgb(242 153 74 / 0.62);
+  box-shadow: 0 0 0 1.5px rgb(194 97 15 / 0.9);
+}
+@media (forced-colors: active) {
+  .find-hit {
+    background: transparent;
+    outline: 1px solid Highlight;
+  }
+  .find-hit.cur {
+    outline: 2px solid Highlight;
+  }
 }
 
 /* The note editor: a panel above the status row. */

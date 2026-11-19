@@ -2082,6 +2082,193 @@ fn hidden_paragraphs_are_kept_untouched_and_locked() {
     let back = open(&s.bytes);
     assert_eq!(texts(&back), ["Første", "Skjult tekst", "Ny Tredje"]);
     assert!(back.input().paras()[1].hidden);
+    // Replace all skips it: it can't be edited, and stays as it was.
+    let mut ed = back;
+    let r = ed.replace_all(&[((1, 0), (1, 5)), ((2, 3), (2, 9))], "X", 9000.0);
+    assert!(r.outcome.ok, "{:?}", r.outcome.error);
+    assert_eq!((r.replaced, r.skipped), (1, 1));
+    assert_eq!(texts(&ed), ["Første", "Skjult tekst", "Ny X"]);
+    let s = ed.save().unwrap();
+    assert!(s.content_xml.contains(hidden), "{}", s.content_xml);
+}
+
+/// Every occurrence of `word` in the document, as ranges in characters.
+fn occurrences(ed: &Editor, word: &str) -> Vec<(Pos, Pos)> {
+    let n = word.chars().count();
+    let mut out = Vec::new();
+    for (f, p) in ed.input().paras().iter().enumerate() {
+        let chars: Vec<char> = p.text.chars().collect();
+        let w: Vec<char> = word.chars().collect();
+        let mut i = 0;
+        while i + n <= chars.len() {
+            if chars[i..i + n] == w[..] {
+                out.push(((f, i), (f, i + n)));
+                i += n;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The most common word of at least four letters, and how often it comes.
+fn common_word(ed: &Editor) -> String {
+    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    for p in ed.input().paras() {
+        for w in p.text.split(|c: char| !c.is_alphabetic()) {
+            if w.chars().count() >= 4 {
+                *counts.entry(w.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    let mut v: Vec<_> = counts.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v.swap_remove(0).0
+}
+
+/// Replace all is one undo step, one derivation, equal to a fresh one;
+/// saving keeps what it didn't touch and reopening shows the new text.
+#[test]
+fn replace_all_is_one_undo_step_and_saves() {
+    let mut ed = open(&letter());
+    let original = texts(&ed);
+    let word = common_word(&ed);
+    let ranges = occurrences(&ed, &word);
+    assert!(ranges.len() > 2, "{word}: {}", ranges.len());
+    let (full, _) = ed.derivations();
+    // A typing step first: it must stay its own step.
+    ed.insert((0, 0), "x", 0.0);
+    let typed = texts(&ed);
+    let want: Vec<String> = typed.iter().map(|t| t.replace(&word, "ÆØÅ æøå")).collect();
+    let r = ed.replace_all(&ranges, "ÆØÅ æøå", 5000.0);
+    assert!(r.outcome.ok, "{:?}", r.outcome.error);
+    assert_eq!((r.replaced, r.skipped), (ranges.len(), 0));
+    assert_eq!(texts(&ed), want);
+    assert_eq!(ed.derivations().1, full, "no full derivation");
+    #[cfg(debug_assertions)]
+    ed.check_derived().unwrap();
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(texts(&back), want);
+    assert_eq!(back.map_mismatches(), 0);
+    assert!(ed.undo().ok);
+    assert_eq!(texts(&ed), typed, "one undo puts every one back");
+    #[cfg(debug_assertions)]
+    ed.check_derived().unwrap();
+    assert!(ed.redo().ok);
+    assert_eq!(texts(&ed), want);
+    assert!(ed.undo().ok && ed.undo().ok);
+    assert_eq!(texts(&ed), original);
+    // An empty replacement deletes.
+    let r = ed.replace_all(&ranges, "", 9000.0);
+    assert!(r.outcome.ok);
+    assert_eq!(
+        texts(&ed),
+        original
+            .iter()
+            .map(|t| t.replace(&word, ""))
+            .collect::<Vec<_>>()
+    );
+    // Overlapping and cross-paragraph ranges are skipped, not applied.
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    let r = ed.replace_all(
+        &[
+            ((flat, 0), (flat, 4)),
+            ((flat, 2), (flat, 6)),
+            ((flat, 0), (flat + 1, 1)),
+        ],
+        "Q",
+        0.0,
+    );
+    assert_eq!((r.replaced, r.skipped), (1, 2));
+    assert!(texts(&ed)[flat].starts_with('Q'));
+    assert!(
+        !ed.replace_all(&[((flat, 1), (flat, 1))], "Q", 1.0)
+            .outcome
+            .ok
+    );
+    assert!(
+        !ed.replace_all(&[((flat, 1), (flat, 3))], "a\nb", 1.0)
+            .outcome
+            .ok
+    );
+}
+
+/// A replacement takes the formatting of the first character it replaces.
+#[test]
+fn replace_all_keeps_the_first_characters_formatting() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    ed.format((flat, 0), (flat, 4), CharProp::Bold, true, 0.0);
+    ed.format((flat, 10), (flat, 14), CharProp::Italic, true, 10.0);
+    let r = ed.replace_all(
+        &[((flat, 0), (flat, 4)), ((flat, 10), (flat, 14))],
+        "længere ord",
+        100.0,
+    );
+    assert!(r.outcome.ok, "{:?}", r.outcome.error);
+    assert_eq!(r.replaced, 2);
+    let n = "længere ord".chars().count();
+    assert!(ed.has((flat, 0), (flat, n), CharProp::Bold), "bold stays");
+    assert!(!ed.has((flat, 0), (flat, n), CharProp::Italic));
+    let s = n + 6;
+    assert!(ed.has((flat, s), (flat, s + n), CharProp::Italic));
+    assert!(!ed.has((flat, s), (flat, s + n), CharProp::Bold));
+    // A one-character match too, and the formatting survives a save.
+    ed.format((flat, 40), (flat, 41), CharProp::Bold, true, 200.0);
+    let r = ed.replace_all(&[((flat, 40), (flat, 41))], "ABC", 300.0);
+    assert!(r.outcome.ok);
+    assert!(ed.has((flat, 40), (flat, 43), CharProp::Bold));
+    assert!(!ed.has((flat, 43), (flat, 44), CharProp::Bold));
+    let back = save_and_reopen(&mut ed);
+    assert!(back.has((flat, 0), (flat, n), CharProp::Bold));
+    assert!(back.has((flat, 40), (flat, 43), CharProp::Bold));
+}
+
+/// A link stays on what replaces its first character.
+#[test]
+fn replace_all_keeps_a_link() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    let (pid, _) = ed.para_at(flat).unwrap();
+    assert!(
+        ed.crdt
+            .mark(&pid, 0, 6, "link", Some("https://example.dk/"))
+    );
+    ed.crdt.commit();
+    ed.rederive(flat);
+    let r = ed.replace_all(&[((flat, 0), (flat, 3))], "xyz", 0.0);
+    assert!(r.outcome.ok, "{:?}", r.outcome.error);
+    let lp = ed.crdt.para(&pid).unwrap();
+    for at in [0, 2, 3, 5] {
+        assert_eq!(
+            lp.link_at(at).as_deref(),
+            Some("https://example.dk/"),
+            "{at}"
+        );
+    }
+    assert_eq!(lp.link_at(6), None, "the link ends where it did");
+    assert!(lp.text().starts_with("xyz"));
+}
+
+/// Matches in table cells are replaced like those in the body.
+#[test]
+fn replace_all_works_in_table_cells() {
+    let mut ed = sample("tables-widths-merged.odt");
+    let cell = cell_flat(&ed, 0, 0);
+    ed.insert((cell, 0), "abc abc", 100.0);
+    let r = ed.replace_all(
+        &[((cell, 0), (cell, 3)), ((cell, 4), (cell, 7))],
+        "xy",
+        200.0,
+    );
+    assert!(r.outcome.ok, "{:?}", r.outcome.error);
+    assert!(texts(&ed)[cell].starts_with("xy xy"));
+    #[cfg(debug_assertions)]
+    ed.check_derived().unwrap();
+    assert!(ed.undo().ok);
+    assert!(texts(&ed)[cell].starts_with("abc abc"));
 }
 
 mod paste;

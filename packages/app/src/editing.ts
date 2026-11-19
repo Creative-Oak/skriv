@@ -26,7 +26,7 @@ import {
   blocksToText,
   isPlainText,
 } from './clipboard'
-import type { Align, CharValues, Doc, Outcome, Pending, Pos } from './core'
+import type { Align, CharValues, Doc, Outcome, Pending, Pos, ReplaceOutcome } from './core'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
 
@@ -83,6 +83,8 @@ export class Editing {
   pending: Pending = {}
   /** Until when the next paste is plain text (Shift+Ctrl/Cmd+V). */
   private plainUntil = 0
+  /** For measuring: how long the core took for the last replace-all (ms). */
+  lastCoreMs = 0
   readonly surface: Surface
   readonly useEC: boolean
   /** What the next edit is called, for "Fortrudt: …" (see `label`). */
@@ -296,6 +298,22 @@ export class Editing {
   replaceRange(flat: number, a: number, b: number, text: string, now: number): void {
     this.named('Stavning')
     this.edit(() => this.doc.replace(flat, a, b, text, now))
+  }
+
+  /**
+   * Replace found text (find and replace): `ranges` are `[flat, from, to]`.
+   * One undo step, however many; null when the core refused it.
+   */
+  replaceAll(ranges: [number, number, number][], text: string, now: number): ReplaceOutcome | null {
+    this.named('Erstatning')
+    let res: ReplaceOutcome | null = null
+    this.edit(() => {
+      const t0 = performance.now()
+      res = this.doc.replaceAll(ranges, text, now)
+      this.lastCoreMs = performance.now() - t0
+      return res
+    })
+    return res
   }
 
   typeText(text: string, now: number): void {
