@@ -11,6 +11,16 @@ import init, { Session } from '@skriv/core'
 import type { Block } from './clipboard'
 import { setPages } from './geometry'
 
+/** Types a picture's object URL may have (see `Doc.imageUrl`). */
+const IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/svg+xml',
+])
+
 /**
  * A run on a line: x, width, text, start offset, font, size, bold, italic,
  * the width added to each space (justified lines), all in points, then
@@ -516,10 +526,13 @@ export class Doc {
     const known = this.urls.get(href)
     if (known !== undefined) return known
     const bytes = this.s.image(href)
+    // The type comes from the document. A blob URL has this page's origin, so
+    // only image types are let through: a "picture" declared as text/html
+    // must never become a page that can run script here.
+    const declared = this.s.image_type(href)
+    const type = IMAGE_TYPES.has(declared) ? declared : 'application/octet-stream'
     const url =
-      bytes.length === 0
-        ? null
-        : URL.createObjectURL(new Blob([bytes as BlobPart], { type: this.s.image_type(href) }))
+      bytes.length === 0 ? null : URL.createObjectURL(new Blob([bytes as BlobPart], { type }))
     this.urls.set(href, url)
     return url
   }
