@@ -113,7 +113,13 @@ document again. Now `Editor::sync` re-derives only what changed:
    (`ParaExporter::nodes`), converted (`from_model::blocks`; list numbers
    depend on nothing outside their top-level block) and put in; places, locked
    paragraphs and omissions follow. One `EditHint::Splice` goes to the
-   paginator.
+   paginator. Inside the run, a body paragraph whose ID and content hash
+   are unchanged keeps what was derived from it (added for replace-all,
+   `docs/phase1/m9-find.md`). That is only right while a body paragraph's
+   layout input depends on nothing but its own content: if outline
+   numbering of headings ("2.1") is added, a heading's label depends on the
+   headings before it, and the hash or the reuse must take that into
+   account.
 
 Also made cheap: the CRDT's paragraph index re-indexes only the touched
 top-level nodes (it re-indexed everything, ≈ 5 ms), and looking up a node ID
