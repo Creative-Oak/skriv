@@ -30,6 +30,10 @@ impl Package {
         Ok(Package { bytes, names })
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.names.iter().any(|n| n == name)
+    }
+
     pub fn names(&self) -> &[String] {
         &self.names
     }
@@ -57,10 +61,18 @@ impl Package {
 
     /// Write the package back, replacing the named parts and copying every other
     /// entry raw. `mimetype` stays first and stored, as ODF requires.
-    pub fn write(&self, replace: &HashMap<&str, Vec<u8>>) -> Result<Vec<u8>, Error> {
+    pub fn write(
+        &self,
+        replace: &HashMap<&str, Vec<u8>>,
+        append: &[(String, Vec<u8>)],
+        remove: &[String],
+    ) -> Result<Vec<u8>, Error> {
         let mut archive = ZipArchive::new(Cursor::new(&self.bytes[..]))?;
         let mut w = ZipWriter::new(Cursor::new(Vec::new()));
         for (i, name) in self.names.iter().enumerate() {
+            if remove.contains(name) {
+                continue;
+            }
             match replace.get(name.as_str()) {
                 Some(data) => {
                     let method = archive.by_index_raw(i)?.compression();
@@ -80,6 +92,17 @@ impl Package {
                     w.raw_copy_file(f)?;
                 }
             }
+        }
+        // New parts (pictures) go after everything the file had.
+        for (name, data) in append {
+            if self.names.iter().any(|n| n == name) {
+                continue;
+            }
+            w.start_file(
+                name.as_str(),
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )?;
+            w.write_all(data)?;
         }
         Ok(w.finish()?.into_inner())
     }

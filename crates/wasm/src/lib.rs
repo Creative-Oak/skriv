@@ -357,9 +357,11 @@ impl Session {
         }
     }
 
-    /// One page's pictures (JSON): `[{id, p, a, x, y, w, h, href, alt}]`, in
-    /// points from the page's top-left; `a` is how it is anchored
-    /// (`char`, `para` or `page`).
+    /// One page's pictures (JSON): `[{id, o, t, p, a, x, y, w, h, href, alt}]`,
+    /// in points from the page's top-left; `a` is how it is anchored
+    /// (`char`, `para` or `page`); `o` is which of paragraph `p`'s pictures
+    /// it is (what the picture calls below take) and `t` where it sits in
+    /// the paragraph's text (an `as-char` picture is the character there).
     pub fn page_images(&self, index: usize) -> String {
         let Some(page) = self.pages().pages.get(index) else {
             return "[]".into();
@@ -777,6 +779,37 @@ impl Session {
         self.edit(|e| e.set_note_text(flat, k, text, now))
     }
 
+    /// Insert a picture (the bytes of a PNG, JPEG, GIF, WebP or SVG file)
+    /// at (flat, offset), in the line, one undo step. An outcome with the
+    /// error `unsupported` (not such a file) or `too-large` (over 20 MB)
+    /// when refused.
+    pub fn insert_picture(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        bytes: Vec<u8>,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.insert_picture((flat, offset), bytes, now))
+    }
+
+    /// Make the `ord`-th picture of paragraph `flat` `w` by `h` points
+    /// (one undo step).
+    pub fn resize_picture(&mut self, flat: usize, ord: usize, w: f32, h: f32, now: f64) -> String {
+        self.edit(|e| e.resize_picture(flat, ord, w, h, now))
+    }
+
+    /// Set the alternative text of the `ord`-th picture of paragraph
+    /// `flat` (empty removes it; one undo step).
+    pub fn set_picture_alt(&mut self, flat: usize, ord: usize, text: &str, now: f64) -> String {
+        self.edit(|e| e.set_picture_alt(flat, ord, text, now))
+    }
+
+    /// Take the `ord`-th picture of paragraph `flat` out (one undo step).
+    pub fn remove_picture(&mut self, flat: usize, ord: usize, now: f64) -> String {
+        self.edit(|e| e.remove_picture(flat, ord, now))
+    }
+
     pub fn undo(&mut self) -> String {
         self.edit(Editor::undo)
     }
@@ -971,7 +1004,7 @@ fn furniture_json(f: &skriv_layout::Furniture) -> String {
 
 fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {
     serde_json::json!({
-        "id": i.id, "p": if i.para == skriv_layout::FURNITURE { -1 } else { i.para as i64 },
+        "id": i.id, "o": i.ord, "t": i.at, "p": if i.para == skriv_layout::FURNITURE { -1 } else { i.para as i64 },
         "a": match i.anchor {
             skriv_layout::input::ImgAnchor::AsChar => "char",
             skriv_layout::input::ImgAnchor::Para => "para",

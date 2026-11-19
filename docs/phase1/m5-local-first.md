@@ -66,7 +66,9 @@ changed (see "After a save").
   belongs to those bytes. The snapshot now carries the renames (format `SKS2`:
   the IDs a node of the saved file gets when it is read, from where it sits in
   it, to the IDs the CRDT knows it by), because the saved file's byte offsets
-  differ from the file opened; `SKS1` snapshots still open. When the core
+  differ from the file opened; `SKS1` snapshots still open. Format `SKS3`
+  adds the pictures put in since the file was opened (the bytes are not in the
+  CRDT: see [m10-pictures.md](m10-pictures.md)); `SKS2` still opens. When the core
   could not rebase, the old behaviour stays: the next snapshot is stored with
   the file the session was opened from.
 - **Opening the same file twice** (same SHA-256) with nothing unsaved in its

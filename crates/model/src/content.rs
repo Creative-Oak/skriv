@@ -719,11 +719,75 @@ impl Frame {
         (self.attrs.get("svg:width"), self.attrs.get("svg:height"))
     }
 
+    /// The alternative text: the frame's first `svg:title` or `svg:desc`
+    /// (LibreOffice writes the title first). A picture put in by skriv
+    /// has only a `svg:desc`, which is what LibreOffice calls "Alternative
+    /// text".
     pub fn alt_text(&self) -> Option<&str> {
         self.children.iter().find_map(|c| match c {
             FrameChild::Title(t) | FrameChild::Desc(t) => Some(t.text.as_str()),
             _ => None,
         })
+    }
+
+    /// Set the alternative text: the node [`Frame::alt_text`] reads is
+    /// replaced, or an `svg:desc` is made if the frame has none; empty
+    /// text takes both the title and the description away.
+    pub fn set_alt_text(&mut self, text: &str) {
+        if text.is_empty() {
+            self.children
+                .retain(|c| !matches!(c, FrameChild::Desc(_) | FrameChild::Title(_)));
+            return;
+        }
+        for c in &mut self.children {
+            if let FrameChild::Title(l) | FrameChild::Desc(l) = c {
+                l.text = text.to_owned();
+                l.meta.dirty = true;
+                return;
+            }
+        }
+        // After the picture, where LibreOffice writes it.
+        let at = self
+            .children
+            .iter()
+            .rposition(|c| matches!(c, FrameChild::Image(_)))
+            .map_or(self.children.len(), |i| i + 1);
+        self.children.insert(
+            at,
+            FrameChild::Desc(Leaf {
+                meta: NodeMeta::new(),
+                attrs: Attrs::default(),
+                text: text.to_owned(),
+            }),
+        );
+    }
+
+    /// A picture in the package at `href` (`Pictures/<hash>.png`; the
+    /// manifest gives its media type), anchored like a character, `w` by
+    /// `h` points.
+    /// The form LibreOffice writes for a picture inserted in a line.
+    pub fn picture(name: &str, href: &str, w: f32, h: f32) -> Frame {
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        let mut attrs = Attrs::default();
+        attrs.set("draw:name", name);
+        attrs.set("text:anchor-type", "as-char");
+        attrs.set("svg:width", cm(w));
+        attrs.set("svg:height", cm(h));
+        attrs.set("draw:z-index", "0");
+        let mut img = Attrs::default();
+        img.set("xlink:href", href);
+        img.set("xlink:type", "simple");
+        img.set("xlink:show", "embed");
+        img.set("xlink:actuate", "onLoad");
+        Frame {
+            meta: NodeMeta::new(),
+            attrs,
+            children: vec![FrameChild::Image(Image {
+                meta: NodeMeta::new(),
+                attrs: img,
+                children: Vec::new(),
+            })],
+        }
     }
 }
 

@@ -577,6 +577,44 @@ button.chip:hover {
   position: absolute;
   border-bottom: 2px solid var(--ink);
 }
+/* The selected picture: a frame with handles in its corners, which the
+   pointer can take hold of (the rest of the overlay lets it through). */
+.overlay .pic-frame {
+  position: absolute;
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  background: rgb(31 79 122 / 0.08);
+}
+.overlay .pic-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: var(--page);
+  border: 2px solid var(--accent);
+  border-radius: 2px;
+  pointer-events: auto;
+  touch-action: none;
+}
+.overlay .pic-handle.nw {
+  left: -7px;
+  top: -7px;
+  cursor: nwse-resize;
+}
+.overlay .pic-handle.ne {
+  right: -7px;
+  top: -7px;
+  cursor: nesw-resize;
+}
+.overlay .pic-handle.sw {
+  left: -7px;
+  bottom: -7px;
+  cursor: nesw-resize;
+}
+.overlay .pic-handle.se {
+  right: -7px;
+  bottom: -7px;
+  cursor: nwse-resize;
+}
 .caret {
   position: absolute;
   width: 1.5px;
@@ -610,6 +648,8 @@ button.chip:hover {
   color: transparent;
   background: transparent;
   caret-color: transparent;
+  /* Two pixels at the caret: out of the way of a picture's handles. */
+  pointer-events: none;
 }
 
 /* The floating typography pill (the design's "Editor — page view"):
@@ -1000,6 +1040,7 @@ button.chip:hover {
   background: var(--chip);
   color: var(--ink);
 }
+.note-editor .row #alt-save,
 .note-editor .row #note-save {
   background: var(--accent);
   color: #fff;

@@ -1186,7 +1186,9 @@ impl Builder<'_> {
                 }
                 Inline::Frame(f) => {
                     if f.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
-                        match self.image(f, acc.len) {
+                        let ord = acc.frames;
+                        acc.frames += 1;
+                        match self.image(f, acc.len).map(|i| input::Img { ord, ..i }) {
                             Some(img) if img.anchor == input::ImgAnchor::AsChar => {
                                 // One character in the line, as wide as the
                                 // picture; the CRDT still counts the frame as
@@ -1325,6 +1327,7 @@ impl Builder<'_> {
                 .and_then(|n| n.checked_sub(1)),
             href: href.to_owned(),
             alt: f.alt_text().unwrap_or("").to_owned(),
+            ord: 0,
         })
     }
 }
@@ -1338,6 +1341,8 @@ struct Acc {
     spans: Vec<input::Span>,
     notes: Vec<input::Note>,
     images: Vec<input::Img>,
+    /// Frames holding a picture seen so far (see `input::Img::ord`).
+    frames: usize,
     fields: Vec<input::PageField>,
     map: input::ParaMap,
 }

@@ -15,6 +15,9 @@
 import type { BlockInfo, Doc, PageImage, ParaInfo, Run } from './core'
 import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runPos } from './geometry'
 
+/** What a picture without alternative text is announced as. */
+export const NO_ALT = 'Billede uden alternativ tekst'
+
 export class Flow {
   readonly paraEls = new Map<string, HTMLElement>()
   private tableEls = new Map<string, { el: HTMLElement; ids: string }>()
@@ -45,7 +48,9 @@ export class Flow {
     if (!src) return null
     const el = document.createElement('img')
     el.src = src
-    el.alt = im.alt
+    // A picture in the text with no alternative text says so, so a screen
+    // reader doesn't pass over it as if it were decoration.
+    el.alt = im.alt || (im.p >= 0 ? NO_ALT : '')
     el.draggable = false
     el.style.cssText = `left:${im.x * PX}px;top:${pageTop(page) + im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
     return el

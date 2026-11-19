@@ -26,9 +26,19 @@ import {
   blocksToText,
   isPlainText,
 } from './clipboard'
-import type { Align, CharValues, Doc, Outcome, Pending, Pos, ReplaceOutcome } from './core'
+import type {
+  Align,
+  CharValues,
+  Doc,
+  Outcome,
+  PageImage,
+  Pending,
+  Pos,
+  ReplaceOutcome,
+} from './core'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
+import { isPictureFile, PictureFrame } from './pictures'
 
 export interface Host {
   docEl: HTMLElement
@@ -42,6 +52,8 @@ export interface Host {
   save(): void
   /** A click on a note's text: edit that note (paragraph, and which of its notes). */
   openNote(flat: number, k: number): void
+  /** Image files pasted (or dropped, at `at`): to go in at the caret. */
+  pictures(files: File[], at: Pos | null): void
   /** The caret or selection moved, or its formatting changed. */
   selection(): void
   /** The layout fonts: bold, italic and styles may need a face that is still coming. */
@@ -94,6 +106,12 @@ export class Editing {
   private undone: string[] = []
   private undoing = false
   private caretEl = document.createElement('div')
+  /** The frame with handles round the selected picture. */
+  private picFrame: PictureFrame
+  /** A picture selected by a click that is not in the line (`as-char` ones are selected as their character). */
+  private picSel: { flat: number; ord: number } | null = null
+  /** The picture the frame was last drawn for (it is announced once). */
+  private shownPic = ''
   private rects: HTMLElement[] = []
   private blinkTimer = 0
   /** The scroller's place on screen and the doc's place in it (cached). */
@@ -107,6 +125,9 @@ export class Editing {
     this.doc = doc
     this.view = view
     this.caretEl.className = 'caret'
+    this.picFrame = new PictureFrame(host.overlay, (im, w, h) =>
+      this.resizePicture(im, w, h, performance.now()),
+    )
     const params = new URLSearchParams(location.search)
     this.useEC = 'EditContext' in window && params.get('input') !== 'textarea'
     this.surface = this.useEC ? new EditContextSurface(this) : new TextareaSurface(this)
@@ -124,6 +145,7 @@ export class Editing {
     this.doc = doc
     this.view = view
     this.composing = null
+    this.picSel = null
     this.pending = {}
     this.done = []
     this.undone = []
@@ -173,6 +195,16 @@ export class Editing {
         this.doc.s.selection_rects(comp[0], comp[1], this.head[0], this.head[1]),
         'comp',
       )
+    // A selected picture: the frame with its handles; no caret beside it.
+    const pic = this.selectedPicture()
+    this.picFrame.show(pic)
+    this.caretEl.style.visibility = pic ? 'hidden' : ''
+    const picKey = pic ? `${pic.im.p}.${pic.im.o}` : ''
+    if (picKey && picKey !== this.shownPic)
+      this.host.announce(
+        pic?.im.alt ? `Billede markeret: ${pic.im.alt}` : 'Billede markeret, uden alternativ tekst',
+      )
+    this.shownPic = picKey
     const c = this.doc.s.locate(this.head[0], this.head[1])
     if (c.length < 5) return
     const [page, , x, y, h] = c as unknown as number[]
@@ -226,7 +258,91 @@ export class Editing {
     }
   }
 
+  /**
+   * The selected picture, if one is: the selection is exactly the character
+   * of an `as-char` picture (a click, or Shift+Arrow over it), or a picture
+   * that is not in the line was clicked.
+   */
+  selectedPicture(): { im: PageImage; page: number } | null {
+    const pics = (flat: number) => this.doc.picturesOf(flat)
+    if (this.picSel) {
+      const sel = this.picSel
+      const f = pics(sel.flat).find(([im]) => im.o === sel.ord)
+      return f ? { im: f[0], page: f[1] } : null
+    }
+    if (this.collapsed()) return null
+    const [a, b] = this.ordered()
+    if (a[0] !== b[0] || b[1] !== a[1] + 1) return null
+    const f = pics(a[0]).find(([im]) => im.a === 'char' && im.t === a[1])
+    return f ? { im: f[0], page: f[1] } : null
+  }
+
+  /** Select a picture (a click on it). */
+  selectPicture(im: PageImage): void {
+    if (im.a === 'char') this.select([im.p, im.t], [im.p, im.t + 1], false, false)
+    else {
+      this.select([im.p, im.t], [im.p, im.t], false, false)
+      this.picSel = { flat: im.p, ord: im.o }
+      this.draw(false)
+    }
+    this.focus()
+  }
+
+  /** The picture (in the line or at its paragraph) under the pointer. */
+  private pictureUnder(e: { clientX: number; clientY: number }): PageImage | null {
+    const r = this.host.docEl.getBoundingClientRect()
+    const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
+    const im = this.doc.pictureAt(page, x, y)
+    return im && im.a !== 'page' ? im : null
+  }
+
+  /** Delete the selected picture (Delete, Backspace): one undo step. */
+  private deletePicture(pic: { im: PageImage }, now: number): void {
+    const { im } = pic
+    this.named('Sletning')
+    if (im.a === 'char') this.edit(() => this.doc.delete([im.p, im.t], [im.p, im.t + 1], now))
+    else this.edit(() => this.doc.removePicture(im.p, im.o, now))
+  }
+
+  /** Make a picture `w` by `h` points (one undo step); it stays selected. */
+  resizePicture(im: PageImage, w: number, h: number, now: number): void {
+    this.named('Billedstørrelse')
+    this.keepPicture(() => this.doc.resizePicture(im.p, im.o, w, h, now))
+    this.host.announce(
+      `Billedet er ${Math.round((w / 72) * 2.54 * 10) / 10} gange ${Math.round((h / 72) * 2.54 * 10) / 10} cm`,
+    )
+  }
+
+  /** Set a picture's alternative text (one undo step); it stays selected. */
+  setPictureAlt(im: PageImage, text: string, now: number): void {
+    this.named('Alternativ tekst')
+    this.keepPicture(() => this.doc.setPictureAlt(im.p, im.o, text, now))
+  }
+
+  /** An edit of a picture that leaves the selection where it was. */
+  private keepPicture(f: () => Outcome): void {
+    this.keep(f, this.anchor, this.head)
+  }
+
+  /**
+   * Put a picture (an image file's bytes) in at `at` (the caret when none),
+   * replacing a selection; the new picture is selected. Returns it, or null
+   * when the core refused the file.
+   */
+  insertPicture(bytes: Uint8Array, at: Pos | null, now: number): PageImage | null {
+    if (at) this.select(at, at, false, false)
+    else this.deleteSelection(now)
+    this.named('Billede')
+    if (!this.edit(() => this.doc.insertPicture(this.head, bytes, now))) return null
+    const [flat, off] = this.head
+    const f = this.doc.picturesOf(flat).find(([im]) => im.a === 'char' && im.t === off - 1)
+    if (!f) return null
+    this.selectPicture(f[0])
+    return f[0]
+  }
+
   select(a: Pos, h: Pos = a, keepGoal = false, scroll = true): void {
+    this.picSel = null
     if (cmp(a, this.anchor) !== 0 || cmp(h, this.head) !== 0) this.pending = {}
     this.anchor = a
     this.head = h
@@ -245,6 +361,7 @@ export class Editing {
       return false
     }
     this.record()
+    this.picSel = null
     const before = this.doc.pages.length
     const touched = this.doc.absorb(out)
     if (out.structural) this.view.reconcile()
@@ -493,7 +610,9 @@ export class Editing {
 
   /** An edit that keeps the selection where it was (formatting). */
   private keep(f: () => Outcome, anchor: Pos, head: Pos): boolean {
+    const sel = this.picSel
     if (!this.apply(f())) return false
+    this.picSel = sel
     this.anchor = anchor
     this.head = head
     this.surface.sync()
@@ -630,6 +749,20 @@ export class Editing {
     const move = (to: Pos, keepGoal = false) => {
       e.preventDefault()
       this.select(e.shiftKey ? this.anchor : to, to, keepGoal)
+    }
+    // A selected picture: Delete and Backspace take it out, Escape leaves it,
+    // Enter goes on below it (the arrow keys move off it as over any selection).
+    const pic = this.selectedPicture()
+    if (pic && !mod && !e.altKey) {
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault()
+        return this.deletePicture(pic, now)
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        return this.select(this.ordered()[1])
+      }
+      if (e.key === 'Enter') this.select(this.ordered()[1])
     }
     switch (e.key) {
       case 'ArrowLeft':
@@ -783,6 +916,13 @@ export class Editing {
         this.host.openNote(noted[0], noted[1])
         return
       }
+      // A picture is selected, not a place in the text.
+      const pic = this.pictureUnder(e)
+      if (pic) {
+        e.preventDefault()
+        this.selectPicture(pic)
+        return
+      }
       downAt = { x: e.clientX, y: e.clientY, type: e.pointerType }
       if (e.pointerType === 'touch') return // a tap places the caret on pointerup
       e.preventDefault()
@@ -867,6 +1007,12 @@ export class Editing {
       e.preventDefault()
       const dt = e.clipboardData
       if (!dt) return
+      // An image on the clipboard (a screenshot, a copied picture) goes in as a picture.
+      const files = [...dt.files].filter(isPictureFile)
+      if (files.length) {
+        this.host.pictures(files, null)
+        return
+      }
       const plain = this.plainUntil > performance.now()
       this.plainUntil = 0
       const text = dt.getData('text/plain').replace(/\r\n?/g, '\n')

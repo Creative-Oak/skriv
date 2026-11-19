@@ -141,6 +141,13 @@ pub struct PlacedImage {
     pub href: String,
     /// Alternative text (empty if the file gives none).
     pub alt: String,
+    /// Which of its paragraph's pictures it is (see `input::Img::ord`).
+    #[serde(default)]
+    pub ord: usize,
+    /// Where it sits in the paragraph's text (characters): an `as-char`
+    /// picture is the one character there.
+    #[serde(default)]
+    pub at: usize,
 }
 
 /// A table cell's box on a page, in page coordinates (points). A cell that

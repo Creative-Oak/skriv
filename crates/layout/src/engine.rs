@@ -198,6 +198,8 @@ pub struct LineImg {
     pub h: f32,
     pub href: String,
     pub alt: String,
+    pub ord: usize,
+    pub at: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -704,6 +706,8 @@ impl Paginator {
                             h: im.h,
                             href: im.href.clone(),
                             alt: im.alt.clone(),
+                            ord: im.ord,
+                            at: im.at,
                         });
                     }
                     split = true;
@@ -1714,6 +1718,8 @@ fn place_anchored(
                 h: im.h,
                 href: im.href.clone(),
                 alt: im.alt.clone(),
+                ord: im.ord,
+                at: im.at,
             },
         ));
     }
@@ -1741,6 +1747,8 @@ fn place_line_images(
                 h: im.h,
                 href: im.href.clone(),
                 alt: im.alt.clone(),
+                ord: im.ord,
+                at: im.at,
             },
         ));
     }

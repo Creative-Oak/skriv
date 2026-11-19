@@ -114,6 +114,11 @@ pub struct Odt {
     content: Source,
     styles: Option<Source>,
     meta: Option<Source>,
+    /// Parts to add on write (pictures put in by the editor): name, bytes,
+    /// media type. See [`Odt::set_added_parts`].
+    added: Vec<(String, Vec<u8>, String)>,
+    /// Parts to leave out on write: see [`Odt::set_dropped_parts`].
+    dropped: Vec<String>,
 }
 
 /// The result of a write.
@@ -235,6 +240,8 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         content,
         styles,
         meta,
+        added: Vec::new(),
+        dropped: Vec::new(),
     })
 }
 
@@ -246,6 +253,26 @@ impl Odt {
     /// The bytes of a part of the package (a picture, say), if it has one.
     pub fn part(&self, name: &str) -> Option<Vec<u8>> {
         self.package.read(name).ok().flatten()
+    }
+
+    /// Whether the package has a part of this name.
+    pub fn has_part(&self, name: &str) -> bool {
+        self.package.has(name)
+    }
+
+    /// The parts [`Odt::write`] adds to the package, each with its media
+    /// type (entered in `META-INF/manifest.xml`): pictures that were put
+    /// into the document and are used by it. A part the package already
+    /// has is left as it is. Replaces what an earlier call set.
+    pub fn set_added_parts(&mut self, parts: Vec<(String, Vec<u8>, String)>) {
+        self.added = parts;
+    }
+
+    /// Parts [`Odt::write`] leaves out of the package (and the manifest):
+    /// pictures skriv put in and the document no longer uses. Replaces what
+    /// an earlier call set.
+    pub fn set_dropped_parts(&mut self, parts: Vec<String>) {
+        self.dropped = parts;
     }
 
     /// The media type the manifest gives a part, if it gives one.
@@ -345,7 +372,8 @@ impl Odt {
             "metadata",
         )?;
 
-        let content_xml = part(content_src)?;
+        let mut content_xml = part(content_src)?;
+        declare_namespaces(&mut content_xml);
         let styles_xml = self.styles.as_ref().map(&mut part).transpose()?;
         let meta_xml = self.meta.as_ref().map(&mut part).transpose()?;
 
@@ -363,7 +391,58 @@ impl Odt {
         {
             replace.insert("meta.xml", s.clone().into_bytes());
         }
-        let bytes = self.package.write(&replace)?;
+        let mut append: Vec<(String, Vec<u8>)> = Vec::new();
+        let fresh: Vec<&(String, Vec<u8>, String)> = self
+            .added
+            .iter()
+            .filter(|(n, _, _)| !self.package.has(n))
+            .collect();
+        let dropped: Vec<String> = self
+            .dropped
+            .iter()
+            .filter(|n| self.package.has(n))
+            .cloned()
+            .collect();
+        if !dropped.is_empty()
+            && let Ok(Some(mut m)) = self.package.read_string("META-INF/manifest.xml")
+        {
+            for n in &dropped {
+                remove_manifest_entry(&mut m, n);
+            }
+            replace.insert("META-INF/manifest.xml", m.into_bytes());
+        }
+        if !fresh.is_empty()
+            && let Ok(Some(m)) = match replace.get("META-INF/manifest.xml") {
+                Some(b) => Ok(String::from_utf8(b.clone()).ok()),
+                None => self.package.read_string("META-INF/manifest.xml"),
+            }
+            && let Some(end) = m.rfind("</manifest:manifest>")
+        {
+            // Entries go in LibreOffice's form, one per line, before the
+            // closing tag (indented like the file's own entries).
+            let lines = m[..end].ends_with('\n');
+            let mut out = String::with_capacity(m.len() + 160 * fresh.len());
+            out.push_str(&m[..end]);
+            for (n, _, mime) in &fresh {
+                if lines {
+                    out.push(' ');
+                }
+                out.push_str(&format!(
+                    "<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{}\"/>",
+                    xml_attr(n),
+                    xml_attr(mime)
+                ));
+                if lines {
+                    out.push('\n');
+                }
+            }
+            out.push_str(&m[end..]);
+            replace.insert("META-INF/manifest.xml", out.into_bytes());
+        }
+        for (n, b, _) in fresh {
+            append.push((n.clone(), b.clone()));
+        }
+        let bytes = self.package.write(&replace, &append, &dropped)?;
         Ok(Written {
             bytes,
             content_xml,
@@ -419,6 +498,72 @@ fn auto_styles_hole(src: &Source) -> Option<Source> {
     });
     holes.sort_by_key(|h| h.range.start);
     Some(Source { text: out, holes })
+}
+
+/// Elements and attributes a picture frame needs: a file that never had one
+/// may not declare their prefixes on the root element.
+fn declare_namespaces(xml: &mut String) {
+    let Some(end) = xml
+        .find("<office:document-content")
+        .and_then(|s| xml[s..].find('>').map(|e| s + e))
+    else {
+        return;
+    };
+    let start = xml[..end].rfind("<office:document-content").unwrap_or(0);
+    let tag = xml[start..end].to_owned();
+    let mut add = String::new();
+    for (prefix, uri) in NAMESPACES {
+        if matches!(*prefix, "xlink" | "svg" | "draw")
+            && !tag.contains(&format!("xmlns:{prefix}="))
+            && (xml[end..].contains(&format!("<{prefix}:"))
+                || xml[end..].contains(&format!(" {prefix}:")))
+        {
+            add.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+        }
+    }
+    if !add.is_empty() {
+        let at = if xml[..end].ends_with('/') {
+            end - 1
+        } else {
+            end
+        };
+        xml.insert_str(at, &add);
+    }
+}
+
+/// Take the `file-entry` of part `name` out of a manifest (a one-line
+/// self-closing entry, with the line break before it).
+fn remove_manifest_entry(m: &mut String, name: &str) {
+    let key = format!("manifest:full-path=\"{}\"", xml_attr(name));
+    let Some(at) = m.find(&key) else { return };
+    let Some(start) = m[..at].rfind("<manifest:file-entry") else {
+        return;
+    };
+    let Some(close) = m[at..].find('>') else {
+        return;
+    };
+    let end = at + close + 1;
+    if !m[..end].ends_with("/>") {
+        return;
+    }
+    // The indentation and line break in front of it go too.
+    let mut from = start;
+    while from > 0 && matches!(m.as_bytes()[from - 1], b' ' | b'\t') {
+        from -= 1;
+    }
+    if from > 0 && m.as_bytes()[from - 1] == b'\n' {
+        from -= 1;
+        if from > 0 && m.as_bytes()[from - 1] == b'\r' {
+            from -= 1;
+        }
+    }
+    m.replace_range(from..end, "");
+}
+
+fn xml_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
 }
 
 fn merge(into: &mut WriteStats, from: WriteStats) {

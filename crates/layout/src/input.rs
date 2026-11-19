@@ -432,6 +432,11 @@ pub struct Img {
     pub page: Option<usize>,
     pub href: String,
     pub alt: String,
+    /// Which of the paragraph's pictures this is: its place among the
+    /// frames holding a `draw:image`, in document order (the editor finds
+    /// the frame's object by it, also for one the layout can't draw).
+    #[serde(default)]
+    pub ord: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -61,6 +61,8 @@ becomes an `<h2>` and joins the outline), and both undone.
 
 ## Images
 
+(Inserting, selecting, resizing and describing pictures: [m10-pictures.md](m10-pictures.md).)
+
 Pictures are drawn, placed the way LibreOffice anchors them. The layout core
 reads each `draw:frame` that holds a `draw:image` (`from_model::Builder::image`),
 the engine places it, and the page carries a list of placed pictures

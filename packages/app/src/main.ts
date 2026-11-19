@@ -10,12 +10,21 @@
 import './style.css'
 import { announce, keysDialog, regions } from './a11y'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
-import { type Align, Doc, type Omissions, type Outcome, start } from './core'
+import {
+  type Align,
+  Doc,
+  type Omissions,
+  type Outcome,
+  type PageImage,
+  type Pos,
+  start,
+} from './core'
 import { Editing, type TableOp } from './editing'
 import { Find } from './find'
 import { Flow } from './flow'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { Local, type LocalState } from './local'
+import { isPictureFile, MAX_PICTURE_BYTES, PICTURE_TYPES } from './pictures'
 import * as print from './print'
 import { Proofing } from './proofing'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
@@ -79,6 +88,11 @@ const ui = {
   noteText: $<HTMLTextAreaElement>('note-text'),
   noteSave: $<HTMLButtonElement>('note-save'),
   noteCancel: $<HTMLButtonElement>('note-cancel'),
+  altEditor: $('alt-editor'),
+  altText: $<HTMLTextAreaElement>('alt-text'),
+  altSave: $<HTMLButtonElement>('alt-save'),
+  altCancel: $<HTMLButtonElement>('alt-cancel'),
+  pictureInput: $<HTMLInputElement>('picture-input'),
   bullets: $<HTMLButtonElement>('bullets'),
   numbers: $<HTMLButtonElement>('numbers'),
 }
@@ -151,9 +165,23 @@ ui.file.addEventListener('change', () => {
 
 let dragDepth = 0
 const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') ?? false
+/** Only pictures are dragged over a document that is open: they go in, they don't replace it. */
+const draggingPictures = (e: DragEvent) => {
+  const items = [...(e.dataTransfer?.items ?? [])]
+  return (
+    !!editing &&
+    items.length > 0 &&
+    items.every((i) => i.kind === 'file' && PICTURE_TYPES.includes(i.type))
+  )
+}
 addEventListener('dragenter', (e) => {
   if (!hasFiles(e)) return
   dragDepth++
+  const label = ui.drop.firstElementChild
+  if (label)
+    label.textContent = draggingPictures(e)
+      ? 'Slip billedet for at sætte det ind'
+      : 'Slip filen for at åbne den'
   ui.drop.hidden = false
 })
 addEventListener('dragleave', () => {
@@ -167,6 +195,12 @@ addEventListener('drop', (e) => {
   e.preventDefault()
   dragDepth = 0
   ui.drop.hidden = true
+  // Pictures dropped on an open document go in where they are dropped.
+  const dropped = [...(e.dataTransfer?.files ?? [])]
+  if (editing && current && dropped.length > 0 && dropped.every(isPictureFile)) {
+    void insertPictureFiles(dropped, editing.posAt(e))
+    return
+  }
   const item = e.dataTransfer?.items[0] as
     | (DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileHandle | null> })
     | undefined
@@ -228,6 +262,7 @@ async function open(
   closeFile(false)
   closeInsert(false)
   closeNoteEditor(false)
+  closeAltEditor(false)
   ui.tableBtn.disabled = false
   ui.insertBtn.disabled = false
   const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
@@ -382,6 +417,9 @@ const REFUSALS: Record<string, string> = {
   "a selection across a table can't be deleted yet":
     'En markering hen over en tabel kan ikke slettes endnu.',
   'not in a table': 'Markøren står ikke i en tabel.',
+  unsupported: 'Filen er ikke et billede, skriv kan indsætte. Brug PNG, JPEG, GIF, WebP eller SVG.',
+  'too-large': 'Billedet er for stort. Billeder må højst fylde 20 MB.',
+  'no such picture': 'Billedet findes ikke mere.',
   'the table has merged cells here':
     'Tabellen har sammenlagte celler her, så det kan ikke lade sig gøre endnu.',
   "the last row can't be deleted": 'Den sidste række kan ikke slettes.',
@@ -488,6 +526,7 @@ function host() {
     selection: () => schedulePill(),
     announce,
     openNote: (flat: number, k: number) => openNoteEditor(flat, k),
+    pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
   }
 }
 
@@ -1011,12 +1050,14 @@ addEventListener(
 
 // ------------------------------------------------------------- Indsæt menu
 
-type InsertOp = 'footnote' | 'endnote' | 'edit-note'
+type InsertOp = 'footnote' | 'endnote' | 'edit-note' | 'picture' | 'alt-text'
 
 const INSERT_ITEMS: [op: InsertOp, label: string][] = [
   ['footnote', 'Fodnote'],
   ['endnote', 'Slutnote'],
   ['edit-note', 'Rediger note'],
+  ['picture', 'Billede…'],
+  ['alt-text', 'Alternativ tekst…'],
 ]
 
 ui.insertBtn.addEventListener('click', () => {
@@ -1040,11 +1081,19 @@ function openInsert(): void {
       b.setAttribute('role', 'menuitem')
       b.dataset.op = op
       b.textContent = label
-      b.disabled = op === 'edit-note' && at < 0
+      b.disabled = (op === 'edit-note' && at < 0) || (op === 'alt-text' && !ed.selectedPicture())
       b.addEventListener('click', () => {
         closeInsert(false)
         if (op === 'edit-note') {
           openNoteEditor(ed.head[0], at)
+          return
+        }
+        if (op === 'picture') {
+          ui.pictureInput.click()
+          return
+        }
+        if (op === 'alt-text') {
+          openAltEditor()
           return
         }
         const caret = ed.insertNote(op === 'endnote', performance.now())
@@ -1103,6 +1152,7 @@ function openNoteEditor(flat: number, k: number): void {
   closeFormat(false)
   closeTable(false)
   closeInsert(false)
+  closeAltEditor(false)
   noteTarget = { flat, k }
   ui.noteTitle.textContent = 'Rediger note'
   ui.noteText.value = current.noteText(flat, k)
@@ -1134,6 +1184,91 @@ ui.noteText.addEventListener('keydown', (e) => {
   } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
     saveNote()
+  }
+})
+
+// ------------------------------------------------------------- pictures
+
+ui.pictureInput.addEventListener('change', () => {
+  const files = [...(ui.pictureInput.files ?? [])]
+  ui.pictureInput.value = ''
+  void insertPictureFiles(files, null)
+})
+
+/**
+ * Put image files in at `at` (the caret when none): each in turn, one undo
+ * step each. Files that are not pictures, or are over the limit, are said
+ * no to in the status row. The last picture is selected, and its alternative
+ * text asked for.
+ */
+async function insertPictureFiles(files: File[], at: Pos | null): Promise<void> {
+  const ed = editing
+  if (!ed || !current) return
+  let place = at
+  let last: PageImage | null = null
+  for (const f of files) {
+    if (f.size > MAX_PICTURE_BYTES) {
+      note(`«${f.name}» er for stort. Billeder må højst fylde 20 MB.`)
+      continue
+    }
+    if (!isPictureFile(f)) {
+      note(
+        `«${f.name}» er ikke et billede, skriv kan indsætte. Brug PNG, JPEG, GIF, WebP eller SVG.`,
+      )
+      continue
+    }
+    const bytes = new Uint8Array(await f.arrayBuffer())
+    if (editing !== ed) return
+    const pic = ed.insertPicture(bytes, place, performance.now())
+    place = null
+    if (pic) last = pic
+  }
+  if (last) openAltEditor()
+  else ed.focus()
+}
+
+/** The alternative text of the selected picture is edited here. */
+let altTarget: PageImage | null = null
+
+function openAltEditor(): void {
+  const pic = editing?.selectedPicture()
+  if (!pic) return
+  closeFile(false)
+  closeMenu(false)
+  closeFormat(false)
+  closeTable(false)
+  closeInsert(false)
+  closeNoteEditor(false)
+  altTarget = pic.im
+  ui.altText.value = pic.im.alt
+  ui.altEditor.hidden = false
+  ui.altText.focus()
+  ui.altText.setSelectionRange(ui.altText.value.length, ui.altText.value.length)
+}
+
+function closeAltEditor(refocus: boolean): void {
+  if (ui.altEditor.hidden) return
+  ui.altEditor.hidden = true
+  altTarget = null
+  if (refocus) editing?.focus()
+}
+
+function saveAlt(): void {
+  const t = altTarget
+  if (!t || !editing) return
+  editing.setPictureAlt(t, ui.altText.value, performance.now())
+  closeAltEditor(true)
+}
+
+ui.altSave.addEventListener('click', saveAlt)
+ui.altCancel.addEventListener('click', () => closeAltEditor(true))
+ui.altText.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    closeAltEditor(true)
+  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault()
+    saveAlt()
   }
 })
 

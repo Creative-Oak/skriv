@@ -50,6 +50,10 @@ export interface Line {
  */
 export interface PageImage {
   id: string
+  /** Which of its paragraph's pictures this is (what the picture calls take). */
+  o: number
+  /** Where it sits in the paragraph's text; an `as-char` picture is the character there. */
+  t: number
   p: number
   a: 'char' | 'para' | 'page'
   x: number
@@ -657,6 +661,42 @@ export class Doc {
   /** A table of `rows` by `cols` after the block holding paragraph `flat`. */
   insertTable(flat: number, rows: number, cols: number, now: number): Outcome {
     return JSON.parse(this.s.insert_table(flat, rows, cols, now))
+  }
+
+  /** A picture (the bytes of an image file) at `at`, in the line; the caret ends after it. */
+  insertPicture(at: Pos, bytes: Uint8Array, now: number): Outcome {
+    return JSON.parse(this.s.insert_picture(at[0], at[1], bytes, now))
+  }
+
+  resizePicture(flat: number, ord: number, w: number, h: number, now: number): Outcome {
+    return JSON.parse(this.s.resize_picture(flat, ord, w, h, now))
+  }
+
+  setPictureAlt(flat: number, ord: number, text: string, now: number): Outcome {
+    return JSON.parse(this.s.set_picture_alt(flat, ord, text, now))
+  }
+
+  removePicture(flat: number, ord: number, now: number): Outcome {
+    return JSON.parse(this.s.remove_picture(flat, ord, now))
+  }
+
+  /** The pictures of the body (not the header, footer or notes) paragraph `flat` has, with their pages. */
+  picturesOf(flat: number): [PageImage, number][] {
+    const out: [PageImage, number][] = []
+    this.images.forEach((ims, page) => {
+      for (const im of ims) if (im.p === flat) out.push([im, page])
+    })
+    return out.sort((a, b) => a[0].o - b[0].o)
+  }
+
+  /** The picture at a point of a page (points), the one drawn on top; null if none. */
+  pictureAt(page: number, x: number, y: number): PageImage | null {
+    const ims = this.images[page] ?? []
+    for (let i = ims.length - 1; i >= 0; i--) {
+      const im = ims[i] as PageImage
+      if (im.p >= 0 && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) return im
+    }
+    return null
   }
 
   /** A new, empty footnote (or endnote) at `at`; the caret ends after its citation. */

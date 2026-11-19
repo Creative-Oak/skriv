@@ -1638,7 +1638,18 @@ fn random_edit(ed: &mut Editor, r: &mut Rng, now: &mut f64) -> bool {
     let at = (f, r.below(ed.para_len(f) + 1));
     let g = (f + r.below(4)).min(n - 1);
     let to = (g, r.below(ed.para_len(g) + 1));
-    match r.below(20) {
+    let img = ed.input().paras()[f].images.first().map(|i| i.ord);
+    match r.below(24) {
+        20 => ed.insert_picture(at, pictures::PNG.to_vec(), *now).ok,
+        21 => img.is_some_and(|o| {
+            ed.resize_picture(f, o, 30.0 + r.below(200) as f32, 40.0, *now)
+                .ok
+        }),
+        22 => img.is_some_and(|o| {
+            ed.set_picture_alt(f, o, ["", "alt", "to ord"][r.below(3)], *now)
+                .ok
+        }),
+        23 => img.is_some_and(|o| ed.remove_picture(f, o, *now).ok),
         14 => ed.format(at, to, CharProp::Bold, r.below(2) == 0, *now).ok,
         15 => ed.insert_row(f, r.below(2) == 0, *now).ok,
         16 => {
@@ -2272,3 +2283,5 @@ fn replace_all_works_in_table_cells() {
 }
 
 mod paste;
+
+mod pictures;

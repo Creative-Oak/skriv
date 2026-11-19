@@ -14,7 +14,11 @@
 //! - `note_added`, `note_found`: a footnote inserted in the first editable
 //!   paragraph with a marker as its text, and found again on reopening;
 //!   `note_edited`, `note_edit_found`: the text of the first footnote the
-//!   file already had replaced with another marker.
+//!   file already had replaced with another marker;
+//! - `pic_added`, `pic_found`: a picture (a 37 by 23 pixel PNG, with alternative
+//!   text) put into the first editable paragraph with text, and found again,
+//!   with its bytes and alt text, on reopening. LibreOffice's PDF of the file
+//!   must show it (an image of that size: see `edit_roundtrip.py`).
 //!
 //! Saved files go to `<out>/<name>`, for LibreOffice to check
 //! (`fidelity/scripts/edit_roundtrip.py`).
@@ -32,6 +36,9 @@ const MARK: &str = "ÆØÅskriv";
 const ROW_MARK: &str = "RÆKKEskriv";
 const NOTE_MARK: &str = "FODNOTEskriv";
 const NOTE_EDIT_MARK: &str = "NOTEÆNDRETskriv";
+const PIC_ALT: &str = "BILLEDEskriv";
+/// 37 by 23 pixels: a size no picture in LibreOffice's own files has.
+const PIC: &[u8] = include_bytes!("picture-37x23.png");
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -227,6 +234,26 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
             note_added = ed.set_note_text(f, k, NOTE_MARK, now).ok;
         }
     }
+    // A picture in the first editable paragraph with some text, described.
+    let mut pic_added = false;
+    let mut pic_href = None;
+    if let Some(f) = (0..ed.input().paras().len())
+        .find(|f| ed.editable(*f) && ed.para_len(*f) >= 12 && !ed.input().paras()[*f].hidden)
+    {
+        now += 2000.0;
+        let o = ed.insert_picture((f, 0), PIC.to_vec(), now);
+        if o.ok
+            && let Some(im) = ed.input().paras()[f]
+                .images
+                .iter()
+                .find(|i| i.at == 0 && ed.image(&i.href).is_some_and(|(b, _)| b == PIC))
+        {
+            let (href, ord) = (im.href.clone(), im.ord);
+            now += 2000.0;
+            pic_added = ed.set_picture_alt(f, ord, PIC_ALT, now).ok;
+            pic_href = Some(href);
+        }
+    }
     let s = match ed.save() {
         Ok(s) => s,
         Err(e) => return serde_json::json!({"file": name(f), "maps": maps, "save_error": e}),
@@ -300,8 +327,23 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
             })
         })
     };
+    // The picture, in the reopened file: its bytes and its alternative text.
+    let pic_found = pic_added.then(|| {
+        reopened.as_ref().is_ok_and(|e| {
+            e.input().paras().iter().any(|p| {
+                p.images.iter().any(|i| {
+                    i.alt == PIC_ALT
+                        && Some(&i.href) == pic_href.as_ref()
+                        && e.image(&i.href)
+                            .is_some_and(|(b, m)| b == PIC && m == "image/png")
+                })
+            })
+        })
+    });
     serde_json::json!({
         "file": name(f),
+        "pic_added": pic_added,
+        "pic_found": pic_found,
         "note_added": note_added,
         "note_found": note_added.then(|| note_text(NOTE_MARK)),
         "note_edited": note_edited,

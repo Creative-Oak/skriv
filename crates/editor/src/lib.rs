@@ -34,6 +34,7 @@ mod format;
 mod lists;
 mod notes;
 mod paste;
+mod pictures;
 mod places;
 mod tables;
 
@@ -56,6 +57,7 @@ pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lists::ListKind;
 pub use loro::UndoManager;
 pub use paste::{PasteBlock, PasteList, PasteRun};
+pub use pictures::{MAX_PICTURE_BYTES, Sniffed, TOO_LARGE, UNSUPPORTED, sniff};
 use places::Places;
 
 /// A top-level block of the body (a paragraph, section, list, table or
@@ -225,6 +227,10 @@ pub struct Editor {
     moved: HashMap<String, String>,
     /// Styles were added to the document (a list style) since opening.
     styles_added: bool,
+    /// Pictures put into the document since it was opened, by part name:
+    /// bytes and media type. A save writes the ones the document uses; a
+    /// snapshot carries them (see `pictures.rs`).
+    added: BTreeMap<String, (Vec<u8>, &'static str)>,
     /// Hash of the ODT's source parts: ties a snapshot to its file.
     source_hash: u64,
     /// After a save made the saved file the baseline: the IDs its nodes get
@@ -245,10 +251,13 @@ pub struct Editor {
     verify: bool,
 }
 
-/// Snapshot formats: `SKS1` (magic, source hash, Loro state) and `SKS2`,
+/// Snapshot formats: `SKS1` (magic, source hash, Loro state), `SKS2`,
 /// which adds the renames of a file saved and made the baseline (a length
-/// and JSON) before the Loro state.
-const SNAP_MAGIC: &[u8; 4] = b"SKS2";
+/// and JSON) before the Loro state, and `SKS3`, which adds the pictures put
+/// in since the file was opened (a count, then for each a name, media type
+/// and bytes, each with its length) between the renames and the Loro state.
+const SNAP_MAGIC: &[u8; 4] = b"SKS3";
+const SNAP_MAGIC_V2: &[u8; 4] = b"SKS2";
 const SNAP_MAGIC_V1: &[u8; 4] = b"SKS1";
 /// Magic plus the 8-byte source hash.
 const SNAP_HEAD: usize = 12;
@@ -279,27 +288,60 @@ fn source_hash(odt: &skriv_odf::Odt) -> u64 {
     h
 }
 
-/// The Loro state in a snapshot, and its renames.
-fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<(&[u8], BTreeMap<String, String>), String> {
-    let v1 = snap.get(..4) == Some(&SNAP_MAGIC_V1[..]);
-    if snap.len() < SNAP_HEAD || (!v1 && &snap[..4] != SNAP_MAGIC) {
-        return Err("this is not a skriv snapshot".into());
+/// What a snapshot holds besides the Loro state.
+struct Unwrapped<'a> {
+    loro: &'a [u8],
+    renames: BTreeMap<String, String>,
+    pictures: Vec<(String, Vec<u8>, &'static str)>,
+}
+
+/// A snapshot taken apart.
+fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
+    let bad = || "this is not a skriv snapshot".to_owned();
+    let magic = snap.get(..4).ok_or_else(bad)?;
+    let (v1, v2) = (magic == SNAP_MAGIC_V1, magic == SNAP_MAGIC_V2);
+    if snap.len() < SNAP_HEAD || (!v1 && !v2 && magic != SNAP_MAGIC) {
+        return Err(bad());
     }
     let got = u64::from_le_bytes(snap[4..SNAP_HEAD].try_into().expect("8 bytes"));
     if got != want {
         return Err("this snapshot belongs to another file".into());
     }
-    let rest = &snap[SNAP_HEAD..];
+    let mut rest = &snap[SNAP_HEAD..];
+    let mut out = Unwrapped {
+        loro: rest,
+        renames: BTreeMap::new(),
+        pictures: Vec::new(),
+    };
     if v1 {
-        return Ok((rest, BTreeMap::new()));
+        return Ok(out);
     }
-    let n = rest
-        .get(..4)
-        .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
-        .ok_or("this is not a skriv snapshot")?;
-    let json = rest.get(4..4 + n).ok_or("this is not a skriv snapshot")?;
-    let renames = serde_json::from_slice(json).map_err(|_| "this is not a skriv snapshot")?;
-    Ok((&rest[4 + n..], renames))
+    fn take<'a>(rest: &mut &'a [u8], bad: &dyn Fn() -> String) -> Result<&'a [u8], String> {
+        let n = rest
+            .get(..4)
+            .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
+            .ok_or_else(bad)?;
+        let body = rest.get(4..4 + n).ok_or_else(bad)?;
+        *rest = &rest[4 + n..];
+        Ok(body)
+    }
+    out.renames = serde_json::from_slice(take(&mut rest, &bad)?).map_err(|_| bad())?;
+    if !v2 {
+        let n = rest
+            .get(..4)
+            .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
+            .ok_or_else(bad)?;
+        rest = &rest[4..];
+        for _ in 0..n {
+            let name = String::from_utf8(take(&mut rest, &bad)?.to_vec()).map_err(|_| bad())?;
+            let mime = take(&mut rest, &bad)?;
+            let mime = pictures::mime_of(mime).ok_or_else(bad)?;
+            let bytes = take(&mut rest, &bad)?.to_vec();
+            out.pictures.push((name, bytes, mime));
+        }
+    }
+    out.loro = rest;
+    Ok(out)
 }
 
 /// Every node's ID in document order (body, styles, meta).
@@ -511,10 +553,14 @@ impl Editor {
         let source_hash = source_hash(&odt);
         let mut renames = BTreeMap::new();
         let mut loro_bytes = None;
+        let mut added = BTreeMap::new();
         if let Some(snap) = snapshot {
-            let (bytes, r) = unwrap_snapshot(snap, source_hash)?;
-            loro_bytes = Some(bytes);
-            renames = r;
+            let u = unwrap_snapshot(snap, source_hash)?;
+            loro_bytes = Some(u.loro);
+            renames = u.renames;
+            for (n, b, m) in u.pictures {
+                added.insert(n, (b, m));
+            }
         }
         // A file saved by an earlier session reads with IDs of its own; the
         // snapshot knows its nodes by the IDs they had in the CRDT.
@@ -562,6 +608,7 @@ impl Editor {
             locked: HashSet::new(),
             moved: HashMap::new(),
             styles_added: false,
+            added,
             source_hash,
             renames,
             tops: Vec::new(),
@@ -587,11 +634,29 @@ impl Editor {
     pub fn snapshot(&mut self) -> Vec<u8> {
         let body = self.crdt.save();
         let renames = serde_json::to_vec(&self.renames).unwrap_or_default();
-        let mut out = Vec::with_capacity(body.len() + renames.len() + SNAP_HEAD + 4);
+        // Pictures the file doesn't have yet (one the package holds, a
+        // snapshot's file has too).
+        let pics: Vec<_> = self
+            .added
+            .iter()
+            .filter(|(n, _)| !self.odt.has_part(n))
+            .collect();
+        let extra: usize = pics
+            .iter()
+            .map(|(n, (b, m))| n.len() + b.len() + m.len() + 12)
+            .sum();
+        let mut out = Vec::with_capacity(body.len() + renames.len() + extra + SNAP_HEAD + 8);
         out.extend_from_slice(SNAP_MAGIC);
         out.extend_from_slice(&self.source_hash.to_le_bytes());
         out.extend_from_slice(&(renames.len() as u32).to_le_bytes());
         out.extend_from_slice(&renames);
+        out.extend_from_slice(&(pics.len() as u32).to_le_bytes());
+        for (n, (b, m)) in pics {
+            for part in [n.as_bytes(), m.as_bytes(), b.as_slice()] {
+                out.extend_from_slice(&(part.len() as u32).to_le_bytes());
+                out.extend_from_slice(part);
+            }
+        }
         out.extend_from_slice(&body);
         out
     }
@@ -619,6 +684,9 @@ impl Editor {
     /// browser draws.
     pub fn image(&self, href: &str) -> Option<(Vec<u8>, String)> {
         let href = href.strip_prefix("./").unwrap_or(href);
+        if let Some((b, m)) = self.added.get(href) {
+            return Some((b.clone(), (*m).to_owned()));
+        }
         let bytes = self.odt.part(href)?;
         let mime = image_mime(href, &bytes, self.odt.media_type(href).as_deref())?;
         Some((bytes, mime.to_owned()))
@@ -1383,6 +1451,9 @@ impl Editor {
                 start_tag_end: start + 1,
             });
         }
+        let (pictures, unused) = self.pictures_in_use(&ex.doc);
+        self.odt.set_added_parts(pictures);
+        self.odt.set_dropped_parts(unused);
         self.odt.doc = ex.doc;
         let w = self.odt.write().map_err(|e| e.to_string())?;
         self.edited = false;
@@ -2206,7 +2277,7 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
         }
     }
     for i in &p.images {
-        (&i.id, &i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        (&i.id, &i.href, &i.alt, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
     }
     (p.width.to_bits(), p.height.to_bits()).hash(&mut h);
     for l in &p.furniture.lines {

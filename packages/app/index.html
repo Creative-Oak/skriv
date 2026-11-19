@@ -24,6 +24,7 @@
         <button type="button" class="chip" id="open">Åbn…</button>
         <button type="button" class="primary" id="save" hidden title="Gem (Ctrl+S)">Gem</button>
         <input type="file" id="file" accept=".odt,application/vnd.oasis.opendocument.text" hidden />
+        <input type="file" id="picture-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" multiple hidden />
       </header>
 
       <div class="tray-wrap">
@@ -189,6 +190,15 @@
           <span class="hint">Ny linje giver nyt afsnit i noten. Ctrl+Enter gemmer.</span>
         </div>
       </section>
+      <section class="note-editor" id="alt-editor" role="dialog" aria-labelledby="alt-title" hidden>
+        <label id="alt-title" for="alt-text">Alternativ tekst</label>
+        <textarea id="alt-text" rows="3" spellcheck="true"></textarea>
+        <div class="row">
+          <button type="button" id="alt-save">Gem</button>
+          <button type="button" id="alt-cancel">Annullér</button>
+          <span class="hint">Beskriv billedet for dem, der ikke kan se det. Ctrl+Enter gemmer.</span>
+        </div>
+      </section>
       <div class="drop" id="drop" aria-hidden="true" hidden><span>Slip filen for at åbne den</span></div>
     </div>
     <dialog class="keys" id="keys-dialog" aria-labelledby="keys-h">
@@ -217,6 +227,12 @@
             <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd> eller <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>Z</kbd></td><td>Gentag</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Gem</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Udskriv</td></tr>
+            <tr><th scope="row" colspan="2" class="keys-group">Billeder</th></tr>
+            <tr><td>Klik på et billede</td><td>Markér det: en ramme med håndtag i hjørnerne (træk i et hjørne for at ændre størrelsen; med <kbd>Skift</kbd> uden at bevare højde og bredde)</td></tr>
+            <tr><td>Markøren lige efter et billede, <kbd>Skift</kbd>+<kbd>←</kbd></td><td>Markér billedet</td></tr>
+            <tr><td><kbd>Delete</kbd> eller <kbd>Backspace</kbd></td><td>Slet det markerede billede</td></tr>
+            <tr><td><kbd>Esc</kbd>, <kbd>←</kbd> eller <kbd>→</kbd></td><td>Fravælg billedet; markøren står før eller efter det</td></tr>
+            <tr><td>Indsæt › Alternativ tekst</td><td>Skriv, hvad billedet viser, til dem der ikke kan se det</td></tr>
             <tr><th scope="row" colspan="2" class="keys-group">Formatering</th></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Fed, kursiv, understreget</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>

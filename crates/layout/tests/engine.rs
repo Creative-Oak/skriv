@@ -259,6 +259,7 @@ mod images {
             page: None,
             href: format!("Pictures/{at}-{w}.png"),
             alt: "alt".into(),
+            ord: 0,
         }
     }
 
@@ -1240,6 +1241,7 @@ mod split_and_wrap {
             page: None,
             href: "Pictures/a.png".into(),
             alt: String::new(),
+            ord: 0,
         });
         doc
     }

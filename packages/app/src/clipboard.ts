@@ -25,7 +25,9 @@
 // blocks: paragraphs, headings, nested lists (also Word's `mso-list`
 // paragraphs), tables, and bold, italic, underline and colour from tags and
 // inline CSS. Everything else (scripts, images, links, sizes, fonts, classes
-// and unknown styles) is dropped. The core inserts the blocks at the caret,
+// and unknown styles) is dropped. An image *file* on the clipboard (a
+// screenshot, a copied picture) is not read here: `editing.ts` hands it to
+// the core as a picture (docs/phase1/m10-pictures.md). The core inserts the blocks at the caret,
 // replacing the selection, as one undo step.
 
 /** A stretch of text with one set of character formatting. */

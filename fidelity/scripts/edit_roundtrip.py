@@ -9,7 +9,9 @@
 # and exports its text. Every typed marker must be there, and LibreOffice
 # must open every file. Footnote text is not in LibreOffice's text export,
 # so files with an inserted or edited footnote are also exported to PDF and
-# their text read with poppler's `pdftotext`.
+# their text read with poppler's `pdftotext`. A picture is put into every file
+# too (a 37 by 23 pixel PNG, a size no picture in LibreOffice's own files has);
+# LibreOffice's PDF must list an image of that size (`pdfimages -list`).
 #
 # Usage: python3 -I fidelity/scripts/edit_roundtrip.py <dir> [--out DIR]
 # Needs: LibreOffice ($SKRIV_SOFFICE or `soffice`) and the layout fonts.
@@ -69,7 +71,9 @@ def main():
     shutil.rmtree(pdfs, ignore_errors=True)
     pdfs.mkdir(parents=True)
     with_notes = [
-        saved / r["file"] for r in rows if r.get("note_added") or r.get("note_edited")
+        saved / r["file"]
+        for r in rows
+        if r.get("note_added") or r.get("note_edited") or r.get("pic_added")
     ]
     profile = Path(tempfile.mkdtemp(prefix="skriv-lo-profile-"))
     try:
@@ -141,6 +145,24 @@ def main():
     notes_edited = [r for r in edited if r.get("note_edited")]
     notes_edit_found = [r for r in notes_edited if r.get("note_edit_found")]
     notes_edit_lo = [r for r in notes_edited if lo_has(r, NOTE_EDIT_MARK)]
+    # Pictures: one put into each file, found again by skriv with its bytes and
+    # alternative text, and drawn by LibreOffice (an image of 37 by 23 pixels in
+    # its PDF: it keeps the pixels of a small picture).
+    def lo_shows_picture(r):
+        pdf = pdfs / (Path(r["file"]).stem + ".pdf")
+        if not pdf.exists():
+            return False
+        listing = subprocess.run(["pdfimages", "-list", str(pdf)], capture_output=True, text=True).stdout
+        for line in listing.splitlines()[2:]:
+            cols = line.split()
+            if len(cols) > 4 and cols[2] == "image" and cols[3] == "37" and cols[4] == "23":
+                return True
+        return False
+
+    pics_added = [r for r in edited if r.get("pic_added")]
+    pics_found = [r for r in pics_added if r.get("pic_found")]
+    pics_lo = [r for r in pics_added if lo_shows_picture(r)]
+    pics_missed = [r["file"] for r in pics_added if r not in pics_lo]
     typed = sum(r["typed"] for r in edited)
     untouched = [sum(r["untouched"][0] for r in edited), sum(r["untouched"][1] for r in edited)]
     md = [
@@ -165,6 +187,8 @@ def main():
         f" footnote's text replaced in {len(notes_edited)} files; found by skriv:"
         f" {len(notes_edit_found)}; shown by LibreOffice: {len(notes_edit_lo)}**",
         "  (skriv can't find an edited note it doesn't lay out: endnotes in a section.)",
+        f"- **Pictures inserted: {len(pics_added)}; found by skriv on reopening (bytes and alt text"
+        f" too): {len(pics_found)}; shown by LibreOffice (PDF): {len(pics_lo)}**",
         f"- **Untouched elements preserved byte for byte: {untouched[0]} of {untouched[1]}**",
         f"- Offset maps that disagree with the CRDT: {sum(r['maps'] for r in edited)};"
         f" paragraphs not editable (held as opaque blocks):"
@@ -178,6 +202,10 @@ def main():
         "",
         *[f"- {f}" for f in not_opened],
         "",
+        "## Pictures LibreOffice does not show",
+        "",
+        *[f"- {f}" for f in pics_missed],
+        "",
         "## Lists LibreOffice shows without bullets",
         "",
         *[f"- {f}" for f in lists_bad],
@@ -189,7 +217,7 @@ def main():
     ]
     (out / "summary.md").write_text("\n".join(md))
     (out / "report.json").write_text(json.dumps({"libreoffice": version, "rows": rows}, indent=1))
-    print("\n".join(md[:10]))
+    print("\n".join(md[:16]))
 
 
 if __name__ == "__main__":
