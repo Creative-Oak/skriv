@@ -12,6 +12,7 @@ import { announce, keysDialog, regions } from './a11y'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
 import { type Align, Doc, type Omissions, type Outcome, start } from './core'
 import { Editing, type TableOp } from './editing'
+import { Find } from './find'
 import { Flow } from './flow'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { Local, type LocalState } from './local'
@@ -248,6 +249,7 @@ async function open(
   editing.reset(doc, flow)
   ui.stProofing.hidden = false
   proofing.open(doc, editing)
+  find.attach(doc, editing)
   previous?.dispose()
   // For measuring and debugging in development builds only.
   if (import.meta.env.DEV)
@@ -258,6 +260,7 @@ async function open(
         flow,
         session,
         proofing,
+        find,
         local,
         print: printStats,
         clipboard: { htmlToBlocks, blocksToHtml },
@@ -427,7 +430,23 @@ ui.stProofing.addEventListener('click', () => {
 })
 ui.stProofing.addEventListener('mousedown', (e) => e.preventDefault())
 ui.scroller.addEventListener('scroll', () => proofing.schedule(120), { passive: true })
+ui.scroller.addEventListener('scroll', () => find.schedule(), { passive: true })
 showProofing()
+
+// ------------------------------------------------------------- find and replace
+
+const find = new Find({
+  overlay,
+  scroller: ui.scroller,
+  docEl: ui.doc,
+  note,
+  // The bar moved the scroller: where the caret is on screen changed.
+  layout() {
+    editing?.measure()
+    editing?.draw(false)
+    proofing.schedule(0)
+  },
+})
 
 let wordsTimer = 0
 /** When the document last changed (spelling is not announced while typing). */
@@ -446,6 +465,7 @@ function host() {
       const doc = current
       if (!doc) return
       proofing.onEdit(touched, out.caret)
+      find.onEdit()
       // Headings: the outline follows their text.
       const p = doc.paras[out.caret[0]]
       if (out.structural || p?.h) {
@@ -1267,6 +1287,7 @@ function rezoom(z: number | null): void {
   editing?.measure()
   editing?.draw(false)
   proofing.refresh()
+  find.refresh()
   onScroll()
 }
 

@@ -90,6 +90,32 @@
           <ol id="outline-list"></ol>
         </nav>
         <div class="main-wrap">
+        <search class="find" id="find" aria-label="Søg og erstat" data-region="find" hidden>
+          <div class="find-row">
+            <button type="button" class="find-icon find-toggle" id="find-toggle" aria-expanded="false" aria-controls="find-replace-row" aria-label="Vis erstat" title="Erstat (Ctrl+H)">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+            </button>
+            <input type="text" class="find-input" id="find-q" aria-label="Søg" placeholder="Søg" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" />
+            <span class="find-count" id="find-count"></span>
+            <button type="button" class="find-icon" id="find-prev" aria-label="Forrige" title="Forrige (Skift+Enter, Skift+F3)">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"></path></svg>
+            </button>
+            <button type="button" class="find-icon" id="find-next" aria-label="Næste" title="Næste (Enter, F3)">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+            </button>
+            <label class="find-opt"><input type="checkbox" id="find-case" /> <span>Forskel på store og små bogstaver</span></label>
+            <label class="find-opt"><input type="checkbox" id="find-word" /> <span>Hele ord</span></label>
+            <span class="grow"></span>
+            <button type="button" class="find-icon" id="find-close" aria-label="Luk søgning" title="Luk (Esc)">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+            </button>
+          </div>
+          <div class="find-row" id="find-replace-row" hidden>
+            <input type="text" class="find-input" id="find-r" aria-label="Erstat med" placeholder="Erstat med" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <button type="button" class="find-btn" id="find-replace-one">Erstat</button>
+            <button type="button" class="find-btn" id="find-replace-all">Erstat alle</button>
+          </div>
+        </search>
         <main class="scroller" id="scroller" aria-label="Dokument" data-region="document">
           <section class="welcome" id="welcome" aria-labelledby="welcome-h">
             <div class="resume" id="resume" hidden>
@@ -176,7 +202,7 @@
           <thead><tr><th scope="col">Genvej</th><th scope="col">Hvad den gør</th></tr></thead>
           <tbody>
             <tr><th scope="row" colspan="2" class="keys-group">Rundt i programmet</th></tr>
-            <tr><td><kbd>F6</kbd> eller <kbd>Ctrl</kbd>+<kbd>F6</kbd></td><td>Til næste område: værktøjslinjen, indhold, dokumentet, statuslinjen</td></tr>
+            <tr><td><kbd>F6</kbd> eller <kbd>Ctrl</kbd>+<kbd>F6</kbd></td><td>Til næste område: værktøjslinjen, indhold, søgning (når den er åben), dokumentet, statuslinjen</td></tr>
             <tr><td><kbd>Skift</kbd>+<kbd>F6</kbd></td><td>Til forrige område</td></tr>
             <tr><td><kbd>Tab</kbd></td><td>Til næste knap eller felt (i en liste: ét niveau ind; i en tabel: næste celle)</td></tr>
             <tr><td><kbd>Esc</kbd></td><td>Luk en menu eller dette vindue, og gå tilbage til dokumentet</td></tr>
@@ -195,6 +221,13 @@
             <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Fed, kursiv, understreget</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
+            <tr><th scope="row" colspan="2" class="keys-group">Søg og erstat</th></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Søg i dokumentet (en markeret tekst bliver til søgeordet)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Søg og erstat</td></tr>
+            <tr><td><kbd>Enter</kbd>, <kbd>F3</kbd> eller <kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Næste resultat</td></tr>
+            <tr><td><kbd>Skift</kbd>+<kbd>Enter</kbd>, <kbd>Skift</kbd>+<kbd>F3</kbd> eller <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>G</kbd></td><td>Forrige resultat</td></tr>
+            <tr><td><kbd>Enter</kbd> i feltet "Erstat med"</td><td>Erstat det valgte resultat og gå til næste</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Luk søgningen; det valgte resultat forbliver markeret i dokumentet</td></tr>
             <tr><th scope="row" colspan="2" class="keys-group">Stavekontrol</th></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>.</kbd>, <kbd>Alt</kbd>+<kbd>F7</kbd>, <kbd>Skift</kbd>+<kbd>F10</kbd> eller menutasten</td><td>Forslag til det ord med stavefejl, som markøren står i eller lige før</td></tr>
           </tbody>

@@ -31,7 +31,7 @@ export function announce(msg: string): void {
 // ------------------------------------------------------------- regions
 
 /** The page's regions in the order F6 visits them (`data-region` in the HTML). */
-const REGIONS = ['toolbar', 'outline', 'document', 'status'] as const
+const REGIONS = ['toolbar', 'outline', 'find', 'document', 'status'] as const
 type Region = (typeof REGIONS)[number]
 
 /** In the page: not `hidden`, and not taken out by CSS (the outline on a narrow window). */
@@ -51,6 +51,10 @@ function target(name: Region): HTMLElement | null {
     case 'toolbar': {
       const first = q('#file-btn')
       return shown(first) ? first : q('#open')
+    }
+    case 'find': {
+      const f = q('#find-q')
+      return shown(f) ? f : null
     }
     case 'outline': {
       const o = q('#outline')

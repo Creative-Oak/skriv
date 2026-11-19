@@ -803,6 +803,51 @@ impl Session {
         self.ed.as_ref().is_some_and(|e| e.editable(flat))
     }
 
+    /// Every paragraph's text, in order, joined with NUL characters (one
+    /// crossing instead of one per paragraph; for searching).
+    pub fn texts(&self) -> String {
+        let Some(ed) = &self.ed else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for (i, p) in ed.input().paras().iter().enumerate() {
+            if i > 0 {
+                out.push('\0');
+            }
+            out.push_str(&p.text);
+        }
+        out
+    }
+
+    /// Replace ranges with `text` as one undo step (find and replace).
+    /// `ranges` is `[flat, from, to, …]` in characters, each inside one
+    /// paragraph. The outcome has `replaced` and `skipped` besides the usual.
+    pub fn replace_all(&mut self, ranges: &[u32], text: &str, now: f64) -> String {
+        let rs: Vec<_> = ranges
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|c| {
+                (
+                    (c[0] as usize, c[1] as usize),
+                    (c[0] as usize, c[2] as usize),
+                )
+            })
+            .collect();
+        let Some(ed) = self.ed.as_mut() else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("no document".into()),
+                ..Outcome::default()
+            });
+        };
+        let r = ed.replace_all(&rs, text, now);
+        let mut v = serde_json::to_value(&r.outcome).unwrap_or_default();
+        v["replaced"] = r.replaced.into();
+        v["skipped"] = r.skipped.into();
+        v.to_string()
+    }
+
     /// The document as ODT bytes.
     pub fn save(&mut self) -> Result<Vec<u8>, JsError> {
         let ed = self

@@ -53,6 +53,17 @@ interface Hook {
     derivations(): string
     paste_blocks(a: number, b: number, c: number, d: number, json: string, now: number): string
   }
+  find: {
+    stats: {
+      searchMs: number
+      searches: number
+      replaceMs: number
+      replaceCoreMs: number
+      texts: number
+    }
+    matches: { flat: number; a: number; b: number }[]
+    current: number
+  }
   local: { state: 'idle' | 'stored' | 'failed' | 'off' }
   print: { pages: number; ms: number; prints: number }
   proofing: {

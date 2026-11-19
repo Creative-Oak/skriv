@@ -68,6 +68,40 @@ pub trait CrdtDoc: Sized {
     fn para(&self, pid: &str) -> Option<Para>;
     fn insert_text(&mut self, pid: &str, pos: usize, text: &str) -> bool;
     fn delete_text(&mut self, pid: &str, pos: usize, len: usize) -> bool;
+    /// Replace each of `ranges` (`start..end` in the paragraph: ascending,
+    /// not overlapping) with `text`; each replacement takes the formatting
+    /// of the first character it replaces. One call, so a backend can find
+    /// the paragraph once. False when there is no such paragraph.
+    fn replace_ranges(&mut self, pid: &str, ranges: &[(usize, usize)], text: &str) -> bool {
+        let Some(para) = self.para(pid) else {
+            return false;
+        };
+        let n = text.chars().count();
+        for &(s, e) in ranges.iter().rev() {
+            if e <= s {
+                continue;
+            }
+            if n == 0 {
+                self.delete_text(pid, s, e - s);
+                continue;
+            }
+            // The new text goes in after the first replaced character, so
+            // it takes that character's formatting (what grows at its end);
+            // then the old text goes.
+            let link = para.link_at(s);
+            if e - s > 1 {
+                self.delete_text(pid, s + 1, e - s - 1);
+            }
+            if !self.insert_text(pid, s + 1, text) {
+                return false;
+            }
+            self.delete_text(pid, s, 1);
+            if let Some(l) = link {
+                self.mark(pid, s, s + n, "link", Some(&l));
+            }
+        }
+        true
+    }
     /// Set (or with `None` remove) a mark on `start..end`.
     fn mark(&mut self, pid: &str, start: usize, end: usize, key: &str, value: Option<&str>)
     -> bool;

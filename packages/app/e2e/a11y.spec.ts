@@ -113,6 +113,22 @@ test.describe('axe (WCAG 2.1 A and AA)', () => {
     await expect(page.locator('#keys-dialog')).toBeVisible()
     await audit(page, 'the shortcuts dialog')
   })
+
+  test('the find bar, with matches and with the replace row', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.keyboard.press(`${MOD}+f`)
+    await page.locator('#find-q').fill('kommune')
+    await expect(page.locator('#find-count')).toHaveText(/^1 af \d+$/)
+    await audit(page, 'the find bar')
+    await page.keyboard.press(`${MOD}+h`)
+    await expect(page.locator('#find-replace-row')).toBeVisible()
+    await page.locator('#find-r').fill('kommunen')
+    await audit(page, 'the find bar with the replace row')
+    // Nothing found says so in the bar as well.
+    await page.locator('#find-q').fill('zzzqqq')
+    await expect(page.locator('#find-count')).toHaveText('Ingen resultater')
+    await audit(page, 'the find bar with no results')
+  })
 })
 
 test.describe('zoom', () => {
@@ -174,6 +190,72 @@ test.describe('keyboard', () => {
     expect(await region(page)).toBe('outline')
     // Ctrl+F6 does the same (some browsers keep F6 for the address bar).
     await page.keyboard.press('Control+F6')
+    expect(await region(page)).toBe('document')
+  })
+
+  test('the find bar is a labelled search landmark, F6 reaches it, and its parts have names', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.press(`${MOD}+f`)
+    const bar = page.getByRole('search', { name: 'Søg og erstat' })
+    await expect(bar).toBeVisible()
+    await expect(bar.getByRole('textbox', { name: 'Søg' })).toBeFocused()
+    // Options are real checkboxes, the toggle says whether the replace row is open.
+    await expect(
+      bar.getByRole('checkbox', { name: 'Forskel på store og små bogstaver' }),
+    ).toBeVisible()
+    await expect(bar.getByRole('checkbox', { name: 'Hele ord' })).toBeVisible()
+    const toggle = bar.getByRole('button', { name: 'Vis erstat' })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.click()
+    await expect(bar.getByRole('button', { name: 'Skjul erstat' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await expect(bar.getByRole('textbox', { name: 'Erstat med' })).toBeVisible()
+    for (const name of ['Forrige', 'Næste', 'Luk søgning', 'Erstat', 'Erstat alle'])
+      await expect(bar.getByRole('button', { name, exact: true })).toBeVisible()
+    // F6: from the document on to the status row, round to the toolbar and the
+    // outline, then the find bar, then the document.
+    await app.caretAtEnd(SIGN)
+    const seen: (string | null)[] = []
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('F6')
+      seen.push(await region(page))
+    }
+    expect(seen).toEqual(['status', 'toolbar', 'outline', 'find', 'document'])
+    // The count is said politely, through the one live region.
+    await page.locator('#find-q').fill('kommune')
+    await expect(page.locator('#announce')).toHaveText(/^1 af \d+$/)
+    await expect(page.locator('#find-count')).not.toHaveAttribute('aria-live', /.+/)
+  })
+
+  test('the shortcuts dialog lists find and replace', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.keyboard.press(`${MOD}+/`)
+    const dlg = page.locator('#keys-dialog')
+    await expect(dlg.getByRole('rowheader', { name: 'Søg og erstat' })).toBeVisible()
+    const text = (await dlg.textContent()) ?? ''
+    for (const want of [
+      'Søg i dokumentet',
+      'Søg og erstat',
+      'Næste resultat',
+      'Forrige resultat',
+      'F3',
+    ])
+      expect(text).toContain(want)
+  })
+
+  test('Escape in the find bar goes back to the document', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.press(`${MOD}+f`)
+    expect(await region(page)).toBe('find')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#find')).toBeHidden()
     expect(await region(page)).toBe('document')
   })
 
