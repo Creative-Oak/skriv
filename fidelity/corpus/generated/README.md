@@ -21,5 +21,7 @@ Content is our own. Licence: CC0-1.0.
 | `table-of-contents.odt` | a generated table of contents |
 | `letterhead-letter-first-page.odt` | a different first-page header with a logo, a running head on later pages, "Side X af Y" in every footer |
 | `landscape-page-in-the-middle.odt` | a landscape page style in the middle of portrait pages (set on a table), a page number in each footer |
+| `table-rows-split-across-pages.odt` | a repeating header row, a tall row that splits between pages, a row kept whole |
+| `wrapped-images-text-beside.odt` | pictures with text on both sides, text to the right of a picture at the left edge, and a picture with no text beside it |
 
 These two were added with `generate_corpus.py --only letterhead_letter,landscape_section`, which leaves the other files as they were.

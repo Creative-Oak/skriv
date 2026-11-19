@@ -2085,6 +2085,11 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
         (&i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
     }
     p.furniture.cells.len().hash(&mut h);
+    for l in &p.repeated.lines {
+        (&l.id, l.range.start, l.range.end).hash(&mut h);
+        (q(l.y), q(l.height)).hash(&mut h);
+    }
+    p.repeated.cells.len().hash(&mut h);
     // The notes: their lines and what they show.
     for l in &p.notes.lines {
         (&l.id, l.range.start, l.range.end).hash(&mut h);

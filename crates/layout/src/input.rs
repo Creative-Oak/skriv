@@ -359,6 +359,38 @@ pub enum YPos {
     End,
 }
 
+/// `style:wrap` of a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wrap {
+    /// No text beside it: the text goes above and below (also what a
+    /// frame that names nothing does).
+    #[default]
+    None,
+    /// Text on the left of the frame only.
+    Left,
+    /// Text on the right of the frame only.
+    Right,
+    /// Text on both sides.
+    Parallel,
+    /// Text on the sides with room (LibreOffice's "optimal").
+    Dynamic,
+    /// Text on the wider side only.
+    Biggest,
+    /// The text runs through it.
+    RunThrough,
+}
+
+impl Wrap {
+    /// Text is set beside the frame (rather than above and below it, or
+    /// through it).
+    pub fn beside(self) -> bool {
+        matches!(
+            self,
+            Wrap::Left | Wrap::Right | Wrap::Parallel | Wrap::Dynamic | Wrap::Biggest
+        )
+    }
+}
+
 /// A picture (`draw:frame` around a `draw:image`), sized and positioned in
 /// points. An `AsChar` picture is one U+FFFC in the paragraph's text, at
 /// `at`; the others take no text.
@@ -376,8 +408,19 @@ pub struct Img {
     /// (the page if `y_page`) for `Page`.
     pub y: YPos,
     pub y_page: bool,
-    /// `Para` only: the text starts below the picture.
+    /// `Para` only: the text starts below the picture (what text does in
+    /// headers, notes and table cells, where it never wraps around a
+    /// picture, and in the body for a picture that doesn't wrap beside).
     pub reserve: bool,
+    /// `style:wrap`: how text goes around the picture. In the body,
+    /// `Left`, `Right`, `Parallel`, `Dynamic` and `Biggest` put the text
+    /// beside it (rectangular wrap) instead of below.
+    #[serde(default)]
+    pub wrap: Wrap,
+    /// Space kept clear around the frame (`fo:margin-*`): top, right,
+    /// bottom, left, in points.
+    #[serde(default)]
+    pub margin: [f32; 4],
     /// `Page` only: the page (from 0) the picture is fixed to, if it
     /// names one.
     #[serde(default)]
@@ -465,6 +508,19 @@ pub struct Table {
     pub master: Option<String>,
     pub cols: Vec<f32>,
     pub rows: Vec<Vec<Cell>>,
+    /// Rows at the top that repeat on every page the table continues on
+    /// (`table:table-header-rows`).
+    #[serde(default)]
+    pub header_rows: usize,
+    /// The table's style says it may not break between rows
+    /// (`style:may-break-between-rows="false"`): it moves to the next page
+    /// whole, if it fits on one.
+    #[serde(default)]
+    pub no_split: bool,
+    /// Per row, `fo:keep-together="always"` on its style: the row isn't
+    /// split over two pages (empty: none is).
+    #[serde(default)]
+    pub keep_rows: Vec<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

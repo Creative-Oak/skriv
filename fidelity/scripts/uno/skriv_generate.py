@@ -446,6 +446,79 @@ def landscape_section(desktop, out):
     save(doc, out, "landscape-page-in-the-middle.odt")
 
 
+def table_split_rows(desktop, out):
+    """A table whose rows go over page breaks: a header row that repeats, a
+    tall row split between pages, a row kept whole, and a last row."""
+    doc = new_doc(desktop)
+    t = doc.Text
+    para(t, "Sagsoversigt", "Heading 1")
+    for _ in range(3):
+        para(t, DANISH, "Text Body")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(4, 3)
+    t.insertTextContent(t.getEnd(), tbl, False)
+    tbl.setName("Sager")
+    tbl.Split = True
+    tbl.HeaderRowCount = 1
+    tbl.RepeatHeadline = True
+    for c, v in enumerate(("Sag", "Forløb", "Afgørelse")):
+        tbl.getCellByName("ABC"[c] + "1").setString(v)
+    # Row 2: a tall cell next to a shorter one, free to split.
+    tbl.getCellByName("A2").setString("Sag 1")
+    tbl.getCellByName("B2").setString("\n".join(f"Forløb, trin {i + 1}" for i in range(70)))
+    tbl.getCellByName("C2").setString("\n".join(f"Afgørelse {i + 1}" for i in range(24)))
+    # Row 3: kept whole.
+    tbl.getCellByName("A3").setString("Sag 2")
+    tbl.getCellByName("B3").setString("\n".join(f"Høring, punkt {i + 1}" for i in range(12)))
+    tbl.getCellByName("C3").setString("Afgjort")
+    tbl.Rows.getByIndex(2).IsSplitAllowed = False
+    tbl.getCellByName("A4").setString("Sag 3")
+    tbl.getCellByName("B4").setString("Ingen bemærkninger")
+    tbl.getCellByName("C4").setString("Afsluttet")
+    para(t, "Efter tabellen.", "Text Body")
+    save(doc, out, "table-rows-split-across-pages.odt")
+
+
+def wrapped_images(desktop, out):
+    """Text wrapped around pictures: one at the right edge with text on both
+    sides, one at the left with the text to its right, and one anchored
+    where the text goes below it."""
+    from com.sun.star.text.WrapTextMode import PARALLEL, RIGHT, NONE
+
+    doc = new_doc(desktop)
+    t = doc.Text
+    para(t, "Billeder med tekst omkring", "Heading 1")
+    img = os.path.join(out, "_wrap.png")
+    png(img, 96, 60)
+
+    def picture(mode, side, name, width=5000, height=3200):
+        g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        g.GraphicURL = uno.systemPathToFileUrl(img)
+        g.AnchorType = AT_PARAGRAPH
+        g.Width = width
+        g.Height = height
+        g.TextWrap = mode
+        g.HoriOrient = side  # 1 right, 3 left
+        g.VertOrient = 1  # top
+        g.LeftMargin = g.RightMargin = 300
+        g.TopMargin = g.BottomMargin = 200
+        g.Name = name
+        g.Title = name
+        t.insertTextContent(t.getEnd(), g, False)
+
+    cur = para(t, DANISH * 3, "Text Body")
+    picture(PARALLEL, 1, "Højre billede")
+    cur = para(t, DANISH * 3, "Text Body")
+    picture(RIGHT, 3, "Venstre billede")
+    for _ in range(3):
+        para(t, DANISH, "Text Body")
+    picture(NONE, 1, "Billede uden tekst ved siden af", 4000, 2000)
+    for _ in range(3):
+        para(t, DANISH, "Text Body")
+    save(doc, out, "wrapped-images-text-beside.odt")
+    os.remove(img)
+
+
 def toc(desktop, out):
     doc = new_doc(desktop)
     t = doc.Text
@@ -471,6 +544,8 @@ GENERATORS = [
     toc,
     letterhead_letter,
     landscape_section,
+    table_split_rows,
+    wrapped_images,
 ]
 
 

@@ -254,6 +254,8 @@ mod images {
             y: YPos::From(4.0),
             y_page: anchor == ImgAnchor::Page,
             reserve: anchor == ImgAnchor::Para,
+            wrap: Default::default(),
+            margin: [0.0; 4],
             page: None,
             href: format!("Pictures/{at}-{w}.png"),
             alt: "alt".into(),
@@ -973,4 +975,382 @@ fn incremental_and_spliced_layout_with_notes_equals_a_fresh_one() {
         done += 1;
     }
     assert!(done >= 2, "{done} splits");
+}
+
+// ------------------------------------------- split rows and wrapped pictures
+
+mod split_and_wrap {
+    use super::*;
+    use skriv_layout::input::{
+        Align, Block, Border, Cell, Doc, Img, ImgAnchor, Para, Span, Table, Wrap, XPos, YPos,
+    };
+    use skriv_layout::{Pages, hit};
+
+    fn mk(proto: &Para, id: String, text: &str) -> Para {
+        let mut p = proto.clone();
+        p.id = id;
+        p.text = text.into();
+        let n = text.chars().count();
+        p.spans = vec![Span {
+            range: 0..n,
+            ..proto.spans[0].clone()
+        }];
+        p.map = Default::default();
+        p.map.text(n);
+        p.style.space_before = 0.0;
+        p.style.space_after = 0.0;
+        p.style.align = Align::Start;
+        p.style.heading = None;
+        p.style.keep_with_next = false;
+        p
+    }
+
+    /// `small(12)` with, at block 3, a table: a header row, a row with `n`
+    /// one-line paragraphs in its first cell and a third of that in its
+    /// second, and a short last row.
+    fn table_doc(n: usize, keep: bool) -> Doc {
+        let mut doc = small(12, false);
+        let proto = doc.paras()[1].clone();
+        let border = || {
+            Some(Border {
+                width: 0.5,
+                color: "#000000".into(),
+                style: "solid".into(),
+            })
+        };
+        let cell = |tag: &str, k: usize| Cell {
+            colspan: 1,
+            paras: (0..k)
+                .map(|i| mk(&proto, format!("{tag}{i}"), &format!("{tag} linje {i}")))
+                .collect(),
+            padding: [3.0; 4],
+            borders: [border(), border(), border(), border()],
+            ..Cell::default()
+        };
+        let t = Table {
+            id: "split".into(),
+            master: None,
+            cols: vec![200.0, 281.0],
+            rows: vec![
+                vec![cell("H", 1), cell("I", 1)],
+                vec![cell("A", n), cell("B", n / 3)],
+                vec![cell("C", 2), cell("D", 2)],
+            ],
+            header_rows: 1,
+            no_split: false,
+            keep_rows: if keep {
+                vec![false, true, false]
+            } else {
+                Vec::new()
+            },
+        };
+        doc.blocks.insert(3, Block::Table(t));
+        doc
+    }
+
+    fn flat(doc: &Doc, id: &str) -> usize {
+        doc.paras().iter().position(|p| p.id == id).unwrap()
+    }
+
+    fn page_of(pages: &Pages, para: usize) -> Vec<usize> {
+        let mut v: Vec<usize> = pages
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.lines.iter().any(|l| l.para == para))
+            .map(|(i, _)| i)
+            .collect();
+        v.dedup();
+        v
+    }
+
+    fn fresh(doc: &Doc) -> Pages {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(doc, &EditHint::Full).clone()
+    }
+
+    #[test]
+    fn a_tall_row_is_split_at_line_boundaries_and_the_header_repeats() {
+        let doc = table_doc(70, false);
+        let pages = fresh(&doc);
+        let (a0, a69) = (flat(&doc, "A0"), flat(&doc, "A69"));
+        let (p0, p1) = (page_of(&pages, a0)[0], page_of(&pages, a69)[0]);
+        assert!(p1 > p0, "the row's first cell goes over a page break");
+        // Every paragraph of the cell appears once, in order.
+        let mut seen: Vec<usize> = Vec::new();
+        for p in &pages.pages {
+            for l in &p.lines {
+                if (a0..=a69).contains(&l.para) {
+                    seen.push(l.para);
+                }
+            }
+        }
+        assert_eq!(seen, (a0..=a69).collect::<Vec<_>>());
+        // The header row (paragraph "H0") is a real line once, and repeats
+        // as page furniture on each page the table goes on over.
+        let h0 = flat(&doc, "H0");
+        let real: usize = pages
+            .pages
+            .iter()
+            .map(|p| p.lines.iter().filter(|l| l.para == h0).count())
+            .sum();
+        assert_eq!(real, 1);
+        for (pg, page) in pages.pages.iter().enumerate().take(p1 + 1).skip(p0 + 1) {
+            let r = &page.repeated;
+            assert!(
+                r.texts.iter().any(|t| t == "H linje 0"),
+                "page {pg} repeats the header"
+            );
+            assert!(r.lines.iter().all(|l| l.para == skriv_layout::FURNITURE));
+            assert!(!r.cells.is_empty(), "header cells have boxes");
+        }
+        // Cell boxes on both pages.
+        for pg in [p0, p1] {
+            assert!(
+                pages.pages[pg].cells.iter().any(|c| c.h > 100.0),
+                "page {pg}"
+            );
+        }
+        // Caret and hit testing work in both parts.
+        for id in ["A0", "A69", "B0", "B22"] {
+            let f = flat(&doc, id);
+            for off in [0usize, 3, 7] {
+                let c = locate(&pages, f, off).expect(id);
+                let l = &pages.pages[c.page].lines[c.line];
+                assert_eq!(
+                    hit(&pages, c.page, c.x, l.y + l.height / 2.0),
+                    Some((f, off))
+                );
+            }
+        }
+        // Rows after the split row follow it, on the page it ends on.
+        let c0 = flat(&doc, "C0");
+        assert!(page_of(&pages, c0)[0] >= p1);
+    }
+
+    #[test]
+    fn a_row_that_may_not_split_moves_whole() {
+        let doc = table_doc(36, true);
+        let pages = fresh(&doc);
+        let (a0, a35) = (flat(&doc, "A0"), flat(&doc, "A35"));
+        assert_eq!(page_of(&pages, a0)[0], page_of(&pages, a35)[0]);
+        // The same row may split when it is not kept together (it still
+        // never loses a line).
+        let doc = table_doc(36, false);
+        let pages = fresh(&doc);
+        let total: usize = pages
+            .pages
+            .iter()
+            .flat_map(|p| &p.lines)
+            .filter(|l| (flat(&doc, "A0")..=flat(&doc, "A35")).contains(&l.para))
+            .count();
+        assert_eq!(total, 36);
+    }
+
+    #[test]
+    fn incremental_and_spliced_layout_with_split_rows_equals_a_fresh_one() {
+        let mut doc = table_doc(70, false);
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        // Typing in paragraphs on both parts of the split row, and in a
+        // header cell.
+        for id in ["A5", "A68", "B2", "H0", "C1"] {
+            let f = flat(&doc, id);
+            for i in 0..6 {
+                doc.para_mut(f).unwrap().insert(2 + i, 'x');
+                let pages = e.layout(&doc, &EditHint::Para(f)).clone();
+                assert_eq!(layout_hash(&pages), layout_hash(&fresh(&doc)), "{id} {i}");
+            }
+        }
+        // Enter before the table moves it a paragraph on.
+        let Block::Para(p) = doc.blocks[1].clone() else {
+            panic!()
+        };
+        let mut a = p.clone();
+        let mut b = p.clone();
+        a.text = "Første".into();
+        a.spans = vec![Span {
+            range: 0..6,
+            ..p.spans[0].clone()
+        }];
+        b.text = "Anden".into();
+        b.spans = vec![Span {
+            range: 0..5,
+            ..p.spans[0].clone()
+        }];
+        b.id = format!("{}-b", p.id);
+        doc.blocks.splice(1..=1, [Block::Para(a), Block::Para(b)]);
+        let pages = e
+            .layout(
+                &doc,
+                &EditHint::Splice {
+                    first: 1,
+                    removed: 1,
+                    inserted: 2,
+                    flat_delta: 1,
+                },
+            )
+            .clone();
+        assert_eq!(layout_hash(&pages), layout_hash(&fresh(&doc)), "splice");
+        // And a splice that joins them again.
+        let Block::Para(mut j) = doc.blocks[1].clone() else {
+            panic!()
+        };
+        j.text = "Første Anden".into();
+        j.spans = vec![Span {
+            range: 0..12,
+            ..p.spans[0].clone()
+        }];
+        doc.blocks.splice(1..=2, [Block::Para(j)]);
+        let pages = e
+            .layout(
+                &doc,
+                &EditHint::Splice {
+                    first: 1,
+                    removed: 2,
+                    inserted: 1,
+                    flat_delta: -1,
+                },
+            )
+            .clone();
+        assert_eq!(layout_hash(&pages), layout_hash(&fresh(&doc)), "join");
+    }
+
+    // ------------------------------------------------------------ wrapping
+
+    fn wrapped(wrap: Wrap, x: XPos) -> Doc {
+        let mut doc = small(30, false);
+        let Block::Para(p) = &mut doc.blocks[2] else {
+            panic!()
+        };
+        p.images.push(Img {
+            anchor: ImgAnchor::Para,
+            at: 0,
+            w: 150.0,
+            h: 120.0,
+            x,
+            x_page: false,
+            y: YPos::From(0.0),
+            y_page: false,
+            reserve: wrap != Wrap::RunThrough,
+            wrap,
+            margin: [6.0; 4],
+            page: None,
+            href: "Pictures/a.png".into(),
+            alt: String::new(),
+        });
+        doc
+    }
+
+    #[test]
+    fn text_goes_beside_a_wrapped_picture_and_below_it() {
+        for (wrap, x) in [
+            (Wrap::Parallel, XPos::End),
+            (Wrap::Left, XPos::End),
+            (Wrap::Right, XPos::From(0.0)),
+            (Wrap::Dynamic, XPos::End),
+        ] {
+            let doc = wrapped(wrap, x);
+            let pages = fresh(&doc);
+            let spec = doc.page;
+            let im = pages.pages[0].images[0].clone();
+            let beside: Vec<_> = pages.pages[0]
+                .lines
+                .iter()
+                .filter(|l| l.para >= 2 && l.y + l.height <= im.y + im.h)
+                .collect();
+            assert!(beside.len() > 3, "{wrap:?}: lines beside it");
+            let on_left = matches!(x, XPos::From(_));
+            for l in &beside {
+                let (a, b) = (l.carets[0], *l.carets.last().unwrap());
+                if on_left {
+                    assert!(a >= im.x + im.w + 11.9, "{wrap:?}: starts after it ({a})");
+                } else {
+                    assert!(b <= im.x - 11.9, "{wrap:?}: ends before it ({b})");
+                }
+            }
+            // Below it the text has the whole measure again.
+            let below = pages.pages[0]
+                .lines
+                .iter()
+                .find(|l| l.para >= 2 && l.y > im.y + im.h + 24.0)
+                .unwrap();
+            assert!(
+                (below.carets[0] - spec.left).abs() < 0.01,
+                "{wrap:?}: full width below"
+            );
+        }
+    }
+
+    #[test]
+    fn without_wrap_beside_the_text_starts_below_the_picture() {
+        let doc = wrapped(Wrap::None, XPos::End);
+        let pages = fresh(&doc);
+        let im = &pages.pages[0].images[0];
+        let first = pages.pages[0].lines.iter().find(|l| l.para == 2).unwrap();
+        assert!(first.y >= im.y + im.h - 0.01);
+        let doc = wrapped(Wrap::RunThrough, XPos::End);
+        let pages = fresh(&doc);
+        let first = pages.pages[0].lines.iter().find(|l| l.para == 2).unwrap();
+        let im = &pages.pages[0].images[0];
+        assert!(first.y < im.y + im.h, "text runs through it");
+    }
+
+    #[test]
+    fn incremental_and_spliced_layout_with_wrapped_pictures_equals_a_fresh_one() {
+        let mut doc = wrapped(Wrap::Parallel, XPos::End);
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        // Type in the paragraph with the picture, in the ones beside it,
+        // and in one below it.
+        for para in [2usize, 3, 4, 9] {
+            for i in 0..8 {
+                doc.para_mut(para).unwrap().insert(3 + i, 'æ');
+                let pages = e.layout(&doc, &EditHint::Para(para)).clone();
+                assert_eq!(layout_hash(&pages), layout_hash(&fresh(&doc)), "{para}/{i}");
+            }
+        }
+        // Enter in the paragraph with the picture and in the one after it.
+        for target in [2usize, 3] {
+            let Block::Para(p) = doc.blocks[target].clone() else {
+                panic!()
+            };
+            let cut = p.text.char_indices().nth(p.char_len() / 2).unwrap().0;
+            let (mut a, mut b) = (p.clone(), p.clone());
+            a.text.truncate(cut);
+            b.text = p.text[cut..].to_owned();
+            b.id = format!("{}-b", p.id);
+            b.images.clear();
+            let n = a.text.chars().count();
+            a.spans = vec![Span {
+                range: 0..n,
+                ..p.spans[0].clone()
+            }];
+            b.spans = vec![Span {
+                range: 0..b.text.chars().count(),
+                ..p.spans[0].clone()
+            }];
+            doc.blocks
+                .splice(target..=target, [Block::Para(a), Block::Para(b)]);
+            let pages = e
+                .layout(
+                    &doc,
+                    &EditHint::Splice {
+                        first: target,
+                        removed: 1,
+                        inserted: 2,
+                        flat_delta: 1,
+                    },
+                )
+                .clone();
+            assert_eq!(
+                layout_hash(&pages),
+                layout_hash(&fresh(&doc)),
+                "split {target}"
+            );
+        }
+    }
 }
