@@ -62,8 +62,10 @@ const FAMILY = 'Δstyle:text-properties|fo:font-family'
 function runHtml(r: Run): string {
   let h = esc(r.text)
   const css: string[] = []
-  if (r.color) css.push(`color:${r.color}`)
-  if (r.size) css.push(`font-size:${r.size}pt`)
+  // Values come from the document: only well-formed ones reach the attribute.
+  if (r.color && /^#[0-9a-fA-F]{3,8}$/.test(r.color)) css.push(`color:${r.color}`)
+  if (typeof r.size === 'number' && Number.isFinite(r.size) && r.size > 0)
+    css.push(`font-size:${r.size}pt`)
   const family = r.marks?.[FAMILY]
   if (family && /^[\w ,'"-]{1,80}$/.test(family))
     css.push(`font-family:${family.replace(/"/g, "'")}`)
