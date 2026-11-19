@@ -33,6 +33,7 @@
 mod format;
 mod lists;
 mod notes;
+mod paste;
 mod places;
 mod tables;
 
@@ -54,6 +55,7 @@ use skriv_model::{NodeId, Origin, Styles};
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lists::ListKind;
 pub use loro::UndoManager;
+pub use paste::{PasteBlock, PasteList, PasteRun};
 use places::Places;
 
 /// A top-level block of the body (a paragraph, section, list, table or

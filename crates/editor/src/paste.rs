@@ -1,0 +1,837 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The clipboard's structure: copying a selection as blocks (paragraphs
+//! with character runs, styles, list membership and tables), and pasting
+//! blocks at a caret, replacing the selection, as one undo step.
+//!
+//! The blocks are plain data (`serde`), so the app can make them from a
+//! selection (`copy_blocks`: also the private skriv flavour of the
+//! clipboard) or from pasted HTML (parsed in the browser) and hand them to
+//! `paste_blocks`. Pasting goes through the CRDT by node ID and one
+//! `Editor::sync` at the end, so it is incremental like any other edit.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use skriv_crdt::CrdtDoc;
+use skriv_crdt::logical::{LNode, Para, Props, Run};
+use skriv_layout::input::Snap;
+use skriv_model::NodeId;
+
+use crate::format::{self, CharProp, ValueProp};
+use crate::lists::{self, ListKind};
+use crate::tables;
+use crate::{Editor, Kind, LOCKED, Outcome, Pos, places};
+
+/// Prefix of every direct character property key in the CRDT.
+const TEXT_PROPS: &str = "Δstyle:text-properties|";
+
+/// Most cells a pasted table may have (the same limits as `insert_table`).
+const MAX_ROWS: usize = 200;
+const MAX_COLS: usize = 26;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A stretch of text with one set of character formatting.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct PasteRun {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub b: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub i: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub u: bool,
+    /// Size in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    /// `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Other direct character properties, as the CRDT keys them (copied
+    /// between skriv documents; only `Δstyle:text-properties|…` keys count).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, String>,
+}
+
+/// A list item's place: kind and nesting level (0 is the outermost list).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct PasteList {
+    pub ordered: bool,
+    #[serde(default)]
+    pub level: usize,
+}
+
+/// One block: a paragraph (with its style, heading level and list), or a
+/// table (`table[row][column]` is the cell's blocks; cells hold paragraphs).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct PasteBlock {
+    #[serde(default)]
+    pub runs: Vec<PasteRun>,
+    /// A named paragraph style from the document it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// Outline level 1 to 6, for a heading (used when the style is unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<PasteList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<Vec<Vec<Vec<PasteBlock>>>>,
+}
+
+impl PasteBlock {
+    fn structural(&self) -> bool {
+        self.list.is_some() || self.heading.is_some() || self.style.is_some()
+    }
+}
+
+/// Text as the CRDT takes it: no controls, no object placeholders.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if matches!(c, '\t' | '\n' | '\r') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|c| !c.is_control() && *c != skriv_crdt::logical::OBJ)
+        .collect()
+}
+
+fn known_keys() -> Vec<String> {
+    let mut v = Vec::new();
+    for p in [CharProp::Bold, CharProp::Italic, CharProp::Underline] {
+        v.extend(p.keys());
+    }
+    for p in [ValueProp::Size, ValueProp::Color] {
+        v.extend(p.keys());
+    }
+    v
+}
+
+/// The CRDT marks a run stands for.
+fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    for (k, v) in &r.marks {
+        if k.starts_with(TEXT_PROPS) && !k.contains("font-name") && !k.contains("rsid") {
+            m.insert(k.clone(), v.clone());
+        }
+    }
+    for (on, prop) in [
+        (r.b, CharProp::Bold),
+        (r.i, CharProp::Italic),
+        (r.u, CharProp::Underline),
+    ] {
+        if on {
+            for (k, v) in prop.marks(true) {
+                m.insert(k, v.to_owned());
+            }
+        }
+    }
+    if let Some(v) = r
+        .size
+        .and_then(|s| ValueProp::Size.parse(&format!("{s}pt")))
+    {
+        for k in ValueProp::Size.keys() {
+            m.insert(k, v.clone());
+        }
+    }
+    if let Some(v) = r.color.as_deref().and_then(|c| ValueProp::Color.parse(c)) {
+        for k in ValueProp::Color.keys() {
+            m.insert(k, v.clone());
+        }
+    }
+    m
+}
+
+/// A CRDT run as a clipboard run.
+fn paste_run(r: &Run, known: &[String]) -> PasteRun {
+    let g = |attr: &str| r.marks.get(&format!("{TEXT_PROPS}{attr}"));
+    PasteRun {
+        text: clean(&r.text),
+        b: g("fo:font-weight")
+            .is_some_and(|v| v == "bold" || v.parse::<u32>().is_ok_and(|n| n >= 600)),
+        i: g("fo:font-style").is_some_and(|v| v == "italic" || v == "oblique"),
+        u: g("style:text-underline-style").is_some_and(|v| v != "none"),
+        size: g("fo:font-size")
+            .and_then(|v| v.strip_suffix("pt"))
+            .and_then(|v| v.parse().ok()),
+        color: g("fo:color").filter(|c| c.starts_with('#')).cloned(),
+        marks: r
+            .marks
+            .iter()
+            .filter(|(k, _)| {
+                k.starts_with(TEXT_PROPS)
+                    && !known.contains(k)
+                    && !k.contains("font-name")
+                    && !k.contains("rsid")
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    }
+}
+
+/// The runs of `p` between CRDT positions `s` and `e`.
+fn slice(p: &Para, s: usize, e: usize, known: &[String]) -> Vec<PasteRun> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for r in &p.runs {
+        let n = r.text.chars().count();
+        let (lo, hi) = (at.max(s), (at + n).min(e));
+        at += n;
+        if lo >= hi {
+            continue;
+        }
+        let piece = Run {
+            text: r.text.chars().skip(lo - (at - n)).take(hi - lo).collect(),
+            marks: r.marks.clone(),
+        };
+        let run = paste_run(&piece, known);
+        if !run.text.is_empty() {
+            out.push(run);
+        }
+    }
+    out
+}
+
+impl Editor {
+    // ------------------------------------------------------------- copy
+
+    /// The selection from `a` to `b` as clipboard blocks. Paragraphs keep
+    /// their style, heading level and list kind and level; character
+    /// formatting is the direct formatting (what differs from the style).
+    /// A selection across two or more cells of one table gives the table
+    /// (whole cells, the rectangle the selection spans).
+    pub fn copy_blocks(&self, a: Pos, b: Pos) -> Vec<PasteBlock> {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let known = known_keys();
+        let paras = self.input.paras();
+        let last = b.0.min(paras.len().saturating_sub(1));
+        let mut out = Vec::new();
+        let mut f = a.0;
+        while f <= last {
+            if let Some((block, end)) = self.copy_table(f, last, &known) {
+                out.push(block);
+                f = end + 1;
+                continue;
+            }
+            let lo = if f == a.0 { a.1 } else { 0 };
+            let hi = if f == b.0 { b.1 } else { self.para_len(f) };
+            if let Some(block) = self.copy_para(f, lo, hi, &known) {
+                out.push(block);
+            }
+            f += 1;
+        }
+        out
+    }
+
+    fn copy_para(&self, f: usize, lo: usize, hi: usize, known: &[String]) -> Option<PasteBlock> {
+        let (pid, map) = self.para_at(f)?;
+        let lp = self.crdt.para(&pid)?;
+        let s = map.to_pos(lo, true, Snap::Before);
+        let e = map.to_pos(hi, false, Snap::After).max(s);
+        let mut block = self.block_of_para(&lp, slice(&lp, s, e, known));
+        // Only a paragraph taken whole brings its style and list with it.
+        if lo == 0 && hi >= self.para_len(f) {
+            block.list = self.list_of(f, &pid);
+        } else {
+            block.style = None;
+            block.heading = None;
+        }
+        Some(block)
+    }
+
+    fn block_of_para(&self, lp: &Para, runs: Vec<PasteRun>) -> PasteBlock {
+        let style = format::style_of(&lp.props).map(str::to_owned);
+        let heading = style
+            .as_deref()
+            .and_then(|s| format::outline_level(&self.styles, s))
+            .or_else(|| {
+                lp.props
+                    .get("text:outline-level")
+                    .and_then(|l| l.parse().ok())
+                    .filter(|l: &u8| (1..=6).contains(l))
+            });
+        PasteBlock {
+            runs,
+            style,
+            heading,
+            ..PasteBlock::default()
+        }
+    }
+
+    /// The list paragraph `f` is an item of: its kind and nesting level.
+    fn list_of(&self, f: usize, pid: &str) -> Option<PasteList> {
+        let kind = self.list_kind(f)?;
+        let it = self.places.items.get(pid)?;
+        let mut level = 0;
+        let mut cur = it.list.clone();
+        while let Some(parent) = self
+            .places
+            .lists
+            .get(&cur)
+            .and_then(|l| l.parent_item.clone())
+        {
+            level += 1;
+            match self
+                .places
+                .item_para
+                .get(&parent)
+                .and_then(|p| self.places.items.get(p))
+            {
+                Some(i) => cur = i.list.clone(),
+                None => break,
+            }
+        }
+        Some(PasteList {
+            ordered: kind == ListKind::Number,
+            level,
+        })
+    }
+
+    /// If paragraph `f` starts a run of paragraphs in one table that spans
+    /// two or more cells: the table block for the rectangle of cells, and
+    /// the last paragraph (up to `last`) the run covers.
+    fn copy_table(&self, f: usize, last: usize, known: &[String]) -> Option<(PasteBlock, usize)> {
+        let paras = self.input.paras();
+        let at = self.places.cells.get(&paras.get(f)?.id)?.clone();
+        let (mut r, mut c) = ((at.row, at.row), (at.col, at.col));
+        let mut end = f;
+        for (g, p) in paras.iter().enumerate().take(last + 1).skip(f + 1) {
+            match self.places.cells.get(&p.id) {
+                Some(x) if x.table == at.table => {
+                    r = (r.0.min(x.row), r.1.max(x.row));
+                    c = (c.0.min(x.col), c.1.max(x.col));
+                    end = g;
+                }
+                _ => break,
+            }
+        }
+        if r.0 == r.1 && c.0 == c.1 {
+            return None;
+        }
+        let t = self.crdt.table(&at.table)?;
+        let rows = (r.0..=r.1)
+            .map(|ri| {
+                (c.0..=c.1)
+                    .map(|ci| {
+                        let cell = &t.cells[ri][ci];
+                        cell.blocks
+                            .iter()
+                            .filter_map(|n| match n {
+                                LNode::Para(p) => {
+                                    let n = p.len();
+                                    Some(self.block_of_para(p, slice(p, 0, n, known)))
+                                }
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        Some((
+            PasteBlock {
+                table: Some(rows),
+                ..PasteBlock::default()
+            },
+            end,
+        ))
+    }
+
+    // ------------------------------------------------------------ paste
+
+    /// Replace the selection `a..b` (a caret if equal) with `blocks`, as
+    /// one undo step.
+    ///
+    /// The first block's text joins the paragraph at the caret (its style
+    /// applies only if that paragraph is empty); the last block's text joins
+    /// what followed the caret; the blocks between become paragraphs, list
+    /// items or tables after it. In a table cell, lists and tables become
+    /// paragraphs (a table's rows become one paragraph each, cells apart by a
+    /// space); in a list item, paragraphs become items.
+    pub fn paste_blocks(&mut self, a: Pos, b: Pos, blocks: &[PasteBlock], now: f64) -> Outcome {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        if blocks.is_empty() {
+            return self.refuse("nothing to paste");
+        }
+        let Some((pid, map)) = self.para_at(a.0) else {
+            return self.refuse(LOCKED);
+        };
+        if a != b {
+            if self.para_at(b.0).is_none() {
+                return self.refuse(LOCKED);
+            }
+            if (a.0..=b.0).any(|f| self.place(f) != self.place(a.0)) {
+                return self.refuse("a selection across a table can't be replaced yet");
+            }
+        }
+        let in_cell = self.place(a.0).is_some();
+        let item = self.places.items.get(&pid).cloned();
+        let blocks = flatten(blocks, in_cell, item.is_some());
+        if blocks.is_empty() {
+            return self.refuse("nothing to paste");
+        }
+
+        self.end_group();
+        self.begin(Kind::Structure, a, now);
+        let mut pos = map.to_pos(a.1.min(self.para_len(a.0)), true, Snap::After);
+        if a != b {
+            pos = self.cut(&pid, &map, a, b);
+        }
+        self.textify(&pid);
+        let Some(lp) = self.crdt.para(&pid) else {
+            return self.refuse(LOCKED);
+        };
+        let len = lp.len();
+        let (tail, head_empty) = (pos < len, pos == 0);
+        let n = blocks.len();
+        let first = &blocks[0];
+        let first_struct = first.table.is_none() && first.structural();
+        let list_inline = in_cell || item.is_some();
+        let inline = first.table.is_none()
+            && (!first_struct
+                || (head_empty && (first.list.is_none() || list_inline))
+                || (tail && !head_empty));
+        let split = tail && (n >= 2 || !inline || (first_struct && head_empty));
+
+        // The paragraph after the caret, if the pasted blocks go between.
+        let mut q: Option<String> = None;
+        if split {
+            let qid = NodeId::mint().0;
+            let ok = match &item {
+                Some(it) => {
+                    let runs = places::tail(&lp, pos);
+                    self.crdt.delete_text(&pid, pos, len - pos);
+                    let node = LNode::Container {
+                        id: NodeId::mint().0,
+                        kind: "item".into(),
+                        props: places::copy_props(&it.props),
+                        children: vec![LNode::Para(Para {
+                            id: qid.clone(),
+                            props: places::copy_props(&lp.props),
+                            runs,
+                        })],
+                    };
+                    let ok = self.crdt.insert_after(&it.item, &node);
+                    let mut after = qid.clone();
+                    for r in &it.rest {
+                        if self.crdt.move_block_after(r, &after) {
+                            after = r.clone();
+                        }
+                    }
+                    ok
+                }
+                None => self.crdt.split_para(&pid, pos, &qid),
+            };
+            if !ok {
+                return self.refuse("the paragraph can't be split here");
+            }
+            q = Some(qid);
+        }
+
+        // The first block, into the paragraph at the caret.
+        let mut end: (String, usize) = (pid.clone(), pos);
+        let mut rest = &blocks[..];
+        if inline {
+            end.1 = self.put_runs(&pid, pos, &first.runs);
+            if head_empty
+                && (split || !tail)
+                && let Some((name, _)) = self.resolve_style(first)
+            {
+                self.apply_style(&pid, &name);
+            }
+            rest = &blocks[1..];
+        }
+        let merge_last = q.is_some() && rest.last().is_some_and(|l| l.table.is_none());
+        let (middle, last) = if merge_last {
+            (&rest[..rest.len() - 1], rest.last())
+        } else {
+            (rest, None)
+        };
+
+        // The blocks between, as nodes after the paragraph (or its item).
+        let base = self.base_props(&lp);
+        let mut after = item.as_ref().map_or(pid.clone(), |it| it.item.clone());
+        let mut names = Vec::new();
+        let cell_props = self.cell_props();
+        let mut i = 0;
+        let mut trailing_table = false;
+        while i < middle.len() {
+            let blk = &middle[i];
+            trailing_table = false;
+            if let Some(rows) = &blk.table {
+                if names.is_empty() {
+                    let l = self.crdt.read();
+                    tables::table_names(&l.body, &mut names);
+                }
+                let cells: Vec<Vec<Vec<Para>>> = rows
+                    .iter()
+                    .take(MAX_ROWS)
+                    .map(|row| {
+                        row.iter()
+                            .take(MAX_COLS)
+                            .map(|c| {
+                                c.iter()
+                                    .filter(|b| b.table.is_none())
+                                    .map(|b| self.new_para(b, &cell_props))
+                                    .collect()
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let cols = cells.iter().map(Vec::len).max().unwrap_or(0);
+                if cells.is_empty() || cols == 0 {
+                    i += 1;
+                    continue;
+                }
+                let cells: Vec<Vec<Vec<Para>>> = cells
+                    .into_iter()
+                    .map(|mut r| {
+                        r.resize(cols, Vec::new());
+                        r
+                    })
+                    .collect();
+                let (table, entries) = self.new_table(&names, cells.len(), cols, Some(&cells));
+                if let Some(LNode::Para(p)) = table
+                    .cells
+                    .last()
+                    .and_then(|r| r.last())
+                    .and_then(|c| c.blocks.last())
+                {
+                    end = (p.id.clone(), p.len());
+                }
+                for e in entries {
+                    let key = format!("auto:{:05}", 90_000 + self.styles.content_automatic.len());
+                    self.crdt
+                        .put_style(&key, &skriv_crdt::codec::style_json(&e));
+                    self.styles.content_automatic.push(e);
+                }
+                self.styles_added = true;
+                names.push(table.props.get("table:name").cloned().unwrap_or_default());
+                let id = table.id.clone();
+                if self.crdt.insert_after(&after, &LNode::Table(table)) {
+                    after = id;
+                    trailing_table = true;
+                }
+                i += 1;
+            } else if blk.list.is_some() && !in_cell {
+                let mut j = i;
+                while j < middle.len() && middle[j].list.is_some() && middle[j].table.is_none() {
+                    j += 1;
+                }
+                let run = &middle[i..j];
+                let min = run
+                    .iter()
+                    .filter_map(|b| b.list.as_ref())
+                    .map(|l| l.level)
+                    .min();
+                let items: Vec<(usize, ListKind, Para)> = run
+                    .iter()
+                    .map(|b| {
+                        let l = b.list.as_ref().expect("list blocks");
+                        let kind = if l.ordered {
+                            ListKind::Number
+                        } else {
+                            ListKind::Bullet
+                        };
+                        (l.level - min.unwrap_or(0), kind, self.new_para(b, &base))
+                    })
+                    .collect();
+                if let Some((_, _, p)) = items.last() {
+                    end = (p.id.clone(), p.len());
+                }
+                let list = self.list_node(&items, 0);
+                // In a list item the items join the list; elsewhere the
+                // list is a new block.
+                let nodes = match (&item, list) {
+                    (Some(_), LNode::Container { children, .. }) => children,
+                    (_, list) => vec![list],
+                };
+                for node in nodes {
+                    let id = node.id().to_owned();
+                    if self.crdt.insert_after(&after, &node) {
+                        after = id;
+                    }
+                }
+                i = j;
+            } else {
+                let para = self.new_para(blk, &base);
+                end = (para.id.clone(), para.len());
+                let node = match &item {
+                    Some(it) => lists::container(
+                        "item",
+                        places::copy_props(&it.props),
+                        vec![LNode::Para(para)],
+                    ),
+                    None => LNode::Para(para),
+                };
+                let id = node.id().to_owned();
+                if self.crdt.insert_after(&after, &node) {
+                    after = id;
+                }
+                i += 1;
+            }
+        }
+
+        // The last block, in front of what followed the caret; or room to
+        // keep typing after a table that ends what was pasted.
+        if let (Some(qid), Some(l)) = (&q, last) {
+            end = (qid.clone(), self.put_runs(qid, 0, &l.runs));
+        } else if trailing_table {
+            match &q {
+                Some(qid) => end = (qid.clone(), 0),
+                None => {
+                    let para = Para {
+                        id: NodeId::mint().0,
+                        props: base.clone(),
+                        runs: Vec::new(),
+                    };
+                    end = (para.id.clone(), 0);
+                    self.crdt.insert_after(&after, &LNode::Para(para));
+                }
+            }
+        }
+        // A list or table that stood in for an empty paragraph replaces it.
+        if !inline && head_empty && !list_inline {
+            self.crdt.delete_block(&pid);
+        }
+
+        let hint = self.sync();
+        let caret = self
+            .input
+            .paras()
+            .iter()
+            .position(|p| p.id == end.0)
+            .map_or(a, |f| (f, self.map(f).to_offset(end.1)));
+        let out = self.finish(hint, true, caret);
+        self.end_group();
+        out
+    }
+
+    /// Delete `a..b` without opening a step or syncing; the CRDT position
+    /// in paragraph `pid` (the one `a` is in) the caret is at afterwards.
+    fn cut(&mut self, pid: &str, map: &skriv_layout::input::ParaMap, a: Pos, b: Pos) -> usize {
+        let s = map.to_pos(a.1, true, Snap::Before);
+        let Some((pb, mb)) = self.para_at(b.0) else {
+            return s;
+        };
+        if a.0 == b.0 {
+            let e = map.to_pos(b.1, false, Snap::After);
+            if e > s {
+                self.crdt.delete_text(pid, s, e - s);
+            }
+            return s;
+        }
+        let middle: Vec<String> = ((a.0 + 1)..b.0)
+            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
+            .collect();
+        let len_a = self.crdt.para_len(pid).unwrap_or(s);
+        if len_a > s {
+            self.crdt.delete_text(pid, s, len_a - s);
+        }
+        let e = mb.to_pos(b.1, false, Snap::After);
+        if e > 0 {
+            self.crdt.delete_text(&pb, 0, e);
+        }
+        for id in &middle {
+            self.crdt.delete_block(id);
+        }
+        if !self.crdt.join_para(&pb) {
+            self.merge_into(pid, &pb);
+        }
+        s
+    }
+
+    /// Insert `runs` into paragraph `pid` at CRDT position `at`, with their
+    /// own formatting and none of what the text around passes on. Returns
+    /// the position after them.
+    fn put_runs(&mut self, pid: &str, mut at: usize, runs: &[PasteRun]) -> usize {
+        for r in runs {
+            let text = clean(&r.text);
+            let n = text.chars().count();
+            if n == 0 {
+                continue;
+            }
+            self.crdt.insert_text(pid, at, &text);
+            let want = run_marks(r);
+            if let Some(p) = self.crdt.para(pid) {
+                let mut keys: Vec<String> = p
+                    .runs
+                    .iter()
+                    .flat_map(|r| r.marks.keys().cloned())
+                    .collect();
+                keys.sort();
+                keys.dedup();
+                for k in keys {
+                    if !want.contains_key(&k) {
+                        self.crdt.mark(pid, at, at + n, &k, None);
+                    }
+                }
+            }
+            for (k, v) in &want {
+                self.crdt.mark(pid, at, at + n, k, Some(v));
+            }
+            at += n;
+        }
+        at
+    }
+
+    /// The style (and outline level) a block asks for, if the document has
+    /// it: its own named style, or the heading style of its level.
+    fn resolve_style(&self, b: &PasteBlock) -> Option<(String, Option<u8>)> {
+        if let Some(n) = &b.style
+            && self.styles.find("paragraph", n).is_some()
+        {
+            return Some((n.clone(), format::outline_level(&self.styles, n)));
+        }
+        let h = b.heading.filter(|h| (1..=6).contains(h))?;
+        let all = format::styles(&self.styles);
+        let exact = format!("Heading_20_{h}");
+        all.iter()
+            .find(|s| s.name == exact)
+            .or_else(|| all.iter().find(|s| s.level == Some(h)))
+            .map(|s| (s.name.clone(), s.level))
+    }
+
+    /// Properties for paragraphs made next to `lp`: its own, minus what
+    /// belongs to one place (a page break) and what makes it a heading.
+    fn base_props(&self, lp: &Para) -> Props {
+        let mut p = places::copy_props(&lp.props);
+        for k in [
+            "Δ@style:master-page-name",
+            "Δstyle:paragraph-properties|fo:break-before",
+        ] {
+            p.remove(k);
+        }
+        if p.contains_key("@h") {
+            for k in ["@h", "text:outline-level", "@style", "text:style-name"] {
+                p.remove(k);
+            }
+            let next = format::style_of(&lp.props)
+                .and_then(|s| format::style_attr(&self.styles, s, "style:next-style-name"));
+            if let Some(n) = next {
+                p.insert("@style".into(), n.to_owned());
+            }
+        }
+        p
+    }
+
+    /// A new paragraph for `b`: its style if the document has it, else
+    /// `base`.
+    fn new_para(&self, b: &PasteBlock, base: &Props) -> Para {
+        let props = match self.resolve_style(b) {
+            Some((name, level)) => {
+                let mut p = Props::new();
+                p.insert("@style".into(), name);
+                if let Some(l) = level {
+                    p.insert("@h".into(), "1".into());
+                    p.insert("text:outline-level".into(), l.to_string());
+                }
+                p
+            }
+            None => base.clone(),
+        };
+        Para {
+            id: NodeId::mint().0,
+            props,
+            runs: b
+                .runs
+                .iter()
+                .filter_map(|r| {
+                    let text = clean(&r.text);
+                    (!text.is_empty()).then(|| Run {
+                        text,
+                        marks: run_marks(r),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// Paragraphs in a new table's cells take the cell paragraph style
+    /// unless they ask for their own.
+    fn cell_props(&self) -> Props {
+        let mut p = Props::new();
+        if self.styles.find("paragraph", "Table_20_Contents").is_some() {
+            p.insert("text:style-name".into(), "Table_20_Contents".into());
+        }
+        p
+    }
+
+    /// A list of `items` (level, kind, paragraph), from `level` on: items
+    /// deeper than the level are nested in the item before them.
+    fn list_node(&mut self, items: &[(usize, ListKind, Para)], level: usize) -> LNode {
+        let kind = items.first().map_or(ListKind::Bullet, |i| i.1);
+        let mut children = Vec::new();
+        let mut i = 0;
+        while i < items.len() {
+            let para = items[i].2.clone();
+            i += 1;
+            let mut j = i;
+            while j < items.len() && items[j].0 > level {
+                j += 1;
+            }
+            let mut kids = vec![LNode::Para(para)];
+            if j > i {
+                kids.push(self.list_node(&items[i..j], level + 1));
+            }
+            children.push(lists::container("item", Props::new(), kids));
+            i = j;
+        }
+        let mut props = Props::new();
+        props.insert("text:style-name".into(), self.list_style(kind));
+        lists::container("list", props, children)
+    }
+}
+
+/// The blocks as the destination can take them: in a table cell or a list
+/// item, a table becomes one paragraph per row (cells apart by a space); in
+/// a cell, lists become plain paragraphs.
+fn flatten(blocks: &[PasteBlock], in_cell: bool, in_item: bool) -> Vec<PasteBlock> {
+    let mut out = Vec::new();
+    for b in blocks {
+        match &b.table {
+            Some(rows) if in_cell || in_item => {
+                for row in rows {
+                    let mut runs: Vec<PasteRun> = Vec::new();
+                    for cell in row {
+                        let text: Vec<PasteRun> = cell
+                            .iter()
+                            .flat_map(|p| {
+                                let mut r = p.runs.clone();
+                                r.push(PasteRun {
+                                    text: " ".into(),
+                                    ..PasteRun::default()
+                                });
+                                r
+                            })
+                            .collect();
+                        runs.extend(text);
+                    }
+                    while runs.last().is_some_and(|r| r.text == " ") {
+                        runs.pop();
+                    }
+                    out.push(PasteBlock {
+                        runs,
+                        ..PasteBlock::default()
+                    });
+                }
+            }
+            _ => {
+                let mut b = b.clone();
+                if in_cell {
+                    b.list = None;
+                }
+                out.push(b);
+            }
+        }
+    }
+    out
+}

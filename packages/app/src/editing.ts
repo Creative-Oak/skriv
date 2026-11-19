@@ -19,6 +19,13 @@
 // paragraph's start, deleting a selection) are handled here. Every edit
 // goes to the core, which answers with the pages to redraw.
 
+import {
+  type Block,
+  blocksFromClipboard,
+  blocksToHtml,
+  blocksToText,
+  isPlainText,
+} from './clipboard'
 import type { Align, CharValues, Doc, Outcome, Pending, Pos } from './core'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
@@ -74,6 +81,8 @@ export class Editing {
   composing: Pos | null = null
   /** Formatting chosen at the caret, for what is typed next. */
   pending: Pending = {}
+  /** Until when the next paste is plain text (Shift+Ctrl/Cmd+V). */
+  private plainUntil = 0
   readonly surface: Surface
   readonly useEC: boolean
   /** What the next edit is called, for "Fortrudt: …" (see `label`). */
@@ -682,6 +691,8 @@ export class Editing {
       return this.heading(Number(digit[1]), now)
     }
     const k = e.key.toLowerCase()
+    // Shift+Ctrl/Cmd+V: the paste that follows is plain text.
+    if (mod && e.shiftKey && k === 'v') this.plainUntil = performance.now() + 1500
     if (mod && k === 'a') {
       e.preventDefault()
       const last = this.lastShown()
@@ -801,26 +812,90 @@ export class Editing {
 
   // ------------------------------------------------------------- clipboard
 
-  /** Plain text in and out, for both surfaces alike. */
+  /**
+   * Copy, cut and paste, for both surfaces alike (see `clipboard.ts`): plain
+   * text, HTML and skriv's own blocks go out; skriv's blocks, then HTML,
+   * then plain text come in. Shift+Ctrl/Cmd+V pastes plain text.
+   */
   private clipboard(): void {
     const inside = (e: Event) => this.host.docEl.contains(e.target as Node)
+    const put = (e: ClipboardEvent) => {
+      const [a, b] = this.ordered()
+      const blocks = this.doc.copyBlocks(a, b)
+      const dt = e.clipboardData
+      if (!dt) return
+      dt.setData('text/plain', this.selectedText())
+      if (blocks.length === 0) return
+      dt.setData('text/html', blocksToHtml(blocks))
+      try {
+        dt.setData('application/x-skriv', JSON.stringify(blocks))
+      } catch {
+        // A browser that takes only standard types: the HTML carries them.
+      }
+    }
     document.addEventListener('copy', (e) => {
       if (!inside(e) || this.collapsed()) return
       e.preventDefault()
-      e.clipboardData?.setData('text/plain', this.selectedText())
+      put(e)
     })
     document.addEventListener('cut', (e) => {
       if (!inside(e) || this.collapsed()) return
       e.preventDefault()
-      e.clipboardData?.setData('text/plain', this.selectedText())
+      put(e)
       this.deleteSelection(e.timeStamp)
     })
     document.addEventListener('paste', (e) => {
       if (!inside(e)) return
       e.preventDefault()
-      const text = e.clipboardData?.getData('text/plain') ?? ''
-      if (text) this.typeText(text.replace(/\r\n?/g, '\n'), e.timeStamp)
+      const dt = e.clipboardData
+      if (!dt) return
+      const plain = this.plainUntil > performance.now()
+      this.plainUntil = 0
+      const text = dt.getData('text/plain').replace(/\r\n?/g, '\n')
+      if (!plain) {
+        const blocks = blocksFromClipboard(dt)
+        if (blocks && !isPlainText(blocks)) {
+          this.pasteBlocks(blocks, e.timeStamp, text)
+          return
+        }
+        // One plain paragraph in HTML: the text, as it is typed.
+        if (blocks && !text) {
+          this.pasteText(blocksToText(blocks), e.timeStamp)
+          return
+        }
+      }
+      if (text) this.pasteText(text, e.timeStamp)
     })
+  }
+
+  /** Plain text: what is typed, but a selection and the text are one undo step. */
+  private pasteText(text: string, now: number): void {
+    if (this.collapsed()) {
+      this.typeText(text, now)
+      return
+    }
+    this.pasteBlocks(
+      text.split('\n').map((line) => ({ runs: line ? [{ text: line }] : [] })),
+      now,
+      text,
+    )
+  }
+
+  /**
+   * Replace the selection with blocks, as one undo step. Bold, italic and
+   * headings may need a face that is still coming: wait for it. A paste the
+   * core refuses (across a table's cells) falls back to the text.
+   */
+  pasteBlocks(blocks: Block[], now: number, text = ''): void {
+    const formatted = blocks.some(
+      (b) => b.heading || b.style || b.table || b.runs?.some((r) => r.b || r.i),
+    )
+    if (formatted && this.waitForFaces(() => this.pasteBlocks(blocks, performance.now(), text)))
+      return
+    const [a, b] = this.ordered()
+    this.named('Indsæt')
+    if (this.edit(() => this.doc.pasteBlocks(a, b, blocks, now))) return
+    if (text) this.typeText(text, now)
   }
 }
 

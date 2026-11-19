@@ -600,6 +600,46 @@ impl Session {
         self.edit(|e| e.set_align(a, b, align, now))
     }
 
+    /// How many edits were followed incrementally and how many derived the
+    /// whole document again (JSON `[incremental, full]`), for measuring.
+    pub fn derivations(&self) -> String {
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.derivations()))
+            .unwrap_or_else(|| "[0,0]".into())
+    }
+
+    /// The selection from (fa, oa) to (fb, ob) as clipboard blocks (JSON:
+    /// an array of `{runs: [{text, b?, i?, u?, size?, color?, marks?}],
+    /// style?, heading?, list?: {ordered, level}, table?: [[[block]]]}`).
+    pub fn copy_blocks(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.copy_blocks((fa, oa), (fb, ob))))
+            .unwrap_or_else(|| "[]".into())
+    }
+
+    /// Replace the selection from (fa, oa) to (fb, ob) with clipboard blocks
+    /// (the JSON `copy_blocks` gives) as one undo step.
+    pub fn paste_blocks(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        blocks: &str,
+        now: f64,
+    ) -> String {
+        match serde_json::from_str::<Vec<skriv_editor::PasteBlock>>(blocks) {
+            Ok(b) => self.edit(|e| e.paste_blocks((fa, oa), (fb, ob), &b, now)),
+            Err(err) => json(&Outcome {
+                ok: false,
+                error: Some(format!("not clipboard blocks: {err}")),
+                ..Outcome::default()
+            }),
+        }
+    }
+
     /// The formatting from (fa, oa) to (fb, ob), or at a caret (JSON):
     /// `{bold, italic, underline, size, mixed_size, direct_size, color,
     /// mixed_color, direct_color, align}`.

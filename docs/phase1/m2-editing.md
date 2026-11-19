@@ -154,7 +154,7 @@ measures this.
 - **Formatting** (bold, italic, styles), lists (Enter in a list item adds a
   paragraph to the item, not a new item), tables (rows, columns), images:
   milestone 3.
-- **Clipboard is plain text.**
+- **Clipboard** (was plain text): now keeps formatting, lists and tables; see m3-formatting.md.
 - **The core is 1.98 MB gzipped (1.44 MB brotli)**, down from 2.54 MB in
   milestone 8 ([m8-size.md](m8-size.md)): `wasm-opt`, no `zopfli`, `opt-level
   = "s"` for Loro and the font stack. Loro is still the largest part;

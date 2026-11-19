@@ -62,7 +62,7 @@ fn splits_cols(t: &LTable, at: usize) -> bool {
 }
 
 /// The first paragraph of a cell.
-fn first_para(c: &LCell) -> Option<&str> {
+pub(crate) fn first_para(c: &LCell) -> Option<&str> {
     c.blocks.iter().find_map(|b| match b {
         LNode::Para(p) => Some(p.id.as_str()),
         _ => None,
@@ -90,7 +90,7 @@ fn top_level_of(l: &LDoc, pid: &str) -> Option<String> {
 }
 
 /// Every `table:name` in the document.
-fn table_names(nodes: &[LNode], out: &mut Vec<String>) {
+pub(crate) fn table_names(nodes: &[LNode], out: &mut Vec<String>) {
     for n in nodes {
         match n {
             LNode::Table(t) => {
@@ -345,9 +345,53 @@ impl Editor {
             return self.refuse(LOCKED);
         };
         let last_in_body = l.body.last().is_some_and(|n| n.id() == anchor);
-        // Free names: the table, its style, its cell style.
         let mut names = Vec::new();
         table_names(&l.body, &mut names);
+        let (table, entries) = self.new_table(&names, rows, cols, None);
+        let tid = table.id.clone();
+        let first_para = first_para(&table.cells[0][0]).map(str::to_owned);
+
+        self.begin(Kind::Structure, (flat, 0), now);
+        for e in entries {
+            let key = format!("auto:{:05}", 90_000 + self.styles.content_automatic.len());
+            self.crdt.put_style(&key, &codec::style_json(&e));
+            self.styles.content_automatic.push(e);
+        }
+        self.styles_added = true;
+        if !self.crdt.insert_after(&anchor, &LNode::Table(table)) {
+            self.end_group();
+            return self.refuse(LOCKED);
+        }
+        if last_in_body {
+            // Room to keep typing after a table that ends the document.
+            self.crdt.insert_para_after(
+                &tid,
+                &Para {
+                    id: NodeId::mint().0,
+                    props: Props::new(),
+                    runs: Vec::new(),
+                },
+            );
+        }
+        let hint = self.sync();
+        let caret = first_para
+            .and_then(|id| self.input.paras().iter().position(|p| p.id == id))
+            .unwrap_or(flat);
+        self.finish(hint, true, (caret, 0))
+    }
+
+    /// A table of `rows` by `cols` cells in LibreOffice's default look, and
+    /// the two automatic styles it needs (not yet added to the document).
+    /// `names` are the table names the document uses. `content`, if given,
+    /// holds each cell's paragraphs (`content[row][col]`).
+    pub(crate) fn new_table(
+        &self,
+        names: &[String],
+        rows: usize,
+        cols: usize,
+        content: Option<&[Vec<Vec<Para>>]>,
+    ) -> (LTable, [StyleEntry; 2]) {
+        // Free names: the table, its style, its cell style.
         let n = (1..)
             .find(|n| {
                 let name = format!("Table{n}");
@@ -397,10 +441,10 @@ impl Editor {
         let width = cm(body / cols as f32);
         let mut grid = Vec::new();
         let mut row_ids = Vec::new();
-        for _ in 0..rows {
+        for r in 0..rows {
             let rid = NodeId::mint().0;
             let mut row = Vec::new();
-            for cid in &col_ids {
+            for (c, cid) in col_ids.iter().enumerate() {
                 let mut cell = skriv_crdt::new_cell(&format!("{rid}|{cid}"), None);
                 cell.props
                     .insert("table:style-name".into(), cell_style.clone());
@@ -412,7 +456,12 @@ impl Editor {
                     "@order".into(),
                     "table:style-name office:value-type calcext:value-type".into(),
                 );
-                if let Some(LNode::Para(p)) = cell.blocks.first_mut()
+                let given = content
+                    .and_then(|t| t.get(r)?.get(c))
+                    .filter(|p| !p.is_empty());
+                if let Some(paras) = given {
+                    cell.blocks = paras.iter().cloned().map(LNode::Para).collect();
+                } else if let Some(LNode::Para(p)) = cell.blocks.first_mut()
                     && let Some(s) = para_style
                 {
                     p.props.insert("text:style-name".into(), s.into());
@@ -436,34 +485,6 @@ impl Editor {
             rows: row_ids,
             cells: grid,
         };
-        let first_para = first_para(&table.cells[0][0]).map(str::to_owned);
-
-        self.begin(Kind::Structure, (flat, 0), now);
-        for e in entries {
-            let key = format!("auto:{:05}", 90_000 + self.styles.content_automatic.len());
-            self.crdt.put_style(&key, &codec::style_json(&e));
-            self.styles.content_automatic.push(e);
-        }
-        self.styles_added = true;
-        if !self.crdt.insert_after(&anchor, &LNode::Table(table)) {
-            self.end_group();
-            return self.refuse(LOCKED);
-        }
-        if last_in_body {
-            // Room to keep typing after a table that ends the document.
-            self.crdt.insert_para_after(
-                &tid,
-                &Para {
-                    id: NodeId::mint().0,
-                    props: Props::new(),
-                    runs: Vec::new(),
-                },
-            );
-        }
-        let hint = self.sync();
-        let caret = first_para
-            .and_then(|id| self.input.paras().iter().position(|p| p.id == id))
-            .unwrap_or(flat);
-        self.finish(hint, true, (caret, 0))
+        (table, entries)
     }
 }

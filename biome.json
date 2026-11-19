@@ -12,6 +12,7 @@
       "!**/dist",
       "!**/node_modules",
       "!**/target",
+      "!packages/app/e2e/fixtures/clipboard",
       "!fidelity/reports",
       "!fidelity/work"
     ]

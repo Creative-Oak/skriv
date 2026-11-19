@@ -9,6 +9,7 @@
 
 import './style.css'
 import { announce, keysDialog, regions } from './a11y'
+import { blocksToHtml, htmlToBlocks } from './clipboard'
 import { type Align, Doc, type Omissions, type Outcome, start } from './core'
 import { Editing, type TableOp } from './editing'
 import { Flow } from './flow'
@@ -251,7 +252,16 @@ async function open(
   // For measuring and debugging in development builds only.
   if (import.meta.env.DEV)
     Object.assign(window, {
-      skriv: { doc, editing, flow, session, proofing, local, print: printStats },
+      skriv: {
+        doc,
+        editing,
+        flow,
+        session,
+        proofing,
+        local,
+        print: printStats,
+        clipboard: { htmlToBlocks, blocksToHtml },
+      },
     })
   editing.focus()
   local.begin({ name, title, odt: bytes, handle: h, restored })

@@ -1,0 +1,350 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The clipboard: copying a selection as blocks, pasting blocks.
+
+use super::*;
+
+fn run(text: &str) -> PasteRun {
+    PasteRun {
+        text: text.into(),
+        ..PasteRun::default()
+    }
+}
+
+fn bold(text: &str) -> PasteRun {
+    PasteRun {
+        b: true,
+        ..run(text)
+    }
+}
+
+fn para(runs: Vec<PasteRun>) -> PasteBlock {
+    PasteBlock {
+        runs,
+        ..PasteBlock::default()
+    }
+}
+
+fn heading(level: u8, text: &str) -> PasteBlock {
+    PasteBlock {
+        heading: Some(level),
+        ..para(vec![run(text)])
+    }
+}
+
+fn item(text: &str, ordered: bool, level: usize) -> PasteBlock {
+    PasteBlock {
+        list: Some(PasteList { ordered, level }),
+        ..para(vec![run(text)])
+    }
+}
+
+fn text_of(b: &PasteBlock) -> String {
+    b.runs.iter().map(|r| r.text.as_str()).collect()
+}
+
+/// Everything a paste can change, per paragraph: text, heading, label.
+fn shape(ed: &Editor) -> Vec<String> {
+    ed.input()
+        .paras()
+        .iter()
+        .map(|p| format!("{}|{:?}|{:?}", p.text, p.style.heading, p.style.label))
+        .collect()
+}
+
+#[test]
+fn a_formatted_paste_is_one_undo_step_and_survives_saving() {
+    let mut ed = open(&letter());
+    ed.set_verify(true);
+    let flat = long_para(&ed, 60);
+    let before = shape(&ed);
+    let blocks = vec![
+        para(vec![run("Først "), bold("fed")]),
+        heading(1, "Overskrift"),
+        item("punkt et", false, 0),
+        item("punkt to", false, 1),
+        item("punkt tre", false, 0),
+        para(vec![run("sidst")]),
+    ];
+    let out = ed.paste_blocks((flat, 10), (flat, 10), &blocks, 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    ed.check_derived().unwrap();
+    let t = texts(&ed);
+    assert!(t[flat].ends_with("Først fed"), "{:?}", t[flat]);
+    assert_eq!(t[flat + 1], "Overskrift");
+    assert_eq!(ed.input().paras()[flat + 1].style.heading, Some(1));
+    assert_eq!(t[flat + 2], "punkt et");
+    assert!(ed.list_kind(flat + 2).is_some());
+    assert!(ed.list_kind(flat + 3).is_some());
+    assert!(t[flat + 5].starts_with("sidst"), "{:?}", t[flat + 5]);
+    let n = t[flat].chars().count();
+    assert!(ed.has((flat, n - 3), (flat, n), CharProp::Bold));
+    assert!(!ed.has((flat, 10), (flat, 15), CharProp::Bold));
+    assert_eq!(out.caret, (flat + 5, 5), "the caret is after the paste");
+
+    let re = save_and_reopen(&mut ed);
+    assert_eq!(shape(&re), shape(&ed));
+    assert!(re.has((flat, n - 3), (flat, n), CharProp::Bold));
+    assert!(re.list_kind(flat + 2).is_some());
+    assert!(re.list_kind(flat + 3).is_some());
+    re.check_derived().unwrap();
+
+    // One undo takes all of it away; redo brings it back.
+    assert!(ed.undo().ok);
+    assert_eq!(shape(&ed), before);
+    ed.check_derived().unwrap();
+    assert!(ed.redo().ok);
+    assert_eq!(texts(&ed)[flat + 1], "Overskrift");
+}
+
+/// Headings, bold runs and paragraphs (no new list style) are spliced in:
+/// no full derive. So are items of a kind the document already has.
+#[test]
+fn a_paste_is_incremental() {
+    let mut ed = open(&letter());
+    ed.set_verify(true);
+    let flat = long_para(&ed, 60);
+    let full = ed.derivations().1;
+    let blocks: Vec<PasteBlock> = (0..20)
+        .map(|i| {
+            if i % 5 == 0 {
+                heading(2, &format!("Rubrik {i}"))
+            } else {
+                para(vec![run("tekst "), bold("fed"), run(" og mere")])
+            }
+        })
+        .collect();
+    assert!(ed.paste_blocks((flat, 10), (flat, 10), &blocks, 0.0).ok);
+    assert_eq!(ed.derivations().1, full, "no full derive");
+
+    let mut ed = sample("lists-multilevel-numbering.odt");
+    ed.set_verify(true);
+    let flat = (0..ed.input().paras().len())
+        .find(|f| ed.list_kind(*f) == Some(ListKind::Number))
+        .expect("a numbered item");
+    let full = ed.derivations().1;
+    let blocks = [
+        item("ét", true, 0),
+        item("to", true, 1),
+        para(vec![run("tre")]),
+    ];
+    assert!(ed.paste_blocks((flat, 0), (flat, 0), &blocks, 0.0).ok);
+    assert_eq!(ed.derivations().1, full, "no full derive");
+}
+
+#[test]
+fn a_paste_replaces_a_selection_across_paragraphs_in_one_step() {
+    let mut ed = open(&letter());
+    ed.set_verify(true);
+    let flat = long_para(&ed, 40);
+    let before = shape(&ed);
+    let last = (flat + 2).min(ed.input().paras().len() - 1);
+    assert!(
+        (flat..=last).all(|f| ed.place(f).is_none()),
+        "body paragraphs"
+    );
+    let out = ed.paste_blocks(
+        (flat, 4),
+        (last, 3),
+        &[para(vec![run("ét")]), para(vec![bold("to")])],
+        0.0,
+    );
+    assert!(out.ok, "{:?}", out.error);
+    ed.check_derived().unwrap();
+    let t = texts(&ed);
+    assert!(t[flat].ends_with("ét"));
+    assert!(t[flat + 1].starts_with("to"));
+    assert!(ed.undo().ok, "the deletion and the paste are one step");
+    assert_eq!(shape(&ed), before);
+}
+
+#[test]
+fn pasting_in_a_list_item_makes_items_and_in_a_cell_makes_paragraphs() {
+    let mut ed = sample("lists-multilevel-numbering.odt");
+    ed.set_verify(true);
+    let flat = ed
+        .input()
+        .paras()
+        .iter()
+        .position(|p| p.style.label.is_some() && p.text.chars().count() > 8)
+        .expect("an item");
+    let n = ed.input().paras().len();
+    let out = ed.paste_blocks(
+        (flat, 3),
+        (flat, 3),
+        &[
+            para(vec![run("a")]),
+            para(vec![run("b")]),
+            para(vec![run("c")]),
+        ],
+        0.0,
+    );
+    assert!(out.ok, "{:?}", out.error);
+    ed.check_derived().unwrap();
+    assert_eq!(ed.input().paras().len(), n + 2);
+    for f in flat..=flat + 2 {
+        assert!(ed.input().paras()[f].style.label.is_some(), "item {f}");
+    }
+    let re = save_and_reopen(&mut ed);
+    assert_eq!(shape(&re), shape(&ed));
+
+    let mut ed = sample("tables-widths-merged.odt");
+    ed.set_verify(true);
+    let cell = cell_flat(&ed, 0, 0);
+    let rows = vec![vec![vec![para(vec![run("x")])], vec![para(vec![run("y")])]]];
+    let out = ed.paste_blocks(
+        (cell, 0),
+        (cell, 0),
+        &[
+            heading(2, "Rubrik"),
+            item("punkt", false, 0),
+            PasteBlock {
+                table: Some(rows),
+                ..PasteBlock::default()
+            },
+        ],
+        0.0,
+    );
+    assert!(out.ok, "{:?}", out.error);
+    ed.check_derived().unwrap();
+    let t = texts(&ed);
+    assert_eq!(&t[cell..cell + 2], ["Rubrik", "punkt"]);
+    assert!(
+        t[cell + 2].starts_with("x y"),
+        "the last block joins what followed the caret"
+    );
+    assert_eq!(ed.input().paras()[cell].style.heading, Some(2));
+    let re = save_and_reopen(&mut ed);
+    assert_eq!(shape(&re), shape(&ed));
+    assert!(ed.undo().ok);
+    assert!(!texts(&ed).contains(&"Rubrik".to_owned()));
+}
+
+#[test]
+fn a_pasted_table_has_its_content_and_survives_saving() {
+    let mut ed = sample("styles-inheritance-and-direct-formatting.odt");
+    ed.set_verify(true);
+    let flat = (0..ed.input().paras().len())
+        .find(|f| ed.editable(*f) && !ed.input().paras()[*f].text.is_empty())
+        .unwrap();
+    let before = shape(&ed);
+    let cell = |s: &str| {
+        vec![PasteBlock {
+            runs: vec![bold(s)],
+            ..PasteBlock::default()
+        }]
+    };
+    let table = PasteBlock {
+        table: Some(vec![vec![cell("A"), cell("B")], vec![cell("1"), cell("2")]]),
+        ..PasteBlock::default()
+    };
+    let end = ed.para_len(flat);
+    let out = ed.paste_blocks((flat, end), (flat, end), &[table], 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    ed.check_derived().unwrap();
+    let (_, start, t) = first_table(&ed);
+    assert_eq!(grid(&t), vec![vec!["A", "B"], vec!["1", "2"]]);
+    assert!(ed.has((start, 0), (start, 1), CharProp::Bold));
+    assert!(
+        t.rows[1][1].borders.iter().all(Option::is_some),
+        "the default look"
+    );
+    let re = save_and_reopen(&mut ed);
+    assert_eq!(grid(&first_table(&re).2), grid(&t));
+    assert!(re.has((start, 0), (start, 1), CharProp::Bold));
+    assert!(ed.undo().ok);
+    assert_eq!(shape(&ed), before);
+}
+
+#[test]
+fn copying_a_formatted_range_and_pasting_it_elsewhere_keeps_the_formatting() {
+    let mut ed = open(&letter());
+    ed.set_verify(true);
+    let flat = long_para(&ed, 60);
+    assert!(
+        ed.format((flat, 2), (flat, 8), CharProp::Bold, true, 0.0)
+            .ok
+    );
+    assert!(
+        ed.format((flat, 5), (flat, 12), CharProp::Italic, true, 10.0)
+            .ok
+    );
+    assert!(
+        ed.format_value(
+            (flat, 0),
+            (flat, 4),
+            ValueProp::Color,
+            Some("#cc0000"),
+            20.0
+        )
+        .ok
+    );
+    let last = flat + 1;
+    let blocks = ed.copy_blocks((flat, 0), (last, 5));
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks[0].runs.iter().any(|r| r.b));
+    assert!(blocks[0].runs.iter().any(|r| r.i));
+    assert!(
+        blocks[0]
+            .runs
+            .iter()
+            .any(|r| r.color.as_deref() == Some("#cc0000"))
+    );
+    assert_eq!(
+        text_of(&blocks[1]),
+        ed.input().paras()[last]
+            .text
+            .chars()
+            .take(5)
+            .collect::<String>()
+    );
+    // Through JSON, as the clipboard carries it.
+    let json = serde_json::to_string(&blocks).unwrap();
+    let blocks: Vec<PasteBlock> = serde_json::from_str(&json).unwrap();
+    let to = ed.input().paras().len() - 1;
+    let at = ed.para_len(to);
+    let out = ed.paste_blocks((to, at), (to, at), &blocks, 30.0);
+    assert!(out.ok, "{:?}", out.error);
+    ed.check_derived().unwrap();
+    // The first block joined the last paragraph.
+    assert!(ed.has((to, at + 2), (to, at + 8), CharProp::Bold));
+    assert!(ed.has((to, at + 5), (to, at + 12), CharProp::Italic));
+    assert!(!ed.has((to, at + 12), (to, at + 14), CharProp::Italic));
+    let v = ed.char_values((to, at), (to, at + 3));
+    assert_eq!(v.color.as_deref(), Some("#cc0000"));
+    let re = save_and_reopen(&mut ed);
+    assert!(re.has((to, at + 2), (to, at + 8), CharProp::Bold));
+    assert_eq!(
+        re.char_values((to, at), (to, at + 3)).color.as_deref(),
+        Some("#cc0000")
+    );
+}
+
+#[test]
+fn copying_a_list_and_a_table_gives_their_structure() {
+    let ed = sample("lists-multilevel-numbering.odt");
+    let items: Vec<usize> = (0..ed.input().paras().len())
+        .filter(|f| ed.list_kind(*f).is_some())
+        .collect();
+    let (a, b) = (items[0], *items.last().unwrap());
+    let blocks = ed.copy_blocks((a, 0), (b, 0));
+    assert!(
+        blocks
+            .iter()
+            .any(|b| b.list.as_ref().is_some_and(|l| l.level > 0))
+    );
+    assert!(blocks.iter().all(|b| b.table.is_none()));
+
+    let ed = sample("tables-widths-merged.odt");
+    let (_, start, t) = first_table(&ed);
+    let n: usize = t.rows.iter().flatten().map(|c| c.paras.len()).sum();
+    let blocks = ed.copy_blocks((start, 0), (start + n - 1, 0));
+    assert_eq!(blocks.len(), 1);
+    let rows = blocks[0].table.as_ref().expect("a table");
+    assert_eq!(rows.len(), t.rows.len());
+    // A selection inside one cell is paragraphs, not a table.
+    let one = ed.copy_blocks((start, 0), (start, 1));
+    assert!(one.iter().all(|b| b.table.is_none()));
+}

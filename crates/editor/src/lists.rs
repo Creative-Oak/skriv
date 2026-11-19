@@ -44,7 +44,7 @@ impl ListKind {
 }
 
 /// The kind of list style `name` is (its first level).
-fn kind_of(styles: &Styles, name: &str) -> Option<ListKind> {
+pub(crate) fn kind_of(styles: &Styles, name: &str) -> Option<ListKind> {
     let ls = styles.list_style(name)?;
     match ls.level(1)?.kind {
         ListLevelKind::Bullet => Some(ListKind::Bullet),
@@ -111,7 +111,7 @@ fn copy_para(p: &Para) -> Para {
     }
 }
 
-fn container(kind: &str, props: Props, children: Vec<LNode>) -> LNode {
+pub(crate) fn container(kind: &str, props: Props, children: Vec<LNode>) -> LNode {
     LNode::Container {
         id: NodeId::mint().0,
         kind: kind.into(),
@@ -123,7 +123,7 @@ fn container(kind: &str, props: Props, children: Vec<LNode>) -> LNode {
 impl Editor {
     /// The list style of `kind` to use for a new list: one the document's
     /// lists already use, or any of that kind, or a new automatic one.
-    fn list_style(&mut self, kind: ListKind) -> String {
+    pub(crate) fn list_style(&mut self, kind: ListKind) -> String {
         let used = self
             .places
             .lists

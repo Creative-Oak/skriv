@@ -12,7 +12,7 @@ ODT, beautiful by default, versioned, local-first and calm.
 ## Where we are: Phase 1, milestone 2
 
 **Open, edit and save an ODT in the browser.** Text editing (typing, Enter,
-Backspace, selection, plain-text clipboard, undo) on skriv's own layout,
+Backspace, selection, a clipboard that keeps formatting, lists and tables, undo) on skriv's own layout,
 with the document held in Loro. Saving keeps every untouched part of the
 file byte for byte: over 476 of LibreOffice's own test files, edited and
 saved, 147,225 of 147,225 untouched elements survived, and LibreOffice

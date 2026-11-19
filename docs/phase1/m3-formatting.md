@@ -220,3 +220,78 @@ opaque.
 - Enter in a list item, joins across list items, multi-paragraph
   deletes, list changes and undo still re-derive the whole document.
 - Lists inside table cells can't be made yet.
+
+## Clipboard
+
+Copy, cut and paste carry structure and formatting, between skriv documents
+and to and from other applications. Code: `crates/editor/src/paste.rs`
+(`copy_blocks`, `paste_blocks`), `packages/app/src/clipboard.ts` (HTML in and
+out), `editing.ts` (the events).
+
+**Flavours out (copy and cut).**
+
+| Flavour | Content |
+|---|---|
+| `text/plain` | The selected text, paragraphs apart by line breaks (as before). |
+| `text/html` | `p`, `h1` to `h6` (by outline level), nested `ul`/`ol`/`li`, `table` (whole cells), `b`, `i`, `u`, and an inline `style` (`color`, `font-size`, `font-family`) only where the text has them directly. One plain paragraph is bare inline HTML in a `span`. |
+| skriv's blocks | JSON: per paragraph its runs (text, bold, italic, underline, size, colour, other direct character properties), named style, heading level, list kind and level; a table (the rectangle of cells, whole cells) if the selection spans two or more cells of one table. Only a paragraph taken whole brings its style, heading and list; a partial first or last paragraph is just text. |
+
+**The private flavour.** It travels as JSON in a `data-skriv` attribute on
+the HTML's outermost element, and is also set as `application/x-skriv` where
+the browser accepts it. Only standard types are certain to cross the
+clipboard: Safari and Firefox drop or rewrite custom types set from a copy
+event, and Chromium keeps custom types only for `web `-prefixed ones written
+through the asynchronous Clipboard API, which needs a user gesture and
+permission. The HTML attribute works everywhere and cannot go stale (a copy
+from another application replaces the HTML, and the attribute with it).
+Not tested against the real system clipboard in Firefox or Safari: tests use
+synthetic `ClipboardEvent`s with a `DataTransfer`.
+
+**Paste** prefers `application/x-skriv`, then `data-skriv` in the HTML, then
+the HTML, then plain text. Shift+Ctrl/Cmd+V (a keydown flag for the paste
+event that follows) pastes plain text. HTML is parsed with `DOMParser` into
+an inert document; nothing is inserted into the page. The blocks go to the
+core in one call, which replaces the selection and inserts them as one undo
+step through `Editor::sync` (incremental).
+
+| In the HTML | Becomes |
+|---|---|
+| `p`, `div`, `li`, `br`, `pre` lines | paragraphs (`br` ends a paragraph: the clipboard has no soft line break) |
+| `h1` to `h6` | the document's Heading N style (by outline level) |
+| `b`/`strong`, `i`/`em`, `u`/`ins`; `font-weight` 600 or more or `bold`, `font-style: italic`, `text-decoration: underline` | bold, italic, underline; `font-weight: normal` turns it off (Google Docs' wrapper) |
+| `ul`/`ol` nested, also directly inside each other (LibreOffice, Google Docs) | list items by level, bullet or number; Word's `mso-list` paragraphs (level from `levelN`, kind from the marker) |
+| `table` | a skriv table with the cell text (default borders); `th` is bold; nested tables become one paragraph per row; a one-cell layout table is its content |
+| `color` (style or `font`) | text colour, unless black or near white; not in headings (their style's) |
+
+Dropped: scripts, styles, images, iframes, forms, `nav`, hidden elements,
+links (the text stays), font sizes and families, classes, backgrounds, `o:p`,
+conditional comments, Word's list-marker spans.
+
+Where the caret is: the first block's text joins the paragraph at the caret
+(its style applies only if that paragraph is empty); the last block joins
+what followed the caret (which keeps its paragraph's style); blocks between
+become paragraphs, list items or tables. In a table cell, lists and tables
+become plain paragraphs (a table's rows one paragraph each, cells apart by a
+space). In a list item, paragraphs become items. A table or list pasted into
+an empty body paragraph replaces it. A selection is replaced in the same
+undo step; a selection across table cells is refused (falls back to text).
+Table rows and columns are capped at 200 and 26; row and column spans are
+ignored.
+
+**Sources tested** (fixtures in `packages/app/e2e/fixtures/clipboard/`):
+LibreOffice (its HTML export of an ODT; clipboard HTML has the same shape),
+Word desktop (`mso-list`, `o:p`, conditional comments, `StartFragment`),
+Word on the web, Google Docs (`docs-internal-guid` wrapper, `font-weight:700`
+spans), and a web page with scripts, an image, an iframe and event handlers
+(nothing runs or loads). The Word and Google Docs fixtures are written from
+the applications' known formats, not captured from them.
+
+**Verification.** `cargo test -p skriv-editor tests::paste`: one undo step,
+`check_derived`, save and reopen (formatting, list kind, table), a selection
+across paragraphs, items, cells, copy then paste through JSON, no full derive.
+`clipboard.spec.ts`: the parser per source, paste per source, copy flavours,
+three ways a skriv copy arrives, cut, Shift+V, cell, item, heading, undo,
+plain text. Pasting 50 formatted paragraphs (5 headings) into the 100-page
+letter, Chromium: 64 ms for the event (core 68 ms on a second paste), no full
+derive. A paste that needs a list style the document lacks adds one and
+derives the whole document, as making a list does.

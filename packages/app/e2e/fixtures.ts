@@ -13,9 +13,21 @@ export interface Options {
   input: 'default' | 'textarea'
 }
 
+/** A clipboard block, as the core and `clipboard.ts` have them. */
+export interface Blk {
+  runs?: { text: string; b?: boolean; i?: boolean; u?: boolean; size?: number; color?: string }[]
+  style?: string
+  heading?: number
+  list?: { ordered: boolean; level: number }
+  table?: Blk[][][]
+}
+
 /** The state the dev build exposes; only what the tests read. */
 interface Hook {
+  clipboard: { htmlToBlocks(html: string): Blk[]; blocksToHtml(blocks: Blk[]): string }
   doc: {
+    copyBlocks(a: [number, number], b: [number, number]): Blk[]
+    length(flat: number): number
     paras: { id: string; label: string | null; indent: number; h: number; locked: boolean }[]
     sizes: [number, number][]
     flatOf: Map<string, number>
@@ -27,6 +39,7 @@ interface Hook {
     structure: { t: string; rows?: { paras: { flat: number }[] }[][] }[]
   }
   editing: {
+    host: { flowEl: HTMLElement }
     anchor: [number, number]
     head: [number, number]
     useEC: boolean
@@ -34,7 +47,12 @@ interface Hook {
     focus(): void
     select(a: [number, number], h?: [number, number], keepGoal?: boolean, scroll?: boolean): void
   }
-  session: { missing_faces(): string; needed_faces(): string }
+  session: {
+    missing_faces(): string
+    needed_faces(): string
+    derivations(): string
+    paste_blocks(a: number, b: number, c: number, d: number, json: string, now: number): string
+  }
   local: { state: 'idle' | 'stored' | 'failed' | 'off' }
   print: { pages: number; ms: number; prints: number }
   proofing: {
@@ -181,6 +199,47 @@ export class App {
         b.t === 'table' && b.rows ? [b.rows.map((r) => r.map((c) => c.paras[0]?.flat ?? -1))] : [],
       ),
     )
+  }
+
+  /** Dispatch a paste event carrying the given flavours at the document. */
+  async paste(data: { text?: string; html?: string; skriv?: string }): Promise<void> {
+    await this.page.evaluate((d) => {
+      const dt = new DataTransfer()
+      if (d.text !== undefined) dt.setData('text/plain', d.text)
+      if (d.html !== undefined) dt.setData('text/html', d.html)
+      if (d.skriv !== undefined) dt.setData('application/x-skriv', d.skriv)
+      window.skriv.editing.host.flowEl.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
+      )
+    }, data)
+  }
+
+  /** Dispatch a copy (or cut) event and return what the app put on the clipboard. */
+  copy(cut = false): Promise<{ text: string; html: string; skriv: string }> {
+    return this.page.evaluate((c) => {
+      const dt = new DataTransfer()
+      window.skriv.editing.host.flowEl.dispatchEvent(
+        new ClipboardEvent(c ? 'cut' : 'copy', {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      return {
+        text: dt.getData('text/plain'),
+        html: dt.getData('text/html'),
+        skriv: dt.getData('application/x-skriv'),
+      }
+    }, cut)
+  }
+
+  /** The document (or paragraphs `from` to the end) as clipboard blocks. */
+  blocks(from = 0): Promise<Blk[]> {
+    return this.page.evaluate((f) => {
+      const { doc } = window.skriv
+      const last = doc.paras.length - 1
+      return doc.copyBlocks([f, 0], [last, doc.length(last)])
+    }, from)
   }
 
   /** Open the Tabel menu and choose `label`. */

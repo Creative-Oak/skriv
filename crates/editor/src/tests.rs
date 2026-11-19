@@ -2083,3 +2083,5 @@ fn hidden_paragraphs_are_kept_untouched_and_locked() {
     assert_eq!(texts(&back), ["Første", "Skjult tekst", "Ny Tredje"]);
     assert!(back.input().paras()[1].hidden);
 }
+
+mod paste;

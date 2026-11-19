@@ -8,6 +8,7 @@
 // From Spike 2's view B (`prototypes/view/web/src/shared/engine.ts`).
 
 import init, { Session } from '@skriv/core'
+import type { Block } from './clipboard'
 import { setPages } from './geometry'
 
 /**
@@ -586,6 +587,16 @@ export class Doc {
   insert(at: Pos, text: string, now: number, pending: Pending = {}): Outcome {
     if (Object.keys(pending).length === 0) return JSON.parse(this.s.insert(at[0], at[1], text, now))
     return JSON.parse(this.s.insert_formatted(at[0], at[1], text, JSON.stringify(pending), now))
+  }
+
+  /** The range as clipboard blocks (paragraphs, styles, lists, tables). */
+  copyBlocks(a: Pos, b: Pos): Block[] {
+    return JSON.parse(this.s.copy_blocks(a[0], a[1], b[0], b[1]))
+  }
+
+  /** Replace the range with clipboard blocks: one undo step. */
+  pasteBlocks(a: Pos, b: Pos, blocks: Block[], now: number): Outcome {
+    return JSON.parse(this.s.paste_blocks(a[0], a[1], b[0], b[1], JSON.stringify(blocks), now))
   }
 
   /** Bold (0), italic (1) or underline (2) on or off over a range. */
