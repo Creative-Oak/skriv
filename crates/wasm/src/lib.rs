@@ -208,7 +208,7 @@ impl Session {
 
     /// The block structure, for the semantic DOM (JSON):
     /// `[{t:"p", ...para}, {t:"table", id, cols, rows:[[{span, paras:[para]}]]}]`
-    /// where `para = {id, flat, h, label, indent, locked}`.
+    /// where `para = {id, flat, h, label, indent, locked, hidden}`.
     pub fn structure(&self) -> String {
         let Some(ed) = &self.ed else {
             return "[]".into();
@@ -218,7 +218,7 @@ impl Session {
             let v = serde_json::json!({
                 "id": p.id, "flat": flat, "h": p.style.heading.unwrap_or(0),
                 "label": p.style.label, "indent": p.style.indent_left,
-                "locked": !ed.editable(flat),
+                "locked": !ed.editable(flat), "hidden": p.hidden,
             });
             flat += 1;
             v

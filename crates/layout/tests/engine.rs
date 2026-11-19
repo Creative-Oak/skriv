@@ -1354,3 +1354,222 @@ mod split_and_wrap {
         }
     }
 }
+
+/// The y of each page's first line, as laid out with the greedy breaker.
+fn first_ys(doc: &skriv_layout::input::Doc) -> Vec<f32> {
+    let mut e = Paginator::new(test_fonts());
+    e.breaker = Breaker::Greedy;
+    let pages = e.layout(doc, &EditHint::Full);
+    pages
+        .pages
+        .iter()
+        .map(|p| p.lines.iter().map(|l| l.y).fold(f32::MAX, f32::min))
+        .collect()
+}
+
+fn with_space_before(n: usize, sb: f32) -> skriv_layout::input::Doc {
+    use skriv_layout::input::Block;
+    let mut doc = small(n, false);
+    // Paragraphs only (a table's cells sit lower than the page's top).
+    doc.blocks.retain(|b| matches!(b, Block::Para(_)));
+    for b in &mut doc.blocks {
+        if let Block::Para(p) = b {
+            p.style.space_before = sb;
+        }
+    }
+    doc
+}
+
+#[test]
+fn the_first_page_keeps_the_first_paragraphs_space_before() {
+    // LibreOffice: the space before the first paragraph stays at the top of
+    // page 1, but is dropped at the top of a page the text ran over to.
+    let none = first_ys(&with_space_before(60, 0.0));
+    let some = first_ys(&with_space_before(60, 10.0));
+    assert!(none.len() >= 3 && some.len() >= 3);
+    assert!((some[0] - none[0] - 10.0).abs() < 0.01, "{some:?} {none:?}");
+    for (k, y) in some.iter().enumerate().skip(1) {
+        assert!((y - none[1]).abs() < 0.01, "page {k}: {some:?}");
+    }
+}
+
+#[test]
+fn a_manual_page_break_keeps_the_space_before() {
+    use skriv_layout::input::Block;
+    let base = first_ys(&with_space_before(8, 10.0));
+    let mut doc = with_space_before(8, 10.0);
+    let Block::Para(p) = &mut doc.blocks[3] else {
+        panic!("a paragraph")
+    };
+    p.style.page_break_before = true;
+    let ys = first_ys(&doc);
+    assert_eq!(ys.len(), 2, "{ys:?}");
+    assert!((ys[1] - (base[0] - 10.0 + 10.0)).abs() < 0.01, "{ys:?}");
+    // Without the space it would sit 10 pt higher.
+    let mut doc = with_space_before(8, 10.0);
+    let Block::Para(p) = &mut doc.blocks[3] else {
+        panic!("a paragraph")
+    };
+    p.style.page_break_before = true;
+    p.style.space_before = 0.0;
+    assert!((first_ys(&doc)[1] - (ys[1] - 10.0)).abs() < 0.01);
+}
+
+#[test]
+fn a_new_page_style_keeps_the_space_before() {
+    use skriv_layout::input::{Block, PageFormat};
+    let mut doc = with_space_before(8, 10.0);
+    doc.formats = ["Standard", "Other"]
+        .map(|n| PageFormat {
+            name: n.into(),
+            spec: doc.page,
+            ..Default::default()
+        })
+        .to_vec();
+    let Block::Para(p) = &mut doc.blocks[3] else {
+        panic!("a paragraph")
+    };
+    p.master = Some("Other".into());
+    let ys = first_ys(&doc);
+    assert_eq!(ys.len(), 2, "{ys:?}");
+    let Block::Para(p) = &mut doc.blocks[3] else {
+        panic!("a paragraph")
+    };
+    p.style.space_before = 0.0;
+    assert!((ys[1] - first_ys(&doc)[1] - 10.0).abs() < 0.01);
+}
+
+#[test]
+fn kept_space_before_splices_like_a_fresh_layout() {
+    use skriv_layout::input::Block;
+    let fresh = |doc: &skriv_layout::input::Doc| {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        layout_hash(e.layout(doc, &EditHint::Full))
+    };
+    let mut doc = with_space_before(60, 10.0);
+    let Block::Para(p) = &mut doc.blocks[20] else {
+        panic!("a paragraph")
+    };
+    p.style.page_break_before = true;
+    let mut e = Paginator::new(test_fonts());
+    e.breaker = Breaker::Greedy;
+    e.layout(&doc, &EditHint::Full);
+    // Edit the first paragraph (grows it, shifts everything), the one with
+    // the break, and one after it.
+    for target in [0usize, 20, 33] {
+        let Block::Para(p) = &mut doc.blocks[target] else {
+            continue;
+        };
+        p.text
+            .push_str(" og lidt mere tekst for at gøre afsnittet længere");
+        let n = p.text.chars().count();
+        p.spans = vec![skriv_layout::input::Span {
+            range: 0..n,
+            ..p.spans[0].clone()
+        }];
+        let pages = e.layout(&doc, &EditHint::Para(target));
+        assert_eq!(layout_hash(pages), fresh(&doc), "edit in block {target}");
+    }
+    // Make the first paragraph one with a break (nothing changes), and
+    // remove the break again: the state after each edit is the fresh one.
+    let Block::Para(p) = &mut doc.blocks[0] else {
+        panic!("a paragraph")
+    };
+    p.style.page_break_before = true;
+    let pages = e.layout(&doc, &EditHint::Para(0));
+    assert_eq!(layout_hash(pages), fresh(&doc), "break on the first");
+}
+
+#[test]
+fn hidden_paragraphs_take_no_room_and_stay_in_the_document() {
+    use skriv_layout::input::Block;
+    let mut shown = small(30, false);
+    let mut doc = shown.clone();
+    // Hide every third body paragraph.
+    let mut hid = Vec::new();
+    for (i, b) in doc.blocks.iter_mut().enumerate() {
+        if let Block::Para(p) = b
+            && i % 3 == 1
+        {
+            p.hidden = true;
+            hid.push(p.id.clone());
+        }
+    }
+    assert!(!hid.is_empty());
+    // The same document without them lays out the same (by line positions).
+    let flat: Vec<String> = doc.paras().iter().map(|p| p.id.clone()).collect();
+    shown.blocks.retain(|b| match b {
+        Block::Para(p) => !hid.contains(&p.id),
+        _ => true,
+    });
+    let lines = |d: &skriv_layout::input::Doc| {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        let pages = e.layout(d, &EditHint::Full);
+        pages
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(n, p)| {
+                p.lines
+                    .iter()
+                    .map(move |l| (n, l.id.clone(), l.y.to_bits()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (lines(&doc), lines(&shown));
+    assert_eq!(a, b);
+    assert!(a.iter().all(|(_, id, _)| !hid.contains(id)));
+    // Flat indexes are those of the document that holds them.
+    assert_eq!(doc.paras().len(), flat.len());
+    let mut e = Paginator::new(test_fonts());
+    let pages = e.layout(&doc, &EditHint::Full);
+    let hidden_flat = flat.iter().position(|id| *id == hid[0]).unwrap();
+    assert!(locate(pages, hidden_flat, 0).is_none());
+}
+
+#[test]
+fn hiding_a_paragraph_splices_like_a_fresh_layout() {
+    use skriv_layout::input::Block;
+    let fresh = |doc: &skriv_layout::input::Doc| {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        layout_hash(e.layout(doc, &EditHint::Full))
+    };
+    let mut doc = small(60, false);
+    let mut e = Paginator::new(test_fonts());
+    e.breaker = Breaker::Greedy;
+    e.layout(&doc, &EditHint::Full);
+    for target in [2usize, 3, 31] {
+        let Block::Para(p) = &mut doc.blocks[target] else {
+            continue;
+        };
+        p.hidden = !p.hidden;
+        let flat = doc.block_starts()[target];
+        let pages = e.layout(&doc, &EditHint::Para(flat));
+        assert_eq!(layout_hash(pages), fresh(&doc), "hide block {target}");
+    }
+}
+
+#[test]
+fn a_hidden_paragraph_still_starts_a_page_and_the_next_one_drops_its_space() {
+    use skriv_layout::input::Block;
+    // LibreOffice: a page break on hidden text still breaks the page; what
+    // follows is reached by the break, but not as the break's own paragraph.
+    let mut doc = with_space_before(8, 10.0);
+    let Block::Para(p) = &mut doc.blocks[3] else {
+        panic!("a paragraph")
+    };
+    p.hidden = true;
+    p.style.page_break_before = true;
+    let ys = first_ys(&doc);
+    assert_eq!(ys.len(), 2, "{ys:?}");
+    assert!((ys[1] - first_ys(&with_space_before(8, 0.0))[0]).abs() < 0.01);
+    // In a hidden section (the importer clears the break) it does not.
+    let Block::Para(p) = &mut doc.blocks[3] else {
+        panic!("a paragraph")
+    };
+    p.style.page_break_before = false;
+    assert_eq!(first_ys(&doc).len(), 1);
+}

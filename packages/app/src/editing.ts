@@ -119,7 +119,7 @@ export class Editing {
     this.measure()
     const first = Math.max(
       0,
-      doc.paras.findIndex((p) => !p.locked),
+      doc.paras.findIndex((p) => !p.locked && !p.hidden),
     )
     this.select([first, 0], [first, 0], false, false)
   }
@@ -547,11 +547,32 @@ export class Editing {
     return line ? [line.s, line.e] : [0, this.doc.length(pos[0])]
   }
 
+  /** The first and last paragraphs that are shown (not hidden text). */
+  private firstShown(): number {
+    return Math.max(
+      0,
+      this.doc.paras.findIndex((p) => !p.hidden),
+    )
+  }
+
+  private lastShown(): number {
+    return Math.max(
+      0,
+      this.doc.paras.findLastIndex((p) => !p.hidden),
+    )
+  }
+
   private step(pos: Pos, dir: number, word: boolean): Pos {
     const [p, o] = pos
     const text = [...this.doc.text(p)]
+    // Hidden paragraphs have no lines to stand in: the caret goes past them.
+    const shown = (q: number) => !this.doc.paras[q]?.hidden
     if (dir < 0) {
-      if (o === 0) return p > 0 ? [p - 1, this.doc.length(p - 1)] : pos
+      if (o === 0) {
+        let q = p - 1
+        while (q >= 0 && !shown(q)) q--
+        return q >= 0 ? [q, this.doc.length(q)] : pos
+      }
       let k = o - 1
       if (word) {
         while (k > 0 && /\s/.test(text[k] ?? '')) k--
@@ -559,7 +580,11 @@ export class Editing {
       }
       return [p, k]
     }
-    if (o >= text.length) return p + 1 < this.doc.paras.length ? [p + 1, 0] : pos
+    if (o >= text.length) {
+      let q = p + 1
+      while (q < this.doc.paras.length && !shown(q)) q++
+      return q < this.doc.paras.length ? [q, 0] : pos
+    }
     let k = o + 1
     if (word) {
       while (k < text.length && !/\s/.test(text[k] ?? '')) k++
@@ -602,10 +627,10 @@ export class Editing {
         return
       }
       case 'Home':
-        return move(mod ? [0, 0] : [this.head[0], this.lineEnds(this.head)[0]])
+        return move(mod ? [this.firstShown(), 0] : [this.head[0], this.lineEnds(this.head)[0]])
       case 'End': {
         if (mod) {
-          const last = this.doc.paras.length - 1
+          const last = this.lastShown()
           return move([last, this.doc.length(last)])
         }
         return move([this.head[0], this.lineEnds(this.head)[1]])
@@ -659,8 +684,8 @@ export class Editing {
     const k = e.key.toLowerCase()
     if (mod && k === 'a') {
       e.preventDefault()
-      const last = this.doc.paras.length - 1
-      return this.select([0, 0], [last, this.doc.length(last)], false, false)
+      const last = this.lastShown()
+      return this.select([this.firstShown(), 0], [last, this.doc.length(last)], false, false)
     }
     if (mod && k === 'z') {
       e.preventDefault()

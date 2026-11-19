@@ -2033,3 +2033,53 @@ fn edits_in_a_split_row_and_beside_a_wrapped_picture_stay_consistent() {
         "text beside the picture"
     );
 }
+
+/// A paragraph with hidden text (a style with `text:display="none"`) stays
+/// in the file untouched, is held like an opaque paragraph (the editor won't
+/// change it, so the caret never enters it) and has no lines.
+#[test]
+fn hidden_paragraphs_are_kept_untouched_and_locked() {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+    let ns = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0""#;
+    let hidden = r#"<text:p text:style-name="Hid">Skjult tekst</text:p>"#;
+    let content = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content {ns} office:version="1.3"><office:automatic-styles><style:style style:name="Hid" style:family="paragraph"><style:text-properties text:display="none"/></style:style></office:automatic-styles><office:body><office:text><text:p>Første</text:p>{hidden}<text:p>Tredje</text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    w.start_file("mimetype", stored).unwrap();
+    w.write_all(b"application/vnd.oasis.opendocument.text")
+        .unwrap();
+    w.start_file("content.xml", SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(content.as_bytes()).unwrap();
+    w.start_file("META-INF/manifest.xml", SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.4"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/></manifest:manifest>"#).unwrap();
+    let bytes = w.finish().unwrap().into_inner();
+
+    let mut ed = open(&bytes);
+    assert_eq!(texts(&ed), ["Første", "Skjult tekst", "Tredje"]);
+    assert!(ed.input().paras()[1].hidden);
+    assert!(!ed.editable(1) && ed.editable(0) && ed.editable(2));
+    // No lines for it; the others are laid out one after the other.
+    let ys: Vec<(usize, f32)> = ed.pages().pages[0]
+        .lines
+        .iter()
+        .map(|l| (l.para, l.y))
+        .collect();
+    assert_eq!(ys.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [0, 2]);
+    // Edits around it leave it as it was, byte for byte.
+    ed.insert((2, 0), "Ny ", 0.0);
+    let s = ed.save().unwrap();
+    assert!(
+        s.content_xml.contains(hidden),
+        "the hidden paragraph is kept as it was: {}",
+        s.content_xml
+    );
+    let back = open(&s.bytes);
+    assert_eq!(texts(&back), ["Første", "Skjult tekst", "Ny Tredje"]);
+    assert!(back.input().paras()[1].hidden);
+}

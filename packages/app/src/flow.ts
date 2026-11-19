@@ -157,6 +157,9 @@ export class Flow {
     const el = document.createElement(p.h ? `h${Math.min(p.h, 6)}` : 'p')
     el.dataset.id = p.id
     if (p.locked) el.dataset.locked = ''
+    // Hidden text takes no room and has no lines: keep it out of the
+    // accessibility tree too.
+    if (p.hidden) el.hidden = true
     this.paraEls.set(p.id, el)
     return el
   }

@@ -2248,6 +2248,7 @@ dependencies = [
  "skriv-layout",
  "skriv-model",
  "skriv-odf",
+ "zip",
 ]
 
 [[package]]

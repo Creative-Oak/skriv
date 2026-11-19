@@ -374,6 +374,8 @@ struct Builder<'a> {
     /// configuration in its style): LibreOffice collects those at the end
     /// of the section, which we don't place, so they are left out.
     end_section: std::cell::Cell<usize>,
+    /// Inside a section with `text:display="none"`: nothing in it is shown.
+    hidden_section: std::cell::Cell<usize>,
 }
 
 /// One paragraph's layout input (with its [`input::ParaMap`]), resolved
@@ -392,6 +394,7 @@ pub fn para(
         omitted: RefCell::default(),
         furniture: false,
         end_section: Default::default(),
+        hidden_section: Default::default(),
     };
     b.para(p, label, list_indent)
 }
@@ -462,6 +465,7 @@ pub fn blocks(styles: &Styles, body_width: f32, body: &[Block]) -> (Vec<input::B
         omitted: RefCell::default(),
         furniture: false,
         end_section: Default::default(),
+        hidden_section: Default::default(),
     };
     let mut out = Vec::new();
     b.blocks(body, &mut out, &mut ListCtx::default());
@@ -512,6 +516,7 @@ fn page_format(styles: &Styles, m: &MasterPage, omitted: &RefCell<Omissions>) ->
         omitted: RefCell::new(Omissions::default()),
         furniture: true,
         end_section: Default::default(),
+        hidden_section: Default::default(),
     };
     let content = |hf: &Option<HeaderFooter>| match hf {
         None => input::Content::Absent,
@@ -579,7 +584,12 @@ impl Builder<'_> {
                     });
                     self.end_section
                         .set(self.end_section.get() + usize::from(own_endnotes));
+                    let hidden = s.attrs.get("text:display") == Some("none");
+                    self.hidden_section
+                        .set(self.hidden_section.get() + usize::from(hidden));
                     self.blocks(&s.blocks, out, lists);
+                    self.hidden_section
+                        .set(self.hidden_section.get() - usize::from(hidden));
                     self.end_section
                         .set(self.end_section.get() - usize::from(own_endnotes));
                 }
@@ -912,7 +922,22 @@ impl Builder<'_> {
         acc.map.label = label_for_map;
         acc.map.list_indent = list_indent;
         self.inlines(&p.content, &base, &mut acc);
+        // Hidden text (ODF 1.3, 20.376 `text:display`) in the paragraph's
+        // own text properties hides the whole paragraph, as does text that
+        // is all in hidden spans; LibreOffice lays out neither (an empty one
+        // included). A paragraph style's `text:display="true"` undoes it.
+        // LibreOffice still honours a page break and a page style named on a
+        // hidden paragraph, but not those inside a hidden section.
+        let in_hidden_section = self.hidden_section.get() > 0;
+        let (mut style, master) = (style, master.filter(|_| !in_hidden_section));
+        if in_hidden_section {
+            style.page_break_before = false;
+        }
+        let hidden = in_hidden_section
+            || get(&ch, "style:text-properties", "text:display") == Some("none")
+            || self.all_hidden(&p.content, false) == Some(true);
         input::Para {
+            hidden,
             id: p.meta.id.0.clone(),
             text: acc.text,
             spans: acc.spans,
@@ -923,6 +948,38 @@ impl Builder<'_> {
             fields: acc.fields,
             map: acc.map,
         }
+    }
+
+    /// Whether the inlines have text and all of it is hidden: `Some(true)`
+    /// if all are, `Some(false)` if something shows, `None` if nothing
+    /// carries text. `inherited` is the hiding of the enclosing span.
+    fn all_hidden(&self, v: &[Inline], inherited: bool) -> Option<bool> {
+        let mut seen = None;
+        for i in v {
+            let r = match i {
+                Inline::Text(t) if t.text.is_empty() => None,
+                Inline::Span(s) | Inline::Link(s) => {
+                    let ch = chain(self.styles, "text", s.style_name());
+                    let hid = match get(&ch, "style:text-properties", "text:display") {
+                        Some("none") => true,
+                        Some(_) => false,
+                        None => inherited,
+                    };
+                    self.all_hidden(&s.content, hid)
+                }
+                Inline::Bookmark(_)
+                | Inline::ChangeMark(_)
+                | Inline::AnnotationEnd(_)
+                | Inline::Annotation(_) => None,
+                _ => Some(inherited),
+            };
+            match (seen, r) {
+                (_, Some(false)) => return Some(false),
+                (_, Some(true)) => seen = Some(true),
+                _ => {}
+            }
+        }
+        seen
     }
 
     fn push(acc: &mut Acc, s: &str, cs: &CharStyle) {

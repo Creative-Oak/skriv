@@ -140,6 +140,11 @@ struct Flow {
     /// whether it is the first page in it.
     master: usize,
     first: bool,
+    /// The page is the first of the document or began with a manual break
+    /// or a new page style: LibreOffice keeps the first paragraph's space
+    /// before at its top (it drops it at the top of a page reached by the
+    /// text running over).
+    keep: bool,
 }
 
 /// How many wrapped pictures one page keeps track of at a time.
@@ -310,6 +315,7 @@ impl Paginator {
                 .hash(&mut h);
         }
         format!("{:?}", p.style).hash(&mut h);
+        p.hidden.hash(&mut h);
         format!("{:?}", p.images).hash(&mut h);
         width.to_bits().hash(&mut h);
         (self.breaker == Breaker::Greedy, self.hyphenate, self.shrink).hash(&mut h);
@@ -564,6 +570,21 @@ impl Paginator {
     }
 
     fn break_para(&mut self, p: &Para, width: f32, wrap: Option<(f32, &[Obstacle])>) -> ParaBox {
+        if p.hidden {
+            // Not laid out: no lines, no room, no breaks.
+            return ParaBox {
+                lines: Vec::new(),
+                space_before: 0.0,
+                space_after: 0.0,
+                keep_with_next: false,
+                page_break_before: false,
+                widows: 2,
+                orphans: 2,
+                width,
+                lead: 0.0,
+                anchored: Vec::new(),
+            };
+        }
         let st = &p.style;
         let cls = self.shape(p);
         let first_width = width - st.indent_left - st.indent_right - st.first_line;
@@ -1003,7 +1024,7 @@ impl Paginator {
     /// The layout of a body paragraph at the current place: text goes
     /// around the pictures on the page (its own and those above it).
     fn body_box(&mut self, p: &Para, spec: &PageSpec, st: &Flow) -> Arc<ParaBox> {
-        let before = if st.y > 0.0 {
+        let before = if st.y > 0.0 || st.keep {
             p.style.space_before
         } else {
             0.0
@@ -1042,6 +1063,23 @@ impl Paginator {
         memo: &mut SpecMemo,
         out: &mut Placed,
     ) {
+        if p.hidden {
+            // Nothing is laid out, but LibreOffice still starts a new page
+            // for a page break or page style on the hidden paragraph (the
+            // next paragraph then drops its space before, as after text
+            // that ran over).
+            if let Some(m) = doc.format_named(p.master.as_deref()) {
+                let turned = state.y > 0.0;
+                *state = Self::switch(state, m);
+                state.keep &= !turned;
+                *spec = self.spec_for(doc, state, memo);
+            } else if p.style.page_break_before && state.y > 0.0 {
+                *state = self.turn(doc, state, false);
+                state.keep = false;
+                *spec = self.spec_for(doc, state, memo);
+            }
+            return;
+        }
         let mut bx = self.body_box(p, spec, state);
         // Keep with next: this paragraph's last line and the next
         // block's first lines must share a page.
@@ -1078,7 +1116,11 @@ impl Paginator {
             bx = self.body_box(p, spec, state);
         }
         let total: f32 = bx.lead + bx.lines.iter().map(|l| l.pre + l.height).sum::<f32>();
-        let before = if state.y > 0.0 { bx.space_before } else { 0.0 };
+        let before = if state.y > 0.0 || state.keep {
+            bx.space_before
+        } else {
+            0.0
+        };
         if bx.keep_with_next
             && state.y > 0.0
             && state.y + before + total + need_next + state.notes > spec.body_height()
@@ -1087,7 +1129,15 @@ impl Paginator {
             *spec = self.spec_for(doc, state, memo);
             bx = self.body_box(p, spec, state);
         }
-        state.y += if state.y > 0.0 { bx.space_before } else { 0.0 };
+        // Where the page's text starts: after a kept space before it is
+        // still the top of the page for the checks below.
+        let mut top_y = if state.y > 0.0 { 0.0 } else { bx.space_before };
+        if state.y <= 0.0 && !state.keep {
+            top_y = 0.0;
+        }
+        if state.y > 0.0 || state.keep {
+            state.y += bx.space_before;
+        }
         // Decide page breaks inside the paragraph.
         let n = bx.lines.len();
         // Footnote height each line brings (its citations' notes).
@@ -1120,7 +1170,7 @@ impl Paginator {
                 };
                 // A line waiting below a picture doesn't wait at the top
                 // of a page.
-                let pre = if state.y <= 0.0 && used <= 0.0 {
+                let pre = if state.y <= top_y && used <= 0.0 {
                     0.0
                 } else {
                     bx.lines[i + fit].pre
@@ -1135,7 +1185,7 @@ impl Paginator {
             }
             if fit < n - i {
                 // Orphans: too few lines would stay here.
-                if i == 0 && fit < bx.orphans.min(n) && state.y > 0.0 {
+                if i == 0 && fit < bx.orphans.min(n) && state.y > top_y {
                     fit = 0;
                 }
                 // Widows: too few lines would go to the next page.
@@ -1145,13 +1195,13 @@ impl Paginator {
                 if fit > 0 && left < bx.widows {
                     let keep = fit.saturating_sub(bx.widows - left);
                     let min_here = if i == 0 { bx.orphans } else { 1 };
-                    fit = if keep >= min_here || state.y == 0.0 {
+                    fit = if keep >= min_here || state.y <= top_y {
                         keep.max(1)
                     } else {
                         0
                     };
                 }
-                if fit == 0 && state.y == 0.0 {
+                if fit == 0 && state.y <= top_y {
                     fit = 1; // a line taller than the page
                 }
             }
@@ -1170,7 +1220,7 @@ impl Paginator {
                 state.y += bx.lead;
             }
             for (k, l) in bx.lines[i..i + fit].iter().enumerate() {
-                if state.y > 0.0 {
+                if state.y > top_y {
                     state.y += l.pre;
                 }
                 out.lines
@@ -1198,6 +1248,7 @@ impl Paginator {
             if i < n {
                 *state = self.turn(doc, state, true);
                 *spec = self.spec_for(doc, state, memo);
+                top_y = 0.0;
             }
         }
         state.y += bx.space_after;
@@ -1830,6 +1881,7 @@ impl Paginator {
                         notes: 0.0,
                         master: doc.first_format.min(doc.formats.len().saturating_sub(1)),
                         first: true,
+                        keep: true,
                     },
                     None,
                 );
@@ -1863,11 +1915,13 @@ impl Paginator {
                 notes: 0.0,
                 master: m,
                 first: true,
+                keep: true,
             }
         } else {
             Flow {
                 master: m,
                 first: true,
+                keep: true,
                 ..*st
             }
         }
@@ -1894,6 +1948,7 @@ impl Paginator {
             notes: 0.0,
             master,
             first,
+            keep: !auto,
         }
     }
 
@@ -2150,6 +2205,7 @@ impl Paginator {
                     images: Vec::new(),
                     master: None,
                     fields: Vec::new(),
+                    hidden: false,
                     map: Default::default(),
                 };
                 let lbx = self.para_box(&lp, width);

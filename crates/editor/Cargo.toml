@@ -17,6 +17,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 skriv-fidelity = { path = "../fidelity" }
+zip.workspace = true
 serde_json.workspace = true
 
 [lints]

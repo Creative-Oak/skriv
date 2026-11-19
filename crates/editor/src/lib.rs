@@ -1702,7 +1702,10 @@ impl Editor {
                 .iter()
                 .filter(|i| self.image(&i.href).is_none())
                 .count();
-            if self.crdt.para_len(&p.id).is_none() {
+            // A hidden paragraph has no lines to put a caret in: it is held
+            // like an opaque block (not editable; the app's caret steps
+            // over it).
+            if p.hidden || self.crdt.para_len(&p.id).is_none() {
                 self.locked.insert(p.id.clone());
             }
         }
@@ -1920,7 +1923,7 @@ impl Editor {
             .input
             .paras()
             .iter()
-            .filter(|p| self.crdt.para_len(&p.id).is_none())
+            .filter(|p| p.hidden || self.crdt.para_len(&p.id).is_none())
             .map(|p| p.id.clone())
             .collect();
         if locked != self.locked {

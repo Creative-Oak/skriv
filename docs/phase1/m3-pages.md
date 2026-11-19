@@ -138,9 +138,7 @@ every line's position with `pdftotext -bbox`:
 | hand-made table with header row and two splits | 3 / 3 | 203 of 203 | all within 0.3 pt |
 | hand-made pictures, `parallel`/`left`/`right`/`none` | 1 / 1 and 2 / 2 | 54 of 54 | all within 0.3 pt |
 
-On the first page LibreOffice keeps the first paragraph's space before; skriv
-drops it at the top of a page (not changed here), so the first page is a
-constant 12 pt off in these samples, and the script takes the offset per page.
+(The first-page offset these samples used to show is fixed, below.)
 
 Page counts over LibreOffice's corpus (`page_parity.py`, 475 compared): **430
 the same (was 426)**; off by one 28 (was 32).
@@ -181,4 +179,84 @@ the same (was 426)**; off by one 28 (was 32).
 - A split row needs one line more room than skriv gives it in one sample (above);
   the border drawing of a split part with double borders is not checked.
 - Table cells with a row span are not split between pages (the rows move whole).
-- `text:display="none"` paragraphs still take room.
+- Hidden text inside a paragraph (a `text:span` with `text:display="none"`
+  next to shown text) is still laid out; only paragraphs that are hidden as
+  a whole are skipped. A table inside a hidden section is still laid out.
+- Backspace or Delete across a hidden paragraph is refused (it is locked, like
+  an opaque block); a selection that spans one is not checked.
+
+## Fidelity fixes: space before at the page top, hidden paragraphs
+
+**Space before at the top of a page.** Measured against LibreOffice's PDF
+(`pdftotext -bbox`, `compare_positions.py`, hand-made flat ODT with 1 cm space
+before on every paragraph): the first paragraph of the document **keeps** its
+`fo:margin-top` at the top of page 1 (85.06 pt = 56.7 pt margin + 28.35 pt),
+and so does a paragraph that starts a page by `fo:break-before="page"` or by
+naming a page style (`style:master-page-name`), also when it is first in the
+document; a paragraph at the top of a page the text ran over to **drops** it
+(56.7 pt). skriv dropped it everywhere, which made page 1 a constant 12 pt off
+for a heading in many files. `Flow.keep` (in the pagination state, so the
+splice and the early stop see it) is true at the start of the document and
+after `switch` (named page style) or a manual `turn`, false after an automatic
+one. `place_para` and `body_box` apply the space when `y > 0 || keep`; the
+orphan, widow and line-wait tests count the page as still at its top after
+that space (`top_y`). Tests (`crates/layout/tests/engine.rs`): page 1 keeps it
+and later pages don't, manual break, new page style, and edits (typing in the
+first paragraph and the one with a break, adding a break) splice to the same
+layout as a fresh one.
+
+**Hidden paragraphs.** In ODF 1.3 `text:display` is not an attribute of
+`text:p`; it is `text:display="none"` in `style:text-properties` (the
+character property "hidden text"; corpus file `extras-odfexport__tdf156905`
+has it in the style of its last, empty paragraph), and on `text:section`.
+LibreOffice lays out nothing for a paragraph whose paragraph style (chain)
+says it, whether or not it has text, nor for a paragraph whose text is all in
+hidden spans, nor for anything in a hidden section: it takes no height and no
+margins (checked on a flat ODT: the next paragraph sits exactly one line plus
+its own space before further down). It still **honours a page break or page
+style named on a hidden paragraph** (the next paragraph then drops its space
+before) but not those inside a hidden section.
+
+What skriv does: the model and the CRDT are untouched (saving keeps the
+paragraph byte for byte; tested). `from_model` sets `input::Para.hidden` (style
+chain says `none`, all text in hidden spans, or inside a `text:display="none"`
+section, where the paragraph's page style and break are cleared). The
+engine's `break_para` gives a hidden paragraph no lines and no margins (so
+table cells, notes and the keep-with-next look-ahead see nothing), and
+`place_para` only does its page break or page style switch. The flat index is
+unchanged, so the editor and the view line up as before.
+
+*Caret.* A hidden paragraph has no lines, so `locate`, `hit`, `vertical` and
+selection rectangles skip it by themselves. The editor holds it like an opaque
+block (`locked`: not editable, so typing, formatting and joins refuse it, and
+no edit re-derives it); `structure()` says `hidden`, the view puts `hidden` on
+its element, and `Editing.step` (arrow keys), Ctrl/Cmd+Home/End and select
+all step over it. This was the simpler of the two options: no new caret state,
+and the document can't be changed under a paragraph the user can't see.
+
+**Numbers.** Page counts over LibreOffice's corpus: **433 of 475 the same (was
+430)**, off by one 27 (was 28). `generated`: 13 of 13 (as before).
+
+- Same now (3): `extras-layout__tdf119875` 4 to 3, `extras-odfimport__ooo32780-1`
+  2 to 1 (both hidden sections), `extras-odfexport__tdf156905` 5 to 4 (the
+  trailing hidden paragraph; lost in the wrap work above).
+- Closer, still different (2): `extras-uiwriter__fdo114306_2` 6 to 3 (LibreOffice
+  4; many nested hidden sections, and a layout that is far from LibreOffice's
+  in other ways: 77 lines against 167), `extras-layout__tox-update-wrong-pages`
+  11 to 12 (LibreOffice 13).
+- No file got worse by page count.
+- Edit round trip: 140,912 of 140,912 untouched elements; 3,102 of 3,102
+  insertions found (3,113 before: the script's 11 edits in hidden paragraphs
+  are not made now, as they are locked); 0 panics.
+- Tests: 172 (164 before: first page, manual break, new page style, kept space
+  with the splice path, hidden paragraphs equal to the same document without
+  them, hiding with the splice path, a hidden page break; and the editor's
+  hidden paragraph that stays byte for byte).
+
+**e2e.** `local.spec.ts` "removing an entry" hung under load: the test
+awaited `remove.click()` before answering `confirm()` (the dialog handler was
+a `waitForEvent` result used after the click). While `confirm()` is open the
+page, and the click that opened it, are blocked, so a click awaited before the
+dialog is answered can wait for the answer it holds up. The answer is now given
+by a `page.once('dialog')` handler registered before the click, and the test
+polls what was asked.

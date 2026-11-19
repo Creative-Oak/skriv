@@ -208,6 +208,11 @@ pub struct Para {
     /// Page number and page count fields (header and footer paragraphs).
     #[serde(default)]
     pub fields: Vec<PageField>,
+    /// Not shown (`text:display="none"` in the paragraph's text properties,
+    /// all of its text in hidden spans, or inside a hidden section): it
+    /// stays in the document but takes no room and has no lines.
+    #[serde(default)]
+    pub hidden: bool,
     /// How the text lines up with the paragraph's positions in the
     /// document store (see [`ParaMap`]). Not part of the layout.
     #[serde(skip)]

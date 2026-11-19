@@ -121,17 +121,27 @@ test.describe('local-first', () => {
     await edit(app)
     await app.start()
     const remove = page.getByRole('button', { name: `Fjern ${LETTER} fra listen` })
+    // The page's JavaScript is blocked while `confirm()` is open, and so is
+    // the click that opened it: a click that is awaited before the dialog is
+    // answered can wait for the answer that it is itself holding up. So the
+    // answer is given by a handler, registered before the click, and the test
+    // looks at what was asked afterwards.
+    const asked: string[] = []
+    const answer = (accept: boolean) =>
+      page.once('dialog', (d) => {
+        asked.push(d.message())
+        void (accept ? d.accept() : d.dismiss())
+      })
     // Say no: it stays.
-    const asked = page.waitForEvent('dialog')
+    answer(false)
     await remove.click()
-    const no = await asked
-    expect(no.message()).toContain('ikke er gemt i filen')
-    await no.dismiss()
+    await expect.poll(() => asked.length).toBe(1)
+    expect(asked[0]).toContain('ikke er gemt i filen')
     await expect(page.locator('#recent-list li')).toHaveCount(1)
     // Say yes: it goes, and with it the offer to continue.
-    const again = page.waitForEvent('dialog')
+    answer(true)
     await remove.click()
-    await (await again).accept()
+    await expect.poll(() => asked.length).toBe(2)
     await expect(page.locator('#recent-list li')).toHaveCount(0)
     await expect(page.locator('#resume')).toBeHidden()
   })

@@ -99,6 +99,8 @@ export interface ParaInfo {
   indent: number
   /** Held as an opaque block by the document store: not editable yet. */
   locked: boolean
+  /** Not shown (hidden text): no lines in the layout; the caret steps over it. */
+  hidden: boolean
 }
 
 export type BlockInfo =
