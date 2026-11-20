@@ -1,14 +1,16 @@
 # Milestone 3: footnotes and endnotes
 
-**Status: shown and insertable; text edited in a panel, not in place
-(2026-11-18).** Footnotes are laid out at the foot of the page their
+**Status: shown, insertable and, in the core, editable in place
+(2026-11-19).** Footnotes are laid out at the foot of the page their
 citation is on, under LibreOffice's short rule, with the note's own
 paragraph styles and character formatting. Endnotes go on pages after the
 body. A footnote or endnote can be inserted at the caret (Indsæt menu) and its
-text edited (click on it, or Indsæt › Rediger note); one undo step each. Saving
-writes an edited note regenerated and every other element byte for byte.
-Editing a note's text *in place* (caret in the page's note area, typing,
-Enter, Backspace, formatting) is not built; see "What editing in place needs".
+text edited in the panel (click on it, or Indsæt › Rediger note). **New in the
+core: the paragraphs of a note are paragraphs of the document**: typing,
+Enter, Backspace, Delete, bold/italic/underline, paste, undo and redo work in
+them through the same paths as in the body, and the caret, `locate` and `hit`
+find them in the note area (see "Notes in place (core)" below). The app still
+uses the panel; switching it to in-place editing is the second half.
 
 ## Design: a typed inline, `Inline::Note`
 
@@ -41,7 +43,7 @@ the same route comments (`Inline::Annotation`) took.
 | **Editing a note's text** | A panel above the status row (`#note-editor`): the note's text, one note paragraph per line; Ctrl/Cmd+Enter or Gem saves, Escape or Annullér closes. A click on a note's text in the page opens it too. `Editor::set_note_text(flat, k, text, now)` rewrites the note object (a new value for its mark): one undo step, the number stays, each paragraph keeps its style, **the new text is plain** (character formatting inside the note is lost on edit). Refused for a note holding a list or a table. |
 | **Saving** | An untouched note: its source bytes, also when the paragraph around it is edited (checked). An edited or new one: regenerated, `text:note-citation` kept. LibreOffice opens the result and its text export has the note text (see below). |
 
-## What editing in place needs
+## What editing in place needed (done in the core, see below)
 
 Click in the note area, type, Enter, Backspace, formatting, caret keys:
 
@@ -63,6 +65,115 @@ Click in the note area, type, Enter, Backspace, formatting, caret keys:
    (`flow.ts` keeps one element per paragraph), a caret and selection drawn
    from `locate`, and the status row's "Side X af N".
 5. Deleting the citation must delete the note's paragraphs; undo is Loro's.
+
+## Notes in place (core)
+
+**CRDT shape.** The logical document ends with a top-level
+`Container { kind: "notes" }` (id `skriv:notes`). It holds one
+`Container { kind: "note", id: <the note's node ID> }` per editable note, its
+children the note's body paragraphs (one flow, like a section's). The
+citing paragraph's `obj` JSON is the `Note` with its body blocks emptied. A
+note whose body isn't one or more paragraphs (a list, a table, nothing) stays
+whole in the object, opaque and locked. Deleting a citation leaves an orphan
+container, which export ignores; undo restores the reference. Old snapshots
+(bodies inside the object, no notes container) open unchanged: those notes are
+inline, locked, and still editable through the panel API, and an untouched one
+is still written from its source bytes.
+
+**Preservation.** `Baseline` keeps, per note, its stripped JSON and the IDs of
+its body paragraphs as read (`note_bodies`), and per paragraph the notes it
+cites (`para_notes`). The body paragraphs are registered like any paragraph
+(`base.paras`). On export the exporter takes the notes container out and looks
+bodies up by note ID (`NoteBodies`, a closure, so the per-keystroke
+`ParaExporter` reads only the notes of the paragraph it exports). A note is
+copied from its source bytes only when the stripped JSON and every body
+paragraph (same IDs, same order) are unchanged; otherwise the `text:note`
+element is regenerated around the body paragraphs, each exported through the
+normal paragraph baseline (untouched ones copied verbatim, the edited one
+regenerated). A citing paragraph whose notes changed is not copied as read.
+`Baseline::rebase` records the stripped JSON; `adopt` walks the notes container
+like any other, so the paragraphs in it are adopted.
+
+**Addressing.** Note paragraphs get ordinary flat indices **after all body
+paragraphs**, in the order of their citations (`input::Doc::all_paras()`;
+`Doc::paras()` is still the body only, `note_paras()` the notes', each with
+`(citing flat, k, j)`; `body_len()`, `note_at(flat)`). They shift like any flat
+index and are recomputed on every derive. `Editor::note_of(flat)` says which
+note a paragraph belongs to. The editor's `Top`s are the body's top-level
+blocks; the notes container is not one. Each `Top` remembers the notes it
+cites, and the editor keeps a hash of each note's body (`note_sigs`): when the
+events touch the notes container, the notes whose hash changed make the
+paragraphs citing them derive again (an Enter in a note, undo and redo are
+found this way). Typing in a note re-derives its citing paragraph.
+
+**Editing.** Insert, split, join, delete, format, paste, undo, redo all
+go through the body's code paths and `Editor::sync`. Rules: Backspace at the
+start of a note's first paragraph and Delete at the end of its last do nothing
+(`delete` refuses a range that leaves its region: the body or one note);
+`Editor::clamp(anchor, focus)` keeps a selection in the anchor's region (the
+wasm layer applies it to selection rectangles, delete, format, copy, paste
+and the character values); paste into a note takes plain paragraphs with
+character formatting (no styles, headings, lists or tables); lists, tables and
+pictures refuse note paragraphs, and a note can't hold a note. The clipboard
+drops citations (it did before), so a copied citing paragraph brings no note
+IDs to clash. The panel API (`insert_note`, `note_text`, `set_note_text`) works
+on the new shape: a new note is a container with one empty paragraph in the
+"Footnote" style; `set_note_text` leaves paragraphs whose line is unchanged
+alone (their formatting too) and rewrites the others as plain text.
+`Editor::check_derived` (debug) covers it all.
+
+**Layout.** Note text lines carry their note paragraph's flat index (the
+citation label line stays `FURNITURE`, it is not text); they are still in
+`Page.notes.lines`, ids `fn:{citing}.{k}.{n}`. `locate`, `hit`,
+`vertical` and the selection rectangles look at `Page.notes.lines` too
+(`Caret.note`, `Pages::line`). Down from a note's last line stays put;
+Up from the first line of a page's body goes to the last *body* line of the
+page before. An edit that changes how many note paragraphs there are splices
+the citing block (so every page after it is rebuilt, their note lines
+renumbered); a splice that changes the body's paragraph count renumbers the
+note lines on the pages before it. A note that grows until its citation line
+no longer fits moves the citation (and the note) to the next page by the
+existing rules. A spliced layout equals a fresh one (tested while a note
+grows).
+
+**wasm.** `note_of(flat)` (`[citing, k, j]` or `[]`), `note_para_count()`,
+`note_structure()`; `para_text(flat)` and `editable(flat)` work for note
+paragraphs; `page_notes` lines carry `p` (the flat index, -1 for the citation
+label). `para_count`, `structure`, `outline` and `texts` are still the body's
+only, so the current app is unchanged.
+
+**Numbers (2026-11-19).** `cargo test --workspace`: 209 tests (10 new, in
+`crates/editor/src/tests/notes.rs`: typing, Enter, Backspace join, Backspace at
+the note's start and Delete at its end do nothing, clamping, bold, undo and
+redo, paste, byte-identical untouched notes and an edited note keeping its
+formatting, the panel API on the new shape, `locate`/`hit` round trip on note
+lines, and a note growing until its citation moves to the next page with
+`check_derived` and spliced-equals-fresh checked after every edit). Edit
+round trip over the LibreOffice corpus: untouched elements byte for byte
+140,912 of 140,912; 3,102 of 3,102 insertions; 0 panics; offset maps 0;
+footnote inserted 140, found by skriv 140, shown by LibreOffice 136 (the
+four LibreOffice doesn't show: a hidden section, a file it can't open, a table
+cell and a paragraph with a picture; the pre-change build writes the same
+XML for the last two and LibreOffice doesn't show those either); first
+existing footnote's text replaced 20, found by skriv 18, shown 20; **bold text
+typed into that note in place: 17 files, found by skriv with its bold 16
+(the other is a note in a section skriv doesn't lay out), shown by
+LibreOffice 17**; pictures 261/261/254; bullets 25 of 28. Page parity 433 of
+475.
+
+**Found on the way.** A top-level section, list or table is one `Top`, so the
+notes it cites must be the union over its paragraphs (an edit in one
+paragraph used to forget the notes of the others). `insert_formatted` finds
+its paragraph by ID after the insert: re-deriving a single paragraph does not
+know the section it is in, and an endnote in a section that skriv leaves out
+(see "Not done") appears in the paragraph's notes then, which shifts flat
+indices. That pre-existing difference between a paragraph derived alone and
+the whole section (the omission of the endnote) makes `check_derived` fail in
+one corpus file (`ooo32780-1`) when typing in it; it is not new.
+
+**Not done in this half:** the app (note paragraphs in the flow, caret and
+selection in the note area, the status row), notes in headers, footers and
+text frames, and the notes still opaque (lists or tables in a note body).
 
 ## Not done
 

@@ -31,6 +31,7 @@ MARK = "ÆØÅskriv"
 ROW_MARK = "RÆKKEskriv"
 NOTE_MARK = "FODNOTEskriv"
 NOTE_EDIT_MARK = "NOTEÆNDRETskriv"
+NOTE_BOLD_MARK = "NOTEFEDskriv"
 
 
 def main():
@@ -73,7 +74,7 @@ def main():
     with_notes = [
         saved / r["file"]
         for r in rows
-        if r.get("note_added") or r.get("note_edited") or r.get("pic_added")
+        if r.get("note_added") or r.get("note_edited") or r.get("note_inplace") or r.get("pic_added")
     ]
     profile = Path(tempfile.mkdtemp(prefix="skriv-lo-profile-"))
     try:
@@ -145,6 +146,10 @@ def main():
     notes_edited = [r for r in edited if r.get("note_edited")]
     notes_edit_found = [r for r in notes_edited if r.get("note_edit_found")]
     notes_edit_lo = [r for r in notes_edited if lo_has(r, NOTE_EDIT_MARK)]
+    # Bold text typed into that note in place, at the caret in its paragraph.
+    notes_inplace = [r for r in edited if r.get("note_inplace")]
+    notes_inplace_found = [r for r in notes_inplace if r.get("note_inplace_found")]
+    notes_inplace_lo = [r for r in notes_inplace if lo_has(r, NOTE_BOLD_MARK)]
     # Pictures: one put into each file, found again by skriv with its bytes and
     # alternative text, and drawn by LibreOffice (an image of 37 by 23 pixels in
     # its PDF: it keeps the pixels of a small picture).
@@ -187,6 +192,9 @@ def main():
         f" footnote's text replaced in {len(notes_edited)} files; found by skriv:"
         f" {len(notes_edit_found)}; shown by LibreOffice: {len(notes_edit_lo)}**",
         "  (skriv can't find an edited note it doesn't lay out: endnotes in a section.)",
+        f"- **Bold text typed into that note in place: {len(notes_inplace)} files; found by skriv"
+        f" on reopening (bold too): {len(notes_inplace_found)}; shown by LibreOffice (PDF):"
+        f" {len(notes_inplace_lo)}**",
         f"- **Pictures inserted: {len(pics_added)}; found by skriv on reopening (bytes and alt text"
         f" too): {len(pics_found)}; shown by LibreOffice (PDF): {len(pics_lo)}**",
         f"- **Untouched elements preserved byte for byte: {untouched[0]} of {untouched[1]}**",

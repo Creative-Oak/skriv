@@ -85,9 +85,10 @@ pub struct Page {
     pub furniture: Furniture,
     /// The page's footnotes (or, on the pages after the body, its
     /// endnotes): the separator rule and the note paragraphs, placed.
-    /// Like the furniture they are not body text (`para` is
-    /// [`FURNITURE`], ids start `fn:`), so the caret and `hit` never see
-    /// them. `lines[i]` shows `texts[i]`.
+    /// A note's text lines carry the flat index of the note's paragraph
+    /// (numbered after the body's, ids start `fn:`), so [`locate`] and
+    /// [`hit`] find them; the citation label's line has `para` [`FURNITURE`].
+    /// `lines[i]` shows `texts[i]`.
     #[serde(default)]
     pub notes: Furniture,
     /// The header rows of a table that goes on over this page, repeated
@@ -214,8 +215,40 @@ pub struct Run {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
     pub page: usize,
+    /// Index in the page's `lines`, or in its `notes.lines` when `note`.
     pub line: usize,
     pub x: f32,
+    /// The line is one of the page's note lines.
+    pub note: bool,
+}
+
+impl Pages {
+    /// The line a [`Caret`] is on.
+    pub fn line(&self, c: &Caret) -> &Line {
+        let p = &self.pages[c.page];
+        if c.note {
+            &p.notes.lines[c.line]
+        } else {
+            &p.lines[c.line]
+        }
+    }
+}
+
+/// A page's lines that hold text a caret can be in: the body's, then the
+/// notes' (not the citation labels, whose `para` is [`FURNITURE`]).
+fn caret_lines(p: &Page) -> impl Iterator<Item = (usize, bool, &Line)> {
+    p.lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i, false, l))
+        .chain(
+            p.notes
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.para != FURNITURE)
+                .map(|(i, l)| (i, true, l)),
+        )
 }
 
 /// Caret position for character offset `offset` in paragraph `para`. At a
@@ -227,7 +260,7 @@ pub fn locate(pages: &Pages, para: usize, offset: usize) -> Option<Caret> {
     let mut last = None;
     let mut before: Option<(usize, Caret)> = None;
     for (pi, p) in pages.pages.iter().enumerate() {
-        for (li, l) in p.lines.iter().enumerate() {
+        for (li, note, l) in caret_lines(p) {
             if l.para != para {
                 continue;
             }
@@ -236,6 +269,7 @@ pub fn locate(pages: &Pages, para: usize, offset: usize) -> Option<Caret> {
                     page: pi,
                     line: li,
                     x: l.carets[offset - l.range.start],
+                    note,
                 });
             }
             if offset == l.range.end {
@@ -243,6 +277,7 @@ pub fn locate(pages: &Pages, para: usize, offset: usize) -> Option<Caret> {
                     page: pi,
                     line: li,
                     x: *l.carets.last()?,
+                    note,
                 });
             }
             if l.range.end < offset && before.is_none_or(|(end, _)| l.range.end >= end) {
@@ -252,6 +287,7 @@ pub fn locate(pages: &Pages, para: usize, offset: usize) -> Option<Caret> {
                         page: pi,
                         line: li,
                         x: *l.carets.last()?,
+                        note,
                     },
                 ));
             }
@@ -265,14 +301,11 @@ pub fn hit(pages: &Pages, page: usize, x: f32, y: f32) -> Option<(usize, usize)>
     let p = pages.pages.get(page)?;
     // Nearest line vertically; among lines at that distance (table cells
     // side by side), the one nearest horizontally.
-    let best = p
-        .lines
-        .iter()
-        .map(|l| dist(l, y))
+    let best = caret_lines(p)
+        .map(|(_, _, l)| dist(l, y))
         .fold(f32::INFINITY, f32::min);
-    let line = p
-        .lines
-        .iter()
+    let line = caret_lines(p)
+        .map(|(_, _, l)| l)
         .filter(|l| dist(l, y) <= best + 0.01)
         .min_by(|a, b| xdist(a, x).total_cmp(&xdist(b, x)))?;
     let i = line

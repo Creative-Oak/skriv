@@ -165,7 +165,7 @@ impl Editor {
     pub fn toggle_list(&mut self, a: usize, b: usize, kind: ListKind, now: f64) -> Outcome {
         let (a, b) = (a.min(b), a.max(b));
         let ids: Vec<String> = (a..=b)
-            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
+            .filter_map(|f| self.body_at(f).map(|(id, _)| id))
             .collect();
         if ids.is_empty() {
             return self.refuse(LOCKED);
@@ -323,7 +323,7 @@ impl Editor {
     /// Tab (`deeper`) or Shift+Tab in list item paragraph `flat`: move the
     /// item a level in or out.
     pub fn indent(&mut self, flat: usize, deeper: bool, now: f64) -> Outcome {
-        let Some((pid, _)) = self.para_at(flat) else {
+        let Some((pid, _)) = self.body_at(flat) else {
             return self.refuse(LOCKED);
         };
         let Some(it) = self.places.items.get(&pid).cloned() else {
@@ -412,7 +412,7 @@ impl Editor {
 
     /// The kind of list paragraph `flat` is an item of.
     pub fn list_kind(&self, flat: usize) -> Option<ListKind> {
-        let (id, _) = self.para_at(flat)?;
+        let (id, _) = self.body_at(flat)?;
         let it = self.places.items.get(&id)?;
         if it.header {
             return None;

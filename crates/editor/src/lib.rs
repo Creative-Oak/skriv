@@ -77,6 +77,8 @@ struct Top {
     /// package doesn't hold.
     omitted: Omissions,
     keys: Vec<places::Key>,
+    /// The notes cited in it (their node IDs: the notes container's children).
+    notes: Vec<String>,
 }
 
 /// A top-level block as the CRDT holds it now, when the derived one is
@@ -242,6 +244,13 @@ pub struct Editor {
     tops: Vec<Top>,
     /// What the page styles and page size leave out (not the body).
     shell_omitted: Omissions,
+    /// A hash of each note's body paragraphs in the CRDT, by note ID, as
+    /// last derived: what tells which citing paragraphs a structural edit,
+    /// an undo or a redo changed the notes of (see [`Editor::resync`]).
+    note_sigs: HashMap<String, u64>,
+    /// An edit inside a paragraph changed how many note paragraphs follow
+    /// the body: the layout must renumber the notes after it.
+    notes_shifted: bool,
     /// How often the document was derived in pieces ([`Editor::sync`]) and
     /// whole, since opening (diagnosis and tests).
     derivations: (usize, usize),
@@ -386,6 +395,35 @@ fn derive(
     let ex = codec::export(&l, base);
     let (input, omitted) = from_model::build_with(&ex.doc, masters);
     (places, ex.doc.styles, input, omitted)
+}
+
+/// The IDs of the notes cited in the paragraphs of `node` (a note is
+/// cited by an `obj` mark holding its `Note`).
+fn cited_notes(node: &LNode) -> Vec<String> {
+    fn walk(n: &LNode, out: &mut Vec<String>) {
+        match n {
+            LNode::Para(p) => {
+                for r in &p.runs {
+                    if let Some(j) = r.marks.get("obj")
+                        && j.starts_with("{\"Note\"")
+                        && let Some(skriv_model::Inline::Note(n)) = codec::parse_object(j)
+                    {
+                        out.push(n.meta.id.0);
+                    }
+                }
+            }
+            LNode::Container { children, .. } => children.iter().for_each(|c| walk(c, out)),
+            LNode::Table(t) => {
+                for c in t.cells.iter().flatten() {
+                    c.blocks.iter().for_each(|b| walk(b, out));
+                }
+            }
+            LNode::Embed { .. } => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, &mut out);
+    out
 }
 
 /// A cell's value attributes: a cell that has them shows its value, not
@@ -614,6 +652,8 @@ impl Editor {
             tops: Vec::new(),
             shell_omitted: Omissions::default(),
             derivations: (0, 0),
+            note_sigs: HashMap::new(),
+            notes_shifted: false,
             #[cfg(debug_assertions)]
             verify: cfg!(test),
         };
@@ -712,7 +752,7 @@ impl Editor {
     /// Characters in paragraph `flat`'s layout text.
     pub fn para_len(&self, flat: usize) -> usize {
         self.input
-            .paras()
+            .all_paras()
             .get(flat)
             .map_or(0, |p| p.text.chars().count())
     }
@@ -744,7 +784,7 @@ impl Editor {
         self.crdt.commit();
         self.rederive(at.0);
         let caret = (at.0, self.map(at.0).to_offset(pos + clean.chars().count()));
-        self.finish(EditHint::Para(at.0), false, caret)
+        self.finish(self.hint(at.0), false, caret)
     }
 
     /// Delete from `a` to `b` (in either order). Across paragraphs, the
@@ -770,7 +810,10 @@ impl Editor {
             self.crdt.commit();
             self.rederive(a.0);
             let caret = (a.0, self.map(a.0).to_offset(s));
-            return self.finish(EditHint::Para(a.0), false, caret);
+            return self.finish(self.hint(a.0), false, caret);
+        }
+        if self.region(a.0) != self.region(b.0) {
+            return self.refuse("a selection can't go between the text and a note");
         }
         if self.place(a.0) != self.place(b.0) {
             return self.refuse("a selection that leaves or enters a table can't be deleted yet");
@@ -830,7 +873,7 @@ impl Editor {
         self.crdt.commit();
         self.rederive(a.0);
         let caret = (a.0, self.map(a.0).to_offset(s + text.chars().count()));
-        self.finish(EditHint::Para(a.0), false, caret)
+        self.finish(self.hint(a.0), false, caret)
     }
 
     /// Replace each of `ranges` (inside one paragraph each: found text)
@@ -874,7 +917,7 @@ impl Editor {
             let Some(plan) = plans.last_mut().filter(|p| p.0 == a.0) else {
                 continue;
             };
-            let Some(map) = self.input.paras().get(a.0).map(|p| &p.map) else {
+            let Some(map) = self.input.all_paras().get(a.0).map(|p| &p.map) else {
                 continue;
             };
             let s = map.to_pos(a.1, true, Snap::Before);
@@ -979,7 +1022,7 @@ impl Editor {
         let hint = self.sync();
         let caret = self
             .input
-            .paras()
+            .all_paras()
             .iter()
             .position(|p| p.id == id)
             .map_or((at.0 + 1, 0), |f| (f, 0));
@@ -1092,7 +1135,7 @@ impl Editor {
             }
         }
         let hint = if a.0 == b.0 {
-            EditHint::Para(a.0)
+            self.hint(a.0)
         } else {
             EditHint::Full
         };
@@ -1109,11 +1152,17 @@ impl Editor {
         now: f64,
     ) -> Outcome {
         let n = text.chars().count();
+        // The paragraph by ID: after the edit, flat indices may have moved
+        // (a note the paragraph's re-derivation now lays out).
+        let pid = self.para_at(at.0).map(|(id, _)| id);
         let out = self.insert(at, text, now);
         if !out.ok || props.is_empty() || text.contains('\n') {
             return out;
         }
-        let Some((pid, map)) = self.para_at(at.0) else {
+        let Some((pid, map)) = pid.and_then(|id| {
+            let p = self.input.all_paras().into_iter().find(|p| p.id == id)?;
+            Some((id, p.map.clone()))
+        }) else {
             return out;
         };
         let e = map.to_pos(out.caret.1, false, Snap::After);
@@ -1142,14 +1191,14 @@ impl Editor {
         }
         self.crdt.commit();
         self.rederive(at.0);
-        self.finish(EditHint::Para(at.0), false, out.caret)
+        self.finish(self.hint(at.0), false, out.caret)
     }
 
     /// Whether every character from `a` to `b` has `prop` (with `a == b`,
     /// the character before the caret, or after it at a paragraph's start).
     pub fn has(&self, a: Pos, b: Pos, prop: CharProp) -> bool {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        let paras = self.input.paras();
+        let paras = self.input.all_paras();
         let test = |s: &input::Span| match prop {
             CharProp::Bold => s.bold,
             CharProp::Italic => s.italic,
@@ -1220,7 +1269,7 @@ impl Editor {
             self.rederive(*flat);
         }
         let hint = if a.0 == b.0 {
-            EditHint::Para(a.0)
+            self.hint(a.0)
         } else {
             EditHint::Full
         };
@@ -1234,6 +1283,7 @@ impl Editor {
             return self.refuse("no such alignment");
         }
         let ids: Vec<(usize, String)> = (a..=b)
+            .filter(|f| self.region(*f) == self.region(a))
             .filter_map(|f| self.para_at(f).map(|(id, _)| (f, id)))
             .collect();
         if ids.is_empty() {
@@ -1247,11 +1297,7 @@ impl Editor {
         for (flat, _) in &ids {
             self.rederive(*flat);
         }
-        let hint = if a == b {
-            EditHint::Para(a)
-        } else {
-            EditHint::Full
-        };
+        let hint = if a == b { self.hint(a) } else { EditHint::Full };
         let caret = self.caret;
         self.finish(hint, false, caret)
     }
@@ -1259,7 +1305,7 @@ impl Editor {
     /// The formatting from `a` to `b` (at a caret: before it), for the UI.
     pub fn char_values(&self, a: Pos, b: Pos) -> CharValues {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        let paras = self.input.paras();
+        let paras = self.input.all_paras();
         let mut v = CharValues {
             bold: self.has(a, b, CharProp::Bold),
             italic: self.has(a, b, CharProp::Italic),
@@ -1364,6 +1410,7 @@ impl Editor {
             return self.refuse("no such style");
         }
         let ids: Vec<String> = (a..=b)
+            .filter(|f| self.region(*f) == self.region(a))
             .filter_map(|f| self.para_at(f).map(|(id, _)| id))
             .collect();
         if ids.is_empty() {
@@ -1395,8 +1442,12 @@ impl Editor {
 
     /// For a range: each editable paragraph's flat index, ID and CRDT range.
     fn ranges(&self, a: Pos, b: Pos) -> Vec<(usize, String, usize, usize)> {
+        let region = self.region(a.0);
         (a.0..=b.0)
             .filter_map(|f| {
+                if self.region(f) != region {
+                    return None;
+                }
                 let (id, map) = self.para_at(f)?;
                 let lo = if f == a.0 { a.1 } else { 0 };
                 let hi = if f == b.0 { b.1 } else { self.para_len(f) };
@@ -1518,7 +1569,7 @@ impl Editor {
     /// answer should be 0).
     pub fn map_mismatches(&self) -> usize {
         self.input
-            .paras()
+            .all_paras()
             .iter()
             .filter(|p| self.crdt.para_len(&p.id).is_some_and(|n| n != p.map.len()))
             .count()
@@ -1526,7 +1577,7 @@ impl Editor {
 
     /// Paragraphs that can't be edited (see [`Editor::editable`]).
     pub fn locked(&self) -> usize {
-        (0..self.input.paras().len())
+        (0..self.input.all_paras().len())
             .filter(|f| !self.editable(*f))
             .count()
     }
@@ -1535,7 +1586,7 @@ impl Editor {
     /// and the CRDT's runs, abbreviated (for diagnosis).
     pub fn map_report(&self) -> Vec<String> {
         self.input
-            .paras()
+            .all_paras()
             .iter()
             .filter(|p| self.crdt.para_len(&p.id).is_some_and(|n| n != p.map.len()))
             .map(|p| {
@@ -1584,7 +1635,7 @@ impl Editor {
     /// inside a table, a table the store can't model yet): not editable.
     fn para_at(&self, flat: usize) -> Option<(String, ParaMap)> {
         self.input
-            .paras()
+            .all_paras()
             .get(flat)
             .filter(|p| !self.locked.contains(&p.id))
             .map(|p| (p.id.clone(), p.map.clone()))
@@ -1617,6 +1668,80 @@ impl Editor {
         None
     }
 
+    /// Like [`Editor::para_at`], for operations that only make sense in the
+    /// body (lists, tables, pictures): not in a note.
+    fn body_at(&self, flat: usize) -> Option<(String, ParaMap)> {
+        if flat >= self.input.body_len() {
+            return None;
+        }
+        self.para_at(flat)
+    }
+
+    /// Where paragraph `flat` is if it is a note's: the flat index of the
+    /// paragraph that cites the note, the note's index among that
+    /// paragraph's notes, and the paragraph's index in the note. Note
+    /// paragraphs are numbered after all the body's, in the order of their
+    /// citations.
+    pub fn note_of(&self, flat: usize) -> Option<(usize, usize, usize)> {
+        self.input.note_at(flat)
+    }
+
+    /// The region paragraph `flat` is in: `None` for the body, else the
+    /// note (citing paragraph, index). A selection stays in one region.
+    fn region(&self, flat: usize) -> Option<(usize, usize)> {
+        self.input.note_at(flat).map(|(c, k, _)| (c, k))
+    }
+
+    /// The first and last flat paragraphs of the region `flat` is in.
+    pub fn region_bounds(&self, flat: usize) -> (usize, usize) {
+        let body = self.input.body_len();
+        let Some(r) = self.region(flat) else {
+            return (0, body.saturating_sub(1));
+        };
+        let mut lo = usize::MAX;
+        let mut hi = 0;
+        for (i, (c, k, ..)) in self.input.note_paras().into_iter().enumerate() {
+            if (c, k) == r {
+                lo = lo.min(body + i);
+                hi = hi.max(body + i);
+            }
+        }
+        (lo, hi)
+    }
+
+    /// `focus` moved into the region `anchor` is in, if it is in another:
+    /// to the start of that region if it is before it, else to its end.
+    pub fn clamp(&self, anchor: Pos, focus: Pos) -> Pos {
+        if self.region(anchor.0) == self.region(focus.0) {
+            return focus;
+        }
+        let (lo, hi) = self.region_bounds(anchor.0);
+        if focus.0 < lo {
+            (lo, 0)
+        } else {
+            (hi, self.para_len(hi))
+        }
+    }
+
+    /// The layout hint for an edit inside paragraph `flat`: the paragraph
+    /// that is laid out again is the one citing the note if it is a note's.
+    /// If the edit changed how many note paragraphs there are, the notes
+    /// after it are renumbered, so the blocks from there on are placed again.
+    fn hint(&self, flat: usize) -> EditHint {
+        let f = self.input.note_at(flat).map_or(flat, |n| n.0);
+        if self.notes_shifted
+            && let Some((b, _)) = self.block_of(f)
+        {
+            return EditHint::Splice {
+                first: b,
+                removed: 1,
+                inserted: 1,
+                flat_delta: 0,
+            };
+        }
+        EditHint::Para(f)
+    }
+
     /// Whether paragraph `flat` can be edited (see [`Editor::para_at`]).
     pub fn editable(&self, flat: usize) -> bool {
         self.para_at(flat).is_some()
@@ -1624,7 +1749,7 @@ impl Editor {
 
     fn map(&self, flat: usize) -> ParaMap {
         self.input
-            .paras()
+            .all_paras()
             .get(flat)
             .map(|p| p.map.clone())
             .unwrap_or_default()
@@ -1682,7 +1807,7 @@ impl Editor {
         self.end_group();
         let caret = self
             .input
-            .paras()
+            .all_paras()
             .iter()
             .position(|p| p.id == pid)
             .map_or(at, |f| (f, self.map(f).to_offset(pos)));
@@ -1720,13 +1845,20 @@ impl Editor {
 
     /// Re-derive paragraph `flat` from the CRDT (after an edit inside it).
     fn rederive(&mut self, flat: usize) {
+        // A note's paragraph: the paragraph citing the note is derived again
+        // (the note's paragraphs are part of its layout input).
+        if let Some((c, _, _)) = self.input.note_at(flat) {
+            return self.rederive(c);
+        }
         let Some((pid, old)) = self.para_at(flat) else {
             return;
         };
         let Some(lp) = self.crdt.para(&pid) else {
             return;
         };
-        let (mp, created) = self.exporter.para(&lp, &self.base);
+        let crdt = &self.crdt;
+        let lookup = |id: &str| crdt.note_body(id);
+        let (mp, created) = self.exporter.para(&lp, &self.base, &lookup);
         self.styles.content_automatic.extend(created);
         let np = from_model::para(&self.styles, &mp, old.label.clone(), old.list_indent);
         // What the paragraph leaves out may have changed (a comment deleted).
@@ -1737,7 +1869,11 @@ impl Editor {
                 .filter(|i| ed.image(&i.href).is_none())
                 .count()
         };
-        let had = self.input.paras().get(flat).map_or(0, |p| missing(self, p));
+        let had = self
+            .input
+            .all_paras()
+            .get(flat)
+            .map_or(0, |p| missing(self, p));
         let has = missing(self, &np);
         let mut counts = vec![&mut self.omitted];
         if let Some(t) = top {
@@ -1748,15 +1884,37 @@ impl Editor {
             o.add(&np.map.omitted);
             o.images = (o.images + has).saturating_sub(had);
         }
+        let note_paras = |p: &input::Para| p.notes.iter().map(|n| n.paras.len()).sum::<usize>();
+        if let Some(p) = self.input.all_paras().get(flat) {
+            self.notes_shifted |= note_paras(p) != note_paras(&np);
+        }
         if let Some(p) = self.input.para_mut(flat) {
             *p = np;
         }
+        // The notes it cites: which they are, and what their bodies are now.
+        let cited = cited_notes(&LNode::Para(lp.clone()));
+        for id in &cited {
+            match self.crdt.note_sigs_of(id) {
+                Some(h) => self.note_sigs.insert(id.clone(), h),
+                None => self.note_sigs.remove(id),
+            };
+        }
         // A body paragraph's hash follows its content, so a later change
         // elsewhere in its flow doesn't find it different.
-        if let Some(t) = top
-            && self.tops[t].sig.is_some()
-        {
-            self.tops[t].sig = Some(LNode::Para(lp).sig());
+        if let Some(t) = top {
+            if self.tops[t].sig.is_some() {
+                self.tops[t].notes = cited;
+            } else {
+                // A section, list or table: its other paragraphs' notes stay.
+                for id in cited {
+                    if !self.tops[t].notes.contains(&id) {
+                        self.tops[t].notes.push(id);
+                    }
+                }
+            }
+            if self.tops[t].sig.is_some() {
+                self.tops[t].sig = Some(LNode::Para(lp).sig());
+            }
         }
     }
 
@@ -1839,7 +1997,11 @@ impl Editor {
         self.locked.clear();
         self.tops.clear();
         let mut blocks = Vec::new();
+        let notes_root = self.crdt.notes_root();
         for root in self.crdt.top_nodes() {
+            if Some(root) == notes_root {
+                continue;
+            }
             for node in self.crdt.read_top(root) {
                 let (top, mut b) = self.derive_top(&node, root);
                 self.tops.push(top);
@@ -1847,6 +2009,8 @@ impl Editor {
             }
         }
         self.input.blocks = blocks;
+        self.note_sigs = self.crdt.note_sigs();
+        self.notes_shifted = false;
         self.sum_omitted();
         // Everything is fresh: whatever the events said is settled.
         self.crdt.take_touched();
@@ -1855,7 +2019,11 @@ impl Editor {
     /// What top-level node `node` (in tree node `root`) gives: its [`Top`]
     /// and layout input blocks. Puts its places and locked paragraphs in.
     fn derive_top(&mut self, node: &LNode, root: TreeID) -> (Top, Vec<Block>) {
-        let (blocks, created) = self.exporter.nodes(std::slice::from_ref(node), &self.base);
+        let crdt = &self.crdt;
+        let lookup = |id: &str| crdt.note_body(id);
+        let (blocks, created) =
+            self.exporter
+                .nodes(std::slice::from_ref(node), &self.base, &lookup);
         self.styles.content_automatic.extend(created);
         let (blocks, mut omitted) =
             from_model::blocks(&self.styles, self.input.page.body_width(), &blocks);
@@ -1873,6 +2041,13 @@ impl Editor {
             if p.hidden || self.crdt.para_len(&p.id).is_none() {
                 self.locked.insert(p.id.clone());
             }
+            // A note's paragraphs too (a note held inside its citation's
+            // object, not as paragraphs, can't be edited in place).
+            for n in p.notes.iter().flat_map(|n| n.paras.iter()) {
+                if n.hidden || self.crdt.para_len(&n.id).is_none() {
+                    self.locked.insert(n.id.clone());
+                }
+            }
         }
         // Pictures the layout places but the package doesn't hold can't be
         // drawn, so they count as omitted.
@@ -1887,6 +2062,7 @@ impl Editor {
             paras,
             omitted,
             keys,
+            notes: cited_notes(node),
         };
         (top, blocks)
     }
@@ -1946,8 +2122,32 @@ impl Editor {
                 .and_modify(|r| r.end = i + 1)
                 .or_insert(i..i + 1);
         }
+        // Notes whose paragraphs changed: the paragraphs citing them are
+        // derived again, though their own top-level node was not touched.
+        let notes_root = self.crdt.notes_root();
+        let mut changed: HashSet<String> = HashSet::new();
+        if notes_root.is_some_and(|r| touched.contains(&r))
+            || (notes_root.is_none() && !self.note_sigs.is_empty())
+        {
+            let now = self.crdt.note_sigs();
+            for (id, h) in &now {
+                if self.note_sigs.get(id) != Some(h) {
+                    changed.insert(id.clone());
+                }
+            }
+            for id in self.note_sigs.keys() {
+                if !now.contains_key(id) {
+                    changed.insert(id.clone());
+                }
+            }
+            self.note_sigs = now;
+        }
+        let cites_changed = |t: &Top| t.notes.iter().any(|n| changed.contains(n));
         let mut cands: Vec<Cand> = Vec::new();
         for root in self.crdt.top_nodes() {
+            if Some(root) == notes_root {
+                continue;
+            }
             match old.get(&root) {
                 Some(r) if !touched.contains(&root) => {
                     cands.extend(self.tops[r.clone()].iter().map(|t| Cand {
@@ -1973,7 +2173,9 @@ impl Editor {
         // The run that differs: after the common start and before the
         // common end.
         let same = |t: &Top, c: &Cand| {
-            t.id == c.id && (c.node.is_none() || (c.sig.is_some() && t.sig == c.sig))
+            t.id == c.id
+                && !cites_changed(t)
+                && (c.node.is_none() || (c.sig.is_some() && t.sig == c.sig))
         };
         let (n, m) = (self.tops.len(), cands.len());
         let mut head = 0;
@@ -2014,7 +2216,7 @@ impl Editor {
             .map(|c| {
                 let i = *by_id.get(c.id.as_str())?;
                 let t = removed_tops[i].as_ref()?;
-                (c.sig.is_some() && t.sig == c.sig).then_some(i)
+                (c.sig.is_some() && t.sig == c.sig && !cites_changed(t)).then_some(i)
             })
             .collect();
         drop(by_id);
@@ -2124,7 +2326,7 @@ impl Editor {
         }
         let locked: HashSet<String> = self
             .input
-            .paras()
+            .all_paras()
             .iter()
             .filter(|p| p.hidden || self.crdt.para_len(&p.id).is_none())
             .map(|p| p.id.clone())
@@ -2152,6 +2354,7 @@ impl Editor {
         // Changes inside a paragraph were followed by `rederive`: the
         // events about them are settled.
         self.crdt.take_touched();
+        self.notes_shifted = false;
         let dirty = self.relayout(&hint);
         #[cfg(debug_assertions)]
         if self.verify
@@ -2163,7 +2366,7 @@ impl Editor {
         if self.verify && matches!(hint, EditHint::Splice { .. }) {
             tests::assert_layout_fresh(self);
         }
-        let n = self.input.paras().len();
+        let n = self.input.all_paras().len();
         let caret = if n == 0 {
             (0, 0)
         } else {
@@ -2206,7 +2409,7 @@ impl Editor {
             EditHint::Full => 0..pages.pages.len(),
             EditHint::Para(_) | EditHint::Splice { .. } => self.engine.rebuilt.clone(),
         };
-        let paras = self.input.paras();
+        let paras = self.input.all_paras();
         self.page_hashes.resize(pages.pages.len(), 0);
         let mut dirty = Vec::new();
         for i in 0..pages.pages.len() {

@@ -14,10 +14,10 @@
 
 use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
-use skriv_crdt::logical::OBJ;
+use skriv_crdt::logical::{LNode, OBJ, Para, Props};
 use skriv_layout::EditHint;
 use skriv_layout::input::Snap;
-use skriv_model::{Block, Inline, NodeMeta, Note, NoteClass, Paragraph, StyleEntry, Text};
+use skriv_model::{Block, Inline, NodeId, NodeMeta, Note, NoteClass, Paragraph, StyleEntry, Text};
 
 use super::{Editor, Kind, Outcome, Pos};
 
@@ -73,7 +73,7 @@ impl Editor {
     /// The caret goes after the citation. Not inside a paragraph the
     /// document holds as an opaque block.
     pub fn insert_note(&mut self, at: Pos, endnote: bool, now: f64) -> Outcome {
-        let Some((pid, map)) = self.para_at(at.0) else {
+        let Some((pid, map)) = self.body_at(at.0) else {
             return self.refuse(super::LOCKED);
         };
         let class = if endnote {
@@ -82,7 +82,25 @@ impl Editor {
             NoteClass::Footnote
         };
         let (citation, id) = self.next_note(class);
-        let note = Note::new(class, &id, &citation, self.note_style(class).as_deref());
+        let style = self.note_style(class);
+        let mut note = Note::new(class, &id, &citation, style.as_deref());
+        // The body's paragraphs live in the notes container, one `note`
+        // container for this note; the object keeps the note without them.
+        let mut props = Props::new();
+        if let Some(s) = &style {
+            props.insert("@style".into(), s.clone());
+        }
+        let body = LNode::Container {
+            id: note.meta.id.0.clone(),
+            kind: codec::NOTE_KIND.into(),
+            props: Props::new(),
+            children: vec![LNode::Para(Para {
+                id: NodeId::mint().0,
+                props,
+                runs: Vec::new(),
+            })],
+        };
+        note.body.blocks.clear();
         let json = codec::object_json(&Inline::Note(note));
         self.begin(Kind::Structure, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
@@ -104,10 +122,11 @@ impl Editor {
             }
         }
         self.crdt.mark(&pid, pos, pos + 1, "obj", Some(&json));
+        self.crdt.add_note(&body);
         self.crdt.commit();
         self.rederive(at.0);
         let caret = (at.0, self.map(at.0).to_offset(pos + 1));
-        self.finish(EditHint::Para(at.0), false, caret)
+        self.finish(self.hint(at.0), false, caret)
     }
 
     /// Where the `k`-th note of a paragraph sits among its CRDT positions,
@@ -162,6 +181,9 @@ impl Editor {
         let Some((pos, Some(mut note))) = self.note_object(&pid, k) else {
             return self.refuse("this note can't be edited yet");
         };
+        if let Some(body) = self.crdt.note_body(&note.meta.id.0) {
+            return self.set_note_paragraphs(flat, &body, text, now);
+        }
         let mut old = Vec::new();
         for b in &note.body.blocks {
             match b {
@@ -215,5 +237,85 @@ impl Editor {
         self.crdt.commit();
         self.rederive(flat);
         self.finish(EditHint::Para(flat), false, at)
+    }
+}
+
+impl Editor {
+    /// Replace the text of a note whose paragraphs are in the CRDT, one
+    /// paragraph per line: paragraphs whose line is unchanged are left as
+    /// they are (their formatting too), the others get the new text, plain;
+    /// lines beyond the old paragraphs become new ones in the style of the
+    /// last, and paragraphs beyond the lines go. One undo step.
+    fn set_note_paragraphs(
+        &mut self,
+        _flat: usize,
+        body: &[LNode],
+        text: &str,
+        now: f64,
+    ) -> Outcome {
+        let old: Vec<&Para> = body
+            .iter()
+            .filter_map(|n| match n {
+                LNode::Para(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        if old.is_empty() || old.len() != body.len() {
+            return self.refuse("this note can't be edited yet");
+        }
+        let clean: String = text
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect::<String>()
+            .replace("\r\n", "\n");
+        let lines: Vec<&str> = clean.split('\n').collect();
+        let plain = |p: &Para| p.text().replace(OBJ, "");
+        if old.len() == lines.len() && old.iter().zip(&lines).all(|(p, l)| plain(p) == *l) {
+            return self.refuse("nothing changed");
+        }
+        let at = self.caret;
+        self.begin(Kind::Structure, at, now);
+        let mut last = old[old.len() - 1].id.clone();
+        for (i, l) in lines.iter().enumerate() {
+            match old.get(i) {
+                Some(p) => {
+                    last = p.id.clone();
+                    if plain(p) == *l {
+                        continue;
+                    }
+                    let n = p.len();
+                    if n > 0 {
+                        self.crdt.delete_text(&p.id, 0, n);
+                    }
+                    if !l.is_empty() {
+                        self.crdt.insert_text(&p.id, 0, l);
+                    }
+                }
+                None => {
+                    let like = old[old.len() - 1];
+                    let para = Para {
+                        id: NodeId::mint().0,
+                        props: super::places::copy_props(&like.props),
+                        runs: if l.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![skriv_crdt::logical::Run {
+                                text: (*l).to_owned(),
+                                marks: Default::default(),
+                            }]
+                        },
+                    };
+                    let id = para.id.clone();
+                    self.crdt.insert_after(&last, &LNode::Para(para));
+                    last = id;
+                }
+            }
+        }
+        for p in old.iter().skip(lines.len()) {
+            self.crdt.delete_block(&p.id);
+        }
+        self.crdt.commit();
+        let hint = self.sync();
+        self.finish(hint, true, at)
     }
 }

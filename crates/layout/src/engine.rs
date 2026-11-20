@@ -78,6 +78,9 @@ pub struct Paginator {
     pub stats: Stats,
     /// Pages the last `layout` call rebuilt (the view repaints only these).
     pub rebuilt: Range<usize>,
+    /// The flat index of each note's first paragraph, by citing paragraph
+    /// and note index (note paragraphs are numbered after the body's).
+    note_flats: HashMap<(usize, usize), usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -277,6 +280,7 @@ impl Paginator {
             pages: Pages::default(),
             stats: Stats::default(),
             rebuilt: 0..0,
+            note_flats: HashMap::new(),
         }
     }
 
@@ -1563,6 +1567,19 @@ impl Paginator {
         self.paginate_from(doc, b, state, Some(last_new));
         // Pages after the splice hold renumbered lines: rebuild to the end.
         self.rebuild_pages(doc, state.page, None);
+        // The notes' paragraphs are numbered after the body's: those on the
+        // pages before the splice (cited before it) moved with the body's
+        // end.
+        if flat_delta != 0 {
+            let upto = state.page.min(self.pages.pages.len());
+            for page in &mut self.pages.pages[..upto] {
+                for l in &mut page.notes.lines {
+                    if l.para != crate::FURNITURE {
+                        l.para = (l.para as isize + flat_delta) as usize;
+                    }
+                }
+            }
+        }
         &self.pages
     }
 
@@ -1628,6 +1645,7 @@ impl Paginator {
         }
         // Footnotes: those cited on a page's lines, at its foot.
         let paras = doc.paras();
+        self.note_flats = doc.note_flats();
         for (k, spec) in specs.iter().enumerate() {
             let i = first + k;
             let mut notes: Vec<NoteRef> = Vec::new();
@@ -2262,6 +2280,12 @@ impl Paginator {
                 .enumerate()
             {
                 let id = format!("fn:{flat}.{k}.{pi}");
+                // The note's paragraphs have flat indices of their own, after
+                // the body's: the caret can be in them.
+                let own = self
+                    .note_flats
+                    .get(&(flat, k))
+                    .map_or(FURNITURE, |first| first + pi);
                 y += it.bx.space_before;
                 if let (Some((text, lbx, x)), Some(l)) = (&it.label, it.bx.lines.first())
                     && let Some(ll) = lbx.lines.first()
@@ -2273,7 +2297,7 @@ impl Paginator {
                     out.texts.push(text.clone());
                 }
                 for l in &it.bx.lines {
-                    out.lines.push(line_at(l, &fs, y, FURNITURE, &id, 0.0));
+                    out.lines.push(line_at(l, &fs, y, own, &id, 0.0));
                     out.texts.push(it.para.text.clone());
                     y += l.height;
                 }
@@ -2313,6 +2337,7 @@ impl Paginator {
         self.pages.pages.truncate(body_pages);
         self.page_info.truncate(body_pages);
         let paras = doc.paras();
+        self.note_flats = doc.note_flats();
         let notes: Vec<NoteRef> = paras
             .iter()
             .enumerate()

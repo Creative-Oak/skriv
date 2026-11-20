@@ -215,7 +215,8 @@ impl Editor {
         let last = b.0.min(paras.len().saturating_sub(1));
         let mut out = Vec::new();
         let mut f = a.0;
-        while f <= last {
+        let region = self.region(a.0);
+        while f <= last && self.region(f) == region {
             if let Some((block, end)) = self.copy_table(f, last, &known) {
                 out.push(block);
                 f = end + 1;
@@ -372,9 +373,22 @@ impl Editor {
                 return self.refuse("a selection across a table can't be replaced yet");
             }
         }
-        let in_cell = self.place(a.0).is_some();
+        if self.region(a.0) != self.region(b.0) {
+            return self.refuse("a selection can't go between the text and a note");
+        }
+        // A note takes plain paragraphs with character formatting only.
+        let in_note = self.input.note_at(a.0).is_some();
+        let in_cell = in_note || self.place(a.0).is_some();
         let item = self.places.items.get(&pid).cloned();
-        let blocks = flatten(blocks, in_cell, item.is_some());
+        let mut blocks = flatten(blocks, in_cell, item.is_some());
+        if in_note {
+            for b in &mut blocks {
+                b.style = None;
+                b.heading = None;
+                b.list = None;
+                b.table = None;
+            }
+        }
         if blocks.is_empty() {
             return self.refuse("nothing to paste");
         }

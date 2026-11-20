@@ -316,6 +316,11 @@ pub struct Baseline {
     /// and the note as read, so a note nobody edited is written from its
     /// source bytes (its origin does not travel in the JSON).
     notes: HashMap<String, (String, Note)>,
+    /// Notes whose body paragraphs live in the CRDT's notes container: note
+    /// ID → the IDs of the body paragraphs as read.
+    note_bodies: HashMap<String, Vec<String>>,
+    /// Paragraph ID → the IDs of the notes it cites.
+    para_notes: HashMap<String, Vec<String>>,
     containers: HashMap<String, (Props, NodeMeta, Vec<Sig1>)>,
     tables: HashMap<String, (LTable, Table)>,
     rows: HashMap<String, (Props, Vec<LCell>, TableRow)>,
@@ -611,6 +616,32 @@ struct Importer<'a> {
     ix: &'a StyleIndex,
     base: Baseline,
     embeds: usize,
+    /// One `note` container per note whose body is all paragraphs.
+    note_conts: Vec<LNode>,
+}
+
+/// The ID of the top-level container holding the notes' bodies, and its kind.
+pub const NOTES_KIND: &str = "notes";
+pub const NOTES_ID: &str = "skriv:notes";
+
+/// The kind of the container holding one note's body paragraphs.
+pub const NOTE_KIND: &str = "note";
+
+/// A note's body can live in the CRDT as paragraphs when it holds nothing
+/// but (at least one) paragraph.
+fn splittable(n: &Note) -> bool {
+    !n.body.blocks.is_empty()
+        && n.body
+            .blocks
+            .iter()
+            .all(|b| matches!(b, Block::Paragraph(_)))
+}
+
+/// The note without its body paragraphs, as the `obj` mark's JSON.
+fn stripped_json(n: &Note) -> String {
+    let mut s = n.clone();
+    s.body.blocks.clear();
+    to_json(&Inline::Note(s))
 }
 
 /// Turn a model document into the logical document a CRDT stores.
@@ -620,8 +651,17 @@ pub fn import(doc: &Document) -> (LDoc, Baseline) {
         ix: &ix,
         base: Baseline::default(),
         embeds: 0,
+        note_conts: Vec::new(),
     };
-    let body = doc.body.iter().map(|b| imp.block(b)).collect();
+    let mut body: Vec<LNode> = doc.body.iter().map(|b| imp.block(b)).collect();
+    if !imp.note_conts.is_empty() {
+        body.push(LNode::Container {
+            id: NOTES_ID.into(),
+            kind: NOTES_KIND.into(),
+            props: Props::new(),
+            children: std::mem::take(&mut imp.note_conts),
+        });
+    }
     let mut styles = BTreeMap::new();
     for (scope, list) in [
         ("named", &doc.styles.named),
@@ -642,6 +682,17 @@ pub fn import(doc: &Document) -> (LDoc, Baseline) {
     let mut l = LDoc { body, styles, meta };
     l.normalize();
     (l, imp.base)
+}
+
+/// The IDs of the notes cited in `v`, in order.
+fn collect_notes(v: &[Inline], out: &mut Vec<String>) {
+    for i in v {
+        match i {
+            Inline::Note(n) => out.push(n.meta.id.0.clone()),
+            Inline::Span(s) | Inline::Link(s) => collect_notes(&s.content, out),
+            _ => {}
+        }
+    }
 }
 
 impl Importer<'_> {
@@ -740,6 +791,11 @@ impl Importer<'_> {
         }
         let mut runs = Vec::new();
         self.inlines(&p.content, &BTreeMap::new(), &mut runs);
+        let mut cited = Vec::new();
+        collect_notes(&p.content, &mut cited);
+        if !cited.is_empty() {
+            self.base.para_notes.insert(p.meta.id.0.clone(), cited);
+        }
         let mut para = Para {
             id: p.meta.id.0.clone(),
             props,
@@ -749,25 +805,41 @@ impl Importer<'_> {
         self.base
             .paras
             .insert(para.id.clone(), (para.clone(), p.clone()));
-        self.collect_notes(&p.content);
         para
     }
 
-    fn collect_notes(&mut self, v: &[Inline]) {
-        for i in v {
-            match i {
-                Inline::Note(n) => {
-                    self.base
-                        .notes
-                        .insert(n.meta.id.0.clone(), (to_json(i), n.clone()));
-                }
-                Inline::Span(s) | Inline::Link(s) => self.collect_notes(&s.content),
-                _ => {}
+    /// A note: its body paragraphs become a `note` container (when they
+    /// are all paragraphs) and the object keeps the note without them.
+    fn note(&mut self, n: &Note) -> String {
+        let id = n.meta.id.0.clone();
+        if !splittable(n) {
+            let json = to_json(&Inline::Note(n.clone()));
+            self.base.notes.insert(id, (json.clone(), n.clone()));
+            return json;
+        }
+        let mut kids = Vec::new();
+        let mut ids = Vec::new();
+        for b in &n.body.blocks {
+            if let Block::Paragraph(p) = b {
+                ids.push(p.meta.id.0.clone());
+                kids.push(LNode::Para(self.para(p)));
             }
         }
+        self.note_conts.push(LNode::Container {
+            id: id.clone(),
+            kind: NOTE_KIND.into(),
+            props: Props::new(),
+            children: kids,
+        });
+        let json = stripped_json(n);
+        self.base
+            .notes
+            .insert(id.clone(), (json.clone(), n.clone()));
+        self.base.note_bodies.insert(id, ids);
+        json
     }
 
-    fn inlines(&self, v: &[Inline], marks: &BTreeMap<String, String>, out: &mut Vec<Run>) {
+    fn inlines(&mut self, v: &[Inline], marks: &BTreeMap<String, String>, out: &mut Vec<Run>) {
         for i in v {
             match i {
                 Inline::Text(t) if !t.text.contains(['\n', OBJ]) => out.push(Run {
@@ -840,7 +912,11 @@ impl Importer<'_> {
                 }
                 other => {
                     let mut m = marks.clone();
-                    m.insert("obj".into(), to_json(other));
+                    let json = match other {
+                        Inline::Note(n) => self.note(n),
+                        _ => to_json(other),
+                    };
+                    m.insert("obj".into(), json);
                     out.push(Run {
                         text: OBJ.to_string(),
                         marks: m,
@@ -1016,8 +1092,13 @@ pub struct Exported {
     pub styles_added: usize,
 }
 
+/// Where the exporter finds a note's body paragraphs (by note ID): the
+/// notes container, or the CRDT.
+pub type NoteBodies<'a> = &'a dyn Fn(&str) -> Option<Vec<LNode>>;
+
 struct Exporter<'a> {
     base: &'a Baseline,
+    notes: NoteBodies<'a>,
     minter: Minter,
     seen: HashSet<String>,
     touched: Vec<Origin>,
@@ -1086,10 +1167,25 @@ pub fn styles_of(l: &LDoc, base: &Baseline) -> Styles {
 pub fn export(l: &LDoc, base: &Baseline) -> Exported {
     let mut l = l.clone();
     l.normalize();
+    let mut bodies: HashMap<String, Vec<LNode>> = HashMap::new();
+    if let Some(at) = l
+        .body
+        .iter()
+        .position(|n| matches!(n, LNode::Container { kind, .. } if kind == NOTES_KIND))
+        && let LNode::Container { children, .. } = l.body.remove(at)
+    {
+        for c in children {
+            if let LNode::Container { id, children, .. } = c {
+                bodies.insert(id, children);
+            }
+        }
+    }
+    let lookup = |id: &str| bodies.get(id).cloned();
     let mut touched = Vec::new();
     let mut styles = export_styles(&l, base, &mut touched);
     let mut ex = Exporter {
         base,
+        notes: &lookup,
         minter: Minter {
             ix: StyleIndex::new(&styles),
             created: Vec::new(),
@@ -1146,9 +1242,15 @@ impl ParaExporter {
     /// styles minted for them: add those to the styles the blocks are
     /// resolved against. `v` comes from the CRDT's reads, so its runs are
     /// already normalized.
-    pub fn nodes(&mut self, v: &[LNode], base: &Baseline) -> (Vec<Block>, Vec<StyleEntry>) {
+    pub fn nodes(
+        &mut self,
+        v: &[LNode],
+        base: &Baseline,
+        notes: NoteBodies,
+    ) -> (Vec<Block>, Vec<StyleEntry>) {
         let mut ex = Exporter {
             base,
+            notes,
             minter: Minter {
                 ix: std::mem::take(&mut self.minter.ix),
                 created: Vec::new(),
@@ -1166,9 +1268,15 @@ impl ParaExporter {
     /// The model paragraph for `p`, and the automatic styles minted for it
     /// (new direct formatting): add them to the styles the paragraph is
     /// resolved against.
-    pub fn para(&mut self, p: &Para, base: &Baseline) -> (Paragraph, Vec<StyleEntry>) {
+    pub fn para(
+        &mut self,
+        p: &Para,
+        base: &Baseline,
+        notes: NoteBodies,
+    ) -> (Paragraph, Vec<StyleEntry>) {
         let mut ex = Exporter {
             base,
+            notes,
             minter: Minter {
                 ix: std::mem::take(&mut self.minter.ix),
                 created: Vec::new(),
@@ -1262,6 +1370,9 @@ impl Exporter<'_> {
                 props,
                 children,
             } => {
+                if kind == NOTES_KIND || kind == NOTE_KIND {
+                    return None;
+                }
                 let orig = self.base.containers.get(id).map(|(p, m, _)| (p, m));
                 let mut meta = self.meta(id, orig, props);
                 let before = self
@@ -1331,8 +1442,15 @@ impl Exporter<'_> {
     fn para(&mut self, p: &Para) -> Paragraph {
         self.seen.insert(p.id.clone());
         if let Some((bp, orig)) = self.base.paras.get(&p.id) {
-            if bp == p {
+            if bp == p && self.notes_clean(&p.id) {
                 self.reused += 1;
+                // Its notes' body paragraphs were not visited: they are not
+                // deleted.
+                for nid in self.base.para_notes.get(&p.id).into_iter().flatten() {
+                    for b in self.base.note_bodies.get(nid).into_iter().flatten() {
+                        self.seen.insert(b.clone());
+                    }
+                }
                 return orig.clone();
             }
             if let Some(o) = orig.meta.origin {
@@ -1401,14 +1519,64 @@ impl Exporter<'_> {
         out
     }
 
+    /// Whether every note cited in paragraph `pid` is as it was read: its
+    /// body paragraphs (when they live in the notes container) are the ones
+    /// read, unchanged and in the same order.
+    fn notes_clean(&self, pid: &str) -> bool {
+        self.base
+            .para_notes
+            .get(pid)
+            .into_iter()
+            .flatten()
+            .all(|nid| self.note_clean(nid))
+    }
+
+    fn note_clean(&self, nid: &str) -> bool {
+        let Some(ids) = self.base.note_bodies.get(nid) else {
+            return true;
+        };
+        let Some(kids) = (self.notes)(nid) else {
+            return false;
+        };
+        kids.len() == ids.len()
+            && kids.iter().zip(ids).all(|(k, id)| {
+                matches!(k, LNode::Para(p) if p.id == *id
+                    && self.base.paras.get(&p.id).is_some_and(|(bp, _)| bp == p))
+            })
+    }
+
     /// An inline object as it was read, if it is one nobody edited: notes
     /// carry no origin in the CRDT, so a note whose JSON is the one read at
-    /// import comes back as the source element (copied byte for byte); an
-    /// edited one is regenerated, and its source counts as touched.
+    /// import (and whose body paragraphs, in the notes container, are as
+    /// read) comes back as the source element (copied byte for byte). An
+    /// edited one is regenerated around its body paragraphs (which are
+    /// exported through the paragraph baseline, so untouched ones are copied
+    /// verbatim), and its source counts as touched.
     fn object(&mut self, obj: Inline, json: Option<&String>) -> Inline {
-        let Inline::Note(n) = &obj else { return obj };
-        match self.base.notes.get(&n.meta.id.0) {
-            Some((j, orig)) if Some(j) == json => {
+        let Inline::Note(mut n) = obj else { return obj };
+        let id = n.meta.id.0.clone();
+        let split = (self.notes)(&id);
+        if let Some(kids) = &split {
+            n.body.blocks = kids
+                .iter()
+                .filter_map(|k| match k {
+                    LNode::Para(p) => Some(Block::Paragraph(self.para(p))),
+                    _ => None,
+                })
+                .collect();
+        }
+        match self.base.notes.get(&id) {
+            Some((j, orig)) if Some(j) == json && (split.is_none() || self.note_clean(&id)) => {
+                self.reused += 1;
+                Inline::Note(orig.clone())
+            }
+            // A snapshot from before note bodies were paragraphs: the whole
+            // note is in the object, as it was read.
+            Some((_, orig))
+                if split.is_none()
+                    && self.base.note_bodies.contains_key(&id)
+                    && json == Some(&to_json(&Inline::Note(orig.clone()))) =>
+            {
                 self.reused += 1;
                 Inline::Note(orig.clone())
             }
@@ -1416,9 +1584,9 @@ impl Exporter<'_> {
                 if let Some(o) = orig.meta.origin {
                     self.touched.push(o);
                 }
-                obj
+                Inline::Note(n)
             }
-            None => obj,
+            None => Inline::Note(n),
         }
     }
 

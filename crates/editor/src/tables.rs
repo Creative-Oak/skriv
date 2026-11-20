@@ -137,7 +137,7 @@ impl Editor {
 
     /// The table, and where in it paragraph `flat` is.
     fn table_target(&self, flat: usize) -> Result<(CellRef, LTable), Outcome> {
-        let Some((pid, _)) = self.para_at(flat) else {
+        let Some((pid, _)) = self.body_at(flat) else {
             return Err(if self.place(flat).is_some() {
                 self.refuse(LOCKED)
             } else {
@@ -337,7 +337,7 @@ impl Editor {
         if rows == 0 || cols == 0 || rows > MAX_ROWS || cols > MAX_COLS {
             return self.refuse("a table needs 1 to 200 rows and 1 to 26 columns");
         }
-        let Some((pid, _)) = self.para_at(flat) else {
+        let Some((pid, _)) = self.body_at(flat) else {
             return self.refuse(LOCKED);
         };
         let l = self.crdt.read();

@@ -723,7 +723,69 @@ impl Doc {
         out
     }
 
+    /// Paragraphs in the body (not the notes').
+    pub fn body_len(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Para(_) => 1,
+                Block::Table(t) => t.rows.iter().flatten().map(|c| c.paras.len()).sum(),
+            })
+            .sum()
+    }
+
+    /// Every paragraph of every note, in the order of the citations that
+    /// hold them: `(flat index of the citing paragraph, index of the note in
+    /// it, index in the note, paragraph)`. Their flat indices follow the
+    /// body's: the first is `body_len()`.
+    pub fn note_paras(&self) -> Vec<(usize, usize, usize, &Para)> {
+        let mut out = Vec::new();
+        for (f, p) in self.paras().into_iter().enumerate() {
+            for (k, n) in p.notes.iter().enumerate() {
+                for (j, np) in n.paras.iter().enumerate() {
+                    out.push((f, k, j, np));
+                }
+            }
+        }
+        out
+    }
+
+    /// The body's paragraphs, then the notes' (see [`Doc::note_paras`]):
+    /// the index in this list is the flat index the caret and editing use.
+    pub fn all_paras(&self) -> Vec<&Para> {
+        let mut out = self.paras();
+        let notes = self.note_paras();
+        out.extend(notes.into_iter().map(|n| n.3));
+        out
+    }
+
+    /// Where flat paragraph `flat` is, if it is a note's: the flat index of
+    /// the paragraph citing the note, the note's index in it, and the
+    /// paragraph's index in the note.
+    pub fn note_at(&self, flat: usize) -> Option<(usize, usize, usize)> {
+        let n = flat.checked_sub(self.body_len())?;
+        self.note_paras().get(n).map(|t| (t.0, t.1, t.2))
+    }
+
+    /// The flat index of the first paragraph of each note, by citing
+    /// paragraph and index.
+    pub fn note_flats(&self) -> std::collections::HashMap<(usize, usize), usize> {
+        let base = self.body_len();
+        let mut out = std::collections::HashMap::new();
+        for (i, (f, k, j, _)) in self.note_paras().into_iter().enumerate() {
+            if j == 0 {
+                out.insert((f, k), base + i);
+            }
+        }
+        out
+    }
+
     pub fn para_mut(&mut self, flat: usize) -> Option<&mut Para> {
+        let body = self.body_len();
+        if flat >= body {
+            let (f, k, j) = self.note_at(flat)?;
+            return self.para_mut(f)?.notes.get_mut(k)?.paras.get_mut(j);
+        }
         let mut i = 0;
         for b in &mut self.blocks {
             match b {

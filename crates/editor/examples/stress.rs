@@ -14,7 +14,9 @@
 //! - `note_added`, `note_found`: a footnote inserted in the first editable
 //!   paragraph with a marker as its text, and found again on reopening;
 //!   `note_edited`, `note_edit_found`: the text of the first footnote the
-//!   file already had replaced with another marker;
+//!   file already had replaced with another marker; `note_inplace`,
+//!   `note_inplace_found`: then bold text typed at the end of that note's
+//!   last paragraph, at the caret (a flat paragraph after the body's);
 //! - `pic_added`, `pic_found`: a picture (a 37 by 23 pixel PNG, with alternative
 //!   text) put into the first editable paragraph with text, and found again,
 //!   with its bytes and alt text, on reopening. LibreOffice's PDF of the file
@@ -29,13 +31,14 @@
 
 use std::path::{Path, PathBuf};
 
-use skriv_editor::{CharProp, Editor, ListKind, ValueProp};
+use skriv_editor::{CharProp, CharSet, Editor, ListKind, ValueProp};
 use skriv_model::PartKind;
 
 const MARK: &str = "ÆØÅskriv";
 const ROW_MARK: &str = "RÆKKEskriv";
 const NOTE_MARK: &str = "FODNOTEskriv";
 const NOTE_EDIT_MARK: &str = "NOTEÆNDRETskriv";
+const NOTE_BOLD_MARK: &str = "NOTEFEDskriv";
 const PIC_ALT: &str = "BILLEDEskriv";
 /// 37 by 23 pixels: a size no picture in LibreOffice's own files has.
 const PIC: &[u8] = include_bytes!("picture-37x23.png");
@@ -218,6 +221,39 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
         now += 2000.0;
         note_edited = ed.set_note_text(f, k, NOTE_EDIT_MARK, now).ok;
     }
+    // Bold text typed at the end of that note, in place: the note's paragraphs
+    // are flat paragraphs after the body's.
+    let mut note_inplace = false;
+    if note_edited
+        && let Some((f, _)) = (0..ed.input().paras().len()).find_map(|f| {
+            let p = &ed.input().paras()[f];
+            (ed.editable(f) && !p.notes.is_empty()).then_some((f, 0))
+        })
+    {
+        let base = ed.input().body_len();
+        let last = ed
+            .input()
+            .note_paras()
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| (n.0, n.1) == (f, 0))
+            .map(|(j, _)| base + j)
+            .max();
+        if let Some(last) = last
+            && ed.editable(last)
+        {
+            now += 2000.0;
+            let at = (last, ed.para_len(last));
+            note_inplace = ed
+                .insert_formatted(
+                    at,
+                    &format!(" {NOTE_BOLD_MARK}"),
+                    &[CharSet::Flag(CharProp::Bold, true)],
+                    now,
+                )
+                .ok;
+        }
+    }
     // A new footnote in the first editable paragraph with text, its text a
     // marker.
     let mut note_added = false;
@@ -323,7 +359,18 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
             e.input().paras().iter().any(|p| {
                 p.notes
                     .iter()
-                    .any(|n| n.paras.iter().any(|q| q.text == mark))
+                    .any(|n| n.paras.iter().any(|q| q.text.contains(mark)))
+            })
+        })
+    };
+    // The text typed into a note in place, bold, in the reopened file.
+    let inplace_found = || {
+        reopened.as_ref().is_ok_and(|e| {
+            e.input().all_paras().iter().any(|q| {
+                q.text.find(NOTE_BOLD_MARK).is_some_and(|b| {
+                    let c = q.text[..b].chars().count();
+                    q.spans.iter().any(|s| s.bold && s.range.contains(&c))
+                })
             })
         })
     };
@@ -346,6 +393,8 @@ fn run(f: &Path, out: &Path, fonts: &[Vec<u8>]) -> serde_json::Value {
         "pic_found": pic_found,
         "note_added": note_added,
         "note_found": note_added.then(|| note_text(NOTE_MARK)),
+        "note_inplace": note_inplace,
+        "note_inplace_found": note_inplace.then(inplace_found),
         "note_edited": note_edited,
         "note_edit_found": note_edited.then(|| note_text(NOTE_EDIT_MARK)),
         "paras": n,

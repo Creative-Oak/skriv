@@ -426,6 +426,87 @@ impl LoroFlowDocument {
         }
     }
 
+    /// The container holding the notes' body paragraphs (the body's last
+    /// top-level node), if the document has notes in it.
+    pub fn notes_root(&self) -> Option<TreeID> {
+        self.top_nodes()
+            .into_iter()
+            .rev()
+            .find(|n| self.kind(*n).as_deref() == Some(crate::codec::NOTES_KIND))
+    }
+
+    /// The body paragraphs of note `id`, if the CRDT holds them (a note
+    /// whose body isn't all paragraphs, or one from a snapshot made before
+    /// bodies were paragraphs, keeps its body in the citation's object).
+    pub fn note_body(&self, id: &str) -> Option<Vec<LNode>> {
+        let root = self.notes_root()?;
+        let tree = self.tree();
+        let cached = self.nodes.borrow().get(id).map(|x| x.0);
+        let n = cached
+            .filter(|n| self.alive(*n) && self.kind(*n).as_deref() == Some(crate::codec::NOTE_KIND))
+            .or_else(|| {
+                tree.children(TreeParentId::Node(root))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|c| {
+                        self.alive(*c) && get_str(&self.meta(*c), "id").as_deref() == Some(id)
+                    })
+            })?;
+        Some(self.read_children(TreeParentId::Node(n)))
+    }
+
+    /// A hash of each note's body, by note ID (for finding which notes an
+    /// edit, an undo or a redo changed).
+    pub fn note_sigs(&self) -> HashMap<String, u64> {
+        let mut out = HashMap::new();
+        let Some(root) = self.notes_root() else {
+            return out;
+        };
+        for c in self
+            .tree()
+            .children(TreeParentId::Node(root))
+            .unwrap_or_default()
+        {
+            if !self.alive(c) {
+                continue;
+            }
+            let m = self.meta(c);
+            if let Some(id) = get_str(&m, "id") {
+                let body = self.read_children(TreeParentId::Node(c));
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(&body, &mut h);
+                out.insert(id, std::hash::Hasher::finish(&h));
+            }
+        }
+        out
+    }
+
+    /// The hash [`LoroFlowDocument::note_sigs`] gives for one note.
+    pub fn note_sigs_of(&self, id: &str) -> Option<u64> {
+        let body = self.note_body(id)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&body, &mut h);
+        Some(std::hash::Hasher::finish(&h))
+    }
+
+    /// Put a `note` container (see `codec::NOTE_KIND`) in the notes
+    /// container, which is made, at the end of the body, if there is none.
+    pub fn add_note(&mut self, note: &LNode) -> bool {
+        match self.notes_root() {
+            Some(r) => self.place(TreeParentId::Node(r), usize::MAX, note),
+            None => {
+                let root = LNode::Container {
+                    id: crate::codec::NOTES_ID.into(),
+                    kind: crate::codec::NOTES_KIND.into(),
+                    props: Props::new(),
+                    children: vec![note.clone()],
+                };
+                self.place(TreeParentId::Root, usize::MAX, &root);
+            }
+        }
+        true
+    }
+
     fn tree(&self) -> LoroTree {
         self.doc.get_tree("blocks")
     }

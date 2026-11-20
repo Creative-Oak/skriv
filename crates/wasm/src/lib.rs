@@ -283,7 +283,7 @@ impl Session {
     pub fn para_text(&self, flat: usize) -> String {
         self.ed
             .as_ref()
-            .and_then(|e| e.input().paras().get(flat).map(|p| p.text.clone()))
+            .and_then(|e| e.input().all_paras().get(flat).map(|p| p.text.clone()))
             .unwrap_or_default()
     }
 
@@ -406,7 +406,7 @@ impl Session {
         let pages = self.pages();
         match skriv_layout::locate(pages, flat, offset) {
             Some(c) => {
-                let l = &pages.pages[c.page].lines[c.line];
+                let l = pages.line(&c);
                 vec![c.page as f32, c.line as f32, c.x, l.y, l.height]
             }
             None => Vec::new(),
@@ -428,9 +428,23 @@ impl Session {
         let Some(c) = skriv_layout::locate(pages, flat, offset) else {
             return Vec::new();
         };
-        let here = &pages.pages[c.page].lines[c.line];
-        let next_y = |page: usize, from: Option<f32>| -> Option<f32> {
-            let ys = pages.pages[page].lines.iter().map(|l| (l.y, l.height));
+        let here = pages.line(&c);
+        let in_note = c.note;
+        // The lines a caret can be on: the body's and the notes' (not the
+        // citation labels); across a page break only the body's.
+        let next_y = |page: usize, from: Option<f32>, body_only: bool| -> Option<f32> {
+            let p = &pages.pages[page];
+            let notes = p
+                .notes
+                .lines
+                .iter()
+                .filter(|l| l.para != skriv_layout::FURNITURE);
+            let all = p.lines.iter().chain(
+                if body_only { None } else { Some(notes) }
+                    .into_iter()
+                    .flatten(),
+            );
+            let ys = all.map(|l| (l.y, l.height));
             let ys: Vec<_> = match (dir < 0, from) {
                 (true, Some(top)) => ys
                     .filter(|(y, h)| y + h <= top + 0.01)
@@ -453,11 +467,15 @@ impl Session {
         } else {
             here.y + here.height
         };
-        let target = match next_y(c.page, Some(from)) {
+        let target = match next_y(c.page, Some(from), false) {
             Some(y) => Some((c.page, y)),
-            None if dir < 0 && c.page > 0 => next_y(c.page - 1, None).map(|y| (c.page - 1, y)),
+            // The last line of a page's notes: the caret stays.
+            None if dir > 0 && in_note => None,
+            None if dir < 0 && c.page > 0 => {
+                next_y(c.page - 1, None, true).map(|y| (c.page - 1, y))
+            }
             None if dir > 0 && c.page + 1 < pages.pages.len() => {
-                next_y(c.page + 1, None).map(|y| (c.page + 1, y))
+                next_y(c.page + 1, None, true).map(|y| (c.page + 1, y))
             }
             None => None,
         };
@@ -470,6 +488,7 @@ impl Session {
     /// Highlight rectangles for the selection from (fa, oa) to (fb, ob),
     /// in document order: `[page, x, y, w, h, ...]` flattened.
     pub fn selection_rects(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> Vec<f32> {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
         let ((fa, oa), (fb, ob)) = if (fa, oa) <= (fb, ob) {
             ((fa, oa), (fb, ob))
         } else {
@@ -477,7 +496,12 @@ impl Session {
         };
         let mut out = Vec::new();
         for (pi, page) in self.pages().pages.iter().enumerate() {
-            for l in &page.lines {
+            let notes = page
+                .notes
+                .lines
+                .iter()
+                .filter(|l| l.para != skriv_layout::FURNITURE);
+            for l in page.lines.iter().chain(notes) {
                 if l.para < fa || l.para > fb {
                     continue;
                 }
@@ -508,6 +532,7 @@ impl Session {
 
     /// Delete from (fa, oa) to (fb, ob).
     pub fn delete(&mut self, fa: usize, oa: usize, fb: usize, ob: usize, now: f64) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.edit(|e| e.delete((fa, oa), (fb, ob), now))
     }
 
@@ -572,6 +597,7 @@ impl Session {
             1 => CharProp::Italic,
             _ => CharProp::Underline,
         };
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.edit(|e| e.format((fa, oa), (fb, ob), p, on, now))
     }
 
@@ -594,6 +620,7 @@ impl Session {
             ValueProp::Color
         };
         let v = (!value.is_empty()).then_some(value);
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.edit(|e| e.format_value((fa, oa), (fb, ob), p, v, now))
     }
 
@@ -615,6 +642,7 @@ impl Session {
     /// an array of `{runs: [{text, b?, i?, u?, size?, color?, marks?}],
     /// style?, heading?, list?: {ordered, level}, table?: [[[block]]]}`).
     pub fn copy_blocks(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.ed
             .as_ref()
             .map(|e| json(&e.copy_blocks((fa, oa), (fb, ob))))
@@ -632,6 +660,7 @@ impl Session {
         blocks: &str,
         now: f64,
     ) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
         match serde_json::from_str::<Vec<skriv_editor::PasteBlock>>(blocks) {
             Ok(b) => self.edit(|e| e.paste_blocks((fa, oa), (fb, ob), &b, now)),
             Err(err) => json(&Outcome {
@@ -646,6 +675,7 @@ impl Session {
     /// `{bold, italic, underline, size, mixed_size, direct_size, color,
     /// mixed_color, direct_color, align}`.
     pub fn char_values(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.ed
             .as_ref()
             .map(|e| json(&e.char_values((fa, oa), (fb, ob))))
@@ -757,6 +787,47 @@ impl Session {
             .as_ref()
             .and_then(|e| e.note_text(flat, k))
             .unwrap_or_default()
+    }
+
+    /// Where paragraph `flat` is if it is a note's (JSON `[citing, k, j]`:
+    /// the flat index of the paragraph citing the note, the note's index
+    /// among that paragraph's notes, the paragraph's index in the note), else
+    /// `[]`. Note paragraphs are numbered after the body's (`para_count`
+    /// counts only the body's): `note_para_count` of them follow.
+    pub fn note_of(&self, flat: usize) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.note_of(flat))
+            .map_or_else(|| "[]".into(), |n| json(&n))
+    }
+
+    /// How many note paragraphs follow the body's in flat numbering.
+    pub fn note_para_count(&self) -> usize {
+        self.ed
+            .as_ref()
+            .map_or(0, |e| e.input().all_paras().len() - e.input().paras().len())
+    }
+
+    /// The note paragraphs (JSON): `[{id, flat, note: [citing, k, j],
+    /// locked}]`, in flat order.
+    pub fn note_structure(&self) -> String {
+        let Some(ed) = &self.ed else {
+            return "[]".into();
+        };
+        let base = ed.input().body_len();
+        let v: Vec<_> = ed
+            .input()
+            .note_paras()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (c, k, j, p))| {
+                serde_json::json!({
+                    "id": p.id, "flat": base + i, "note": [c, k, j],
+                    "locked": !ed.editable(base + i),
+                })
+            })
+            .collect();
+        serde_json::Value::from(v).to_string()
     }
 
     /// Which note of paragraph `flat` is cited at character `offset`:
@@ -907,6 +978,15 @@ impl Session {
 }
 
 impl Session {
+    /// The selection's focus `(fb, ob)` kept in the region (the body, or one
+    /// note) its anchor `(fa, oa)` is in.
+    fn focus(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> (usize, usize) {
+        match &self.ed {
+            Some(e) => e.clamp((fa, oa), (fb, ob)),
+            None => (fb, ob),
+        }
+    }
+
     fn pages(&self) -> &Pages {
         static EMPTY: Pages = Pages { pages: Vec::new() };
         self.ed.as_ref().map_or(&EMPTY, Editor::pages)
@@ -991,7 +1071,11 @@ fn furniture_json(f: &skriv_layout::Furniture) -> String {
         .map(|(l, t)| {
             let text: Vec<char> = t.chars().collect();
             let mut v = line_json(l, &text, text.len());
-            v["p"] = (-1).into();
+            v["p"] = if l.para == skriv_layout::FURNITURE {
+                (-1).into()
+            } else {
+                l.para.into()
+            };
             v
         })
         .collect();

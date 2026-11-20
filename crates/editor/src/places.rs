@@ -80,7 +80,15 @@ impl Places {
     #[cfg(debug_assertions)]
     pub fn of(l: &LDoc) -> Places {
         let mut p = Places::default();
-        p.walk(&l.body, None, None, None);
+        let body: Vec<LNode> = l
+            .body
+            .iter()
+            .filter(|n| {
+                !matches!(n, LNode::Container { kind, .. } if kind == skriv_crdt::codec::NOTES_KIND)
+            })
+            .cloned()
+            .collect();
+        p.walk(&body, None, None, None);
         p.journal.clear();
         p
     }

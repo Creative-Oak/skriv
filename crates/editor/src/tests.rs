@@ -1419,13 +1419,10 @@ fn the_letters_footnote_is_laid_out_at_the_foot_of_page_one() {
         .fold(0.0f32, f32::max);
     assert!(body.y > body_bottom);
     assert!(body.y + body.height <= page.height - 56.7 + 0.5);
-    // The note is not body text: the caret never lands in it.
-    assert!(
-        page.notes
-            .lines
-            .iter()
-            .all(|l| l.para == skriv_layout::FURNITURE)
-    );
+    // The citation label is not text a caret can be in; the note's own
+    // lines are paragraphs after the body's.
+    assert_eq!(page.notes.lines[0].para, skriv_layout::FURNITURE);
+    assert_eq!(body.para, ed.input().body_len());
 }
 
 #[test]
@@ -2285,3 +2282,5 @@ fn replace_all_works_in_table_cells() {
 mod paste;
 
 mod pictures;
+
+mod notes;

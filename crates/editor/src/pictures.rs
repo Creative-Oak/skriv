@@ -412,7 +412,7 @@ impl Editor {
         let Some(s) = sniff(&bytes) else {
             return self.refuse(UNSUPPORTED);
         };
-        let Some((pid, map)) = self.para_at(at.0) else {
+        let Some((pid, map)) = self.body_at(at.0) else {
             return self.refuse(super::LOCKED);
         };
         let (mut w, mut h) = s.points();
@@ -479,7 +479,7 @@ impl Editor {
         now: f64,
         change: impl FnOnce(&mut Frame) -> bool,
     ) -> Outcome {
-        let Some((pid, _)) = self.para_at(flat) else {
+        let Some((pid, _)) = self.body_at(flat) else {
             return self.refuse(super::LOCKED);
         };
         let Some((pos, mut frame)) = self.picture_object(&pid, ord) else {
@@ -546,7 +546,7 @@ impl Editor {
     /// Take picture `ord` of paragraph `flat` out of the document: one undo
     /// step (the caret stays where the picture was).
     pub fn remove_picture(&mut self, flat: usize, ord: usize, now: f64) -> Outcome {
-        let Some((pid, _)) = self.para_at(flat) else {
+        let Some((pid, _)) = self.body_at(flat) else {
             return self.refuse(super::LOCKED);
         };
         let Some((pos, _)) = self.picture_object(&pid, ord) else {

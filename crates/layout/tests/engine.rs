@@ -857,13 +857,16 @@ fn notes_sit_at_the_foot_of_their_page() {
             .fold(0.0f32, f32::max);
         assert!(bottom <= foot + 0.01, "page {i}: notes below the body area");
         assert!(foot - bottom < 20.0, "page {i}: notes end at the foot");
-        // Not body text: the caret and hit testing never see them.
-        assert!(
-            p.notes
-                .lines
-                .iter()
-                .all(|l| l.para == skriv_layout::FURNITURE)
-        );
+        // The labels are not text a caret can be in; the note's own lines are
+        // paragraphs numbered after the body's, which hit testing finds.
+        let body = doc.body_len();
+        for (l, t) in p.notes.lines.iter().zip(&p.notes.texts) {
+            if t.chars().all(|c| c.is_ascii_digit()) {
+                assert_eq!(l.para, skriv_layout::FURNITURE);
+            } else {
+                assert!(l.para >= body && l.para < doc.all_paras().len());
+            }
+        }
     }
     assert_eq!((shown, cites), (cited, cited));
 }
