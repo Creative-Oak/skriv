@@ -11,9 +11,11 @@
 //! JavaScript-facing shell: no language detection, offsets in characters
 //! (what the editor's positions are), and bounded suggestions.
 
-use skriv_proofing::Lang;
+use std::collections::HashSet;
+
+use skriv_proofing::lang::{Mode, mode_runs};
 use skriv_proofing::spell::{self, Dictionary, Speller};
-use skriv_proofing::text;
+use skriv_proofing::{Lang, grammar, text};
 use wasm_bindgen::prelude::*;
 
 /// Words longer than this get no n-gram suggestions: the suggester's slow
@@ -27,6 +29,8 @@ const SUGGEST_MAX_CHARS: usize = 40;
 pub struct Proofer {
     pending: [Option<Dictionary>; 2],
     speller: Option<Speller>,
+    /// The personal dictionary, lower case: words that are right.
+    personal: HashSet<String>,
 }
 
 impl Default for Proofer {
@@ -42,6 +46,7 @@ impl Proofer {
         Proofer {
             pending: [None, None],
             speller: None,
+            personal: HashSet::new(),
         }
     }
 
@@ -74,10 +79,23 @@ impl Proofer {
         Lang::ALL.iter().any(|&l| s.check_word(word, false, l))
     }
 
+    /// The personal dictionary: words that are right whatever the
+    /// dictionaries say (compared without regard to case). Replaces the
+    /// earlier list.
+    pub fn set_personal(&mut self, words: Vec<String>) {
+        self.personal = words.iter().map(|w| w.to_lowercase()).collect();
+    }
+
     /// Up to `n` suggestions for a misspelled word: Danish first, then
     /// English. Each language is asked once; long words skip the slow
     /// n-gram search, very long ones are not asked at all.
     pub fn suggest(&self, word: &str, n: u32) -> Vec<String> {
+        self.suggest_in(word, n, 0)
+    }
+
+    /// [`Proofer::suggest`] for text in a language mark (`mode`: 0 none, 1
+    /// Danish, 2 English): only that language's dictionary is asked.
+    pub fn suggest_in(&self, word: &str, n: u32, mode: u32) -> Vec<String> {
         let n = n as usize;
         let len = word.chars().count();
         let Some(s) = &self.speller else {
@@ -88,10 +106,12 @@ impl Proofer {
         }
         let ask = |lang: Lang| {
             let mut out = Vec::new();
-            s.dict(lang)
-                .suggester()
-                .with_ngram_suggestions(len <= NGRAM_MAX_CHARS)
-                .suggest(word, &mut out);
+            if Mode::from_code(mode).langs().contains(&lang) {
+                s.dict(lang)
+                    .suggester()
+                    .with_ngram_suggestions(len <= NGRAM_MAX_CHARS)
+                    .suggest(word, &mut out);
+            }
             out
         };
         // Nearest first across both, Danish first on a tie.
@@ -103,15 +123,38 @@ impl Proofer {
     /// Numbers, words with digits, ALL-CAPS abbreviations, single letters
     /// and addresses are not checked.
     pub fn misspelled(&self, paragraph: &str) -> Vec<u32> {
+        self.misspelled_in(paragraph, &[])
+    }
+
+    /// [`Proofer::misspelled`] with language marks: `runs` is `[start, end,
+    /// mode, …]` in characters, mode 1 Danish, 2 English, 3 not checked (no
+    /// language, or one without a dictionary), 0 unmarked. Text no run
+    /// covers is unmarked: checked against both languages. A Danish run is
+    /// checked only against Danish, an English one only against English.
+    pub fn misspelled_in(&self, paragraph: &str, runs: &[u32]) -> Vec<u32> {
         let Some(s) = &self.speller else {
             return Vec::new();
         };
+        let modes = mode_runs(paragraph, runs);
         let mut out = Vec::new();
         // Words come in order: walk the characters once.
         let mut chars = 0u32;
         let mut at = 0usize;
         for w in text::words(paragraph) {
-            if w.skip.is_some() || s.check(paragraph, &w, &Lang::ALL) {
+            if w.skip.is_some() {
+                continue;
+            }
+            let langs = modes
+                .iter()
+                .find(|(r, _)| r.contains(&w.range.start))
+                .map_or(Mode::Mixed, |(_, m)| *m)
+                .langs();
+            if langs.is_empty()
+                || s.check(paragraph, &w, langs)
+                || self
+                    .personal
+                    .contains(&paragraph[w.range.clone()].to_lowercase())
+            {
                 continue;
             }
             chars += paragraph[at..w.range.start].chars().count() as u32;
@@ -123,6 +166,51 @@ impl Proofer {
         }
         out
     }
+
+    /// The grammar issues of a paragraph (language marks as in
+    /// [`Proofer::misspelled_in`]) as JSON: `[{"a": start, "b": end, "rule":
+    /// id, "msg": message, "sug": [replacements]}, …]`, in characters.
+    pub fn grammar(&self, paragraph: &str, runs: &[u32]) -> String {
+        let modes = mode_runs(paragraph, runs);
+        let mut out = String::from("[");
+        for (k, i) in grammar::check(paragraph, &modes).iter().enumerate() {
+            if k > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"a\":{},\"b\":{},\"rule\":{},\"msg\":{},\"sug\":[",
+                i.start,
+                i.end,
+                quote(i.rule),
+                quote(&i.message)
+            ));
+            for (j, s) in i.suggestions.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                out.push_str(&quote(s));
+            }
+            out.push_str("]}");
+        }
+        out.push(']');
+        out
+    }
+}
+
+/// `s` as a JSON string.
+fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -178,6 +266,51 @@ mod tests {
             p.misspelled("BR18 GDPR 12 http://xx.dk a@b.dk hus")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn language_marks_pick_the_dictionary() {
+        let p = toy();
+        let t = "hus house hus house";
+        // Unmarked: either dictionary is enough.
+        assert!(p.misspelled(t).is_empty());
+        // Characters 0..9 Danish: "house" is not Danish. 10..19 English.
+        let runs = [0, 9, 1, 10, 19, 2];
+        assert_eq!(words_of(t, &p.misspelled_in(t, &runs)), ["house", "hus"]);
+        // Not checked at all.
+        assert!(p.misspelled_in("xyzzy qqq", &[0, 9, 3]).is_empty());
+        assert_eq!(p.misspelled_in("xyzzy", &[]).len(), 2);
+        // Suggestions come from the marked language only.
+        assert!(p.suggest_in("huss", 5, 1).contains(&"hus".to_string()));
+        assert!(!p.suggest_in("huss", 5, 2).contains(&"hus".to_string()));
+        assert!(p.suggest_in("huss", 5, 3).is_empty());
+    }
+
+    #[test]
+    fn personal_words_are_right() {
+        let mut p = toy();
+        assert_eq!(words_of("Birk hus", &p.misspelled("Birk hus")), ["Birk"]);
+        p.set_personal(vec!["birk".into()]);
+        assert!(p.misspelled("Birk hus birk").is_empty());
+        // Removing the word brings the flag back; the list is replaced.
+        p.set_personal(vec![]);
+        assert_eq!(p.misspelled("Birk").len(), 2);
+    }
+
+    #[test]
+    fn grammar_is_json_in_characters() {
+        let p = toy();
+        let g = p.grammar("Æble  og \"x\" x", &[]);
+        assert_eq!(
+            g,
+            r#"[{"a":4,"b":6,"rule":"double-space","msg":"To mellemrum i træk.","sug":[" "]}]"#
+        );
+        assert_eq!(p.grammar("Det er fint.", &[]), "[]");
+        // Language marks route the rules: "i" is English only.
+        let t = "then i went";
+        assert_eq!(p.grammar(t, &[]), "[]");
+        assert!(p.grammar(t, &[0, 11, 2]).contains("en-lowercase-i"));
+        assert_eq!(p.grammar(t, &[0, 11, 3]), "[]");
     }
 
     #[test]
@@ -239,6 +372,16 @@ mod tests {
         // Mixed text with Danish letters: the typo is the only flag.
         let t = "Kommunen i København har åbnet på Østerbro, med blåbærgrød og a deadlne.";
         assert_eq!(words_of(t, &p.misspelled(t)), ["deadlne"]);
+        // A language mark makes the check strict: an English word in Danish
+        // text is flagged, a Danish word in English text too.
+        let t = "Kommunen has a municipality";
+        let n = t.chars().count() as u32;
+        assert!(p.misspelled(t).is_empty());
+        assert_eq!(
+            words_of(t, &p.misspelled_in(t, &[0, n, 1])),
+            ["municipality"]
+        );
+        assert_eq!(words_of(t, &p.misspelled_in(t, &[0, n, 2])), ["Kommunen"]);
         // A flagged word after Danish letters has the right character range.
         let t = "Blåbærgrød og kommunne";
         assert_eq!(p.misspelled(t), [14, 22]);
