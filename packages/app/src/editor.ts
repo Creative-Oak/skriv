@@ -1448,6 +1448,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       | 'link'
       | 'date'
       | 'chars'
+      | 'toc'
+      | 'toc-update'
       | 'footnote'
       | 'page-break'
       | 'page-number'
@@ -1467,6 +1469,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       ['link', 'Link…'],
       ['date', 'Dato og klokkeslæt…'],
       ['chars', 'Specialtegn…'],
+      ['toc', 'Indholdsfortegnelse'],
+      ['toc-update', 'Opdater indholdsfortegnelse'],
       ['footnote', 'Fodnote'],
       ['endnote', 'Slutnote'],
       ['page-break', 'Sideskift'],
@@ -1508,7 +1512,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
             b.append(k)
           }
           b.disabled =
-            ((op === 'link' || op === 'date' || op === 'chars') && !ed.canEditHere()) ||
+            ((op === 'link' || op === 'date' || op === 'chars' || op === 'toc') &&
+              !ed.canEditHere()) ||
+            (op === 'toc' && (!!inNote || inHf)) ||
+            (op === 'toc-update' && (readOnly || !doc.hasToc())) ||
             (op === 'go-note' && !inNote && !cited) ||
             ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
             // A note can't hold a note.
@@ -1532,6 +1539,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
             }
             if (op === 'chars') {
               chars.open()
+              return
+            }
+            if (op === 'toc' || op === 'toc-update') {
+              if (op === 'toc') ed.insertToc(performance.now())
+              else ed.updateToc(performance.now())
+              ed.focus()
               return
             }
             if (op === 'page-break') {

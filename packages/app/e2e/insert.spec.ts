@@ -407,3 +407,94 @@ test.describe('Dato og klokkeslæt', () => {
 })
 
 export type { App }
+
+test.describe('Indholdsfortegnelse', () => {
+  const item = (page: Page, name: string) =>
+    page.locator('#insert-menu').getByRole('menuitem', { name, exact: true })
+  const openMenu = (page: Page) => page.locator('#insert-btn').click()
+  const inToc = (page: Page) =>
+    page.evaluate(() => {
+      const { doc } = window.skriv
+      const d = doc as unknown as { tocAt(f: number): boolean }
+      return doc.paras.map((_, i) => d.tocAt(i))
+    })
+
+  test('Insert makes a table of contents from the headings in one undo step; Opdater is off without one', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const flat = await plainPara(page)
+    await app.select([flat, 0])
+    await openMenu(page)
+    await expect(item(page, 'Opdater indholdsfortegnelse')).toBeDisabled()
+    await item(page, 'Indholdsfortegnelse').click()
+    const heads = await page.evaluate(() =>
+      window.skriv.doc.paras.map((p, i) => (p.h ? window.skriv.doc.text(i) : null)),
+    )
+    const texts = await app.texts()
+    const toc = (await inToc(page)).flatMap((t, i) => (t ? [texts[i]] : []))
+    expect(toc[0]).toBe('Indholdsfortegnelse')
+    const wanted = heads.filter((h): h is string => !!h && !toc.includes(h))
+    for (const h of wanted) expect(toc.some((t) => t.startsWith(h))).toBe(true)
+    // One undo step takes it all away; redo puts it back.
+    await page.keyboard.press(`${MOD}+z`)
+    expect((await inToc(page)).some(Boolean)).toBe(false)
+    await page.keyboard.press(`${MOD}+Shift+z`)
+    expect((await inToc(page)).some(Boolean)).toBe(true)
+    await openMenu(page)
+    await expect(item(page, 'Opdater indholdsfortegnelse')).toBeEnabled()
+  })
+
+  test('Opdater follows a changed heading and is one undo step; an unchanged table is left alone', async ({
+    app,
+    page,
+  }) => {
+    await app.open('table-of-contents.odt')
+    const heading = await page.evaluate(() => {
+      const { doc } = window.skriv
+      const d = doc as unknown as { tocAt(f: number): boolean }
+      return doc.paras.findIndex((p, i) => !!p.h && !d.tocAt(i))
+    })
+    expect(heading).toBeGreaterThan(-1)
+    // Nothing changed: the update is not an edit.
+    const same = await app.texts()
+    await openMenu(page)
+    await item(page, 'Opdater indholdsfortegnelse').click()
+    expect(await app.texts()).toEqual(same)
+    // A new heading text is in the table after the update.
+    await app.caretAtEnd(heading)
+    await page.keyboard.type(' Nyt')
+    expect((await app.texts()).some((t) => t.startsWith('Indledning Nyt\t'))).toBe(false)
+    const edited = await app.texts()
+    const title = edited[heading]
+    await openMenu(page)
+    await item(page, 'Opdater indholdsfortegnelse').click()
+    const after = await app.texts()
+    const flags = await inToc(page)
+    expect(after.some((t, i) => flags[i] && t.startsWith(title))).toBe(true)
+    await page.keyboard.press(`${MOD}+z`)
+    const undone = await app.texts()
+    const flags2 = await inToc(page)
+    expect(undone.some((t, i) => flags2[i] && t.startsWith(title))).toBe(false)
+  })
+
+  test('a read-only document refuses to insert or update', async ({ app, page }) => {
+    await app.open(LETTER)
+    const flat = await plainPara(page)
+    await app.select([flat, 0])
+    const out = await page.evaluate(() => {
+      const d = window.skriv.doc as unknown as {
+        readOnly: boolean
+        insertToc(at: [number, number], now: number): { ok: boolean }
+        updateToc(now: number): { ok: boolean }
+      }
+      d.readOnly = true
+      return [d.insertToc([0, 0], 0).ok, d.updateToc(0).ok]
+    })
+    expect(out).toEqual([false, false])
+    await openMenu(page)
+    await expect(item(page, 'Indholdsfortegnelse')).toBeDisabled()
+    expect((await inToc(page)).some(Boolean)).toBe(false)
+  })
+})

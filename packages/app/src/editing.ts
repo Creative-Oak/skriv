@@ -748,6 +748,27 @@ export class Editing {
       this.host.announce(count ? 'Antal sider indsat' : 'Sidetal indsat')
   }
 
+  /** A table of contents at the caret: one undo step. */
+  insertToc(now: number): boolean {
+    this.named('Indholdsfortegnelse')
+    const ok = this.edit(() => this.doc.insertToc(this.head, now))
+    if (ok) this.host.announce('Indholdsfortegnelse indsat')
+    return ok
+  }
+
+  /** Whether the caret is in a table of contents. */
+  inToc(): boolean {
+    return this.doc.tocAt(this.head[0])
+  }
+
+  /** Make the table of contents again from the headings and the pages: one undo step. */
+  updateToc(now: number): boolean {
+    this.named('Opdater indholdsfortegnelse')
+    const ok = this.keep(() => this.doc.updateToc(now), this.anchor, this.head)
+    if (ok) this.host.announce('Indholdsfortegnelse opdateret')
+    return ok
+  }
+
   /** The date or time in format `id` at the caret (replacing a selection): an automatic field, or its text. */
   dateTime(id: string, auto: boolean, now: number): void {
     this.deleteSelection(now)

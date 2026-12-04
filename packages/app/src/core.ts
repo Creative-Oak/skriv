@@ -982,6 +982,30 @@ export class Doc {
     return JSON.parse(this.s.date_time_formats())
   }
 
+  /** Whether the document has a table of contents. */
+  hasToc(): boolean {
+    return this.s.has_toc()
+  }
+
+  /** Whether paragraph `flat` is in a table of contents. */
+  tocAt(flat: number): boolean {
+    return this.s.toc_at(flat)
+  }
+
+  /** A table of contents (headings 1 to 3 with their pages) at `at`. One undo step. */
+  insertToc(at: Pos, now: number): Outcome {
+    setClock()
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_toc(at[0], at[1], now))
+  }
+
+  /** Make the entries of every table of contents again. One undo step; nothing changes if they are right. */
+  updateToc(now: number): Outcome {
+    setClock()
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.update_toc(now))
+  }
+
   /** The date or time in format `id` at `at`: an automatic field, or (not `auto`) its text. One undo step. */
   insertDateTime(at: Pos, id: string, auto: boolean, now: number): Outcome {
     setClock()
