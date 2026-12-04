@@ -409,8 +409,8 @@ fn footnotes_hyperlinks_fields_and_bookmarks() {
     }
     assert_eq!(notes_n, 1);
     assert_eq!(links, ["https://example.org/", "#mark"]);
-    // Fields without a model of their own keep what they showed.
-    assert_eq!(fields, [FieldKind::PageNumber]);
+    // A date field is a date field; its cached result stays as what it shows.
+    assert_eq!(fields, [FieldKind::PageNumber, FieldKind::Date]);
     assert!(para.plain_text().ends_with("1. maj"));
     assert_eq!(marks, 2);
 }

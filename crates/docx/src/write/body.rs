@@ -501,6 +501,26 @@ impl W<'_> {
                             self.run(rs, &x, out);
                             out.push_str("</w:fldSimple>");
                         }
+                        // Automatic dates and times: `DATE` and `TIME` with
+                        // the format as a picture. A fixed one is its text.
+                        FieldKind::Date | FieldKind::Time
+                            if f.attrs.get("text:fixed") != Some("true")
+                                && let Some(ds) = f
+                                    .attrs
+                                    .get("style:data-style-name")
+                                    .and_then(|n| skriv_model::datefmt::find(&self.doc.styles, n)) =>
+                        {
+                            let word = if f.kind == FieldKind::Date { "DATE" } else { "TIME" };
+                            out.push_str(&format!(
+                                "<w:fldSimple w:instr=\" {word} \\@ &quot;{}&quot; \">",
+                                dom::attr(&ds.picture())
+                            ));
+                            let mut x = String::from("<w:t xml:space=\"preserve\">");
+                            dom::esc_text(&disp, &mut x);
+                            x.push_str("</w:t>");
+                            self.run(rs, &x, out);
+                            out.push_str("</w:fldSimple>");
+                        }
                         _ => self.inlines(&f.display, rs, out),
                     }
                 }

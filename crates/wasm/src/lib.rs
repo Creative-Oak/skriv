@@ -34,6 +34,20 @@ use wasm_bindgen::prelude::*;
 
 mod find;
 
+/// The local date and time automatic date and time fields show. Set it
+/// before a document is opened and before it is printed.
+#[wasm_bindgen]
+pub fn set_clock(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) {
+    skriv_layout::from_model::set_clock(Some(skriv_model::datefmt::Clock {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    }));
+}
+
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Session {
@@ -941,6 +955,40 @@ impl Session {
     /// before the caret (see [`Session::note_at`]).
     pub fn insert_note(&mut self, flat: usize, offset: usize, endnote: bool, now: f64) -> String {
         self.edit(|e| e.insert_note((flat, offset), endnote, now))
+    }
+
+    /// The date and time formats, shown as the clock has them (JSON:
+    /// `[{id, kind: "date"|"time", sample}]`). Empty before the clock is set.
+    pub fn date_time_formats(&self) -> String {
+        match (self.ed.as_ref(), skriv_layout::from_model::clock()) {
+            (Some(e), Some(c)) => json(&e.date_time_formats(&c)),
+            _ => "[]".into(),
+        }
+    }
+
+    /// The date or time in format `id` at (flat, offset): an automatic field
+    /// (`auto`) or the text as it reads now. One undo step.
+    pub fn insert_date_time(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        id: &str,
+        auto: bool,
+        now: f64,
+    ) -> String {
+        let Some(c) = skriv_layout::from_model::clock() else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("the clock is not set".into()),
+                ..Outcome::default()
+            });
+        };
+        self.edit(|e| e.insert_date_time((flat, offset), id, auto, &c, now))
+    }
+
+    /// Show the clock in the automatic date and time fields (not an edit).
+    pub fn refresh_fields(&mut self) -> String {
+        self.edit(Editor::refresh_fields)
     }
 
     /// The link the caret at (flat, offset) is in or touches (JSON:

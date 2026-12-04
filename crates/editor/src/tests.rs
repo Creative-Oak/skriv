@@ -2456,6 +2456,7 @@ mod pictures;
 mod notes;
 mod pages;
 
+mod datetime;
 mod find;
-mod parafmt;
 mod links;
+mod parafmt;

@@ -108,10 +108,7 @@ pub fn check_href(raw: &str) -> Result<String, LinkError> {
 pub fn openable(href: &str) -> bool {
     let s = href.trim();
     !s.chars().any(|c| c.is_whitespace() || c.is_control())
-        && matches!(
-            scheme_of(s).as_deref(),
-            Some("http" | "https" | "mailto")
-        )
+        && matches!(scheme_of(s).as_deref(), Some("http" | "https" | "mailto"))
         && check_href(s).is_ok()
 }
 
@@ -273,7 +270,8 @@ impl Editor {
             }
             let entry = char_style(name, display, color);
             let key = format!("named:{:05}", 90_000 + self.styles.named.len());
-            self.crdt.put_style(&key, &skriv_crdt::codec::style_json(&entry));
+            self.crdt
+                .put_style(&key, &skriv_crdt::codec::style_json(&entry));
             self.styles.named.push(entry);
             self.named_added = true;
         }

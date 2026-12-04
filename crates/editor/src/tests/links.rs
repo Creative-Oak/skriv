@@ -51,7 +51,10 @@ fn only_web_and_mail_addresses_are_allowed() {
     assert!(openable("mailto:a@b.dk"));
     assert!(!openable("javascript:alert(1)"));
     assert!(!openable("#bookmark"));
-    assert!(!openable("example.dk"), "a stored address must name its scheme");
+    assert!(
+        !openable("example.dk"),
+        "a stored address must name its scheme"
+    );
     assert!(!openable("data:text/html,x"));
 }
 
@@ -123,7 +126,10 @@ fn a_link_with_new_text_at_the_caret() {
     assert!(ed.insert((f, 8), "!", 1000.0).ok);
     assert_eq!(ed.link_at((f, 5)).unwrap().to, 8);
     // Nothing selected and no text is no link.
-    assert!(!ed.set_link((f, 0), (f, 0), "", "https://example.dk", 2000.0).ok);
+    assert!(
+        !ed.set_link((f, 0), (f, 0), "", "https://example.dk", 2000.0)
+            .ok
+    );
     // One undo takes the typed "!" and one the link with its text.
     assert!(ed.undo().ok);
     assert!(ed.undo().ok);
@@ -135,12 +141,18 @@ fn a_link_is_edited_by_its_extent_and_removed_at_the_caret() {
     let mut ed = open(&letter());
     let f = first_text(&ed);
     let text = texts(&ed)[f].clone();
-    assert!(ed.set_link((f, 0), (f, 5), "", "https://example.dk", 0.0).ok);
+    assert!(
+        ed.set_link((f, 0), (f, 5), "", "https://example.dk", 0.0)
+            .ok
+    );
     let l = ed.link_at((f, 3)).unwrap();
     let out = ed.set_link((f, l.from), (f, l.to), "Bolden", "mailto:a@b.dk", 1.0);
     assert!(out.ok, "{:?}", out.error);
     let l = ed.link_at((f, 3)).unwrap();
-    assert_eq!((l.text.as_str(), l.href.as_str()), ("Bolden", "mailto:a@b.dk"));
+    assert_eq!(
+        (l.text.as_str(), l.href.as_str()),
+        ("Bolden", "mailto:a@b.dk")
+    );
     assert_eq!(l.to, 6);
     // Only the address changed on a second edit: the text is the link's.
     let out = ed.set_link((f, 0), (f, 6), "Bolden", "https://example.org", 2.0);
@@ -176,7 +188,10 @@ fn a_link_across_paragraphs_links_each_part() {
 fn links_are_saved_as_text_a_and_read_back() {
     let mut ed = open(&letter());
     let f = first_text(&ed);
-    assert!(ed.set_link((f, 0), (f, 5), "", "https://example.dk/?a=1&b=2", 0.0).ok);
+    assert!(
+        ed.set_link((f, 0), (f, 5), "", "https://example.dk/?a=1&b=2", 0.0)
+            .ok
+    );
     let saved = ed.save().unwrap();
     assert!(
         saved.content_xml.contains(
@@ -186,7 +201,10 @@ fn links_are_saved_as_text_a_and_read_back() {
         &saved.content_xml[..saved.content_xml.len().min(3000)]
     );
     let styles = saved.styles_xml.clone().unwrap();
-    assert!(styles.contains("style:name=\"Internet_20_link\""), "the link style is in styles.xml");
+    assert!(
+        styles.contains("style:name=\"Internet_20_link\""),
+        "the link style is in styles.xml"
+    );
     assert!(styles.contains("style:name=\"Visited_20_Internet_20_Link\""));
     let back = open(&saved.bytes);
     let l = back.link_at((f, 2)).expect("the link survives a save");
@@ -206,7 +224,10 @@ fn a_file_without_the_link_style_still_shows_links() {
     // A link carrying no character style (another program's) is a link.
     let mut ed = open(&letter());
     let f = first_text(&ed);
-    assert!(ed.set_link((f, 0), (f, 5), "", "https://example.dk", 0.0).ok);
+    assert!(
+        ed.set_link((f, 0), (f, 5), "", "https://example.dk", 0.0)
+            .ok
+    );
     let s = &ed.input().paras()[f].spans[0];
     assert!(s.underline && s.color.is_some());
 }
@@ -215,7 +236,10 @@ fn a_file_without_the_link_style_still_shows_links() {
 fn links_travel_through_the_clipboard_in_both_formats() {
     let mut ed = open(&letter());
     let f = first_text(&ed);
-    assert!(ed.set_link((f, 0), (f, 5), "", "https://example.dk", 0.0).ok);
+    assert!(
+        ed.set_link((f, 0), (f, 5), "", "https://example.dk", 0.0)
+            .ok
+    );
     let blocks = ed.copy_blocks((f, 0), (f, 12));
     let json = serde_json::to_string(&blocks).unwrap();
     assert!(json.contains("\"link\":\"https://example.dk\""), "{json}");
@@ -224,7 +248,9 @@ fn links_travel_through_the_clipboard_in_both_formats() {
     let at = (g, 0);
     let out = ed.paste_blocks(at, at, &blocks, 10.0);
     assert!(out.ok, "{:?}", out.error);
-    let l = ed.link_at((out.caret.0, 2)).expect("the pasted text is a link");
+    let l = ed
+        .link_at((out.caret.0, 2))
+        .expect("the pasted text is a link");
     assert_eq!(l.href, "https://example.dk");
     // An address that isn't safe is not kept (the text is).
     let mut bad = blocks.clone();
@@ -233,7 +259,8 @@ fn links_travel_through_the_clipboard_in_both_formats() {
     assert!(out.ok);
     for off in 0..8 {
         assert!(
-            ed.link_at((out.caret.0, off)).is_none_or(|l| l.href == "https://example.dk"),
+            ed.link_at((out.caret.0, off))
+                .is_none_or(|l| l.href == "https://example.dk"),
             "{off}"
         );
     }

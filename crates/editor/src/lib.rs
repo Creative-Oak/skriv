@@ -30,6 +30,7 @@
 //! typing (or of deleting) is one step; Enter, a join, a paste or a change
 //! of formatting is one.
 
+mod datetime;
 mod format;
 mod lang;
 mod links;
@@ -57,6 +58,7 @@ use skriv_layout::input::{self, Block, ParaMap, Snap};
 use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
+pub use datetime::{FormatInfo, formats as date_time_formats};
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lang::{LangChoice, LangValue, proof_code};
 pub use links::{LinkError, LinkInfo, check_href, openable};
@@ -2168,6 +2170,19 @@ impl Editor {
             }
             self.places.valued.retain(|_, c| *c != cell);
         }
+    }
+
+    /// Show the clock's date and time in the automatic date and time fields
+    /// (the clock is set with `skriv_layout::from_model::set_clock`), as when
+    /// the document is opened or printed. Not an edit: nothing to undo, and
+    /// the document isn't marked as changed.
+    pub fn refresh_fields(&mut self) -> Outcome {
+        let edited = self.edited;
+        self.rebuild();
+        let caret = self.caret;
+        let out = self.finish(EditHint::Full, true, caret);
+        self.edited = edited;
+        out
     }
 
     /// Derive everything from the CRDT, the whole body: top-level block by

@@ -37,13 +37,22 @@ const STYLES: &str = concat!(
 
 /// An ODT whose body is `body` and whose automatic styles are `auto`.
 fn odt(body: &str, auto: &str) -> Vec<u8> {
+    odt_with(body, auto, "")
+}
+
+/// As [`odt`], with `more` added to the document's named styles (data styles).
+fn odt_with_styles(body: &str, more: &str) -> Vec<u8> {
+    odt_with(body, "", more)
+}
+
+fn odt_with(body: &str, auto: &str, more: &str) -> Vec<u8> {
     let content = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content {NS_ODF}><office:scripts/><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
     );
     let styles = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<office:document-styles {NS_ODF}><office:styles>{STYLES}</office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+<office:document-styles {NS_ODF}><office:styles>{STYLES}{more}</office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
     );
     let manifest = r#"<?xml version="1.0" encoding="UTF-8"?>
 <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
@@ -51,7 +60,8 @@ fn odt(body: &str, auto: &str) -> Vec<u8> {
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default();
     z.start_file("mimetype", stored).unwrap();
-    z.write_all(b"application/vnd.oasis.opendocument.text").unwrap();
+    z.write_all(b"application/vnd.oasis.opendocument.text")
+        .unwrap();
     for (n, x) in [
         ("content.xml", content.as_str()),
         ("styles.xml", styles.as_str()),
@@ -70,7 +80,9 @@ fn document_xml(docx: &[u8]) -> String {
 
 fn rels_xml(docx: &[u8]) -> String {
     let pkg = skriv_docx::pkg::Package::open(docx).unwrap();
-    pkg.get_str("word/_rels/document.xml.rels").unwrap().to_owned()
+    pkg.get_str("word/_rels/document.xml.rels")
+        .unwrap()
+        .to_owned()
 }
 
 /// The links of the first paragraph that has any.
@@ -115,7 +127,10 @@ fn a_link_is_a_hyperlink_with_an_external_relationship() {
     assert_eq!(xml.matches("<w:hyperlink r:id=").count(), 2, "{xml}");
     assert!(xml.contains("<w:hyperlink w:anchor=\"Afsnit\""), "{xml}");
     let rels = rels_xml(&d);
-    assert!(rels.contains("Target=\"https://example.org/a?x=1&amp;y=2\""), "{rels}");
+    assert!(
+        rels.contains("Target=\"https://example.org/a?x=1&amp;y=2\""),
+        "{rels}"
+    );
     assert!(rels.contains("Target=\"mailto:navn@firma.dk\""), "{rels}");
     assert_eq!(rels.matches("TargetMode=\"External\"").count(), 2, "{rels}");
     assert!(rels.contains("relationships/hyperlink\""), "{rels}");
@@ -126,7 +141,10 @@ fn a_link_is_a_hyperlink_with_an_external_relationship() {
     assert_eq!(
         links(&back.doc),
         [
-            ("https://example.org/a?x=1&y=2".to_owned(), "siden".to_owned()),
+            (
+                "https://example.org/a?x=1&y=2".to_owned(),
+                "siden".to_owned()
+            ),
             ("mailto:navn@firma.dk".to_owned(), "mailen".to_owned()),
             ("#Afsnit".to_owned(), "afsnittet".to_owned()),
         ]
@@ -143,9 +161,87 @@ fn a_docx_link_reads_into_text_a_and_survives_a_second_round() {
         &[("rIdH", "hyperlink", "https://example.org/")],
     );
     let m = model(&d);
-    assert_eq!(links(&m.doc), [("https://example.org/".to_owned(), "siden".to_owned())]);
+    assert_eq!(
+        links(&m.doc),
+        [("https://example.org/".to_owned(), "siden".to_owned())]
+    );
     let c = docx_to_odt(&d).unwrap();
     let d2 = odt_to_docx(&c.odt, Some(&d)).unwrap();
     assert!(validate_with(&d2, false).is_empty());
     assert_eq!(links(&model(&d2).doc), links(&m.doc));
+}
+
+fn fields(doc: &Document) -> Vec<(FieldKind, Option<String>, bool)> {
+    let mut out = Vec::new();
+    for p in paras(&doc.body) {
+        for i in &p.content {
+            if let Inline::Field(f) = i {
+                let fmt = f
+                    .attrs
+                    .get("style:data-style-name")
+                    .and_then(|n| skriv_model::datefmt::find(&doc.styles, n))
+                    .map(|d| d.picture());
+                out.push((f.kind, fmt, f.attrs.get("text:fixed") == Some("false")));
+            }
+        }
+    }
+    out
+}
+
+const DATE_STYLES: &str = r#"<number:date-style style:name="Skriv_dato_lang" number:language="da" number:country="DK"><number:day/><number:text>. </number:text><number:month number:textual="true" number:style="long"/><number:text> </number:text><number:year number:style="long"/></number:date-style><number:time-style style:name="Skriv_tid_kl" number:language="da" number:country="DK"><number:text>kl. </number:text><number:hours number:style="long"/><number:text>.</number:text><number:minutes number:style="long"/></number:time-style>"#;
+
+#[test]
+fn date_and_time_fields_are_date_and_time_fields_with_their_picture() {
+    let body = r#"<text:p text:style-name="Standard">Dato <text:date style:data-style-name="Skriv_dato_lang" text:date-value="2026-12-04" text:fixed="false">4. december 2026</text:date>, <text:time style:data-style-name="Skriv_tid_kl" text:time-value="18:16:05" text:fixed="false">kl. 18.16</text:time>, <text:date style:data-style-name="Skriv_dato_lang" text:date-value="2020-01-02" text:fixed="true">2. januar 2020</text:date>.</text:p>"#;
+    let odt = odt_with_styles(body, DATE_STYLES);
+    let d = odt_to_docx(&odt, None).unwrap();
+    let problems = validate(&d);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let xml = document_xml(&d);
+    assert!(
+        xml.contains("<w:fldSimple w:instr=\" DATE \\@ &quot;d. MMMM yyyy&quot; \">"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<w:fldSimple w:instr=\" TIME \\@ &quot;&apos;kl. &apos;HH.mm&quot; \">")
+            || xml.contains("<w:fldSimple w:instr=\" TIME \\@ &quot;'kl. 'HH.mm&quot; \">"),
+        "{xml}"
+    );
+    // The fixed one is just its text.
+    assert_eq!(xml.matches("<w:fldSimple").count(), 2, "{xml}");
+    assert!(xml.contains("2. januar 2020"));
+    // Read back: two automatic fields, the same pictures.
+    let back = model(&d);
+    assert_eq!(
+        fields(&back.doc),
+        [
+            (FieldKind::Date, Some("d. MMMM yyyy".to_owned()), true),
+            (FieldKind::Time, Some("'kl. 'HH.mm".to_owned()), true),
+        ]
+    );
+}
+
+#[test]
+fn a_word_date_field_reads_as_an_automatic_date_and_survives_a_second_round() {
+    let body = r#"<w:p><w:r><w:t xml:space="preserve">Den </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;dddd 'den' d. MMMM yyyy&quot; "><w:r><w:t>fredag den 4. december 2026</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> kl. </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TIME \@ "HH:mm" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>18:16</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let d = docx(body, "", &[], &[]);
+    let m = model(&d);
+    assert_eq!(
+        fields(&m.doc),
+        [
+            (
+                FieldKind::Date,
+                Some("dddd' den 'd. MMMM yyyy".to_owned()),
+                true
+            ),
+            (FieldKind::Time, Some("HH:mm".to_owned()), true),
+        ]
+    );
+    let c = docx_to_odt(&d).unwrap();
+    let d2 = odt_to_docx(&c.odt, Some(&d)).unwrap();
+    assert!(validate_with(&d2, false).is_empty());
+    assert_eq!(fields(&model(&d2).doc), fields(&m.doc));
+    let xml = document_xml(&d2);
+    assert!(xml.contains(" DATE \\@ &quot;dddd"), "{xml}");
+    assert!(xml.contains(" TIME \\@ &quot;HH:mm&quot; "), "{xml}");
 }

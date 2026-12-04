@@ -606,6 +606,34 @@ struct Builder<'a> {
     hidden_section: std::cell::Cell<usize>,
 }
 
+thread_local! {
+    static CLOCK: std::cell::Cell<Option<skriv_model::datefmt::Clock>> = const { std::cell::Cell::new(None) };
+}
+
+/// The date and time automatic date and time fields show (the host's local
+/// time). Without one they show what the file stored, which is what the
+/// fidelity harness and the tests that don't care about the clock see.
+pub fn set_clock(c: Option<skriv_model::datefmt::Clock>) {
+    CLOCK.with(|x| x.set(c));
+}
+
+pub fn clock() -> Option<skriv_model::datefmt::Clock> {
+    CLOCK.with(std::cell::Cell::get)
+}
+
+/// What an automatic date or time field shows now: its format applied to
+/// the clock. None for a fixed field, a field without a known format, or
+/// no clock.
+fn live_text(styles: &Styles, f: &Field) -> Option<String> {
+    if f.attrs.get("text:fixed") == Some("true") {
+        return None;
+    }
+    let c = clock()?;
+    let name = f.attrs.get("style:data-style-name")?;
+    let ds = skriv_model::datefmt::find(styles, name)?;
+    Some(ds.format(&c))
+}
+
 /// One paragraph's layout input (with its [`input::ParaMap`]), resolved
 /// against `styles`, as it would be built in place: `label` and
 /// `list_indent` are what its list gave it (see [`input::ParaMap`]). For
@@ -1370,7 +1398,13 @@ impl Builder<'_> {
                 }
                 Inline::Field(f) => {
                     let at = acc.len;
-                    self.inlines(&f.display, cs, acc);
+                    match matches!(f.kind, FieldKind::Date | FieldKind::Time)
+                        .then(|| live_text(self.styles, f))
+                        .flatten()
+                    {
+                        Some(now) => Self::push(acc, &now, cs),
+                        None => self.inlines(&f.display, cs, acc),
+                    }
                     let kind = match f.kind {
                         FieldKind::PageNumber => Some(input::PageFieldKind::Number),
                         FieldKind::PageCount => Some(input::PageFieldKind::Count),
