@@ -32,6 +32,7 @@ import { Local, type LocalState } from './local'
 import { isPictureFile, MAX_PICTURE_BYTES, PICTURE_TYPES } from './pictures'
 import * as print from './print'
 import { Proofing } from './proofing'
+import { LANGUAGE_CHOICES, languageLabel, ticked } from './proofing/language'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
 import type { Stored } from './store'
 
@@ -70,6 +71,7 @@ const ui = {
   stOmitted: $<HTMLButtonElement>('st-omitted'),
   stFormat: $('st-format'),
   stProofing: $<HTMLButtonElement>('st-proofing'),
+  stLang: $('st-lang'),
   omittedPanel: $('omitted-panel'),
   drop: $('drop'),
   pill: $('pill'),
@@ -587,6 +589,8 @@ function updatePill(): void {
   ui.italic.setAttribute('aria-pressed', `${s.italic}`)
   ui.underline.setAttribute('aria-pressed', `${s.underline}`)
   ui.strike.setAttribute('aria-pressed', `${s.strike}`)
+  ui.stLang.hidden = false
+  ui.stLang.textContent = languageLabel(editing.language())
   const list = current.listKind(editing.head[0])
   ui.bullets.setAttribute('aria-pressed', `${list === 'bullet'}`)
   ui.numbers.setAttribute('aria-pressed', `${list === 'number'}`)
@@ -624,7 +628,7 @@ function announceCaret(doc: Doc, ed: Editing): void {
   const flag = ed.collapsed() && now - lastEdit > 1500 ? proofing.flaggedAt(ed.head) : ''
   if (flag && flag !== caretFlag && now - flagAnnouncedAt > 1500) {
     flagAnnouncedAt = now
-    announce('Stavefejl')
+    announce(flag.startsWith('grammar') ? 'Grammatikfejl' : 'Stavefejl')
   }
   caretFlag = flag
 }
@@ -879,12 +883,29 @@ function openFormat(): void {
     return b
   })
 
+  const lang = ed.language()
+  const languages = LANGUAGE_CHOICES.map(([choice, name]) => {
+    const b = item(ticked(lang, choice), '', () => ed.setLanguage(choice, performance.now()))
+    b.append(name)
+    b.insertAdjacentHTML('beforeend', TICK)
+    return b
+  })
+  const dictionary = document.createElement('button')
+  dictionary.type = 'button'
+  dictionary.setAttribute('role', 'menuitem')
+  dictionary.textContent = 'Personlig ordbog…'
+  dictionary.addEventListener('click', () => {
+    closeFormat(false)
+    proofing.openDictionary(() => ed.focus())
+  })
+
   ui.formatMenu.replaceChildren(
     group('Skrifttype', 'fmt-font', [fontAsStyle, ...fonts]),
     group('Skriftstørrelse', 'fmt-size', [...sizes, asStyle], true),
     group('Farve', 'fmt-color', colours),
     group('Baggrund', 'fmt-background', backgrounds, true),
     group('Justering', 'fmt-align', aligns),
+    group('Sprog', 'fmt-lang', [...languages, dictionary]),
   )
   ui.formatMenu.hidden = false
   ui.formatBtn.setAttribute('aria-expanded', 'true')

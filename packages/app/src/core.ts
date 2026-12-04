@@ -246,6 +246,18 @@ export interface CharValues {
 
 export type Align = 'start' | 'center' | 'end' | 'justify'
 
+/** What is chosen for text: `da`, `en`, `zxx` (no proofing) or `auto` (take the direct language off). */
+export type LangChoice = 'da' | 'en' | 'zxx' | 'auto'
+
+/** The language at a caret or over a selection. */
+export interface LangValue {
+  /** `da`, `en`, `zxx`, another language's code, or null: not set (Danish and English are proofed together). */
+  lang: string | null
+  mixed: boolean
+  /** Set on the text or paragraph itself, not by a style. */
+  direct: boolean
+}
+
 export interface Outcome {
   ok: boolean
   error?: string
@@ -780,6 +792,21 @@ export class Doc {
   /** Align paragraphs `a` to `b`. */
   setAlign(a: number, b: number, align: Align, now: number): Outcome {
     return JSON.parse(this.s.set_align(a, b, align, now))
+  }
+
+  /** Give a range a language; at a caret, the whole paragraph. One undo step. */
+  setLanguage(a: Pos, b: Pos, lang: LangChoice, now: number): Outcome {
+    return JSON.parse(this.s.set_language(a[0], a[1], b[0], b[1], lang, now))
+  }
+
+  /** The language at a caret or over a range. */
+  languageAt(a: Pos, b: Pos): LangValue {
+    return JSON.parse(this.s.language_at(a[0], a[1], b[0], b[1]))
+  }
+
+  /** The languages set in a paragraph: `[start, end, code, …]` in characters (1 da, 2 en, 3 not proofed). */
+  languageRuns(flat: number): Uint32Array {
+    return this.s.language_runs(flat)
   }
 
   /** Character formatting over a range (all of it) or at a caret. */

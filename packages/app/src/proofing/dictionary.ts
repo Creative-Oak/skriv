@@ -1,0 +1,142 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// "Personlig ordbog": a dialog listing the words the spell checker accepts,
+// with a field to add one and a button to remove each. Built here rather
+// than in index.html; it looks like the keyboard-shortcuts dialog.
+
+import { cleanWord } from './personal'
+
+export interface DictionaryHost {
+  list(): readonly string[]
+  add(word: string): Promise<void>
+  remove(word: string): Promise<void>
+}
+
+export class DictionaryDialog {
+  private readonly el = document.createElement('dialog')
+  private readonly list = document.createElement('ul')
+  private readonly input = document.createElement('input')
+  private readonly empty = document.createElement('p')
+  private readonly status = document.createElement('p')
+  private onClose: (() => void) | null = null
+
+  constructor(private readonly host: DictionaryHost) {
+    const el = this.el
+    el.className = 'keys dict'
+    el.id = 'dict-dialog'
+    el.setAttribute('aria-labelledby', 'dict-h')
+    const head = document.createElement('div')
+    head.className = 'keys-head'
+    const h = document.createElement('h2')
+    h.id = 'dict-h'
+    h.textContent = 'Personlig ordbog'
+    const close = document.createElement('button')
+    close.type = 'button'
+    close.className = 'primary'
+    close.textContent = 'Luk'
+    close.addEventListener('click', () => el.close())
+    head.append(h, close)
+
+    const note = document.createElement('p')
+    note.className = 'keys-note'
+    note.textContent =
+      'Ord her bliver ikke markeret som stavefejl. Ordene gemmes i denne browser og gælder alle dokumenter.'
+
+    const form = document.createElement('form')
+    form.className = 'dict-add'
+    form.method = 'dialog'
+    this.input.type = 'text'
+    this.input.id = 'dict-word'
+    this.input.autocomplete = 'off'
+    this.input.autocapitalize = 'off'
+    this.input.spellcheck = false
+    this.input.maxLength = 64
+    const label = document.createElement('label')
+    label.htmlFor = 'dict-word'
+    label.textContent = 'Nyt ord'
+    const add = document.createElement('button')
+    add.type = 'submit'
+    add.textContent = 'Tilføj'
+    form.append(label, this.input, add)
+    form.addEventListener('submit', (e) => {
+      e.preventDefault()
+      void this.add()
+    })
+
+    this.status.className = 'dict-status'
+    this.status.setAttribute('role', 'status')
+    this.empty.className = 'keys-note'
+    this.empty.textContent = 'Ordbogen er tom.'
+    this.list.className = 'dict-list'
+    this.list.setAttribute('aria-label', 'Ord i ordbogen')
+    el.append(head, note, form, this.status, this.empty, this.list)
+    el.addEventListener('close', () => {
+      const f = this.onClose
+      this.onClose = null
+      f?.()
+    })
+    document.body.append(el)
+  }
+
+  get isOpen(): boolean {
+    return this.el.open
+  }
+
+  /** Show the dialog; `onClose` runs when it has closed (to give focus back). */
+  open(onClose?: () => void): void {
+    this.onClose = onClose ?? null
+    this.status.textContent = ''
+    this.input.value = ''
+    this.render()
+    if (!this.el.open) this.el.showModal()
+    this.input.focus()
+  }
+
+  /** The words changed from outside (or here): draw the list again. */
+  render(): void {
+    const words = this.host.list()
+    this.empty.hidden = words.length > 0
+    this.list.hidden = words.length === 0
+    this.list.replaceChildren(
+      ...words.map((w) => {
+        const li = document.createElement('li')
+        const span = document.createElement('span')
+        span.textContent = w
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.textContent = 'Fjern'
+        b.setAttribute('aria-label', `Fjern ${w}`)
+        b.addEventListener('click', () => {
+          void this.host.remove(w).then(() => {
+            this.status.textContent = `${w} er fjernet.`
+            this.render()
+            this.input.focus()
+          })
+        })
+        li.append(span, b)
+        return li
+      }),
+    )
+  }
+
+  private async add(): Promise<void> {
+    const w = cleanWord(this.input.value)
+    if (!w) {
+      this.status.textContent = this.input.value.trim()
+        ? 'Skriv ét ord uden mellemrum.'
+        : 'Skriv det ord, der skal tilføjes.'
+      return
+    }
+    if (this.host.list().some((x) => x.toLowerCase() === w.toLowerCase())) {
+      this.status.textContent = `${w} er allerede i ordbogen.`
+    } else {
+      await this.host.add(w)
+      this.status.textContent = `${w} er tilføjet.`
+    }
+    this.input.value = ''
+    this.render()
+    this.input.focus()
+  }
+}

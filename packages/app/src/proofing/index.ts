@@ -2,21 +2,29 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Spell checking while typing (ADR 0009): every word is checked against
-// the Danish and the English dictionary, in a worker; misspelled words get
-// a wavy red line in the overlay. Paragraphs on screen are checked first,
-// the rest in idle time; results are cached by paragraph text, so an edit
-// only costs a check of the paragraph that changed. Nothing here reads the
-// layout per keystroke: the lines are drawn from the engine's rectangles.
+// Spell and grammar checking while typing (ADR 0009): every word is
+// checked against the Danish and the English dictionary (or, in text with a
+// language set, that language's alone), in a worker; misspelled words get a
+// wavy red line in the overlay and grammar issues a blue dashed one.
+// Paragraphs on screen are checked first, the rest in idle time; results are
+// cached by paragraph text and language marks, so an edit only costs a check
+// of the paragraph that changed. Nothing here reads the layout per
+// keystroke: the lines are drawn from the engine's rectangles.
 
 import type { Doc, Pos } from '../core'
 import type { Editing } from '../editing'
 import { GAP, PX, pageTop } from '../geometry'
-import { ProofingWorker } from './client'
+import './proofing.css'
+import { type Checked, type Item, ProofingWorker } from './client'
+import { DictionaryDialog } from './dictionary'
 import { SpellMenu } from './menu'
+import { LocalDictionary, type PersonalDictionary } from './personal'
+import type { GrammarIssue } from './protocol'
+
+export type { PersonalDictionary } from './personal'
+export { LocalDictionary } from './personal'
 
 const KEY_ENABLED = 'skriv.proofing'
-const KEY_WORDS = 'skriv.dictionary'
 /** After an edit, the word at the caret is left alone this long (ms). */
 const TYPING_MS = 1200
 const DEBOUNCE_MS = 300
@@ -34,6 +42,8 @@ export interface ProofingHost {
   note(msg: string): void
   /** The worker (and its dictionaries) starts when this settles: after the first page. */
   after: Promise<unknown>
+  /** Where the personal dictionary is kept (default: this browser's localStorage). */
+  dictionary?: PersonalDictionary
 }
 
 interface Drawn {
@@ -43,10 +53,24 @@ interface Drawn {
 
 /** A misspelled word: paragraph, character range and the word. */
 interface Flag {
+  kind: 'spell'
   flat: number
   a: number
   b: number
   word: string
+}
+
+/** A grammar issue in a paragraph. */
+interface GFlag extends GrammarIssue {
+  kind: 'grammar'
+  flat: number
+  /** The text it covers. */
+  word: string
+}
+
+/** The cache key of a paragraph: its text and its language runs. */
+function keyOf(text: string, runs: ArrayLike<number>): string {
+  return runs.length ? `${text}\u0001${Array.from(runs).join(',')}` : text
 }
 
 function store<T>(read: () => T, fallback: T): T {
@@ -70,12 +94,17 @@ export class Proofing {
   private enabled: boolean
   private doc: Doc | null = null
   private ed: Editing | null = null
-  private cache = new Map<string, Uint32Array>()
+  private cache = new Map<string, Checked>()
   private inflight = new Set<string>()
   private layer = document.createElement('div')
   private drawn = new Map<string, Drawn>()
   private ignored = new Set<string>()
-  private custom: Set<string>
+  /** The personal dictionary's words, as the dialog lists them. */
+  private words: string[] = []
+  /** Counts up when the personal dictionary changes: results of an older check are void. */
+  private version = 0
+  private readonly store: PersonalDictionary
+  private readonly dialog: DictionaryDialog
   private typingUntil = 0
   private timer = 0
   private bulk: { running: boolean; done: boolean; cursor: number; start: number } = {
@@ -88,12 +117,13 @@ export class Proofing {
 
   constructor(private readonly h: ProofingHost) {
     this.enabled = store(() => localStorage.getItem(KEY_ENABLED) !== 'off', true)
-    this.custom = new Set(
-      store<string[]>(() => {
-        const v: unknown = JSON.parse(localStorage.getItem(KEY_WORDS) ?? '[]')
-        return Array.isArray(v) ? v.filter((w): w is string => typeof w === 'string') : []
-      }, []),
-    )
+    this.store = h.dictionary ?? new LocalDictionary()
+    this.dialog = new DictionaryDialog({
+      list: () => this.words,
+      add: (w) => this.addWord(w),
+      remove: (w) => this.removeWord(w),
+    })
+    void this.loadWords()
     this.state = this.enabled ? 'loading' : 'off'
     this.layer.className = 'squiggles'
     this.layer.setAttribute('aria-hidden', 'true')
@@ -178,8 +208,9 @@ export class Proofing {
       if (!d || flat === undefined) continue
       this.drop(id)
       const text = doc.text(flat)
-      const flags = this.cache.get(text)
-      if (flags) this.draw(id, flat, text, flags)
+      const key = keyOf(text, doc.languageRuns(flat))
+      const checked = this.cache.get(key)
+      if (checked) this.draw(id, flat, text, key, checked)
     }
     this.schedule()
   }
@@ -210,34 +241,38 @@ export class Proofing {
   private render(): void {
     const doc = this.doc
     if (!doc || !this.enabled || !this.worker.loaded) return
-    const want = new Set<string>()
+    const want = new Map<string, Item>()
     const seen = new Set<string>()
     for (const [id, flat] of this.visible()) {
       seen.add(id)
       const text = doc.text(flat)
-      const flags = this.cache.get(text)
-      if (flags) this.draw(id, flat, text, flags)
-      else if (text.length > 1 && !this.inflight.has(text)) want.add(text)
+      const runs = doc.languageRuns(flat)
+      const key = keyOf(text, runs)
+      const checked = this.cache.get(key)
+      if (checked) this.draw(id, flat, text, key, checked)
+      else if (text.length > 1 && !this.inflight.has(key)) want.set(key, { text, runs })
     }
     for (const id of [...this.drawn.keys()]) if (!seen.has(id)) this.drop(id)
-    if (want.size) void this.request([...want])
+    if (want.size) void this.request(want)
     this.startBulk()
     const wait = this.typingUntil - performance.now()
     if (wait > 0) this.schedule(wait + 20)
   }
 
-  /** Send texts to the worker; keep what comes back and draw again. */
-  private async request(texts: string[]): Promise<void> {
-    for (const t of texts) this.inflight.add(t)
-    const res = await this.worker.check(texts)
-    for (const t of texts) this.inflight.delete(t)
-    if (!res) return
+  /** Send paragraphs to the worker; keep what comes back and draw again. */
+  private async request(items: Map<string, Item>): Promise<void> {
+    const keys = [...items.keys()]
+    const version = this.version
+    for (const k of keys) this.inflight.add(k)
+    const res = await this.worker.check(keys.map((k) => items.get(k) as Item))
+    for (const k of keys) this.inflight.delete(k)
+    if (!res || version !== this.version) return
     if (this.cache.size > CACHE_MAX) this.cache.clear()
-    texts.forEach((t, i) => {
+    keys.forEach((k, i) => {
       const r = res[i]
-      if (r) this.cache.set(t, r)
+      if (r) this.cache.set(k, r)
     })
-    this.stats.checked += texts.length
+    this.stats.checked += keys.length
     if (this.enabled) this.schedule(0)
   }
 
@@ -253,21 +288,24 @@ export class Proofing {
         b.running = false
         return
       }
-      const texts = new Set<string>()
-      while (b.cursor < doc.paras.length && texts.size < BULK_CHUNK) {
+      const items = new Map<string, Item>()
+      while (b.cursor < doc.paras.length && items.size < BULK_CHUNK) {
         const flat = b.cursor++
         if (doc.paras[flat]?.locked) continue
         const t = doc.text(flat)
-        if (t.length > 1 && !this.cache.has(t) && !this.inflight.has(t)) texts.add(t)
+        if (t.length <= 1) continue
+        const runs = doc.languageRuns(flat)
+        const key = keyOf(t, runs)
+        if (!this.cache.has(key) && !this.inflight.has(key)) items.set(key, { text: t, runs })
       }
-      if (texts.size === 0) {
+      if (items.size === 0) {
         if (b.cursor < doc.paras.length) return idle(step)
         b.running = false
         b.done = true
         this.stats.bulkMs = performance.now() - b.start
         return
       }
-      void this.request([...texts]).then(() => idle(step))
+      void this.request(items).then(() => idle(step))
     }
     idle(step)
   }
@@ -275,8 +313,12 @@ export class Proofing {
   // ------------------------------------------------------------- drawing
 
   private known(word: string): boolean {
-    const w = word.toLowerCase()
-    return this.ignored.has(w) || this.custom.has(w)
+    return this.ignored.has(word.toLowerCase())
+  }
+
+  /** A grammar issue the person has chosen to ignore (this session). */
+  private gknown(rule: string, covered: string): boolean {
+    return this.ignored.has(`${rule}|${covered}`)
   }
 
   /** The flagged word's start the caret is in while typing: left alone. */
@@ -290,35 +332,57 @@ export class Proofing {
     return -1
   }
 
-  private draw(id: string, flat: number, text: string, flags: Uint32Array): void {
+  /** Grammar is left alone, too, while the caret is in the issue and the person is typing. */
+  private gquiet(flat: number, issues: GrammarIssue[]): number {
+    const ed = this.ed
+    if (!ed || performance.now() >= this.typingUntil || !ed.collapsed() || ed.head[0] !== flat)
+      return -1
+    const o = ed.head[1]
+    const g = issues.find((i) => i.a <= o && o <= i.b)
+    return g ? g.a : -1
+  }
+
+  private rects(flat: number, a: number, b: number, cls: string): HTMLElement[] {
+    const doc = this.doc
+    if (!doc) return []
+    const out: HTMLElement[] = []
+    const rs = doc.s.selection_rects(flat, a, flat, b)
+    for (let k = 0; k + 4 < rs.length; k += 5) {
+      const el = document.createElement('div')
+      el.className = cls
+      const page = rs[k] as number
+      const y = pageTop(page) + ((rs[k + 2] as number) + (rs[k + 4] as number)) * PX
+      Object.assign(el.style, {
+        left: `${(rs[k + 1] as number) * PX}px`,
+        top: `${y - (cls === 'squig' ? 3 : 2)}px`,
+        width: `${(rs[k + 3] as number) * PX}px`,
+      })
+      out.push(el)
+    }
+    return out
+  }
+
+  private draw(id: string, flat: number, text: string, ckey: string, checked: Checked): void {
     const doc = this.doc
     if (!doc) return
+    const flags = checked.spell
     const quiet = this.quiet(flat, flags)
-    const key = `${text}|${quiet}|${this.ignored.size}|${this.custom.size}`
+    const gquiet = this.gquiet(flat, checked.grammar)
+    const key = `${ckey}|${quiet}|${gquiet}|${this.ignored.size}`
     const d = this.drawn.get(id)
     if (d?.key === key) return
     if (d) for (const el of d.els) el.remove()
     const els: HTMLElement[] = []
-    if (flags.length) {
-      const chars = [...text]
-      for (let i = 0; i < flags.length; i += 2) {
-        const a = flags[i] as number
-        const b = flags[i + 1] as number
-        if (a === quiet || this.known(chars.slice(a, b).join(''))) continue
-        const rs = doc.s.selection_rects(flat, a, flat, b)
-        for (let k = 0; k + 4 < rs.length; k += 5) {
-          const el = document.createElement('div')
-          el.className = 'squig'
-          const page = rs[k] as number
-          const y = pageTop(page) + ((rs[k + 2] as number) + (rs[k + 4] as number)) * PX
-          Object.assign(el.style, {
-            left: `${(rs[k + 1] as number) * PX}px`,
-            top: `${y - 3}px`,
-            width: `${(rs[k + 3] as number) * PX}px`,
-          })
-          els.push(el)
-        }
-      }
+    const chars = flags.length || checked.grammar.length ? [...text] : []
+    for (let i = 0; i < flags.length; i += 2) {
+      const a = flags[i] as number
+      const b = flags[i + 1] as number
+      if (a === quiet || this.known(chars.slice(a, b).join(''))) continue
+      els.push(...this.rects(flat, a, b, 'squig'))
+    }
+    for (const g of checked.grammar) {
+      if (g.a === gquiet || this.gknown(g.rule, chars.slice(g.a, g.b).join(''))) continue
+      els.push(...this.rects(flat, g.a, g.b, 'gsquig'))
     }
     if (els.length) this.layer.append(...els)
     this.drawn.set(id, { key, els })
@@ -338,31 +402,52 @@ export class Proofing {
 
   // ------------------------------------------------------------- suggestions
 
-  /** The flagged word at `pos` (a caret in or at an edge of it), if any. */
-  private flagAt(pos: Pos, next = false): Flag | null {
+  /** What the worker found for paragraph `flat`, if it has. */
+  private checkedAt(flat: number): { checked: Checked; chars: string[] } | null {
     const doc = this.doc
     if (!doc) return null
-    const text = doc.text(pos[0])
-    const flags = this.cache.get(text)
-    if (!flags) return null
-    const chars = [...text]
-    let after: Flag | null = null
-    for (let i = 0; i < flags.length; i += 2) {
-      const a = flags[i] as number
-      const b = flags[i + 1] as number
+    const text = doc.text(flat)
+    const checked = this.cache.get(keyOf(text, doc.languageRuns(flat)))
+    return checked ? { checked, chars: [...text] } : null
+  }
+
+  /**
+   * The flagged word or grammar issue at `pos` (a caret in or at an edge of
+   * it), if any; with `next`, else the next one in the paragraph. Spelling
+   * comes before grammar where both touch the caret.
+   */
+  private flagAt(pos: Pos, next = false): Flag | GFlag | null {
+    const c = this.checkedAt(pos[0])
+    if (!c) return null
+    const { checked, chars } = c
+    let after: Flag | GFlag | null = null
+    const consider = (f: Flag | GFlag): Flag | GFlag | null => {
+      if (f.a <= pos[1] && pos[1] <= f.b) return f
+      if (next && f.a > pos[1] && (!after || f.a < after.a)) after = f
+      return null
+    }
+    for (let i = 0; i < checked.spell.length; i += 2) {
+      const a = checked.spell[i] as number
+      const b = checked.spell[i + 1] as number
       const word = chars.slice(a, b).join('')
       if (this.known(word)) continue
-      if (a <= pos[1] && pos[1] <= b) return { flat: pos[0], a, b, word }
-      if (next && !after && a > pos[1]) after = { flat: pos[0], a, b, word }
+      const hit = consider({ kind: 'spell', flat: pos[0], a, b, word })
+      if (hit) return hit
+    }
+    for (const g of checked.grammar) {
+      const word = chars.slice(g.a, g.b).join('')
+      if (this.gknown(g.rule, word)) continue
+      const hit = consider({ ...g, kind: 'grammar', flat: pos[0], word })
+      if (hit) return hit
     }
     return after
   }
 
-  /** The misspelled word the caret is in (or at an edge of), for the announcement; '' when none. */
+  /** The misspelled word or grammar issue the caret is in (or at an edge of), for the announcement; '' when none. */
   flaggedAt(pos: Pos): string {
     if (!this.enabled || this.state !== 'ready') return ''
     const f = this.flagAt(pos)
-    return f ? `${f.flat}:${f.a}` : ''
+    return f ? `${f.kind}:${f.flat}:${f.a}` : ''
   }
 
   private onContextMenu(e: MouseEvent): void {
@@ -386,7 +471,7 @@ export class Proofing {
     e.preventDefault()
     const flag = this.flagAt(this.ed.head, true)
     if (!flag) {
-      this.h.note('Ingen stavefejl ved markøren.')
+      this.h.note('Ingen stave- eller grammatikfejl ved markøren.')
       return
     }
     const doc = this.doc
@@ -399,36 +484,59 @@ export class Proofing {
     this.open_(flag, x, y)
   }
 
-  private open_(flag: Flag, x: number, y: number): void {
+  /** The language mark at character `at` of paragraph `flat` (0 none set, 1 Danish, 2 English, 3 not proofed). */
+  private modeAt(flat: number, at: number): number {
+    const runs = this.doc?.languageRuns(flat)
+    if (!runs) return 0
+    for (let i = 0; i + 2 < runs.length; i += 3)
+      if ((runs[i] as number) <= at && at < (runs[i + 1] as number)) return runs[i + 2] as number
+    return 0
+  }
+
+  private open_(flag: Flag | GFlag, x: number, y: number): void {
     const ed = this.ed
     if (!ed) return
     // Mark the word, as the menu's choice acts on it.
     ed.select([flag.flat, flag.a], [flag.flat, flag.b], false, false)
+    const replace = (w: string) => {
+      const now = performance.now()
+      const chars = [...(this.doc?.text(flag.flat) ?? '')]
+      if (chars.slice(flag.a, flag.b).join('') === flag.word)
+        ed.replaceRange(flag.flat, flag.a, flag.b, w, now)
+      ed.focus()
+    }
+    if (flag.kind === 'grammar') {
+      this.menu.open({
+        x,
+        y,
+        word: flag.word,
+        label: 'Grammatik',
+        message: flag.msg,
+        suggest: async (n) => flag.sug.slice(0, n),
+        pick: replace,
+        ignore: () => {
+          this.ignored.add(`${flag.rule}|${flag.word}`)
+          this.redrawAll()
+          ed.focus()
+        },
+        close: () => ed.focus(),
+      })
+      return
+    }
+    const mode = this.modeAt(flag.flat, flag.a)
     this.menu.open({
       x,
       y,
       word: flag.word,
-      suggest: (n) => this.worker.suggest(flag.word, n),
-      pick: (w) => {
-        const now = performance.now()
-        const chars = [...(this.doc?.text(flag.flat) ?? '')]
-        if (chars.slice(flag.a, flag.b).join('') === flag.word)
-          ed.replaceRange(flag.flat, flag.a, flag.b, w, now)
-        ed.focus()
-      },
+      suggest: (n) => this.worker.suggest(flag.word, n, mode),
+      pick: replace,
       ignore: () => {
         this.ignored.add(flag.word.toLowerCase())
         this.redrawAll()
         ed.focus()
       },
       add: () => {
-        this.custom.add(flag.word.toLowerCase())
-        store(
-          () => localStorage.setItem(KEY_WORDS, JSON.stringify([...this.custom].sort())),
-          undefined,
-        )
-        this.redrawAll()
-        ed.focus()
+        void this.addWord(flag.word).then(() => ed.focus())
       },
       close: () => ed.focus(),
     })
@@ -437,5 +545,47 @@ export class Proofing {
   private redrawAll(): void {
     this.clear()
     this.render()
+  }
+
+  // ------------------------------------------------------------- the personal dictionary
+
+  /** The words in the personal dictionary, in the order the dialog lists them. */
+  personalWords(): readonly string[] {
+    return this.words
+  }
+
+  /** Show the "Personlig ordbog" dialog; `onClose` runs when it closes. */
+  openDictionary(onClose?: () => void): void {
+    this.menu.close(false)
+    this.dialog.open(onClose)
+  }
+
+  async addWord(word: string): Promise<void> {
+    await this.store.add(word)
+    await this.loadWords()
+  }
+
+  async removeWord(word: string): Promise<void> {
+    await this.store.remove(word)
+    await this.loadWords()
+  }
+
+  /**
+   * Read the words from the store, hand them to the checker and check again:
+   * a word added or removed shows at once, in every paragraph.
+   */
+  private async loadWords(): Promise<void> {
+    const words = await this.store.list()
+    const same = words.length === this.words.length && words.every((w, i) => w === this.words[i])
+    this.words = words
+    this.dialog.render()
+    if (same) return
+    this.version++
+    this.worker.setPersonal(words)
+    // What was checked used the old list.
+    this.cache.clear()
+    this.inflight.clear()
+    this.bulk = { running: false, done: false, cursor: 0, start: 0 }
+    if (this.doc && this.enabled && this.worker.loaded) this.redrawAll()
   }
 }
