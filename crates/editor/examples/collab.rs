@@ -44,6 +44,17 @@ fn main() {
         "{n} paragraphs, {} pages, opened in {open_ms:.0} ms",
         a.pages().pages.len()
     );
+    // For scale: the same character typed locally, with its layout.
+    let mut local = Vec::new();
+    for i in 0..9 {
+        let t = Instant::now();
+        assert!(a.insert((mid, i), "q", 900_000.0 + i as f64 * 3000.0).ok);
+        local.push(ms(t));
+    }
+    println!(
+        "typed locally (for scale)          {:>7.2} ms",
+        median(&mut local)
+    );
     let mut time = |what: &str, mut edit: Edit| {
         let mut v = Vec::new();
         for i in 0..9 {
@@ -54,7 +65,11 @@ fn main() {
                 v.push(ms(t));
             }
         }
-        println!("{what:<34} {:>7.2} ms (median of {})", median(&mut v), v.len());
+        println!(
+            "{what:<34} {:>7.2} ms (median of {})",
+            median(&mut v),
+            v.len()
+        );
     };
     time(
         "one typed character",
