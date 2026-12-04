@@ -317,6 +317,8 @@ impl Paginator {
                 s.italic,
                 s.underline,
                 &s.color,
+                s.strike,
+                &s.background,
             )
                 .hash(&mut h);
         }
@@ -726,6 +728,8 @@ impl Paginator {
                                     && r.italic == s.italic
                                     && r.underline == s.underline
                                     && r.color == s.color
+                                    && r.strike == s.strike
+                                    && r.background == s.background
                             })
                         });
                     split = false;
@@ -744,6 +748,8 @@ impl Paginator {
                             italic: s.is_some_and(|s| s.italic),
                             underline: s.is_some_and(|s| s.underline),
                             color: s.and_then(|s| s.color.clone()),
+                            strike: s.is_some_and(|s| s.strike),
+                            background: s.and_then(|s| s.background.clone()),
                             word_spacing: extra,
                         });
                     }
@@ -2225,6 +2231,8 @@ impl Paginator {
                         italic,
                         underline: false,
                         color: None,
+                        strike: false,
+                        background: None,
                     }],
                     style,
                     notes: Vec::new(),

@@ -95,6 +95,15 @@ export function font(r: Run): string {
   return `${r[7] ? 'italic ' : ''}${r[6] ? 'bold ' : ''}${r[5] * PX}px/1 "${r[4]}"`
 }
 
+/** A run's lines through and under it, colour and background, as CSS declarations. */
+export function runLook(r: Run): string {
+  const lines = [r[9] ? 'underline' : '', r[11] ? 'line-through' : ''].filter(Boolean).join(' ')
+  const deco = lines ? `;text-decoration:${lines}` : ''
+  const col = r[10] ? `;color:${r[10]}` : ''
+  const bg = r[12] ? `;background-color:${r[12]}` : ''
+  return `${deco}${col}${bg}`
+}
+
 /** Absolute position of a run (relative to the document's top-left). */
 export function runBox(page: number, l: Line, r: Run): { x: number; y: number } {
   const k = BASELINE[r[4]] ?? 0.84

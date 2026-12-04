@@ -1,13 +1,13 @@
 # Milestone 3: formatting, styles and lists
 
-**Status: nearly done (2026-11-20).** Bold, italic, underline, font size,
-text colour, paragraph alignment, paragraph styles and lists (making,
-removing, levels, Enter and Backspace in them) work, in the core and in the
-app, through the typography pill and a Formatér menu from the UI design;
-Enter and Backspace are fast on long documents. Tables are drawn (borders, shading, padding) and their structure can be
-edited. Pictures are drawn, and can be inserted and edited
-([m10-pictures.md](m10-pictures.md)). Still to come in milestone 3: font
-family, background colour, strikethrough.
+**Status: done (2026-12-04).** Bold, italic, underline, strikethrough, font,
+font size, text colour, background (highlight) colour, paragraph alignment,
+paragraph styles and lists (making, removing, levels, Enter and Backspace in
+them) work, in the core and in the app, through the typography pill and a
+Formatér menu from the UI design; Enter and Backspace are fast on long
+documents. Tables are drawn (borders, shading, padding) and their structure
+can be edited. Pictures are drawn, and can be inserted and edited
+([m10-pictures.md](m10-pictures.md)).
 
 ## What works
 
@@ -15,8 +15,11 @@ family, background colour, strikethrough.
 |---|---|
 | **Bold and italic** | Ctrl+B / Ctrl+I, or the pill's buttons. Over a selection: on unless all of it has it already. At a caret inside a word: the word. Elsewhere: what you type next. Switching off removes the direct formatting; where the style itself is bold (a heading), it is overridden. |
 | **Underline** | Ctrl+U, or the pill's Understreget button; the same rules as bold (selection, the word at a caret, or what you type next). ODF `style:text-underline-style="solid"` with width `auto` and colour `font-color`. Off removes the marks; where a style underlines, it writes `none`. |
+| **Strikethrough** | The pill's Gennemstreget button; the same rules as bold. ODF `style:text-line-through-style="solid"` with `style:text-line-through-type="single"`, as LibreOffice writes it; off writes `none` where a style strikes through. Drawn as `line-through` (with underline, both lines). |
+| **Font** | The Formatér menu's Skrifttype: Liberation Serif, Liberation Sans (each shown in its own face), or "Som typografien" (removes the direct font). Only these two are offered because they are the families skriv can draw; a file's other fonts are drawn as the nearer of them, and the pill and menu show the family drawn. `style:font-name` with the Asian and complex variants. ODF wants a `style:font-face` for every name a style uses, and LibreOffice ignores a font without one, so when `content.xml` is written anew the writer adds a declaration for each name that lacks one (inside `office:font-face-decls`, made if missing; generic family guessed from the name). Pasting from another skriv document carries any font name; HTML from elsewhere doesn't bring fonts. Changing the font waits for its faces, as bold does. |
 | **Font size** | The Formatér menu: 9 to 36 pt, or "Som typografien" (removes the direct size). `fo:font-size` with the Asian and complex variants, as LibreOffice writes it. Same ranges as bold. |
 | **Text colour** | The Formatér menu: eight colours (all 4.5:1 or better on white, shown as swatch and name) or "Automatisk" (removes the direct colour). `fo:color` as `#rrggbb`. Layout reads colour and underline through the style chain, so styles that set them show too; "transparent" counts as automatic. |
+| **Background colour** | The Formatér menu's Baggrund: five light highlights (yellow, green, blue, pink, grey; black text on each is 4.5:1 or better) shown as swatches with names for screen readers, or "Ingen" (removes it). `fo:background-color` on the text, as LibreOffice's character highlighting writes it; "transparent" counts as none. Drawn as the run's background. |
 | **Alignment** | Venstre, Centreret, Højre and Lige margener in the Formatér menu, or Ctrl+L, Ctrl+E, Ctrl+R, Ctrl+J (Cmd on a Mac). A paragraph property (`fo:text-align`: `start`, `center`, `end`, `justify`) over all selected paragraphs, one undo step. |
 | **Formatér menu** | A popover in the tray (arrow keys, Home and End, Escape closes and returns to the document); the current values are `aria-checked`. Applying keeps the selection and the document's focus. The pill's "+N" counts the new direct properties (underline, its width and colour count once). |
 | **Paragraph styles** | The pill shows the paragraph's style and how much direct formatting it carries ("Brødtekst +1"); its menu lists the document's paragraph styles (headings first, Danish names for LibreOffice's built-in ones) and explains the direct formatting ("Brødtekst med direkte formatering: fed."). Applying a style keeps direct formatting, as LibreOffice does; heading styles make the paragraph a heading at their outline level. |
@@ -25,6 +28,13 @@ family, background colour, strikethrough.
 | **Making and removing lists** | The pill's Punktliste and Nummereret liste buttons (pressed when the caret is in that kind of list): on paragraphs, a new list with a list style of that kind from the document, or a new automatic one (LibreOffice's defaults); on a list of the other kind, the kind switches; on a list of that kind, the items leave it: from the start or the end of the list they move out, from the middle they become list headers (unnumbered, the rest count on), as in LibreOffice. |
 | **List levels** | Tab moves an item into a list nested in the item before; Shift+Tab moves it out after that item, and the items after it become its own nested list (as in LibreOffice). A nested list without a style of its own uses the enclosing list's, as ODF says (layout used to number such lists). |
 | **Fast Enter and Backspace** | Splitting a paragraph, or joining two neighbours, re-derives just those paragraphs and splices them into the layout input; the paginator takes a `Splice` hint (renumbering what follows, paginating until blocks land where they were). On the 100-page letter: Enter 3.5 ms in the core (was 56–84), a join 3 ms (was 39–46); a key press to the next paint 32–64 ms (was 120–230). The outline and editability checks became linear. |
+
+The clipboard carries strikethrough, background and font between skriv
+documents. HTML from elsewhere brings strikethrough (`<s>`, `<strike>`,
+`<del>`, `text-decoration: line-through`) and highlights (`<mark>`, an inline
+`background-color`), but not a white, black or mostly transparent background,
+which belongs to the page or a code block rather than to the text; HTML
+going out has `<s>` and `background-color` and `font-family`.
 
 All of it goes through the CRDT as marks and paragraph properties, one undo
 step per change. Every direct property is a `Δ` mark (Western, Asian and
@@ -39,7 +49,15 @@ caret, refused when nonsense) and alignment (all four, over two paragraphs,
 undone) each through save and reopen; `skriv-wasm` checks that the runs the
 view draws carry underline and colour, unbolding a bold heading, formatting chosen at the caret,
 styles and headings through save and reopen, Enter after a heading, list
-Enter and Backspace through save and reopen.
+Enter and Backspace through save and reopen. Strikethrough, background colour and
+the font (set, removed, chosen at the caret, refused when nonsense, the font
+face declared once) each through save and reopen, and copied and pasted;
+`skriv-wasm` checks that the runs carry them (`[11]` strikethrough, `[12]`
+background). `e2e/formatting.spec.ts` drives them through the pill and the
+Formatér menu in all three browsers (what is drawn, what is typed next,
+HTML in and out). LibreOffice 26.8 re-saving an edited letter keeps the
+struck text, the `#fff176` highlight and a font only skriv's declaration
+named (DejaVu Sans Mono).
 
 The LibreOffice corpus round trip (`fidelity/scripts/edit_roundtrip.py`,
 LibreOffice 26.8.3.1), now also making every insertion bold, underlined and red, centring its

@@ -551,9 +551,9 @@ impl Session {
     }
 
     /// Type `text` with formatting chosen at the caret. `pending` is JSON:
-    /// `{bold?, italic?, underline?: bool, size?: number|null, color?:
-    /// string|null}`; what it leaves out is as the text around it (null
-    /// size or colour: no direct formatting).
+    /// `{bold?, italic?, underline?, strike?: bool, size?: number|null,
+    /// color?, background?, font?: string|null}`; what it leaves out is as
+    /// the text around it (null: no direct formatting).
     pub fn insert_formatted(
         &mut self,
         flat: usize,
@@ -568,6 +568,7 @@ impl Session {
             ("bold", CharProp::Bold),
             ("italic", CharProp::Italic),
             ("underline", CharProp::Underline),
+            ("strike", CharProp::Strike),
         ] {
             if let Some(on) = v.get(k).and_then(|x| x.as_bool()) {
                 props.push(CharSet::Flag(p, on));
@@ -579,17 +580,20 @@ impl Session {
                 x.as_f64().map(|n| n.to_string()),
             ));
         }
-        if let Some(x) = v.get("color") {
-            props.push(CharSet::Value(
-                ValueProp::Color,
-                x.as_str().map(str::to_owned),
-            ));
+        for (k, p) in [
+            ("color", ValueProp::Color),
+            ("background", ValueProp::Background),
+            ("font", ValueProp::Font),
+        ] {
+            if let Some(x) = v.get(k) {
+                props.push(CharSet::Value(p, x.as_str().map(str::to_owned)));
+            }
         }
         self.edit(|e| e.insert_formatted((flat, offset), text, &props, now))
     }
 
-    /// Switch bold (`prop` 0), italic (1) or underline (2) on or off from
-    /// (fa, oa) to (fb, ob).
+    /// Switch bold (`prop` 0), italic (1), underline (2) or strikethrough
+    /// (3) on or off from (fa, oa) to (fb, ob).
     #[allow(clippy::too_many_arguments)]
     pub fn format(
         &mut self,
@@ -604,14 +608,16 @@ impl Session {
         let p = match prop {
             0 => CharProp::Bold,
             1 => CharProp::Italic,
+            3 => CharProp::Strike,
             _ => CharProp::Underline,
         };
         let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.edit(|e| e.format((fa, oa), (fb, ob), p, on, now))
     }
 
-    /// Set font size (`prop` 0, `value` in points, "14") or text colour (1,
-    /// "#rrggbb") from (fa, oa) to (fb, ob); an empty `value` removes it.
+    /// Set font size (`prop` 0, `value` in points, "14"), text colour (1,
+    /// "#rrggbb"), background colour (2, "#rrggbb") or font (3, its name)
+    /// from (fa, oa) to (fb, ob); an empty `value` removes it.
     #[allow(clippy::too_many_arguments)]
     pub fn format_value(
         &mut self,
@@ -623,10 +629,11 @@ impl Session {
         value: &str,
         now: f64,
     ) -> String {
-        let p = if prop == 0 {
-            ValueProp::Size
-        } else {
-            ValueProp::Color
+        let p = match prop {
+            0 => ValueProp::Size,
+            2 => ValueProp::Background,
+            3 => ValueProp::Font,
+            _ => ValueProp::Color,
         };
         let v = (!value.is_empty()).then_some(value);
         let (fb, ob) = self.focus(fa, oa, fb, ob);
@@ -648,7 +655,8 @@ impl Session {
     }
 
     /// The selection from (fa, oa) to (fb, ob) as clipboard blocks (JSON:
-    /// an array of `{runs: [{text, b?, i?, u?, size?, color?, marks?}],
+    /// an array of `{runs: [{text, b?, i?, u?, s?, size?, color?, bg?,
+    /// font?, marks?}],
     /// style?, heading?, list?: {ordered, level}, table?: [[[block]]]}`).
     pub fn copy_blocks(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
         let (fb, ob) = self.focus(fa, oa, fb, ob);
@@ -681,8 +689,9 @@ impl Session {
     }
 
     /// The formatting from (fa, oa) to (fb, ob), or at a caret (JSON):
-    /// `{bold, italic, underline, size, mixed_size, direct_size, color,
-    /// mixed_color, direct_color, align}`.
+    /// `{bold, italic, underline, strike, size, mixed_size, direct_size,
+    /// color, mixed_color, direct_color, background, mixed_background,
+    /// direct_background, font, mixed_font, direct_font, align}`.
     pub fn char_values(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
         let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.ed
@@ -1085,7 +1094,9 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
                 r.italic,
                 r.word_spacing,
                 r.underline,
-                r.color
+                r.color,
+                r.strike,
+                r.background
             ])
         })
         .collect();
@@ -1255,12 +1266,21 @@ mod tests {
         ok(s.format(flat, 0, flat, 8, 2, true, 0.0));
         ok(s.format_value(flat, 0, flat, 8, 1, "#c9211e", 0.0));
         ok(s.format_value(flat, 0, flat, 8, 0, "19", 0.0));
+        ok(s.format(flat, 0, flat, 8, 3, true, 0.0));
+        ok(s.format_value(flat, 0, flat, 8, 2, "#ffff00", 0.0));
+        ok(s.format_value(flat, 0, flat, 8, 3, "Liberation Sans", 0.0));
         ok(s.set_align(flat, flat, "center", 0.0));
         let v: serde_json::Value = serde_json::from_str(&s.char_values(flat, 0, flat, 8)).unwrap();
         assert_eq!(v["underline"], true);
         assert_eq!(v["size"], 19.0);
         assert_eq!(v["color"], "#c9211e");
         assert_eq!(v["align"], "center");
+        assert_eq!(v["strike"], true);
+        assert_eq!(v["background"], "#ffff00");
+        assert_eq!(
+            (&v["font"], &v["direct_font"]),
+            (&"Liberation Sans".into(), &true.into())
+        );
         // The first run on the paragraph's first line carries all of it.
         let mut found = false;
         for p in 0..s.page_count() {
@@ -1268,20 +1288,25 @@ mod tests {
             for l in page.as_array().unwrap() {
                 if l["p"] == flat && l["s"] == 0 {
                     let r = &l["runs"][0];
-                    assert_eq!(r.as_array().unwrap().len(), 11);
+                    assert_eq!(r.as_array().unwrap().len(), 13);
                     assert_eq!((&r[9], &r[10]), (&true.into(), &"#c9211e".into()));
+                    assert_eq!(r[4], "Liberation Sans");
+                    assert_eq!((&r[11], &r[12]), (&true.into(), &"#ffff00".into()));
                     found = true;
                 }
             }
         }
         assert!(found);
         // Typing at a caret with the formatting chosen, as the app sends it.
-        let pending = r##"{"underline":true,"size":null,"color":"#1f4f7a"}"##;
+        let pending = r##"{"underline":true,"size":null,"color":"#1f4f7a","strike":true,"background":"#00ff00","font":"Liberation Serif"}"##;
         ok(s.insert_formatted(flat, 20, "ab", pending, 5000.0));
         let v: serde_json::Value =
             serde_json::from_str(&s.char_values(flat, 20, flat, 22)).unwrap();
         assert_eq!(v["color"], "#1f4f7a");
         assert_eq!(v["underline"], true);
+        assert_eq!(v["strike"], true);
+        assert_eq!(v["background"], "#00ff00");
+        assert_eq!(v["font"], "Liberation Serif");
     }
 
     /// Cells for drawing, rows and columns through the session's API.

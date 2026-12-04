@@ -323,6 +323,59 @@ fn copying_a_formatted_range_and_pasting_it_elsewhere_keeps_the_formatting() {
 }
 
 #[test]
+fn strikethrough_background_and_font_are_copied_and_pasted() {
+    let mut ed = open(&letter());
+    ed.set_verify(true);
+    let flat = long_para(&ed, 40);
+    assert!(
+        ed.format((flat, 0), (flat, 3), CharProp::Strike, true, 0.0)
+            .ok
+    );
+    for (prop, v) in [
+        (ValueProp::Background, "#ffff00"),
+        (ValueProp::Font, "Liberation Sans"),
+    ] {
+        assert!(
+            ed.format_value((flat, 3), (flat, 6), prop, Some(v), 10.0)
+                .ok
+        );
+    }
+    let blocks = ed.copy_blocks((flat, 0), (flat, 6));
+    let runs = &blocks[0].runs;
+    assert!(runs.iter().any(|r| r.s));
+    assert!(runs.iter().any(|r| r.bg.as_deref() == Some("#ffff00")));
+    assert!(
+        runs.iter()
+            .any(|r| r.font.as_deref() == Some("Liberation Sans"))
+    );
+    // Only the explicit fields carry them, not `marks` too.
+    assert!(
+        runs.iter()
+            .all(|r| r.marks.keys().all(|k| !k.contains("line-through")
+                && !k.contains("background")
+                && !k.contains("font-name")))
+    );
+    let json = serde_json::to_string(&blocks).unwrap();
+    let blocks: Vec<PasteBlock> = serde_json::from_str(&json).unwrap();
+    let to = ed.input().paras().len() - 1;
+    let at = ed.para_len(to);
+    assert!(ed.paste_blocks((to, at), (to, at), &blocks, 30.0).ok);
+    ed.check_derived().unwrap();
+    assert!(ed.has((to, at), (to, at + 3), CharProp::Strike));
+    assert!(!ed.has((to, at + 3), (to, at + 6), CharProp::Strike));
+    let v = ed.char_values((to, at + 3), (to, at + 6));
+    assert_eq!(v.background.as_deref(), Some("#ffff00"));
+    assert_eq!(v.font.as_deref(), Some("Liberation Sans"));
+    let re = save_and_reopen(&mut ed);
+    assert_eq!(
+        re.char_values((to, at + 3), (to, at + 6))
+            .background
+            .as_deref(),
+        Some("#ffff00")
+    );
+}
+
+#[test]
 fn copying_a_list_and_a_table_gives_their_structure() {
     let ed = sample("lists-multilevel-numbering.odt");
     let items: Vec<usize> = (0..ed.input().paras().len())

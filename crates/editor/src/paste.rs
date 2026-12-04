@@ -46,12 +46,21 @@ pub struct PasteRun {
     pub i: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub u: bool,
+    /// Struck through.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub s: bool,
     /// Size in points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<f32>,
     /// `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Background (highlight) colour, `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    /// The font's name (`Liberation Sans`, `Arial`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
     /// Other direct character properties, as the CRDT keys them (copied
     /// between skriv documents; only `Δstyle:text-properties|…` keys count).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -106,10 +115,20 @@ fn clean(text: &str) -> String {
 
 fn known_keys() -> Vec<String> {
     let mut v = Vec::new();
-    for p in [CharProp::Bold, CharProp::Italic, CharProp::Underline] {
+    for p in [
+        CharProp::Bold,
+        CharProp::Italic,
+        CharProp::Underline,
+        CharProp::Strike,
+    ] {
         v.extend(p.keys());
     }
-    for p in [ValueProp::Size, ValueProp::Color] {
+    for p in [
+        ValueProp::Size,
+        ValueProp::Color,
+        ValueProp::Background,
+        ValueProp::Font,
+    ] {
         v.extend(p.keys());
     }
     v
@@ -127,6 +146,7 @@ fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
         (r.b, CharProp::Bold),
         (r.i, CharProp::Italic),
         (r.u, CharProp::Underline),
+        (r.s, CharProp::Strike),
     ] {
         if on {
             for (k, v) in prop.marks(true) {
@@ -142,9 +162,15 @@ fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
             m.insert(k, v.clone());
         }
     }
-    if let Some(v) = r.color.as_deref().and_then(|c| ValueProp::Color.parse(c)) {
-        for k in ValueProp::Color.keys() {
-            m.insert(k, v.clone());
+    for (value, prop) in [
+        (&r.color, ValueProp::Color),
+        (&r.bg, ValueProp::Background),
+        (&r.font, ValueProp::Font),
+    ] {
+        if let Some(v) = value.as_deref().and_then(|c| prop.parse(c)) {
+            for k in prop.keys() {
+                m.insert(k, v.clone());
+            }
         }
     }
     m
@@ -159,10 +185,15 @@ fn paste_run(r: &Run, known: &[String]) -> PasteRun {
             .is_some_and(|v| v == "bold" || v.parse::<u32>().is_ok_and(|n| n >= 600)),
         i: g("fo:font-style").is_some_and(|v| v == "italic" || v == "oblique"),
         u: g("style:text-underline-style").is_some_and(|v| v != "none"),
+        s: g("style:text-line-through-style").is_some_and(|v| v != "none"),
         size: g("fo:font-size")
             .and_then(|v| v.strip_suffix("pt"))
             .and_then(|v| v.parse().ok()),
         color: g("fo:color").filter(|c| c.starts_with('#')).cloned(),
+        bg: g("fo:background-color")
+            .filter(|c| c.starts_with('#'))
+            .cloned(),
+        font: g("style:font-name").cloned(),
         marks: r
             .marks
             .iter()

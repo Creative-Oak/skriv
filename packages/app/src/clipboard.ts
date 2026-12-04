@@ -23,9 +23,10 @@
 // then HTML, then plain text. HTML is parsed with `DOMParser` into an inert
 // document (nothing is ever inserted into the page) and mapped to the same
 // blocks: paragraphs, headings, nested lists (also Word's `mso-list`
-// paragraphs), tables, and bold, italic, underline and colour from tags and
-// inline CSS. Everything else (scripts, images, links, sizes, fonts, classes
-// and unknown styles) is dropped. An image *file* on the clipboard (a
+// paragraphs), tables, and bold, italic, underline, strikethrough, colour and
+// background (highlight) colour from tags and inline CSS. Everything else
+// (scripts, images, links, sizes, fonts, classes and unknown styles) is
+// dropped. An image *file* on the clipboard (a
 // screenshot, a copied picture) is not read here: `editing.ts` hands it to
 // the core as a picture (docs/phase1/m10-pictures.md). The core inserts the blocks at the caret,
 // replacing the selection, as one undo step.
@@ -36,10 +37,16 @@ export interface Run {
   b?: boolean
   i?: boolean
   u?: boolean
+  /** Struck through. */
+  s?: boolean
   /** Points. */
   size?: number
   /** `#rrggbb`. */
   color?: string
+  /** Background (highlight) colour, `#rrggbb`. */
+  bg?: string
+  /** The font's name. */
+  font?: string
   /** Other direct character properties, as the document keys them (skriv to skriv). */
   marks?: Record<string, string>
 }
@@ -66,12 +73,14 @@ function runHtml(r: Run): string {
   const css: string[] = []
   // Values come from the document: only well-formed ones reach the attribute.
   if (r.color && /^#[0-9a-fA-F]{3,8}$/.test(r.color)) css.push(`color:${r.color}`)
+  if (r.bg && /^#[0-9a-fA-F]{3,8}$/.test(r.bg)) css.push(`background-color:${r.bg}`)
   if (typeof r.size === 'number' && Number.isFinite(r.size) && r.size > 0)
     css.push(`font-size:${r.size}pt`)
-  const family = r.marks?.[FAMILY]
+  const family = r.font ? `'${r.font}'` : r.marks?.[FAMILY]
   if (family && /^[\w ,'"-]{1,80}$/.test(family))
     css.push(`font-family:${family.replace(/"/g, "'")}`)
   if (css.length) h = `<span style="${css.join(';')}">${h}</span>`
+  if (r.s) h = `<s>${h}</s>`
   if (r.u) h = `<u>${h}</u>`
   if (r.i) h = `<i>${h}</i>`
   if (r.b) h = `<b>${h}</b>`
@@ -188,7 +197,9 @@ export function isPlainText(blocks: Block[]): boolean {
     !!b &&
     !b.style &&
     isPlainPara(b) &&
-    (b.runs ?? []).every((r) => !r.b && !r.i && !r.u && !r.size && !r.color && !r.marks)
+    (b.runs ?? []).every(
+      (r) => !r.b && !r.i && !r.u && !r.s && !r.size && !r.color && !r.bg && !r.font && !r.marks,
+    )
   )
 }
 
@@ -263,7 +274,9 @@ interface Fmt {
   b: boolean
   i: boolean
   u: boolean
+  s: boolean
   color?: string | undefined
+  bg?: string | undefined
 }
 
 interface Ctx {
@@ -297,6 +310,21 @@ function colour(value: string | null | undefined): string | undefined {
   return `#${rgb.map((c) => c.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** Yellow, as `<mark>` highlights. */
+const MARK = '#fff176'
+
+/**
+ * `#rrggbb` for a CSS background that is a real highlight: opaque enough,
+ * not white or black (a page's or a code block's own background is not
+ * the text's); else none.
+ */
+function backgroundColour(value: string | null | undefined): string | undefined {
+  if (!value) return undefined
+  const a = /^rgba\([^)]*,\s*([\d.]+)\s*\)$/.exec(value.trim().toLowerCase())
+  if (a && Number(a[1]) < 0.9) return undefined
+  return colour(value)
+}
+
 /** The formatting an element adds to what is in force: its tag, then its inline CSS. */
 function formatOf(el: Element, fmt: Fmt): Fmt {
   const out = { ...fmt }
@@ -316,6 +344,14 @@ function formatOf(el: Element, fmt: Fmt): Fmt {
     case 'INS':
       out.u = true
       break
+    case 'S':
+    case 'STRIKE':
+    case 'DEL':
+      out.s = true
+      break
+    case 'MARK':
+      out.bg = MARK
+      break
     case 'FONT':
       out.color = colour(el.getAttribute('color')) ?? out.color
       break
@@ -331,9 +367,13 @@ function formatOf(el: Element, fmt: Fmt): Fmt {
   if (s.fontStyle === 'italic' || s.fontStyle === 'oblique') out.i = true
   else if (s.fontStyle === 'normal') out.i = false
   const deco = `${s.textDecorationLine} ${s.textDecoration}`
+  const noDeco = s.textDecorationLine === 'none' || s.textDecoration === 'none'
   if (deco.includes('underline')) out.u = true
-  else if (s.textDecorationLine === 'none' || s.textDecoration === 'none') out.u = false
+  else if (noDeco) out.u = false
+  if (deco.includes('line-through')) out.s = true
+  else if (noDeco) out.s = false
   out.color = colour(s.color) ?? out.color
+  out.bg = backgroundColour(s.backgroundColor) ?? out.bg
   return out
 }
 
@@ -409,7 +449,9 @@ class Importer {
       prev.b === (fmt.b || undefined) &&
       prev.i === (fmt.i || undefined) &&
       prev.u === (fmt.u || undefined) &&
-      prev.color === fmt.color
+      prev.s === (fmt.s || undefined) &&
+      prev.color === fmt.color &&
+      prev.bg === fmt.bg
     ) {
       prev.text += t
       return
@@ -418,6 +460,8 @@ class Importer {
     if (fmt.b) run.b = true
     if (fmt.i) run.i = true
     if (fmt.u) run.u = true
+    if (fmt.s) run.s = true
+    if (fmt.bg) run.bg = fmt.bg
     // A heading's colour is its style's.
     if (fmt.color && !ctx.heading) run.color = fmt.color
     runs.push(run)
@@ -503,7 +547,7 @@ function table(el: Element): Block[] {
     const cells: Block[][] = []
     for (const td of tr.children) {
       if (td.tagName !== 'TD' && td.tagName !== 'TH') continue
-      const fmt: Fmt = { b: td.tagName === 'TH', i: false, u: false }
+      const fmt: Fmt = { b: td.tagName === 'TH', i: false, u: false, s: false }
       const blocks = new Importer().run(td, formatOf(td, fmt))
       cells.push(flattenTables(blocks))
     }
@@ -552,5 +596,5 @@ function tidy(blocks: Block[]): Block[] {
  */
 export function htmlToBlocks(html: string): Block[] {
   const doc = new DOMParser().parseFromString(html, 'text/html')
-  return new Importer().run(doc.body, { b: false, i: false, u: false })
+  return new Importer().run(doc.body, { b: false, i: false, u: false, s: false })
 }

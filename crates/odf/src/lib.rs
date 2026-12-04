@@ -374,6 +374,9 @@ impl Odt {
 
         let mut content_xml = part(content_src)?;
         declare_namespaces(&mut content_xml);
+        if content_xml != self.content.text {
+            declare_fonts(&mut content_xml);
+        }
         let styles_xml = self.styles.as_ref().map(&mut part).transpose()?;
         let meta_xml = self.meta.as_ref().map(&mut part).transpose()?;
 
@@ -529,6 +532,107 @@ fn declare_namespaces(xml: &mut String) {
         };
         xml.insert_str(at, &add);
     }
+}
+
+/// Every font a style in `xml` names (`style:font-name`, and its Asian
+/// and complex forms) gets a `style:font-face` declaration, which ODF asks
+/// for and without which LibreOffice ignores the font. Names come as the
+/// attribute holds them (escaped), and declarations already there stay.
+fn declare_fonts(xml: &mut String) {
+    let mut used: Vec<String> = Vec::new();
+    for key in [
+        " style:font-name=\"",
+        " style:font-name-asian=\"",
+        " style:font-name-complex=\"",
+    ] {
+        let mut from = 0;
+        while let Some(at) = xml[from..].find(key) {
+            let start = from + at + key.len();
+            let Some(len) = xml[start..].find('"') else {
+                break;
+            };
+            let name = &xml[start..start + len];
+            if !name.is_empty() && !used.iter().any(|u| u == name) {
+                used.push(name.to_owned());
+            }
+            from = start + len;
+        }
+    }
+    // The names declared: each `style:font-face` element's `style:name`.
+    let mut declared: Vec<&str> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = xml[from..].find("<style:font-face") {
+        let start = from + at;
+        let end = xml[start..].find('>').map_or(xml.len(), |e| start + e);
+        let tag = &xml[start..end];
+        if let Some(n) = tag
+            .find(" style:name=\"")
+            .or_else(|| tag.find("\tstyle:name=\""))
+            .or_else(|| tag.find("\nstyle:name=\""))
+        {
+            let v = &tag[n + " style:name=\"".len()..];
+            declared.push(v.split('"').next().unwrap_or(""));
+        }
+        from = end;
+    }
+    let missing: Vec<String> = used
+        .iter()
+        .filter(|n| !declared.contains(&n.as_str()))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let mut faces = String::new();
+    for name in &missing {
+        let lower = name.to_lowercase();
+        let (generic, pitch) = if ["mono", "courier", "consol"]
+            .iter()
+            .any(|k| lower.contains(k))
+        {
+            ("modern", "fixed")
+        } else if [
+            "sans",
+            "arial",
+            "helvetica",
+            "calibri",
+            "carlito",
+            "verdana",
+            "tahoma",
+            "segoe",
+        ]
+        .iter()
+        .any(|k| lower.contains(k))
+        {
+            ("swiss", "variable")
+        } else {
+            ("roman", "variable")
+        };
+        faces.push_str(&format!(
+            "<style:font-face style:name=\"{name}\" svg:font-family=\"&apos;{name}&apos;\" \
+             style:font-family-generic=\"{generic}\" style:font-pitch=\"{pitch}\"/>"
+        ));
+    }
+    if let Some(at) = xml.find("</office:font-face-decls>") {
+        xml.insert_str(at, &faces);
+    } else if let Some(at) = xml.find("<office:font-face-decls/>") {
+        xml.replace_range(
+            at..at + "<office:font-face-decls/>".len(),
+            &format!("<office:font-face-decls>{faces}</office:font-face-decls>"),
+        );
+    } else if let Some(at) = xml
+        .find("<office:automatic-styles")
+        .or_else(|| xml.find("<office:body"))
+    {
+        xml.insert_str(
+            at,
+            &format!("<office:font-face-decls>{faces}</office:font-face-decls>"),
+        );
+    } else {
+        return;
+    }
+    // `svg:font-family` needs its prefix on the root.
+    declare_namespaces(xml);
 }
 
 /// Take the `file-entry` of part `name` out of a manifest (a one-line

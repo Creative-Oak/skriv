@@ -555,6 +555,153 @@ fn text_colour_set_and_removed_survives_saving() {
 }
 
 #[test]
+fn strikethrough_on_and_off_survives_saving() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    assert!(!ed.has((flat, 0), (flat, 12), CharProp::Strike));
+    assert!(
+        ed.format((flat, 0), (flat, 12), CharProp::Strike, true, 0.0)
+            .ok
+    );
+    assert!(ed.char_values((flat, 0), (flat, 12)).strike);
+    assert!(ed.input().paras()[flat].spans.iter().any(|s| s.strike));
+    ed.format((flat, 4), (flat, 8), CharProp::Strike, false, 3000.0);
+    let s = ed.save().unwrap();
+    assert!(
+        s.content_xml
+            .contains("style:text-line-through-style=\"solid\""),
+        "written as LibreOffice writes it"
+    );
+    let mut back = save_and_reopen(&mut ed);
+    assert!(back.has((flat, 0), (flat, 4), CharProp::Strike));
+    assert!(!back.has((flat, 4), (flat, 8), CharProp::Strike));
+    assert!(back.has((flat, 8), (flat, 12), CharProp::Strike));
+    // Typed at the caret, struck or not.
+    assert!(
+        back.insert_formatted(
+            (flat, 2),
+            "zz",
+            &[CharSet::Flag(CharProp::Strike, false)],
+            9000.0
+        )
+        .ok
+    );
+    assert!(!back.has((flat, 2), (flat, 4), CharProp::Strike));
+}
+
+#[test]
+fn background_colour_set_and_removed_survives_saving() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    assert!(
+        ed.format_value(
+            (flat, 2),
+            (flat, 9),
+            ValueProp::Background,
+            Some("#FFFF00"),
+            0.0
+        )
+        .ok
+    );
+    let v = ed.char_values((flat, 2), (flat, 9));
+    assert_eq!(v.background.as_deref(), Some("#ffff00"));
+    assert!(v.direct_background);
+    assert!(ed.char_values((flat, 0), (flat, 9)).mixed_background);
+    assert!(
+        ed.para_style(flat)
+            .direct
+            .contains(&"background-color".to_owned())
+    );
+    let mut back = save_and_reopen(&mut ed);
+    assert_eq!(
+        back.char_values((flat, 2), (flat, 9)).background.as_deref(),
+        Some("#ffff00")
+    );
+    assert_eq!(back.char_values((flat, 9), (flat, 12)).background, None);
+    assert!(
+        back.format_value((flat, 2), (flat, 9), ValueProp::Background, None, 3000.0)
+            .ok
+    );
+    assert_eq!(back.char_values((flat, 2), (flat, 9)).background, None);
+    assert!(
+        !back
+            .format_value(
+                (flat, 2),
+                (flat, 9),
+                ValueProp::Background,
+                Some("yellow"),
+                5000.0
+            )
+            .ok
+    );
+}
+
+#[test]
+fn font_set_and_removed_is_declared_and_survives_saving() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    let style_font = ed.char_values((flat, 0), (flat, 8)).font.unwrap();
+    let other = if style_font == "Liberation Sans" {
+        "Liberation Serif"
+    } else {
+        "Liberation Sans"
+    };
+    assert!(
+        ed.format_value((flat, 0), (flat, 8), ValueProp::Font, Some(other), 0.0)
+            .ok
+    );
+    let v = ed.char_values((flat, 0), (flat, 8));
+    assert_eq!(v.font.as_deref(), Some(other));
+    assert!(v.direct_font);
+    assert!(ed.char_values((flat, 0), (flat, 12)).mixed_font);
+    // A font no face declares gets one, so LibreOffice uses it.
+    assert!(
+        ed.format_value(
+            (flat, 8),
+            (flat, 10),
+            ValueProp::Font,
+            Some("'Skriv Testskrift Sans'"),
+            1000.0
+        )
+        .ok
+    );
+    let s = ed.save().unwrap();
+    assert!(
+        s.content_xml
+            .contains("<style:font-face style:name=\"Skriv Testskrift Sans\""),
+        "declared"
+    );
+    assert_eq!(
+        s.content_xml
+            .matches(&format!("<style:font-face style:name=\"{other}\""))
+            .count(),
+        1,
+        "declared once"
+    );
+    let mut back = save_and_reopen(&mut ed);
+    assert_eq!(
+        back.char_values((flat, 0), (flat, 8)).font.as_deref(),
+        Some(other)
+    );
+    assert!(
+        back.format_value((flat, 0), (flat, 10), ValueProp::Font, None, 3000.0)
+            .ok
+    );
+    assert_eq!(
+        back.char_values((flat, 0), (flat, 10)).font.as_deref(),
+        Some(style_font.as_str())
+    );
+    for bad in ["", "a<b", "x\u{7}", &"n".repeat(65)] {
+        assert!(
+            !back
+                .format_value((flat, 0), (flat, 8), ValueProp::Font, Some(bad), 5000.0)
+                .ok,
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
 fn paragraph_alignment_survives_saving() {
     use skriv_layout::input::Align;
     let mut ed = open(&letter());

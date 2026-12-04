@@ -18,12 +18,11 @@ file byte for byte: over 476 of LibreOffice's own test files, edited and
 saved, 147,225 of 147,225 untouched elements survived, and LibreOffice
 found every edit. See [docs/phase1/m2-editing.md](docs/phase1/m2-editing.md)
 and, for the viewer, [docs/phase1/m1-viewer.md](docs/phase1/m1-viewer.md).
-Milestone 3 is nearly done: bold, italic, underline, font size, colour,
-alignment, paragraph styles, lists (making, removing, levels) and tables
-(borders, shading, structure editing) work through the design's typography
-pill and Formatér menu, and structural edits re-derive only the blocks they
-touch, so Enter is fast on long documents; font family, background colour and
-strikethrough are still to come; see
+Milestone 3 is done: bold, italic, underline, strikethrough, font, font
+size, colour, background colour, alignment, paragraph styles, lists (making,
+removing, levels) and tables (borders, shading, structure editing) work
+through the design's typography pill and Formatér menu, and structural edits
+re-derive only the blocks they touch, so Enter is fast on long documents; see
 [docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md). Pages
 follow the document's page styles (size, margins, landscape sections) and
 show their headers and footers with page numbers; table rows split across

@@ -134,6 +134,16 @@ pub struct CharValues {
     pub color: Option<String>,
     pub mixed_color: bool,
     pub direct_color: bool,
+    pub strike: bool,
+    /// Background (highlight) `#rrggbb`; none is no background (or several).
+    pub background: Option<String>,
+    pub mixed_background: bool,
+    pub direct_background: bool,
+    /// The family drawn (`Liberation Sans`); none where there are several.
+    pub font: Option<String>,
+    pub mixed_font: bool,
+    /// Whether a font is set directly (not just by the style).
+    pub direct_font: bool,
     /// The first paragraph's alignment: start, center, end or justify.
     pub align: Option<&'static str>,
 }
@@ -1203,6 +1213,7 @@ impl Editor {
             CharProp::Bold => s.bold,
             CharProp::Italic => s.italic,
             CharProp::Underline => s.underline,
+            CharProp::Strike => s.strike,
         };
         if a == b {
             let Some(p) = paras.get(a.0) else {
@@ -1310,6 +1321,7 @@ impl Editor {
             bold: self.has(a, b, CharProp::Bold),
             italic: self.has(a, b, CharProp::Italic),
             underline: self.has(a, b, CharProp::Underline),
+            strike: self.has(a, b, CharProp::Strike),
             ..CharValues::default()
         };
         // The spans the selection (or the character at the caret) covers.
@@ -1337,9 +1349,13 @@ impl Editor {
         if let Some(first) = spans.first() {
             v.size = Some(first.size);
             v.color = first.color.clone();
+            v.background = first.background.clone();
+            v.font = Some(first.font.clone());
             for s in &spans {
                 v.mixed_size |= s.size != first.size;
                 v.mixed_color |= s.color != first.color;
+                v.mixed_background |= s.background != first.background;
+                v.mixed_font |= s.font != first.font;
             }
             if v.mixed_size {
                 v.size = None;
@@ -1347,9 +1363,17 @@ impl Editor {
             if v.mixed_color {
                 v.color = None;
             }
+            if v.mixed_background {
+                v.background = None;
+            }
+            if v.mixed_font {
+                v.font = None;
+            }
         }
         v.direct_size = self.has_direct(a, b, &ValueProp::Size.keys()[0]);
         v.direct_color = self.has_direct(a, b, &ValueProp::Color.keys()[0]);
+        v.direct_background = self.has_direct(a, b, &ValueProp::Background.keys()[0]);
+        v.direct_font = self.has_direct(a, b, &ValueProp::Font.keys()[0]);
         v.align = paras.get(a.0).map(|p| match p.style.align {
             input::Align::Start => "start",
             input::Align::Center => "center",
@@ -2477,6 +2501,7 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
         }
         for r in &l.runs {
             (q(r.x), r.bold, r.italic, q(r.size), q(r.word_spacing)).hash(&mut h);
+            (&r.font, r.underline, &r.color, r.strike, &r.background).hash(&mut h);
         }
     }
     for i in &p.images {

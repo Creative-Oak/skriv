@@ -24,7 +24,8 @@ const IMAGE_TYPES = new Set([
 /**
  * A run on a line: x, width, text, start offset, font, size, bold, italic,
  * the width added to each space (justified lines), all in points, then
- * underline and the colour (`#rrggbb`, null: automatic).
+ * underline, the colour (`#rrggbb`, null: automatic), strikethrough and the
+ * background colour (`#rrggbb`, null: none).
  */
 export type Run = [
   number,
@@ -36,6 +37,8 @@ export type Run = [
   boolean,
   boolean,
   number,
+  boolean,
+  string | null,
   boolean,
   string | null,
 ]
@@ -208,6 +211,11 @@ export interface Pending {
   size?: number | null
   /** `#rrggbb`; null: automatic. */
   color?: string | null
+  strike?: boolean
+  /** `#rrggbb`; null: no background. */
+  background?: string | null
+  /** A font's name; null: the style's font. */
+  font?: string | null
 }
 
 /** The formatting at a caret or over a selection. */
@@ -224,6 +232,15 @@ export interface CharValues {
   color: string | null
   mixed_color: boolean
   direct_color: boolean
+  strike: boolean
+  /** `#rrggbb`; null is none (or several: see `mixed_background`). */
+  background: string | null
+  mixed_background: boolean
+  direct_background: boolean
+  /** The family drawn; null where the selection has several. */
+  font: string | null
+  mixed_font: boolean
+  direct_font: boolean
   align: 'start' | 'center' | 'end' | 'justify' | null
 }
 
@@ -740,13 +757,22 @@ export class Doc {
     return JSON.parse(this.s.paste_blocks(a[0], a[1], b[0], b[1], JSON.stringify(blocks), now))
   }
 
-  /** Bold (0), italic (1) or underline (2) on or off over a range. */
-  format(a: Pos, b: Pos, prop: 0 | 1 | 2, on: boolean, now: number): Outcome {
+  /** Bold (0), italic (1), underline (2) or strikethrough (3) on or off over a range. */
+  format(a: Pos, b: Pos, prop: 0 | 1 | 2 | 3, on: boolean, now: number): Outcome {
     return JSON.parse(this.s.format(a[0], a[1], b[0], b[1], prop, on, now))
   }
 
-  /** Font size in points (0) or text colour (1) over a range; null removes it. */
-  formatValue(a: Pos, b: Pos, prop: 0 | 1, value: number | string | null, now: number): Outcome {
+  /**
+   * Font size in points (0), text colour (1), background colour (2) or font
+   * (3, by name) over a range; null removes it.
+   */
+  formatValue(
+    a: Pos,
+    b: Pos,
+    prop: 0 | 1 | 2 | 3,
+    value: number | string | null,
+    now: number,
+  ): Outcome {
     const v = value === null ? '' : `${value}`
     return JSON.parse(this.s.format_value(a[0], a[1], b[0], b[1], prop, v, now))
   }

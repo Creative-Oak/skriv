@@ -16,7 +16,7 @@
 // time.
 
 import type { BlockInfo, Doc, NotePara, PageImage, ParaInfo, Run } from './core'
-import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runPos } from './geometry'
+import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runLook, runPos } from './geometry'
 
 /** What a picture without alternative text is announced as. */
 export const NO_ALT = 'Billede uden alternativ tekst'
@@ -97,9 +97,7 @@ export class Flow {
         span.textContent = r[2]
         const { x, y } = runPos(l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
-        const deco = r[9] ? ';text-decoration:underline' : ''
-        const col = r[10] ? `;color:${r[10]}` : ''
-        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${deco}${col}`
+        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${runLook(r)}`
         host.append(span)
       }
     }
@@ -120,9 +118,7 @@ export class Flow {
         span.textContent = r[2]
         const { x, y } = runPos(l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
-        const deco = r[9] ? ';text-decoration:underline' : ''
-        const col = r[10] ? `;color:${r[10]}` : ''
-        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${deco}${col}`
+        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${runLook(r)}`
         host.append(span)
       }
     }
@@ -363,6 +359,8 @@ export class Flow {
           0,
           false,
           null,
+          false,
+          null,
         ]
         const box = runBox(page, l, r0)
         Object.assign(lab.style, {
@@ -388,9 +386,7 @@ export class Flow {
         span.textContent = r[2]
         const { x, y } = runBox(page, l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
-        const deco = r[9] ? ';text-decoration:underline' : ''
-        const col = r[10] ? `;color:${r[10]}` : ''
-        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${deco}${col}`
+        span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${runLook(r)}`
         // Keep reading order across the line: pictures before the run they precede.
         while (here.length && (here[0] as [number, HTMLElement])[0] <= r[0] + 0.01) {
           out.push((here.shift() as [number, HTMLElement])[1])

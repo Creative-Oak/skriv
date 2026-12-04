@@ -302,5 +302,10 @@ No pushing or GitHub repo creation unless asked.
   the body or one note, Indsæt › Fodnote puts the caret in the new note, and
   the note panel is gone. Fixed on the way: a wrapped note drew its text
   twice; footnotes weren't printed. `docs/phase1/m3-notes.md`.
-  - Next: font family, background colour, strikethrough; the deferred
-    Spike 2 manual runs (screen readers first).
+- 2026-12-04: Strikethrough (pill button), font (Liberation Serif or Sans, or
+  the style's) and background colour (five highlights) in the core, layout,
+  drawing, print, the Formatér menu, typing at the caret and the clipboard
+  (HTML `<s>`, `<mark>`, `background-color`). The writer declares a
+  `style:font-face` for any font a rewritten `content.xml` names without one;
+  LibreOffice keeps all three. Milestone 3 is done. `docs/phase1/m3-formatting.md`.
+  - Next: the deferred Spike 2 manual runs (screen readers first).

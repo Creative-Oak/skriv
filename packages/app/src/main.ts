@@ -75,6 +75,7 @@ const ui = {
   bold: $<HTMLButtonElement>('bold'),
   italic: $<HTMLButtonElement>('italic'),
   underline: $<HTMLButtonElement>('underline'),
+  strike: $<HTMLButtonElement>('strike'),
   formatBtn: $<HTMLButtonElement>('format-btn'),
   formatMenu: $('format-menu'),
   fileBtn: $<HTMLButtonElement>('file-btn'),
@@ -289,6 +290,7 @@ async function open(
         editing,
         flow,
         session,
+        fonts: core.fonts,
         proofing,
         find,
         local,
@@ -539,6 +541,7 @@ const PROPS: Record<string, string> = {
   'text-underline-width': 'understregning',
   'text-underline-color': 'understregning',
   'text-line-through-style': 'gennemstregning',
+  'text-line-through-type': 'gennemstregning',
   'text-align': 'justering',
   'margin-left': 'indrykning',
   'margin-right': 'indrykning',
@@ -575,6 +578,7 @@ function updatePill(): void {
   ui.bold.setAttribute('aria-pressed', `${s.bold}`)
   ui.italic.setAttribute('aria-pressed', `${s.italic}`)
   ui.underline.setAttribute('aria-pressed', `${s.underline}`)
+  ui.strike.setAttribute('aria-pressed', `${s.strike}`)
   const list = current.listKind(editing.head[0])
   ui.bullets.setAttribute('aria-pressed', `${list === 'bullet'}`)
   ui.numbers.setAttribute('aria-pressed', `${list === 'number'}`)
@@ -622,6 +626,7 @@ for (const b of [
   ui.bold,
   ui.italic,
   ui.underline,
+  ui.strike,
   ui.bullets,
   ui.numbers,
   ui.styleBtn,
@@ -633,6 +638,7 @@ for (const b of [
 ui.bold.addEventListener('click', () => editing?.toggle('bold', performance.now()))
 ui.italic.addEventListener('click', () => editing?.toggle('italic', performance.now()))
 ui.underline.addEventListener('click', () => editing?.toggle('underline', performance.now()))
+ui.strike.addEventListener('click', () => editing?.toggle('strike', performance.now()))
 ui.bullets.addEventListener('click', () => editing?.toggleList(false, performance.now()))
 ui.numbers.addEventListener('click', () => editing?.toggleList(true, performance.now()))
 
@@ -732,6 +738,19 @@ const COLOURS: [string, string][] = [
   ['Violet', '#6b3fa0'],
   ['Grå', '#5a6270'],
 ]
+/** Highlights light enough for black text at 4.5:1 or better. */
+const BACKGROUNDS: [string, string][] = [
+  ['Gul', '#fff176'],
+  ['Grøn', '#c5e8b7'],
+  ['Blå', '#bfdcf5'],
+  ['Lyserød', '#f8c8dc'],
+  ['Grå', '#dde1e6'],
+]
+/** The families skriv can draw; other fonts in a file show as the nearest of these. */
+const FONTS: [string, string][] = [
+  ['Liberation Serif', 'Med fødder (serif)'],
+  ['Liberation Sans', 'Uden fødder (sans)'],
+]
 const ALIGNS: [Align, string][] = [
   ['start', 'Venstre'],
   ['center', 'Centreret'],
@@ -811,6 +830,40 @@ function openFormat(): void {
     return b
   })
 
+  const fontAsStyle = item(!s.direct_font, '', () => ed.setValue('font', null, performance.now()))
+  fontAsStyle.append('Som typografien')
+  fontAsStyle.insertAdjacentHTML('beforeend', TICK)
+  const fonts = FONTS.map(([family, hint]) => {
+    const b = item(s.direct_font && !s.mixed_font && s.font === family, '', () =>
+      ed.setValue('font', family, performance.now()),
+    )
+    const name = document.createElement('span')
+    name.className = 'font-name'
+    name.style.fontFamily = `"${family}"`
+    name.textContent = family
+    b.append(name)
+    b.setAttribute('aria-label', `${family}, ${hint.toLowerCase()}`)
+    b.insertAdjacentHTML('beforeend', TICK)
+    return b
+  })
+
+  const backgrounds = [
+    ['Ingen', null] as [string, string | null],
+    ...BACKGROUNDS.map(([n, c]) => [n, c] as [string, string | null]),
+  ].map(([name, c]) => {
+    const on =
+      c === null ? !s.direct_background && !s.background : !s.mixed_background && s.background === c
+    const b = item(on, 'size highlight', () => ed.setValue('background', c, performance.now()))
+    const sw = document.createElement('span')
+    sw.className = c === null ? 'swatch none' : 'swatch'
+    if (c) sw.style.setProperty('--c', c)
+    sw.setAttribute('aria-hidden', 'true')
+    b.append(sw)
+    b.setAttribute('aria-label', c === null ? 'Ingen baggrund' : `${name} baggrund`)
+    b.title = name
+    return b
+  })
+
   const aligns = ALIGNS.map(([a, name]) => {
     const b = item(s.align === a, '', () => ed.align(a, performance.now()))
     b.append(name)
@@ -819,8 +872,10 @@ function openFormat(): void {
   })
 
   ui.formatMenu.replaceChildren(
+    group('Skrifttype', 'fmt-font', [fontAsStyle, ...fonts]),
     group('Skriftstørrelse', 'fmt-size', [...sizes, asStyle], true),
     group('Farve', 'fmt-color', colours),
+    group('Baggrund', 'fmt-background', backgrounds, true),
     group('Justering', 'fmt-align', aligns),
   )
   ui.formatMenu.hidden = false

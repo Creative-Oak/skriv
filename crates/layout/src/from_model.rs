@@ -136,6 +136,8 @@ struct CharStyle {
     italic: bool,
     underline: bool,
     color: Option<String>,
+    strike: bool,
+    background: Option<String>,
 }
 
 /// `fo:color` as `#rrggbb` (lower case); "transparent" and anything
@@ -162,6 +164,17 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
         Some(c) => colour(c),
         None => parent.color.clone(),
     };
+    let strike = get(
+        chain,
+        "style:text-properties",
+        "style:text-line-through-style",
+    )
+    .map_or(parent.strike, |s| s != "none");
+    // "transparent" (or anything but a colour) is no background.
+    let background = match get(chain, "style:text-properties", "fo:background-color") {
+        Some(c) => colour(c),
+        None => parent.background.clone(),
+    };
     CharStyle {
         font,
         size,
@@ -169,6 +182,8 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
         italic,
         underline,
         color,
+        strike,
+        background,
     }
 }
 
@@ -883,6 +898,8 @@ impl Builder<'_> {
                 italic: false,
                 underline: false,
                 color: None,
+                strike: false,
+                background: None,
             },
         );
         let align = match pp("fo:text-align") {
@@ -999,6 +1016,8 @@ impl Builder<'_> {
             && last.italic == cs.italic
             && last.underline == cs.underline
             && last.color == cs.color
+            && last.strike == cs.strike
+            && last.background == cs.background
             && last.range.end == start
         {
             last.range.end = end;
@@ -1012,6 +1031,8 @@ impl Builder<'_> {
             italic: cs.italic,
             underline: cs.underline,
             color: cs.color.clone(),
+            strike: cs.strike,
+            background: cs.background.clone(),
         });
     }
 

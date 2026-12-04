@@ -449,15 +449,21 @@ export class Editing {
   }
 
   /**
-   * Bold, italic or underline. Over a selection: on unless all of it has it
-   * already. At a caret inside a word: the word. Elsewhere: what is typed
-   * next.
+   * Bold, italic, underline or strikethrough. Over a selection: on unless
+   * all of it has it already. At a caret inside a word: the word.
+   * Elsewhere: what is typed next.
    */
-  toggle(prop: 'bold' | 'italic' | 'underline', now: number): void {
-    if (prop !== 'underline' && this.waitForFaces(() => this.toggle(prop, performance.now())))
-      return
-    const idx = prop === 'bold' ? 0 : prop === 'italic' ? 1 : 2
-    const name = { bold: 'Fed', italic: 'Kursiv', underline: 'Understreget' }[prop]
+  toggle(prop: 'bold' | 'italic' | 'underline' | 'strike', now: number): void {
+    // Lines need no face of their own.
+    const lines = prop === 'underline' || prop === 'strike'
+    if (!lines && this.waitForFaces(() => this.toggle(prop, performance.now()))) return
+    const idx = ({ bold: 0, italic: 1, underline: 2, strike: 3 } as const)[prop]
+    const name = {
+      bold: 'Fed',
+      italic: 'Kursiv',
+      underline: 'Understreget',
+      strike: 'Gennemstreget',
+    }[prop]
     const at = this.wordAtCaret()
     if (this.collapsed() && !at) {
       const current = this.pending[prop] ?? this.doc.charValues(this.head, this.head)[prop]
@@ -503,11 +509,17 @@ export class Editing {
   }
 
   /**
-   * Font size in points (0) or text colour (1), or null to take the direct
-   * formatting away. Same ranges as `toggle`: selection, word, or what is
-   * typed next.
+   * Font size in points, text colour, background colour or font (by name),
+   * or null to take the direct formatting away. Same ranges as `toggle`:
+   * selection, word, or what is typed next.
    */
-  setValue(prop: 'size' | 'color', value: number | string | null, now: number): void {
+  setValue(
+    prop: 'size' | 'color' | 'background' | 'font',
+    value: number | string | null,
+    now: number,
+  ): void {
+    if (prop === 'font' && this.waitForFaces(() => this.setValue(prop, value, performance.now())))
+      return
     const at = this.wordAtCaret()
     if (this.collapsed() && !at) {
       this.pending = { ...this.pending, [prop]: value }
@@ -515,12 +527,16 @@ export class Editing {
       return
     }
     const [a, b] = at ?? this.ordered()
-    this.named(prop === 'size' ? 'Skriftstørrelse' : 'Farve')
-    this.keep(
-      () => this.doc.formatValue(a, b, prop === 'size' ? 0 : 1, value, now),
-      this.anchor,
-      this.head,
-    )
+    const [idx, name] = (
+      {
+        size: [0, 'Skriftstørrelse'],
+        color: [1, 'Farve'],
+        background: [2, 'Baggrund'],
+        font: [3, 'Skrifttype'],
+      } as const
+    )[prop]
+    this.named(name)
+    this.keep(() => this.doc.formatValue(a, b, idx, value, now), this.anchor, this.head)
   }
 
   /** Align the selected paragraphs. */
@@ -636,12 +652,23 @@ export class Editing {
       bold: p.bold ?? s.bold,
       italic: p.italic ?? s.italic,
       underline: p.underline ?? s.underline,
+      strike: p.strike ?? s.strike,
       ...(p.size === undefined
         ? {}
         : { size: p.size, mixed_size: false, direct_size: p.size !== null }),
       ...(p.color === undefined
         ? {}
         : { color: p.color, mixed_color: false, direct_color: p.color !== null }),
+      ...(p.background === undefined
+        ? {}
+        : {
+            background: p.background,
+            mixed_background: false,
+            direct_background: p.background !== null,
+          }),
+      ...(p.font === undefined
+        ? {}
+        : { font: p.font, mixed_font: false, direct_font: p.font !== null }),
     }
   }
 

@@ -20,6 +20,8 @@ pub enum CharProp {
     Bold,
     Italic,
     Underline,
+    /// Struck through: one solid line through the text.
+    Strike,
 }
 
 impl CharProp {
@@ -42,6 +44,10 @@ impl CharProp {
                 "style:text-underline-width",
                 "style:text-underline-color",
             ],
+            CharProp::Strike => &[
+                "style:text-line-through-style",
+                "style:text-line-through-type",
+            ],
         }
     }
 
@@ -63,16 +69,23 @@ impl CharProp {
             (CharProp::Underline, true) => &["solid", "auto", "font-color"],
             // Width and colour mean nothing without a line.
             (CharProp::Underline, false) => &["none"],
+            // As LibreOffice writes a single solid line through the text.
+            (CharProp::Strike, true) => &["solid", "single"],
+            (CharProp::Strike, false) => &["none"],
         };
         keys.into_iter().zip(vals.iter().copied()).collect()
     }
 }
 
-/// A character property with a value: font size or text colour.
+/// A character property with a value: font size, text colour, the
+/// background (highlight) colour or the font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueProp {
     Size,
     Color,
+    Background,
+    /// The font, by name (`style:font-name`; the writer declares the face).
+    Font,
 }
 
 impl ValueProp {
@@ -84,6 +97,12 @@ impl ValueProp {
                 "style:font-size-complex",
             ],
             ValueProp::Color => &["fo:color"],
+            ValueProp::Background => &["fo:background-color"],
+            ValueProp::Font => &[
+                "style:font-name",
+                "style:font-name-asian",
+                "style:font-name-complex",
+            ],
         };
         attrs
             .iter()
@@ -92,7 +111,9 @@ impl ValueProp {
     }
 
     /// `value` as ODF writes it, or none if it isn't one: a size in points
-    /// ("14pt", 1 to 400), a colour as "#rrggbb".
+    /// ("14pt", 1 to 400), a colour as "#rrggbb", a font's name (1 to 64
+    /// characters, no quotes, markup or control characters; outer quotes
+    /// are taken off).
     pub fn parse(self, value: &str) -> Option<String> {
         match self {
             ValueProp::Size => {
@@ -102,10 +123,19 @@ impl ValueProp {
                     format!("{r}pt")
                 })
             }
-            ValueProp::Color => {
+            ValueProp::Color | ValueProp::Background => {
                 let h = value.strip_prefix('#')?;
                 (h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()))
                     .then(|| format!("#{}", h.to_ascii_lowercase()))
+            }
+            ValueProp::Font => {
+                let name = value.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+                let ok = !name.is_empty()
+                    && name.chars().count() <= 64
+                    && !name
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '<' | '>' | '&' | '"' | '\''));
+                ok.then(|| name.to_owned())
             }
         }
     }

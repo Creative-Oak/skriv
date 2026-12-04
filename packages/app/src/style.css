@@ -1136,6 +1136,27 @@ button.chip:hover {
 .fmt-menu .swatch.auto {
   background: linear-gradient(135deg, #fff 50%, var(--doc-ink) 50%);
 }
+.fmt-menu .swatch.none {
+  background:
+    linear-gradient(
+      to top right,
+      transparent calc(50% - 1px),
+      #c9211e calc(50% - 1px),
+      #c9211e calc(50% + 1px),
+      transparent calc(50% + 1px)
+    ),
+    #fff;
+}
+.tray .fmt-menu .highlight {
+  min-width: 38px;
+}
+.fmt-menu .highlight .swatch {
+  width: 18px;
+  height: 18px;
+}
+.fmt-menu .font-name {
+  font-size: 15px;
+}
 .fmt-menu .tick {
   margin-left: auto;
   width: 12px;

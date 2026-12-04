@@ -556,6 +556,8 @@ mod page_styles {
             italic: false,
             underline: false,
             color: None,
+            strike: false,
+            background: None,
         }];
         p.style.size = 10.0;
         p.style.space_before = 0.0;

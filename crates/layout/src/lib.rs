@@ -205,6 +205,12 @@ pub struct Run {
     /// `#rrggbb`, or none for the automatic colour.
     #[serde(default)]
     pub color: Option<String>,
+    /// Struck through.
+    #[serde(default)]
+    pub strike: bool,
+    /// Background (highlight) colour, `#rrggbb`; none is no background.
+    #[serde(default)]
+    pub background: Option<String>,
     /// Width added to each space in the run, in points: non-zero on
     /// justified lines. A view draws it as CSS `word-spacing`.
     #[serde(default)]

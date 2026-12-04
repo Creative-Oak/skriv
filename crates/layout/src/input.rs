@@ -469,6 +469,12 @@ pub struct Span {
     /// Text colour as `#rrggbb`; none is the automatic colour.
     #[serde(default)]
     pub color: Option<String>,
+    /// Struck through.
+    #[serde(default)]
+    pub strike: bool,
+    /// Background (highlight) colour as `#rrggbb`; none is no background.
+    #[serde(default)]
+    pub background: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -677,6 +683,8 @@ impl Para {
                 italic: false,
                 underline: false,
                 color: None,
+                strike: false,
+                background: None,
             });
         }
     }

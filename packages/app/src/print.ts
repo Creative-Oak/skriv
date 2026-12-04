@@ -12,7 +12,7 @@
 // outside the window in idle time). Each distinct page size gets a named `@page`.
 
 import type { Doc, Line, PageImage, Run } from './core'
-import { cellsSvg, PX, PX_100, setScale } from './geometry'
+import { cellsSvg, PX, PX_100, runLook, setScale } from './geometry'
 
 const ROOT_ID = 'print-root'
 const STYLE_ID = 'print-style'
@@ -33,9 +33,7 @@ function fontCss(r: Run): string {
 function runStyle(l: Line, r: Run): string {
   const top = l.b - (BASELINE[r[4]] ?? 0.84) * r[5]
   const ws = r[8] ? `;word-spacing:${px(r[8])}` : ''
-  const deco = r[9] ? ';text-decoration:underline' : ''
-  const col = r[10] ? `;color:${r[10]}` : ''
-  return `left:${px(r[0])};top:${px(top)};font:${fontCss(r)}${ws}${deco}${col}`
+  return `left:${px(r[0])};top:${px(top)};font:${fontCss(r)}${ws}${runLook(r)}`
 }
 
 export interface Prepared {
@@ -144,8 +142,15 @@ export function prepare(doc: Doc): Prepared {
             0,
             false,
             null,
+            false,
+            null,
           ]
-          const lab = span('lbl', l, r0, `${label} `)
+          // The label in the first run's font, without its lines or highlight (as on screen).
+          const plain: Run = [...r0]
+          plain[9] = false
+          plain[11] = false
+          plain[12] = null
+          const lab = span('lbl', l, plain, `${label} `)
           lab.style.left = px(r0[0] - 28)
           lab.style.width = px(22)
           page.append(lab)
@@ -169,8 +174,7 @@ export function prepare(doc: Doc): Prepared {
         rule.style.cssText = `left:${px(x)};top:${px(y)};width:${px(w)};height:${px(Math.max(h, 0.5))}`
         page.append(rule)
       }
-      for (const l of notes?.lines ?? [])
-        for (const r of l.runs) page.append(span('r', l, r, r[2]))
+      for (const l of notes?.lines ?? []) for (const r of l.runs) page.append(span('r', l, r, r[2]))
       frag.append(page)
     }
   } finally {
