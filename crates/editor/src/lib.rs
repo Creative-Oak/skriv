@@ -287,10 +287,6 @@ pub struct Editor {
     moved: HashMap<String, String>,
     /// Styles were added to the document (a list style) since opening.
     styles_added: bool,
-    /// Pictures put into the document since it was opened, by part name:
-    /// bytes and media type. A save writes the ones the document uses; a
-    /// snapshot carries them (see `pictures.rs`).
-    added: BTreeMap<String, (Vec<u8>, &'static str)>,
     /// Hash of the ODT's source parts: ties a snapshot to its file.
     source_hash: u64,
     /// After a save made the saved file the baseline: the IDs its nodes get
@@ -706,7 +702,7 @@ impl Editor {
         let source_hash = source_hash(&odt);
         let mut renames = BTreeMap::new();
         let mut loro_bytes = None;
-        let mut added = BTreeMap::new();
+        let mut legacy_pictures = Vec::new();
         let mut persisted_undo = Vec::new();
         let mut snapshot_lineage = None;
         if let Some(snap) = snapshot {
@@ -719,9 +715,9 @@ impl Editor {
                 .map(|(before, after)| Mark { before, after })
                 .collect();
             renames = u.renames;
-            for (n, b, m) in u.pictures {
-                added.insert(n, (b, m));
-            }
+            // `SKS3` and `SKS4` snapshots kept the pictures beside the Loro
+            // state; they now live in it (see `pictures.rs`).
+            legacy_pictures = u.pictures;
         }
         // A file saved by an earlier session reads with IDs of its own; the
         // snapshot knows its nodes by the IDs they had in the CRDT.
@@ -749,6 +745,11 @@ impl Editor {
             // earlier session's (or another tab's) under the same ID.
             Some(bytes) => LoroFlowDocument::load(bytes, fresh_peer()),
         };
+        for (n, b, _) in &legacy_pictures {
+            if !odt.has_part(n) {
+                crdt.put_picture(n, b, pictures::BYTES_ORIGIN);
+            }
+        }
         let lineage = match snapshot_lineage {
             Some(l) => l,
             // A snapshot that does not name its lineage was seeded before
@@ -769,6 +770,7 @@ impl Editor {
         let mut undo = UndoManager::new(&crdt.doc);
         undo.set_merge_interval(0);
         undo.add_exclude_origin_prefix(PERSISTED_ORIGIN);
+        undo.add_exclude_origin_prefix(pictures::BYTES_ORIGIN);
         let mut engine = Paginator::new(fonts);
         // Greedy breaking everywhere: LibreOffice's own (ADR 0007).
         engine.breaker = Breaker::Greedy;
@@ -804,7 +806,6 @@ impl Editor {
             locked: HashSet::new(),
             moved: HashMap::new(),
             styles_added: false,
-            added,
             source_hash,
             renames,
             tops: Vec::new(),
@@ -834,29 +835,14 @@ impl Editor {
     pub fn snapshot(&mut self) -> Vec<u8> {
         let body = self.crdt.save();
         let renames = serde_json::to_vec(&self.renames).unwrap_or_default();
-        // Pictures the file doesn't have yet (one the package holds, a
-        // snapshot's file has too).
-        let pics: Vec<_> = self
-            .added
-            .iter()
-            .filter(|(n, _)| !self.odt.has_part(n))
-            .collect();
-        let extra: usize = pics
-            .iter()
-            .map(|(n, (b, m))| n.len() + b.len() + m.len() + 12)
-            .sum();
-        let mut out = Vec::with_capacity(body.len() + renames.len() + extra + SNAP_HEAD + 8);
+        // Pictures are in the Loro state (see `pictures.rs`); the section
+        // `SKS3` kept them in stays, empty, so older readers parse it.
+        let mut out = Vec::with_capacity(body.len() + renames.len() + SNAP_HEAD + 8);
         out.extend_from_slice(SNAP_MAGIC);
         out.extend_from_slice(&self.source_hash.to_le_bytes());
         out.extend_from_slice(&(renames.len() as u32).to_le_bytes());
         out.extend_from_slice(&renames);
-        out.extend_from_slice(&(pics.len() as u32).to_le_bytes());
-        for (n, (b, m)) in pics {
-            for part in [n.as_bytes(), m.as_bytes(), b.as_slice()] {
-                out.extend_from_slice(&(part.len() as u32).to_le_bytes());
-                out.extend_from_slice(part);
-            }
-        }
+        out.extend_from_slice(&0u32.to_le_bytes());
         // A step still open (typing goes on) is kept as far as it has got.
         let now = self.crdt.frontiers();
         let mut steps: Vec<(Vec<u8>, Vec<u8>)> = self
@@ -903,8 +889,9 @@ impl Editor {
     /// browser draws.
     pub fn image(&self, href: &str) -> Option<(Vec<u8>, String)> {
         let href = href.strip_prefix("./").unwrap_or(href);
-        if let Some((b, m)) = self.added.get(href) {
-            return Some((b.clone(), (*m).to_owned()));
+        if let Some(b) = self.crdt.picture(href) {
+            let mime = pictures::sniff(&b).map(|s| s.mime)?;
+            return Some((b, mime.to_owned()));
         }
         let bytes = self.odt.part(href)?;
         let mime = image_mime(href, &bytes, self.odt.media_type(href).as_deref())?;

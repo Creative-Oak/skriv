@@ -552,3 +552,77 @@ fn a_snapshot_keeps_the_lineage_it_was_seeded_under() {
     vv.insert(lineage.0, lineage.1);
     assert!(!back.sync_compatible(&vv.encode()));
 }
+
+// Pictures travel in the document (the Loro map `pictures`, keyed by the
+// part name), so a peer that gets the update has the image.
+
+#[test]
+fn a_picture_reaches_the_other_peer_with_its_bytes() {
+    use super::pictures::PNG;
+    let (mut a, mut b) = pair("danish-municipal-letter.odt");
+    let f = long_para(&a, 40);
+    assert!(a.insert_picture((f, 3), PNG.to_vec(), 0.0).ok);
+    flush(&mut a, &mut b);
+    let href = b.input().paras()[f].images[0].href.clone();
+    let (bytes, mime) = b.image(&href).expect("the bytes came with the update");
+    assert_eq!((bytes.as_slice(), mime.as_str()), (PNG, "image/png"));
+    converged(&mut a, &mut b);
+    // The receiver saves the picture into its file.
+    let saved = b.save().unwrap();
+    assert!(
+        saved.bytes.windows(href.len()).any(|w| w == href.as_bytes()),
+        "the part is in the receiver's package"
+    );
+}
+
+#[test]
+fn two_peers_adding_the_same_picture_hold_it_once() {
+    use super::pictures::PNG;
+    let (mut a, mut b) = pair("danish-municipal-letter.odt");
+    let f = long_para(&a, 40);
+    assert!(a.insert_picture((f, 3), PNG.to_vec(), 0.0).ok);
+    assert!(b.insert_picture((f, 9), PNG.to_vec(), 0.0).ok);
+    meet(&mut a, &mut b);
+    assert_eq!(a.input().paras()[f].images.len(), 2);
+    converged(&mut a, &mut b);
+    let names = a.snapshot();
+    // One copy of the bytes in the snapshot, however often it is used.
+    let n = names.windows(PNG.len()).filter(|w| *w == PNG).count();
+    assert!(n <= 1, "the picture is stored {n} times");
+}
+
+#[test]
+fn undo_of_a_picture_leaves_the_bytes_for_a_peer_that_uses_them() {
+    use super::pictures::PNG;
+    let (mut a, mut b) = pair("danish-municipal-letter.odt");
+    let f = long_para(&a, 40);
+    assert!(a.insert_picture((f, 3), PNG.to_vec(), 0.0).ok);
+    flush(&mut a, &mut b);
+    // B puts the same picture in too (the bytes are there already).
+    assert!(b.insert_picture((f, 9), PNG.to_vec(), 5000.0).ok);
+    flush(&mut b, &mut a);
+    assert!(a.undo().ok);
+    flush(&mut a, &mut b);
+    let href = b.input().paras()[f].images[0].href.clone();
+    assert!(b.image(&href).is_some(), "B's picture still has its bytes");
+    assert_eq!(a.input().paras()[f].images.len(), 1);
+    converged(&mut a, &mut b);
+}
+
+#[test]
+fn a_snapshot_keeps_a_remote_picture() {
+    use super::pictures::PNG;
+    let bytes = letter();
+    let (mut a, mut b) = pair("danish-municipal-letter.odt");
+    let f = long_para(&a, 40);
+    assert!(a.insert_picture((f, 3), PNG.to_vec(), 0.0).ok);
+    flush(&mut a, &mut b);
+    let mut c = reopen(&mut b, &bytes);
+    let href = c.input().paras()[f].images[0].href.clone();
+    assert!(c.image(&href).is_some());
+    let snap = c.snapshot();
+    // Pictures are in the Loro state once: the snapshot is not much larger
+    // than the picture plus the document.
+    let plain = open(&bytes).snapshot().len();
+    assert!(snap.len() < plain + PNG.len() * 2 + 4096, "{} vs {}", snap.len(), plain);
+}

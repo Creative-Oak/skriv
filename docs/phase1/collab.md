@@ -104,10 +104,24 @@ replaces it.
 **The caret** is a Loro cursor while an update goes in (`Replica.apply` in
 `replica.ts`), so a person's selection stays in the text it was in.
 
-**Not synced:** pictures put in by a peer. Their bytes live beside the CRDT
-(`Editor::added`), not in it, so another peer sees the picture's place but not
-the image (counted as an omitted element) until the bytes travel some other
-way. A host that needs this should put them in the document store.
+**Pictures** travel in the document: the bytes are in the Loro map `pictures`,
+keyed by the part name (a hash of the bytes), written in a commit of their own
+before the edit that uses them (see m10-pictures.md). A peer that gets the frame
+has the bytes; a peer that joins later gets them with the room's state.
+Tested in `crates/editor/src/tests/collab.rs` (the bytes arrive; two peers adding the
+same picture hold it once; undo leaves bytes another peer uses; a snapshot keeps
+a remote picture) and `e2e/collab.spec.ts` (Anna's picture is drawn at Ben's and
+at Cleo's, who joins later). Size: an update with a picture is as large as the
+picture (up to 20 MB) and goes over the socket as one frame; a snapshot holds
+each picture once.
+
+**For the host (Birk): the sync service keeps a room's state in Redis, so
+pictures put into a shared document land there, as part of the room's Loro
+state, once each however often they are used.** A 20 MB picture is a 20 MB value
+in the room's snapshot and in each update that carries it: check the service's
+frame limit and Redis `proto-max-bulk-len` (512 MB by default) before raising
+the picture limit, and count the pictures in a room when sizing it. Bytes are
+never taken out of the map, so a room only grows with the pictures put into it.
 
 ### Undo
 

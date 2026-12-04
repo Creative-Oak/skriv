@@ -749,7 +749,8 @@ export class Doc {
     const type = IMAGE_TYPES.has(declared) ? declared : 'application/octet-stream'
     const url =
       bytes.length === 0 ? null : URL.createObjectURL(new Blob([bytes as BlobPart], { type }))
-    this.urls.set(href, url)
+    // A picture whose bytes are not here (yet) is asked for again next time.
+    if (url) this.urls.set(href, url)
     return url
   }
 

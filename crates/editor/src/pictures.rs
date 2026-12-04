@@ -310,6 +310,10 @@ fn svg(b: &[u8]) -> Option<Sniffed> {
     })
 }
 
+/// The origin of the commit that puts a picture's bytes into the document:
+/// undo leaves it alone (the bytes are immutable and may be shared).
+pub(crate) const BYTES_ORIGIN: &str = "skriv:picture-bytes";
+
 /// The media type a stored name stands for (a snapshot keeps it as text).
 pub(crate) fn mime_of(m: &[u8]) -> Option<&'static str> {
     [
@@ -384,8 +388,8 @@ impl Editor {
         let mut name = part_name(&bytes, s.ext);
         let mut n = 0;
         loop {
-            let held = match self.added.get(&name) {
-                Some((b, _)) => Some(b.clone()),
+            let held = match self.crdt.picture(&name) {
+                Some(b) => Some(b),
                 None => self.odt.part(&name),
             };
             match held {
@@ -396,7 +400,11 @@ impl Editor {
                 _ => break,
             }
         }
-        self.added.entry(name.clone()).or_insert((bytes, s.mime));
+        // A part the file has needs no copy; anything else goes into the
+        // document, where co-editors and snapshots get it.
+        if !self.odt.has_part(&name) {
+            self.crdt.put_picture(&name, &bytes, BYTES_ORIGIN);
+        }
         name
     }
 
@@ -570,16 +578,21 @@ impl Editor {
         &self,
         doc: &skriv_model::Document,
     ) -> (Vec<AddedPart>, Vec<String>) {
-        if self.added.is_empty() {
+        let names = self.crdt.picture_names();
+        if names.is_empty() {
             return (Vec::new(), Vec::new());
         }
         let json = serde_json::to_string(&doc.body).unwrap_or_default();
         let (mut used, mut unused) = (Vec::new(), Vec::new());
-        for (name, (bytes, mime)) in &self.added {
+        for name in names {
             if json.contains(&format!("\"{name}\"")) {
-                used.push((name.clone(), bytes.clone(), (*mime).to_owned()));
-            } else if self.odt.has_part(name) {
-                unused.push(name.clone());
+                if let Some(bytes) = self.crdt.picture(&name)
+                    && let Some(s) = sniff(&bytes)
+                {
+                    used.push((name, bytes, s.mime.to_owned()));
+                }
+            } else if self.odt.has_part(&name) {
+                unused.push(name);
             }
         }
         (used, unused)

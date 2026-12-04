@@ -13,6 +13,12 @@ import type { Browser, Page } from '@playwright/test'
 import { App, expect, test } from './fixtures'
 import { type Relay, startRelay } from './fixtures/relay.mjs'
 
+/** A 2 by 2 pixel PNG. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGM4YWMDRAwQCgAlPgUBdJmUYAAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 const LETTER = 'danish-municipal-letter.odt'
 const TABLES = 'tables-widths-merged.odt'
 /** In the letter: the signature, and the paragraph above it. */
@@ -95,6 +101,32 @@ test.describe('co-editing', () => {
     expect(all).toContain('fra Ben')
     // The caret each of them has stays in the text they were typing in.
     expect((await ben.app.head())[0]).toBeGreaterThanOrEqual(SIGN - 1)
+  })
+
+  test('a picture put in by one arrives at the other, bytes and all', async ({
+    browser,
+    input,
+  }) => {
+    const r = newRoom()
+    const anna = await join(browser, input, LETTER, r, 'Anna')
+    const ben = await join(browser, input, LETTER, r, 'Ben')
+    const before = await ben.page.locator('#doc .flow img').count()
+    await anna.app.select([3, 10])
+    await anna.page.locator('#insert-btn').click()
+    const chooser = anna.page.waitForEvent('filechooser')
+    await anna.page.locator('#insert-menu').getByRole('menuitem', { name: 'Billede…' }).click()
+    await (await chooser).setFiles({ name: 'b.png', mimeType: 'image/png', buffer: PNG })
+    const img = ben.page.locator('#doc .flow img')
+    await expect(img).toHaveCount(before + 1, { timeout: 15_000 })
+    // Not only its place: the image itself is drawn.
+    await expect
+      .poll(() =>
+        img.evaluateAll((els) => els.some((e) => (e as HTMLImageElement).naturalWidth === 2)),
+      )
+      .toBe(true)
+    // A third person who joins later gets it from the room's state.
+    const cleo = await join(browser, input, LETTER, r, 'Cleo')
+    await expect(cleo.page.locator('#doc .flow img')).toHaveCount(before + 1, { timeout: 15_000 })
   })
 
   test('a table row inserted by one arrives at the other', async ({ browser, input }) => {

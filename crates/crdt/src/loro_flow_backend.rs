@@ -1028,6 +1028,43 @@ impl LoroFlowDocument {
 
     /// Add or replace a style in the document's style map (`key` as the
     /// codec names them: `auto:…` for content automatic styles).
+    /// Keep a picture's bytes in the document, in the map `pictures` under
+    /// its part name (a hash of the bytes, so the entry is immutable and
+    /// the same picture is one entry however many peers add it). Committed
+    /// on its own, under `origin`, before the edit that refers to it: an
+    /// update that carries the frame always has the bytes before it. Does
+    /// nothing if the name is there already.
+    pub fn put_picture(&mut self, name: &str, bytes: &[u8], origin: &str) -> bool {
+        let map = self.doc.get_map("pictures");
+        if map.get(name).is_some() {
+            return true;
+        }
+        self.doc.commit();
+        self.doc.set_next_commit_origin(origin);
+        let ok = map.insert(name, bytes.to_vec()).is_ok();
+        self.doc.commit();
+        ok
+    }
+
+    /// The bytes of the picture `name`, if the document holds them.
+    pub fn picture(&self, name: &str) -> Option<Vec<u8>> {
+        use loro::{LoroValue, ValueOrContainer};
+        match self.doc.get_map("pictures").get(name)? {
+            ValueOrContainer::Value(LoroValue::Binary(b)) => Some(b.to_vec()),
+            _ => None,
+        }
+    }
+
+    /// The part names of the pictures the document holds, in order.
+    pub fn picture_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.doc
+            .get_map("pictures")
+            .for_each(|k, _| out.push(k.to_string()));
+        out.sort();
+        out
+    }
+
     pub fn put_style(&mut self, key: &str, json: &str) -> bool {
         self.doc.get_map("styles").insert(key, json).is_ok()
     }
