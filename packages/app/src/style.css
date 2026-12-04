@@ -2429,12 +2429,6 @@ button:disabled {
   pointer-events: none;
   user-select: none;
 }
-.shape-box > svg {
-  position: absolute;
-  left: 0;
-  top: 0;
-  overflow: visible;
-}
 .shape-box .br {
   position: absolute;
   white-space: pre;

@@ -518,12 +518,20 @@ export class Editing {
       if (!this.keepPicture2(f)) return
       this.host.announce(say)
     }
-    if (a === 'crop') return this.beginCrop()
-    if (a === 'rotation') return this.host.rotation(this.doc.pictureLook(im.p, im.o).rotation)
-    if (a === 'reset-crop')
-      return keep('Nulstil beskæring', 'Beskæringen er nulstillet', () =>
+    if (a === 'crop') {
+      this.beginCrop()
+      return
+    }
+    if (a === 'rotation') {
+      this.host.rotation(this.doc.pictureLook(im.p, im.o).rotation)
+      return
+    }
+    if (a === 'reset-crop') {
+      keep('Nulstil beskæring', 'Beskæringen er nulstillet', () =>
         this.doc.resetCrop(im.p, im.o, performance.now()),
       )
+      return
+    }
     const by = a === 'rotate-left' ? -90 : 90
     keep('Rotation', `Billedet er drejet 90° til ${by < 0 ? 'venstre' : 'højre'}`, () =>
       this.doc.rotatePictureBy(im.p, im.o, by, performance.now()),

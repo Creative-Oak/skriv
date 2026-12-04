@@ -228,8 +228,8 @@ test.describe('print', () => {
     expect(p.transform).toBe(v.transform)
     expect(p.clip).toBe(v.clip)
     expect(p.ratio).toBeCloseTo(v.ratio, 3)
-    p.nums.forEach((n, i) => expect(n).toBeCloseTo(v.nums[i] ?? 0, 2))
-    p.origin.forEach((n, i) => expect(n).toBeCloseTo(v.origin[i] ?? 0, 2))
+    for (const [i, n] of p.nums.entries()) expect(n).toBeCloseTo(v.nums[i] ?? 0, 2)
+    for (const [i, n] of p.origin.entries()) expect(n).toBeCloseTo(v.origin[i] ?? 0, 2)
   })
 })
 

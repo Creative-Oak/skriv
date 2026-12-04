@@ -75,6 +75,7 @@ export function boxEl(im: PageImage, px: number, x0 = 0, y0 = 0): HTMLElement | 
   svg.setAttribute('width', `${w}`)
   svg.setAttribute('height', `${h}`)
   svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('style', 'position:absolute;left:0;top:0;overflow:visible')
   const fill = colour(b.f)
   const stroke = colour(b.s)
   const sw = Math.max(b.w * px, stroke ? 0.5 : 0)
@@ -102,7 +103,6 @@ export function boxEl(im: PageImage, px: number, x0 = 0, y0 = 0): HTMLElement | 
       break
     case 'line':
     case 'line-up':
-      svg.setAttribute('overflow', 'visible')
       svg.append(
         set(document.createElementNS(NS, 'line'), {
           x1: '0',

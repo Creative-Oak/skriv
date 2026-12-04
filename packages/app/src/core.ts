@@ -1342,7 +1342,8 @@ export class Doc {
     const ims = this.images[page] ?? []
     for (let i = ims.length - 1; i >= 0; i--) {
       const im = ims[i] as PageImage
-      if (im.p >= 0 && !im.bx && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) return im
+      if (im.p >= 0 && !im.bx && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h)
+        return im
     }
     return null
   }

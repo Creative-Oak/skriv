@@ -383,3 +383,16 @@ anchored as a character; made from a flat ODF with `soffice --headless
 * **Not editable as a picture:** its `ord` is past any real picture
   (`CAPTION_ORD`), so resize, move, delete and the placement menu name nothing
   (tested). Selecting and editing it comes with text boxes.
+
+## Text boxes in DOCX
+
+A frame with a text box is written as Word writes one: `mc:AlternateContent` with a
+`mc:Choice Requires="wps"` holding `w:drawing` > `wp:anchor` (or `wp:inline`) > `wps:wsp`
+(`cNvSpPr txBox="1"`, `spPr` with `a:xfrm`, `prstGeom rect`, fill, `a:ln`, then `wps:txbx` with
+`w:txbxContent`, then `wps:bodyPr` with the padding as `lIns`...), and a `mc:Fallback` with
+`w:pict` > `v:rect` > `v:textbox` holding a second copy of the text. Placement and wrap are those
+of pictures. The order is that of ECMA-376 (CT_WordprocessingShape, CT_ShapeProperties), tested in
+`crates/docx/tests/mapping.rs` (`a_text_box_and_shapes_are_read`) and checked for every corpus file by
+`tests/order.rs`. LibreOffice opens the written file and shows the box and its text (measured by
+converting the DOCX of `text-box-and-shapes.odt` to PDF). Shapes without text (rect, ellipse, line) are
+still not written to DOCX.

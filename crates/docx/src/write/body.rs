@@ -703,7 +703,14 @@ impl W<'_> {
             _ => None,
         });
         let Some(href) = img else {
-            self.note("text boxes and other drawn objects are not written");
+            let tb = f.children.iter().find_map(|c| match c {
+                FrameChild::TextBox(t) => Some(t),
+                _ => None,
+            });
+            if let Some(tb) = tb {
+                return Some(self.text_box(f, tb));
+            }
+            self.note("drawn objects other than text boxes are not written");
             return None;
         };
         let part = self.picture(href.strip_prefix("./").unwrap_or(href))?;
@@ -782,11 +789,129 @@ impl W<'_> {
             dom::attr(name)
         );
         let frame_pr = "<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>";
+        Some(self.placed_drawing(f, (cx, cy), &effect, &doc_pr, frame_pr, &graphic))
+    }
+
+    /// A text box as Word writes it: `wps:wsp` with `wps:txbx` in a `w:drawing`, and
+    /// a VML text box (`v:rect`, `v:textbox`) as the fallback for readers that do not
+    /// know `wps`. Element order is that of ECMA-376 (CT_WordprocessingShape:
+    /// `cNvSpPr`, `spPr`, `txbx`, `bodyPr`; CT_ShapeProperties: `xfrm`, geometry,
+    /// fill, `ln`).
+    fn text_box(&mut self, f: &Frame, tb: &TextBox) -> String {
+        let (w, h) = f.size();
+        let cx = w.and_then(len_to_emu).unwrap_or(1_800_000).max(1);
+        let cy = h.and_then(len_to_emu).unwrap_or(720_000).max(1);
+        self.doc_pr += 1;
+        let id = self.doc_pr;
+        let name = f.attrs.get("draw:name").unwrap_or("Tekstboks");
+        let doc_pr = format!("<wp:docPr id=\"{id}\" name=\"{}\"/>", dom::attr(name));
+        let style = f.attrs.get("draw:style-name");
+        let g = |a: &str| {
+            style.and_then(|n| {
+                self.doc
+                    .styles
+                    .resolve("graphic", n, "style:graphic-properties", a)
+                    .map(|r| r.value.to_owned())
+            })
+        };
+        let hex = |c: Option<String>| {
+            c.map(|c| c.trim_start_matches('#').to_uppercase())
+                .filter(|c| c.len() == 6 && c.chars().all(|d| d.is_ascii_hexdigit()))
+        };
+        let fill = match (g("draw:fill").as_deref(), hex(g("draw:fill-color"))) {
+            (Some("solid"), Some(c)) => format!("<a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill>"),
+            _ => "<a:noFill/>".to_owned(),
+        };
+        let border = g("fo:border").or_else(|| g("fo:border-top"));
+        let (ln, vml_stroke) = if g("draw:stroke").is_some_and(|v| v != "none")
+            && let Some(c) = hex(g("svg:stroke-color"))
+        {
+            let w = g("svg:stroke-width").and_then(|v| len_to_emu(&v)).unwrap_or(9525);
+            (
+                format!("<a:ln w=\"{w}\"><a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill></a:ln>"),
+                Some((c, w)),
+            )
+        } else if let Some(b) = border.filter(|b| !b.starts_with("none")) {
+            let mut it = b.split_whitespace();
+            let w = it.next().and_then(len_to_emu).unwrap_or(9525);
+            let c = hex(it.nth(1).map(str::to_owned)).unwrap_or_else(|| "000000".into());
+            (
+                format!("<a:ln w=\"{w}\"><a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill></a:ln>"),
+                Some((c, w)),
+            )
+        } else {
+            ("<a:ln><a:noFill/></a:ln>".to_owned(), None)
+        };
+        let all = g("fo:padding");
+        let pad = |side: &str, d: i64| {
+            g(&format!("fo:padding-{side}"))
+                .or_else(|| all.clone())
+                .and_then(|v| len_to_emu(&v))
+                .unwrap_or(d)
+        };
+        let (l, t, r, b) = (pad("left", 0), pad("top", 0), pad("right", 0), pad("bottom", 0));
+        let mut inner = String::new();
+        // The paragraphs of the box; Word needs at least one.
+        let _ = self.blocks(&tb.blocks, &mut inner);
+        if inner.is_empty() {
+            inner.push_str("<w:p/>");
+        }
+        let graphic = format!(
+            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{fill}{ln}</wps:spPr><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx><wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" bIns=\"{b}\" anchor=\"t\" anchorCtr=\"0\"><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>"
+        );
+        let drawing = self.placed_drawing(
+            f,
+            (cx, cy),
+            "l=\"0\" t=\"0\" r=\"0\" b=\"0\"",
+            &doc_pr,
+            "<wp:cNvGraphicFramePr/>",
+            &graphic,
+        );
+        let pt = |e: i64| format!("{:.2}pt", e as f64 / 12_700.0);
+        let fill_attr = match g("draw:fill-color").and_then(|c| hex(Some(c))) {
+            Some(c) if g("draw:fill").as_deref() == Some("solid") => format!(" fillcolor=\"#{c}\""),
+            _ => " filled=\"f\"".to_owned(),
+        };
+        let stroke_attr = match vml_stroke {
+            Some((c, w)) => format!(" strokecolor=\"#{c}\" strokeweight=\"{}\"", pt(w)),
+            None => " stroked=\"f\"".to_owned(),
+        };
+        // The fallback has its own copy of the content (pictures in it get ids of their own).
+        let mut fallback = String::new();
+        let _ = self.blocks(&tb.blocks, &mut fallback);
+        if fallback.is_empty() {
+            fallback.push_str("<w:p/>");
+        }
+        let pict = format!(
+            "<w:pict><v:rect id=\"tb{id}\" style=\"position:absolute;width:{};height:{}\"{fill_attr}{stroke_attr}><v:textbox inset=\"{},{},{},{}\"><w:txbxContent>{fallback}</w:txbxContent></v:textbox></v:rect></w:pict>",
+            pt(cx),
+            pt(cy),
+            pt(l),
+            pt(t),
+            pt(r),
+            pt(b),
+        );
+        format!(
+            "<mc:AlternateContent><mc:Choice Requires=\"wps\">{drawing}</mc:Choice><mc:Fallback>{pict}</mc:Fallback></mc:AlternateContent>"
+        )
+    }
+
+    /// The `w:drawing` that puts `graphic` where the frame `f` is: in the line, or
+    /// anchored with its position and wrap.
+    fn placed_drawing(
+        &self,
+        f: &Frame,
+        (cx, cy): (i64, i64),
+        effect: &str,
+        doc_pr: &str,
+        frame_pr: &str,
+        graphic: &str,
+    ) -> String {
         let anchor = f.anchor().unwrap_or("as-char");
         if anchor == "as-char" {
-            return Some(format!(
+            return format!(
                 "<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent {effect}/>{doc_pr}{frame_pr}{graphic}</wp:inline></w:drawing>"
-            ));
+            );
         }
         // Anchored: where it sits and how text goes round it.
         let gp = |a: &str| {
@@ -854,14 +979,14 @@ impl W<'_> {
                 intent.push_str(&format!(" {k}=\"{}\"", dom::attr(v)));
             }
         }
-        Some(format!(
+        format!(
             "<w:drawing><wp:anchor{intent} distT=\"{}\" distB=\"{}\" distL=\"{}\" distR=\"{}\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"{hrel}\">{ph}</wp:positionH><wp:positionV relativeFrom=\"{vrel}\">{pv}</wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent {effect}/>{wrap}{doc_pr}{frame_pr}{graphic}</wp:anchor></w:drawing>",
             dist("top"),
             dist("bottom"),
             dist("left"),
             dist("right"),
             u8::from(behind)
-        ))
+        )
     }
 
     // ------------------------------------------------------------ tables

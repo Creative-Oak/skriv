@@ -46,7 +46,7 @@ export class CropMode {
    * ends, to put the focus back in the document.
    */
   constructor(
-    private readonly scope: Scope,
+    scope: Scope,
     parent: HTMLElement,
     private readonly apply: (im: PageImage, crop: Crop) => void,
     private readonly done: () => void,

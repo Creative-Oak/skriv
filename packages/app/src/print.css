@@ -100,12 +100,6 @@
 [data-skriv-print] .shape-box {
   position: absolute;
 }
-[data-skriv-print] .shape-box > svg {
-  position: absolute;
-  left: 0;
-  top: 0;
-  overflow: visible;
-}
 [data-skriv-print] .shape-box .br {
   position: absolute;
   white-space: pre;

@@ -840,4 +840,30 @@ fn a_text_box_and_shapes_are_read() {
         .collect();
     assert!(opaque.iter().any(|r| r.contains("draw:type=\"ellipse\"")), "{opaque:?}");
     assert!(opaque.iter().any(|r| r.starts_with("<draw:line ")), "{opaque:?}");
+    // Saved: the text box as `wps` with a VML fallback, in the order of ECMA-376; read
+    // back, it is the same text box.
+    let saved = odt_to_docx(
+        &skriv_odf::read(docx_to_odt(&bytes).unwrap().odt)
+            .unwrap()
+            .write()
+            .unwrap()
+            .bytes,
+        Some(&bytes),
+    )
+    .unwrap();
+    let pkg = skriv_docx::pkg::Package::open(&saved).unwrap();
+    let d = pkg.get_str("word/document.xml").unwrap();
+    let at = |t: &str| d.find(t).unwrap_or_else(|| panic!("{t} in {d}"));
+    assert!(at("<mc:Choice Requires=\"wps\">") < at("<wps:cNvSpPr txBox=\"1\"/>"));
+    assert!(at("<wps:spPr>") < at("<wps:txbx>") && at("<wps:txbx>") < at("<wps:bodyPr "));
+    assert!(at("</a:prstGeom><a:solidFill>") < at("<a:ln w=\"12700\">"));
+    assert!(at("</mc:Choice>") < at("<mc:Fallback><w:pict><v:rect"));
+    assert!(d.contains("<v:textbox inset="), "{d}");
+    assert_eq!(d.matches("Inde i kassen").count(), 2, "{d}");
+    let again = model(&saved);
+    let has = paras(&again.doc.body)
+        .iter()
+        .flat_map(|p| p.content.iter())
+        .any(|i| matches!(i, Inline::Frame(f) if f.children.iter().any(|c| matches!(c, FrameChild::TextBox(_)))));
+    assert!(has);
 }
