@@ -109,6 +109,9 @@ export interface Furniture {
   rule?: { x: number; y: number; w: number; h: number } | null
 }
 
+/** A header or footer paragraph on a page: `[page, id, text]` (`hf:h…` header, `hf:f…` footer). */
+export type FurnitureText = [number, string, string]
+
 export interface ParaInfo {
   id: string
   flat: number
@@ -904,9 +907,34 @@ export class Doc {
     return JSON.parse(this.s.replace(flat, a, b, text, now))
   }
 
-  /** Every paragraph's text, in order (one call across the wasm boundary). */
+  /**
+   * Every paragraph's text, in order: the body's, then the notes' (the flat
+   * numbering the editor uses; one call across the wasm boundary).
+   */
   allTexts(): string[] {
-    return this.s.texts().split('\0')
+    return this.s.find_texts().split('\0')
+  }
+
+  /** The paragraphs of every page's header and footer as drawn (page numbers filled in). */
+  furnitureTexts(): FurnitureText[] {
+    return JSON.parse(this.s.find_furniture())
+  }
+
+  /** Rectangles `[x, y, w, h, …]` in page points for characters `from` to `to` of a header or footer paragraph. */
+  furnitureRects(page: number, id: string, from: number, to: number): Float32Array {
+    return this.s.furniture_rects(page, id, from, to)
+  }
+
+  /**
+   * As `replaceAll`, with a text of its own for each range (regular
+   * expressions: `$1` and the like): `texts[i]` replaces `ranges[i]`.
+   */
+  replaceEach(ranges: [number, number, number][], texts: string[], now: number): ReplaceOutcome {
+    const flat = new Uint32Array(ranges.length * 3)
+    ranges.forEach((r, i) => {
+      flat.set(r, i * 3)
+    })
+    return JSON.parse(this.s.replace_each(flat, texts.join('\0'), now))
   }
 
   /**

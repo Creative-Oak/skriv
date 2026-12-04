@@ -1019,6 +1019,18 @@ button.chip:hover {
 .find #find-replace-row {
   padding-left: 34px;
 }
+.find-error,
+.find-note {
+  margin: 0;
+  color: var(--warn-ink);
+}
+.find-error {
+  padding-left: 34px;
+}
+.find-input[aria-invalid="true"] {
+  border-color: var(--warn-dot);
+  box-shadow: 0 0 0 1px var(--warn-dot);
+}
 .overlay .finds {
   position: absolute;
   inset: 0;

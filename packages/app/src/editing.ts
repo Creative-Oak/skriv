@@ -438,6 +438,23 @@ export class Editing {
     return res
   }
 
+  /** As `replaceAll`, with a replacement of its own for each range (regular-expression groups). */
+  replaceEach(
+    ranges: [number, number, number][],
+    texts: string[],
+    now: number,
+  ): ReplaceOutcome | null {
+    this.named('Erstatning')
+    let res: ReplaceOutcome | null = null
+    this.edit(() => {
+      const t0 = performance.now()
+      res = this.doc.replaceEach(ranges, texts, now)
+      this.lastCoreMs = performance.now() - t0
+      return res
+    })
+    return res
+  }
+
   typeText(text: string, now: number): void {
     this.deleteSelection(now)
     this.edit(() => this.insertAt(this.head, text, now))
