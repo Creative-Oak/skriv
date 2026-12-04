@@ -2454,6 +2454,7 @@ mod paste;
 mod pictures;
 
 mod notes;
+mod pages;
 
-mod parafmt;
 mod find;
+mod parafmt;

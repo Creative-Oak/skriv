@@ -2045,6 +2045,11 @@ impl Paginator {
         spec
     }
 
+    /// The index of the page format (master page) page `page` has, once laid out.
+    pub fn page_format_of(&self, page: usize) -> Option<usize> {
+        self.page_info.get(page).map(|p| p.0)
+    }
+
     /// Page `page` of `total`: its spec and its header and footer placed.
     fn page_furniture(&mut self, doc: &Doc, page: usize, total: usize) -> (PageSpec, Furniture) {
         let (master, first) = self
@@ -2074,13 +2079,15 @@ impl Paginator {
             std::mem::swap(&mut spec.left, &mut spec.right);
         }
         let mut out = Furniture::default();
-        if let Some(blocks) = fmt.header.pick(first, left) {
-            let h = self.place_blocks(blocks, &spec, spec.top, (page, total), "h", &mut out);
+        if let Some((v, blocks)) = fmt.header.pick_at(first, left) {
+            let ord = doc.hf_ordinal(master, false, v);
+            let h = self.place_blocks(blocks, &spec, spec.top, (page, total), ("h", ord), &mut out);
             spec.header = h.max(fmt.header.min) + fmt.header.gap;
         }
-        if let Some(blocks) = fmt.footer.pick(first, left) {
+        if let Some((v, blocks)) = fmt.footer.pick_at(first, left) {
+            let ord = doc.hf_ordinal(master, true, v);
             let mut tmp = Furniture::default();
-            let h = self.place_blocks(blocks, &spec, 0.0, (page, total), "f", &mut tmp);
+            let h = self.place_blocks(blocks, &spec, 0.0, (page, total), ("f", ord), &mut tmp);
             let content = h.max(fmt.footer.min);
             spec.footer = content + fmt.footer.gap;
             let dy = spec.height - spec.bottom - content;
@@ -2119,11 +2126,15 @@ impl Paginator {
         spec: &PageSpec,
         top: f32,
         at: (usize, usize),
-        tag: &str,
+        (tag, ord): (&str, usize),
         out: &mut Furniture,
     ) -> f32 {
-        use crate::FURNITURE;
+        use crate::{FURNITURE, hf_para};
         let width = spec.body_width();
+        // Each paragraph's lines carry its place in the header and footer
+        // paragraphs (`hf_para`), so the editor can find and place a caret
+        // in it.
+        let mut next = ord;
         // Placement helpers measure from the body's top: make that `top`.
         let fs = PageSpec {
             top,
@@ -2138,13 +2149,15 @@ impl Paginator {
                     let p = p.on_page(at.0, at.1);
                     let bx = self.para_box(&p, width);
                     let id = format!("hf:{tag}{bi}");
+                    let who = hf_para(next);
+                    next += 1;
                     y += bx.space_before;
                     // Pictures anchored to a header paragraph overlay the body
                     // (LibreOffice's header doesn't grow for them): the text
                     // doesn't start below them, and they take no height.
                     place_anchored(&bx, &fs, (fs.left, y), 0, (FURNITURE, &id), &mut imgs);
                     for l in &bx.lines {
-                        out.lines.push(line_at(l, &fs, y, FURNITURE, &id, 0.0));
+                        out.lines.push(line_at(l, &fs, y, who, &id, 0.0));
                         out.texts.push(p.text.clone());
                         place_line_images(l, &fs, (0.0, y), 0, (FURNITURE, &id), &mut imgs);
                         y += l.height;
@@ -2165,6 +2178,8 @@ impl Paginator {
                         .flatten()
                         .flat_map(|c| c.paras.iter())
                         .collect();
+                    let first_of_table = next;
+                    next += paras.len();
                     let mut row_top = y;
                     let mut row_tops = Vec::new();
                     for row in &tb.rows {
@@ -2182,7 +2197,14 @@ impl Paginator {
                                 &mut imgs,
                             );
                             for l in &bx.lines {
-                                out.lines.push(line_at(l, &fs, yy, FURNITURE, &id, x));
+                                out.lines.push(line_at(
+                                    l,
+                                    &fs,
+                                    yy,
+                                    hf_para(first_of_table + k),
+                                    &id,
+                                    x,
+                                ));
                                 out.texts.push(paras[k].text.clone());
                                 place_line_images(l, &fs, (x, yy), 0, (FURNITURE, &id), &mut imgs);
                                 yy += l.height;

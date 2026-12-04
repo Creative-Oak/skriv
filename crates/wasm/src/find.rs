@@ -10,13 +10,13 @@
 
 use super::Session;
 use serde_json::json;
-use skriv_layout::FURNITURE;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 impl Session {
-    /// Every paragraph's text, the body's and then the notes' (the flat
-    /// numbering the editor uses), joined with NUL characters.
+    /// Every paragraph's text, the body's, then the notes', then the headers'
+    /// and footers' (the flat numbering the editor uses; they are edited
+    /// like the rest), joined with NUL characters.
     pub fn find_texts(&self) -> String {
         let Some(ed) = &self.ed else {
             return String::new();
@@ -43,7 +43,7 @@ impl Session {
             let f = &page.furniture;
             let mut last: Option<&str> = None;
             for (l, t) in f.lines.iter().zip(&f.texts) {
-                if l.para != FURNITURE || last == Some(l.id.as_str()) {
+                if skriv_layout::hf_ord(l.para).is_none() || last == Some(l.id.as_str()) {
                     continue;
                 }
                 last = Some(l.id.as_str());
@@ -130,13 +130,15 @@ mod tests {
         v
     }
 
-    /// The texts the find bar searches: the body's, then the notes'.
+    /// The texts the find bar searches: the body's, the notes', then the
+    /// headers' and footers'.
     #[test]
-    fn find_texts_are_the_bodys_then_the_notes() {
+    fn find_texts_are_the_bodys_then_the_notes_then_the_headers() {
         let s = open("danish-municipal-letter.odt");
         let all: Vec<_> = s.find_texts().split('\0').map(str::to_owned).collect();
         let body: Vec<_> = s.texts().split('\0').map(str::to_owned).collect();
-        assert_eq!(all.len(), body.len() + s.note_para_count());
+        assert_eq!(all.len(), s.hf_base() + 2);
+        assert_eq!(s.hf_base(), body.len() + s.note_para_count());
         assert_eq!(all[..body.len()], body[..]);
         assert_eq!(all[body.len()], "Jf. byggelovens § 16.");
         assert_eq!(s.para_text(body.len()), all[body.len()]);
@@ -155,11 +157,17 @@ mod tests {
         assert!(pages >= 2);
         // Ids say header or footer, and the page numbers differ per page.
         assert!(f.iter().all(|(_, id, _)| id.starts_with("hf:")));
-        let foot: Vec<_> = f.iter().filter(|(_, id, _)| id.starts_with("hf:f")).collect();
+        let foot: Vec<_> = f
+            .iter()
+            .filter(|(_, id, _)| id.starts_with("hf:f"))
+            .collect();
         assert!(foot.len() >= pages, "a footer paragraph on every page");
         let side: Vec<_> = foot.iter().filter(|(_, _, t)| t.contains("Side")).collect();
         assert!(side.len() >= 2);
-        assert_ne!(side[0].2, side[1].2, "the page number is filled in per page");
+        assert_ne!(
+            side[0].2, side[1].2,
+            "the page number is filled in per page"
+        );
         assert_eq!(side[0].1, side[1].1, "the same paragraph, the same id");
         // Where "Side" is drawn on its page.
         let (page, id, text) = side[0];
@@ -174,7 +182,44 @@ mod tests {
         // Nothing for a range outside the paragraph, or a page that isn't there.
         assert!(s.furniture_rects(*page, id, 10_000, 10_004).is_empty());
         assert!(s.furniture_rects(pages + 3, id, 0, 4).is_empty());
-        // Header text is not among the body's texts: the body is searched alone.
-        assert!(s.find_texts().split('\0').all(|t| t != *text));
+        // The header's own text is searched after the body's.
+        let texts: Vec<String> = s.find_texts().split('\0').map(str::to_owned).collect();
+        assert!(texts[..s.hf_base()].iter().all(|t| t != text));
+        assert!(texts[s.hf_base()..].iter().any(|t| t.contains("Byggesag")));
+    }
+
+    /// A header or footer is replaced like the text: one call, one undo
+    /// step, on every page.
+    #[test]
+    fn replacing_in_a_header_is_one_undo_step_and_shows_on_every_page() {
+        let mut s = open("letterhead-letter-first-page.odt");
+        let texts: Vec<String> = s.find_texts().split('\0').map(str::to_owned).collect();
+        let (flat, text) = texts
+            .iter()
+            .enumerate()
+            .skip(s.hf_base())
+            .find(|(_, t)| t.contains("Byggesag"))
+            .map(|(i, t)| (i, t.clone()))
+            .unwrap();
+        let a = text[..text.find("Byggesag").unwrap()].chars().count() as u32;
+        let range = [flat as u32, a, a + 8];
+        let body_before = s.texts();
+        let out: serde_json::Value =
+            serde_json::from_str(&s.replace_all(&range, "Sagsnr", 0.0)).unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["replaced"], 1);
+        assert!(s.para_text(flat).contains("Sagsnr"));
+        let f = furniture(&s);
+        let on_pages: Vec<usize> = f
+            .iter()
+            .filter(|(_, id, t)| id.starts_with("hf:h") && t.contains("Sagsnr"))
+            .map(|(p, _, _)| *p)
+            .collect();
+        assert!(!on_pages.is_empty());
+        assert_eq!(s.texts(), body_before, "the body is as it was");
+        let undone: serde_json::Value = serde_json::from_str(&s.undo()).unwrap();
+        assert_eq!(undone["ok"], true);
+        assert!(s.para_text(flat).contains("Byggesag"));
+        assert!(!s.para_text(flat).contains("Sagsnr"));
     }
 }

@@ -512,19 +512,32 @@ impl Editor {
         let Some((pid, map)) = self.body_at(at.0).or_else(|| self.para_at(at.0)) else {
             return self.refuse(LOCKED);
         };
-        let json = codec::object_json(&Inline::Control(Control {
-            meta: NodeMeta::new(),
-            kind: ControlKind::Tab,
-            attrs: Attrs::default(),
-        }));
         self.begin(Kind::Type, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
-        if !self.crdt.insert_text(&pid, pos, &OBJ.to_string()) {
+        if !self.put_tab(&pid, pos) {
             return self.refuse("the document refused the tab");
         }
         self.textify(&pid);
+        self.crdt.commit();
+        self.rederive(at.0);
+        let caret = (at.0, self.map(at.0).to_offset(pos + 1));
+        self.finish(self.hint(at.0), false, caret)
+    }
+
+    /// Put a `text:tab` object at CRDT position `pos` of paragraph `pid`.
+    pub(crate) fn put_tab(&mut self, pid: &str, pos: usize) -> bool {
+        self.put_object(pid, pos, &tab_json())
+    }
+
+    /// Put an inline object (the `obj` mark's `json`) at CRDT position
+    /// `pos` of paragraph `pid`: one position, whatever stood next to it
+    /// (a link, bold) does not belong to it.
+    pub(crate) fn put_object(&mut self, pid: &str, pos: usize, json: &str) -> bool {
+        if !self.crdt.insert_text(pid, pos, &OBJ.to_string()) {
+            return false;
+        }
         // The tab is not a link or another object, whatever stood next to it.
-        if let Some(lp) = self.crdt.para(&pid) {
+        if let Some(lp) = self.crdt.para(pid) {
             let keys: std::collections::BTreeSet<String> = lp
                 .runs
                 .iter()
@@ -532,13 +545,42 @@ impl Editor {
                 .filter(|k| matches!(k.as_str(), "obj" | "link" | "span"))
                 .collect();
             for k in keys {
-                self.crdt.mark(&pid, pos, pos + 1, &k, None);
+                self.crdt.mark(pid, pos, pos + 1, &k, None);
             }
         }
-        self.crdt.mark(&pid, pos, pos + 1, "obj", Some(&json));
-        self.crdt.commit();
-        self.rederive(at.0);
-        let caret = (at.0, self.map(at.0).to_offset(pos + 1));
-        self.finish(self.hint(at.0), false, caret)
+        self.crdt.mark(pid, pos, pos + 1, "obj", Some(json));
+        true
     }
+
+    /// Insert `text` at CRDT position `pos`, a tab character becoming a
+    /// `text:tab` object. Returns the number of positions it took.
+    pub(crate) fn put_text(&mut self, pid: &str, pos: usize, text: &str) -> usize {
+        let mut at = pos;
+        for (i, piece) in text.split('\t').enumerate() {
+            if i > 0 && self.put_tab(pid, at) {
+                at += 1;
+            }
+            if !piece.is_empty() && self.crdt.insert_text(pid, at, piece) {
+                at += piece.chars().count();
+            }
+        }
+        at - pos
+    }
+}
+
+/// Whether an `obj` mark's JSON is a `text:tab`.
+pub(crate) fn is_tab_json(json: &str) -> bool {
+    matches!(
+        codec::parse_object(json),
+        Some(Inline::Control(c)) if c.kind == ControlKind::Tab
+    )
+}
+
+/// The JSON of a new `text:tab` object.
+pub(crate) fn tab_json() -> String {
+    codec::object_json(&Inline::Control(Control {
+        meta: NodeMeta::new(),
+        kind: ControlKind::Tab,
+        attrs: Attrs::default(),
+    }))
 }

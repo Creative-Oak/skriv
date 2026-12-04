@@ -34,6 +34,7 @@ mod format;
 mod lang;
 mod lists;
 mod notes;
+mod pagesetup;
 mod parafmt;
 mod paste;
 mod pictures;
@@ -59,6 +60,7 @@ pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lang::{LangChoice, LangValue, proof_code};
 pub use lists::ListKind;
 pub use loro::UndoManager;
+pub use pagesetup::PageSetup;
 pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};
 pub use paste::{PasteBlock, PasteList, PasteRun};
 pub use pictures::{MAX_PICTURE_BYTES, Sniffed, TOO_LARGE, UNSUPPORTED, sniff};
@@ -209,9 +211,12 @@ pub struct Saved {
 
 pub struct Editor {
     odt: skriv_odf::Odt,
-    /// The master pages as read (page styles are read-only: they are not
-    /// in the CRDT, and stay in the source bytes when saving).
+    /// The master pages as the document has them now: as read, with the
+    /// page layout edits and the headers and footers the CRDT holds applied
+    /// (see [`Editor::refresh_masters`]).
     masters: Vec<skriv_model::MasterPage>,
+    /// The master pages as read from the file.
+    masters_src: Vec<skriv_model::MasterPage>,
     base: Baseline,
     crdt: LoroFlowDocument,
     undo: UndoManager,
@@ -625,9 +630,15 @@ impl Editor {
         // snapshot knows its nodes by the IDs they had in the CRDT.
         let mut model = odt.doc.clone();
         rename_nodes(&mut model, &renames);
-        let (l, base) = codec::import(&model);
-        // Page styles, headers and footers: read from styles.xml, not edited.
-        let masters = odt.masters();
+        let (mut l, mut base) = codec::import(&model);
+        // Page styles: read from styles.xml. Their headers and footers are
+        // paragraphs in a container of the CRDT (`codec::MASTERS_KIND`); the
+        // page layouts' edited properties are entries of its style map.
+        let masters_src = odt.masters();
+        if let Some(m) = codec::import_masters(&masters_src, &odt.doc.styles, &mut base) {
+            l.body.push(m);
+        }
+        let masters = masters_src.clone();
         let crdt = match loro_bytes {
             None => LoroFlowDocument::create(&l, 1),
             // A peer of its own: ops made now must not collide with an
@@ -647,6 +658,7 @@ impl Editor {
             exporter: ParaExporter::new(&styles),
             odt,
             masters,
+            masters_src,
             base,
             crdt,
             undo,
@@ -786,8 +798,7 @@ impl Editor {
     pub fn insert(&mut self, at: Pos, text: &str, now: f64) -> Outcome {
         let clean: String = text
             .chars()
-            .map(|c| if c == '\t' { ' ' } else { c })
-            .filter(|c| *c == '\n' || !c.is_control())
+            .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
             .collect::<String>()
             .replace("\r\n", "\n");
         if clean.is_empty() {
@@ -801,13 +812,14 @@ impl Editor {
         };
         self.begin(Kind::Type, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
-        if !self.crdt.insert_text(&pid, pos, &clean) {
+        let took = self.put_text(&pid, pos, &clean);
+        if took == 0 {
             return self.refuse("the document refused the insertion");
         }
         self.textify(&pid);
         self.crdt.commit();
         self.rederive(at.0);
-        let caret = (at.0, self.map(at.0).to_offset(pos + clean.chars().count()));
+        let caret = (at.0, self.map(at.0).to_offset(pos + took));
         self.finish(self.hint(at.0), false, caret)
     }
 
@@ -1006,10 +1018,7 @@ impl Editor {
         let hint = self.sync();
         let (flat, at) = plans
             .last()
-            .and_then(|(f, _, rs)| {
-                rs.last()
-                    .map(|r| (*f, r.0 + texts[r.2].chars().count()))
-            })
+            .and_then(|(f, _, rs)| rs.last().map(|r| (*f, r.0 + texts[r.2].chars().count())))
             .unwrap_or_default();
         let caret = (flat, self.map(flat).to_offset(at));
         Replaced {
@@ -1597,10 +1606,47 @@ impl Editor {
         let (pictures, unused) = self.pictures_in_use(&ex.doc);
         self.odt.set_added_parts(pictures);
         self.odt.set_dropped_parts(unused);
+        // Headers, footers and page layouts: only what was edited is written
+        // (in place); `styles.xml` is the file's otherwise.
+        let pages_edited = !ex.hf.is_empty() || !ex.layouts.is_empty();
+        // They change the containers of the master pages and the page layouts.
+        if pages_edited && let Some(src) = self.odt.source(skriv_model::PartKind::Styles) {
+            for tag in ["<office:automatic-styles", "<office:master-styles"] {
+                if let Some(start) = src.find(tag) {
+                    touched.push(Origin {
+                        part: skriv_model::PartKind::Styles,
+                        start,
+                        end: start + 1,
+                        start_tag_end: start + 1,
+                    });
+                }
+            }
+        }
+        self.odt.set_page_edits(
+            ex.hf
+                .iter()
+                .map(|h| skriv_odf::MasterEdit {
+                    master: h.master.clone(),
+                    slot: h.slot.clone(),
+                    display: h.display,
+                    blocks: h.blocks.clone(),
+                })
+                .collect(),
+            ex.layouts
+                .iter()
+                .map(|(layout, attrs)| skriv_odf::LayoutEdit {
+                    layout: layout.clone(),
+                    attrs: attrs.clone(),
+                })
+                .collect(),
+        );
         self.odt.doc = ex.doc;
         let w = self.odt.write().map_err(|e| e.to_string())?;
         self.edited = false;
-        let rebased = self.rebase(&w.bytes, &l);
+        // A file whose page styles changed isn't read back as the baseline:
+        // the headers' places in it moved. The next save starts from the
+        // file as opened again, which gives the same result.
+        let rebased = !pages_edited && self.rebase(&w.bytes, &l);
         Ok(Saved {
             rebased,
             bytes: w.bytes,
@@ -1642,12 +1688,15 @@ impl Editor {
         }
         rename_nodes(&mut fresh.doc, &renames);
         let (_, mut base) = codec::import(&fresh.doc);
+        let fresh_masters = fresh.masters();
+        codec::import_masters(&fresh_masters, &fresh.doc.styles, &mut base);
         base.rebase(l);
         let ex = codec::export(l, &base);
         if ex.regenerated != 0 || !ex.touched.is_empty() {
             return false;
         }
         self.source_hash = source_hash(&fresh);
+        self.masters_src = fresh_masters;
         self.odt = fresh;
         self.base = base;
         self.renames = renames;
@@ -1667,9 +1716,10 @@ impl Editor {
             .count()
     }
 
-    /// Paragraphs that can't be edited (see [`Editor::editable`]).
+    /// Body and note paragraphs that can't be edited (see
+    /// [`Editor::editable`]); headers and footers are not counted.
     pub fn locked(&self) -> usize {
-        (0..self.input.all_paras().len())
+        (0..self.input.hf_base())
             .filter(|f| !self.editable(*f))
             .count()
     }
@@ -1781,11 +1831,23 @@ impl Editor {
     /// The region paragraph `flat` is in: `None` for the body, else the
     /// note (citing paragraph, index). A selection stays in one region.
     fn region(&self, flat: usize) -> Option<(usize, usize)> {
+        if let Some(h) = self.input.hf_at(flat) {
+            // A header or footer (its slot) is a region of its own.
+            return Some((usize::MAX, h.slot));
+        }
         self.input.note_at(flat).map(|(c, k, _)| (c, k))
+    }
+
+    /// Where paragraph `flat` is if it is a header's or footer's.
+    pub fn hf_of(&self, flat: usize) -> Option<skriv_layout::input::HfAt> {
+        self.input.hf_at(flat)
     }
 
     /// The first and last flat paragraphs of the region `flat` is in.
     pub fn region_bounds(&self, flat: usize) -> (usize, usize) {
+        if let Some(h) = self.input.hf_at(flat) {
+            return self.input.hf_slot_range(h.slot).unwrap_or((flat, flat));
+        }
         let body = self.input.body_len();
         let Some(r) = self.region(flat) else {
             return (0, body.saturating_sub(1));
@@ -1820,6 +1882,9 @@ impl Editor {
     /// If the edit changed how many note paragraphs there are, the notes
     /// after it are renumbered, so the blocks from there on are placed again.
     fn hint(&self, flat: usize) -> EditHint {
+        if self.input.hf_at(flat).is_some() {
+            return EditHint::Full;
+        }
         let f = self.input.note_at(flat).map_or(flat, |n| n.0);
         if self.notes_shifted
             && let Some((b, _)) = self.block_of(f)
@@ -1890,9 +1955,8 @@ impl Editor {
                 (pid, pos) = (id, 0);
             }
             if !line.is_empty() {
-                self.crdt.insert_text(&pid, pos, line);
+                pos += self.put_text(&pid, pos, line);
                 self.textify(&pid);
-                pos += line.chars().count();
             }
         }
         let hint = self.sync();
@@ -1937,6 +2001,11 @@ impl Editor {
 
     /// Re-derive paragraph `flat` from the CRDT (after an edit inside it).
     fn rederive(&mut self, flat: usize) {
+        // A header's or footer's paragraph: the master pages are derived
+        // again (the paragraph is on every page that has the header).
+        if self.input.hf_at(flat).is_some() {
+            return self.refresh_hf();
+        }
         // A note's paragraph: the paragraph citing the note is derived again
         // (the note's paragraphs are part of its layout input).
         if let Some((c, _, _)) = self.input.note_at(flat) {
@@ -2087,17 +2156,21 @@ impl Editor {
     fn rebuild(&mut self) {
         let head = self.crdt.read_head();
         self.styles = codec::styles_of(&head, &self.base);
+        self.exporter = ParaExporter::new(&self.styles);
+        self.refresh_masters();
         let (shell, omitted) = from_model::shell(&self.styles, &self.masters);
         self.input = shell;
         self.shell_omitted = omitted;
-        self.exporter = ParaExporter::new(&self.styles);
+        self.lock_hf();
         self.places = Places::default();
         self.locked.clear();
+        self.lock_hf();
         self.tops.clear();
         let mut blocks = Vec::new();
         let notes_root = self.crdt.notes_root();
+        let masters_root = self.crdt.masters_root();
         for root in self.crdt.top_nodes() {
-            if Some(root) == notes_root {
+            if Some(root) == notes_root || Some(root) == masters_root {
                 continue;
             }
             for node in self.crdt.read_top(root) {
@@ -2229,6 +2302,12 @@ impl Editor {
         // Notes whose paragraphs changed: the paragraphs citing them are
         // derived again, though their own top-level node was not touched.
         let notes_root = self.crdt.notes_root();
+        // Headers and footers: derived again (on every page they are on).
+        let masters_root = self.crdt.masters_root();
+        let masters_touched = masters_root.is_some_and(|r| touched.contains(&r));
+        if masters_touched {
+            self.refresh_hf();
+        }
         let mut changed: HashSet<String> = HashSet::new();
         if notes_root.is_some_and(|r| touched.contains(&r))
             || (notes_root.is_none() && !self.note_sigs.is_empty())
@@ -2249,7 +2328,7 @@ impl Editor {
         let cites_changed = |t: &Top| t.notes.iter().any(|n| changed.contains(n));
         let mut cands: Vec<Cand> = Vec::new();
         for root in self.crdt.top_nodes() {
-            if Some(root) == notes_root {
+            if Some(root) == notes_root || Some(root) == masters_root {
                 continue;
             }
             match old.get(&root) {
@@ -2377,6 +2456,9 @@ impl Editor {
         // after, so the block before it goes with it.
         if gone == 0 && came > 0 && at == total && at > 0 {
             (at, gone, came) = (at - 1, 1, came + 1);
+        }
+        if masters_touched {
+            return Some(EditHint::Full);
         }
         Some(EditHint::Splice {
             first: at,

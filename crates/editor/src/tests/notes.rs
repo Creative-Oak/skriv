@@ -20,7 +20,7 @@ fn note_text_at(ed: &Editor, flat: usize) -> String {
 fn note_paragraphs_follow_the_body_and_know_their_note() {
     let ed = open(&letter());
     let f = note_flat(&ed);
-    assert_eq!(ed.input().all_paras().len(), f + 1);
+    assert_eq!(ed.input().hf_base(), f + 1);
     assert_eq!(note_text_at(&ed, f), "Jf. byggelovens § 16.");
     let cite = noted(&ed);
     assert_eq!(ed.note_of(f), Some((cite, 0, 0)));
@@ -64,7 +64,7 @@ fn typing_enter_and_backspace_in_a_note() {
     let out = ed.delete((f, 5), (f + 1, 0), 2.0);
     assert!(out.ok, "{:?}", out.error);
     assert_eq!(note_text_at(&ed, f), "Jf.XY byggelovens § 16.");
-    assert_eq!(ed.input().all_paras().len(), f + 1);
+    assert_eq!(ed.input().hf_base(), f + 1);
     // Saved and reopened: the text is the note's.
     let back = save_and_reopen(&mut ed);
     assert_eq!(
@@ -128,15 +128,15 @@ fn undo_and_redo_in_a_note() {
     let f = note_flat(&ed);
     assert!(ed.insert((f, 0), "A", 0.0).ok);
     assert!(ed.split((f, 4), 5000.0).ok);
-    assert_eq!(ed.input().all_paras().len(), f + 2);
+    assert_eq!(ed.input().hf_base(), f + 2);
     assert!(ed.undo().ok);
-    assert_eq!(ed.input().all_paras().len(), f + 1);
+    assert_eq!(ed.input().hf_base(), f + 1);
     assert_eq!(note_text_at(&ed, f), "AJf. byggelovens § 16.");
     assert!(ed.undo().ok);
     assert_eq!(note_text_at(&ed, f), "Jf. byggelovens § 16.");
     assert!(ed.redo().ok);
     assert!(ed.redo().ok);
-    assert_eq!(ed.input().all_paras().len(), f + 2);
+    assert_eq!(ed.input().hf_base(), f + 2);
     assert_eq!(note_text_at(&ed, f), "AJf.");
 }
 
@@ -175,7 +175,7 @@ fn the_panel_api_still_works_on_notes_in_place() {
     assert_eq!(note_text_at(&ed, f + 1), "To");
     assert!(ed.undo().ok);
     assert_eq!(note_text_at(&ed, f), "Jf. byggelovens § 16.");
-    assert_eq!(ed.input().all_paras().len(), f + 1);
+    assert_eq!(ed.input().hf_base(), f + 1);
 }
 
 #[test]

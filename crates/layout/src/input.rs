@@ -80,6 +80,12 @@ pub enum Content {
 impl Area {
     /// The content for a page: first page, then left page, then the rest.
     pub fn pick(&self, first: bool, left: bool) -> Option<&[Block]> {
+        self.pick_at(first, left).map(|(_, b)| b)
+    }
+
+    /// [`Area::pick`] with the variant it came from: 0 normal, 1 left, 2
+    /// first (the order of [`Doc::hf_paras`]).
+    pub fn pick_at(&self, first: bool, left: bool) -> Option<(usize, &[Block])> {
         fn one(c: &Content) -> Option<Option<&[Block]>> {
             match c {
                 Content::Blocks(b) => Some(Some(b.as_slice())),
@@ -88,12 +94,29 @@ impl Area {
             }
         }
         if first && let Some(r) = one(&self.first) {
-            return r;
+            return r.map(|b| (2, b));
         }
         if left && let Some(r) = one(&self.left) {
-            return r;
+            return r.map(|b| (1, b));
         }
-        one(&self.normal).flatten()
+        one(&self.normal).flatten().map(|b| (0, b))
+    }
+
+    /// The content of variant `v` (0 normal, 1 left, 2 first).
+    pub fn variant(&self, v: usize) -> &Content {
+        match v {
+            0 => &self.normal,
+            1 => &self.left,
+            _ => &self.first,
+        }
+    }
+
+    fn variant_mut(&mut self, v: usize) -> &mut Content {
+        match v {
+            0 => &mut self.normal,
+            1 => &mut self.left,
+            _ => &mut self.first,
+        }
     }
 
     /// Some variant shows a page count.
@@ -664,6 +687,66 @@ impl Para {
         p
     }
 
+    /// The fields of this paragraph, left to right, with the text each
+    /// shows on page `page` (from 0) of `total`.
+    fn shown_fields(&self, page: usize, total: usize) -> Vec<(usize, usize, usize)> {
+        let mut v: Vec<(usize, usize, usize)> = self
+            .fields
+            .iter()
+            .map(|f| {
+                let n = match f.kind {
+                    PageFieldKind::Number => {
+                        (page as i64 + 1 + i64::from(f.offset)).max(0) as usize
+                    }
+                    PageFieldKind::Count => total,
+                };
+                (f.at, f.len, number_text(n, &f.format).chars().count())
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Offset `o` in this paragraph's text (the cached one) as it is in
+    /// [`Para::on_page`]'s text.
+    pub fn shown_offset(&self, o: usize, page: usize, total: usize) -> usize {
+        let mut delta = 0i64;
+        for (at, len, new) in self.shown_fields(page, total) {
+            if o <= at {
+                break;
+            }
+            if o >= at + len {
+                delta += new as i64 - len as i64;
+            } else {
+                return (at as i64 + delta) as usize + (o - at).min(new);
+            }
+        }
+        (o as i64 + delta).max(0) as usize
+    }
+
+    /// The reverse of [`Para::shown_offset`]: an offset in the text as it
+    /// is on a page, in the cached text (inside a field: its start or its
+    /// end, whichever is nearer).
+    pub fn cached_offset(&self, shown: usize, page: usize, total: usize) -> usize {
+        let mut delta = 0i64;
+        for (at, len, new) in self.shown_fields(page, total) {
+            let start = at as i64 + delta;
+            let end = start + new as i64;
+            let s = shown as i64;
+            if s <= start {
+                break;
+            }
+            if s >= end {
+                delta += new as i64 - len as i64;
+            } else if (s - start) * 2 < new as i64 {
+                return at;
+            } else {
+                return at + len;
+            }
+        }
+        (shown as i64 - delta).max(0) as usize
+    }
+
     /// Replace `len` characters at `at` with `with`, keeping spans, pictures
     /// and notes in step: the new text takes the style of what was there.
     fn replace(&mut self, at: usize, len: usize, with: &str) {
@@ -771,6 +854,19 @@ impl Para {
     }
 }
 
+/// Where a header or footer paragraph is: see [`Doc::hf_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HfAt {
+    /// Its slot's index in [`Doc::hf_contents`].
+    pub slot: usize,
+    pub format: usize,
+    pub footer: bool,
+    /// 0 normal, 1 left, 2 first.
+    pub variant: usize,
+    /// The paragraph's index in the slot.
+    pub index: usize,
+}
+
 impl Block {
     /// The paragraphs in this block, tables row by row (as [`Doc::paras`]).
     pub fn paras(&self) -> Vec<&Para> {
@@ -839,13 +935,127 @@ impl Doc {
         out
     }
 
-    /// The body's paragraphs, then the notes' (see [`Doc::note_paras`]):
-    /// the index in this list is the flat index the caret and editing use.
+    /// The body's paragraphs, then the notes', then the headers' and
+    /// footers' (see [`Doc::note_paras`], [`Doc::hf_paras`]): the index in
+    /// this list is the flat index the caret and editing use.
     pub fn all_paras(&self) -> Vec<&Para> {
         let mut out = self.paras();
         let notes = self.note_paras();
         out.extend(notes.into_iter().map(|n| n.3));
+        out.extend(self.hf_paras());
         out
+    }
+
+    /// The header and footer content of every page format: for each format
+    /// its header's normal, left and first content, then its footer's. Only
+    /// content that is there (`Content::Blocks`); `(format, footer,
+    /// variant, blocks)`.
+    pub fn hf_contents(&self) -> Vec<(usize, bool, usize, &[Block])> {
+        let mut out = Vec::new();
+        for (f, fmt) in self.formats.iter().enumerate() {
+            for (footer, area) in [(false, &fmt.header), (true, &fmt.footer)] {
+                for v in 0..3 {
+                    if let Content::Blocks(b) = area.variant(v) {
+                        out.push((f, footer, v, b.as_slice()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every paragraph of the headers and footers (tables row by row), in
+    /// the order of [`Doc::hf_contents`]. Their flat indices follow the
+    /// notes': the first is [`Doc::hf_base`].
+    pub fn hf_paras(&self) -> Vec<&Para> {
+        self.hf_contents()
+            .into_iter()
+            .flat_map(|c| c.3.iter().flat_map(Block::paras))
+            .collect()
+    }
+
+    /// The flat index of the first header or footer paragraph: after the
+    /// body's and the notes'.
+    pub fn hf_base(&self) -> usize {
+        self.body_len() + self.note_paras().len()
+    }
+
+    /// How many header and footer paragraphs come before the content of
+    /// `format`'s header (or footer) variant `variant`.
+    pub fn hf_ordinal(&self, format: usize, footer: bool, variant: usize) -> usize {
+        let mut n = 0;
+        for (f, ft, v, blocks) in self.hf_contents() {
+            if (f, ft, v) == (format, footer, variant) {
+                break;
+            }
+            n += blocks.iter().map(|b| b.paras().len()).sum::<usize>();
+        }
+        n
+    }
+
+    /// Where flat paragraph `flat` is, if it is a header's or footer's.
+    pub fn hf_at(&self, flat: usize) -> Option<HfAt> {
+        let mut n = flat.checked_sub(self.hf_base())?;
+        for (slot, (format, footer, variant, blocks)) in self.hf_contents().into_iter().enumerate()
+        {
+            let len: usize = blocks.iter().map(|b| b.paras().len()).sum();
+            if n < len {
+                return Some(HfAt {
+                    slot,
+                    format,
+                    footer,
+                    variant,
+                    index: n,
+                });
+            }
+            n -= len;
+        }
+        None
+    }
+
+    /// The flat indices of the first and last paragraph of header or
+    /// footer slot `slot` (the `slot` of [`HfAt`]).
+    pub fn hf_slot_range(&self, slot: usize) -> Option<(usize, usize)> {
+        let mut at = self.hf_base();
+        for (i, c) in self.hf_contents().into_iter().enumerate() {
+            let len: usize = c.3.iter().map(|b| b.paras().len()).sum();
+            if i == slot {
+                return (len > 0).then_some((at, at + len - 1));
+            }
+            at += len;
+        }
+        None
+    }
+
+    fn hf_para_mut(&mut self, flat: usize) -> Option<&mut Para> {
+        let at = self.hf_at(flat)?;
+        let area = match at.footer {
+            false => &mut self.formats.get_mut(at.format)?.header,
+            true => &mut self.formats.get_mut(at.format)?.footer,
+        };
+        let Content::Blocks(blocks) = area.variant_mut(at.variant) else {
+            return None;
+        };
+        let mut i = at.index;
+        for b in blocks {
+            match b {
+                Block::Para(p) => {
+                    if i == 0 {
+                        return Some(p);
+                    }
+                    i -= 1;
+                }
+                Block::Table(t) => {
+                    for p in t.rows.iter_mut().flatten().flat_map(|c| c.paras.iter_mut()) {
+                        if i == 0 {
+                            return Some(p);
+                        }
+                        i -= 1;
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Where flat paragraph `flat` is, if it is a note's: the flat index of
@@ -872,6 +1082,9 @@ impl Doc {
     pub fn para_mut(&mut self, flat: usize) -> Option<&mut Para> {
         let body = self.body_len();
         if flat >= body {
+            if flat >= self.hf_base() {
+                return self.hf_para_mut(flat);
+            }
             let (f, k, j) = self.note_at(flat)?;
             return self.para_mut(f)?.notes.get_mut(k)?.paras.get_mut(j);
         }

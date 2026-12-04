@@ -868,7 +868,7 @@ mod page_styles {
                 p.furniture
                     .lines
                     .iter()
-                    .all(|l| l.para == skriv_layout::FURNITURE)
+                    .all(|l| skriv_layout::hf_ord(l.para).is_some())
             );
             // The body starts below the header and ends above the footer.
             let header = p

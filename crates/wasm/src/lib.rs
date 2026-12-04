@@ -23,6 +23,8 @@
 //! shapes follow Spike 2's view B (`prototypes/view/engine`), whose
 //! rendering and input handling the app reuses.
 
+mod pages;
+
 use serde::Serialize;
 use skriv_editor::{CharProp, CharSet, Editor, ListKind, Outcome, ValueProp};
 use skriv_layout::from_model::Omissions;
@@ -48,6 +50,9 @@ pub struct Session {
     origin_docx: Option<Vec<u8>>,
     /// Same for the document read by [`Session::begin`].
     next_docx: Option<Vec<u8>>,
+    /// The page a caret in a header or footer is on (they are drawn on
+    /// every page).
+    hf_page: Option<usize>,
 }
 
 /// What the view shows about an opened document.
@@ -423,6 +428,9 @@ impl Session {
     /// or `[]`. `note` is 1 when the line is one of the page's note lines
     /// (`line` then indexes the lines of [`Session::page_notes`]), else 0.
     pub fn locate(&self, flat: usize, offset: usize) -> Vec<f32> {
+        if self.ed.as_ref().is_some_and(|e| flat >= e.hf_base()) {
+            return self.locate_hf(flat, offset, self.hf_page);
+        }
         let pages = self.pages();
         match skriv_layout::locate(pages, flat, offset) {
             Some(c) => {
@@ -451,6 +459,9 @@ impl Session {
     /// The caret one line up (`dir` = -1) or down (+1) from (flat,
     /// offset), keeping `x`: `[flat, offset]`, crossing pages.
     pub fn vertical(&self, flat: usize, offset: usize, x: f32, dir: i32) -> Vec<u32> {
+        if self.ed.as_ref().is_some_and(|e| flat >= e.hf_base()) {
+            return self.vertical_hf(flat, offset, x, dir);
+        }
         let pages = self.pages();
         let Some(c) = skriv_layout::locate(pages, flat, offset) else {
             return Vec::new();
@@ -515,6 +526,9 @@ impl Session {
     /// Highlight rectangles for the selection from (fa, oa) to (fb, ob),
     /// in document order: `[page, x, y, w, h, ...]` flattened.
     pub fn selection_rects(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> Vec<f32> {
+        if self.ed.as_ref().is_some_and(|e| fa >= e.hf_base()) {
+            return self.selection_rects_on(fa, oa, fb, ob, self.hf_page.unwrap_or(0));
+        }
         let (fb, ob) = self.focus(fa, oa, fb, ob);
         let ((fa, oa), (fb, ob)) = if (fa, oa) <= (fb, ob) {
             ((fa, oa), (fb, ob))
@@ -952,9 +966,7 @@ impl Session {
 
     /// How many note paragraphs follow the body's in flat numbering.
     pub fn note_para_count(&self) -> usize {
-        self.ed
-            .as_ref()
-            .map_or(0, |e| e.input().all_paras().len() - e.input().paras().len())
+        self.ed.as_ref().map_or(0, |e| e.input().note_paras().len())
     }
 
     /// The note paragraphs (JSON): `[{id, flat, note: [citing, k, j],
@@ -1138,7 +1150,12 @@ impl Session {
 
     /// The format the open document was read from: `"docx"` or `"odt"`.
     pub fn origin_format(&self) -> String {
-        if self.origin_docx.is_some() { "docx" } else { "odt" }.into()
+        if self.origin_docx.is_some() {
+            "docx"
+        } else {
+            "odt"
+        }
+        .into()
     }
 
     /// DOCX bytes for the ODT a [`Session::save`] returned. A document
@@ -1274,7 +1291,8 @@ fn furniture_json(f: &skriv_layout::Furniture) -> String {
                 .find(|m| m.id == l.id && m.para == l.para && m.range.start >= l.range.end)
                 .map_or(text.len(), |m| m.range.start);
             let mut v = line_json(l, &text, next);
-            v["p"] = if l.para == skriv_layout::FURNITURE {
+            v["p"] = if l.para == skriv_layout::FURNITURE || skriv_layout::hf_ord(l.para).is_some()
+            {
                 (-1).into()
             } else {
                 l.para.into()
@@ -1361,7 +1379,8 @@ mod tests {
             .find(|f| s.para_text(*f).starts_with("Kommunen"))
             .unwrap();
         for f in [plain, tracked] {
-            let out: serde_json::Value = serde_json::from_str(&s.insert(f, 0, "Nyt ", 0.0)).unwrap();
+            let out: serde_json::Value =
+                serde_json::from_str(&s.insert(f, 0, "Nyt ", 0.0)).unwrap();
             assert_eq!(out["ok"], true);
         }
         let docx = s.save_docx().unwrap();
@@ -1373,8 +1392,7 @@ mod tests {
         assert!(d.contains("w:author=\"Anna Madsen\"") && d.contains("w:author=\"Bo Jensen\""));
         // Reopened, still pending.
         let mut again = session();
-        let summary: serde_json::Value =
-            serde_json::from_str(&again.open(docx).unwrap()).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&again.open(docx).unwrap()).unwrap();
         assert_eq!(summary["omitted"]["tracked_changes"], true);
     }
 
@@ -1771,5 +1789,106 @@ mod tests {
         let mut again = session();
         again.open(bytes).unwrap();
         assert!(again.page_cells(0).len() > 10);
+    }
+
+    /// After a page setup change the pages follow it: size, margins, and
+    /// where lines (and the header and footer) are placed.
+    #[test]
+    fn page_setup_moves_the_lines_to_the_new_margins() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let style = s.page_style(0);
+        let mut setup: serde_json::Value = serde_json::from_str(&s.page_setup(&style)).unwrap();
+        setup["left"] = 4.0.into();
+        setup["right"] = 3.5.into();
+        setup["landscape"] = true.into();
+        setup["width"] = 29.7.into();
+        setup["height"] = 21.0.into();
+        let out: serde_json::Value =
+            serde_json::from_str(&s.set_page_setup(&style, &setup.to_string(), 0.0)).unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        let pt = |cm: f64| cm * 72.0 / 2.54;
+        let spec: serde_json::Value = serde_json::from_str(&s.page_spec()).unwrap();
+        assert!(
+            (spec["width"].as_f64().unwrap() - pt(29.7)).abs() < 0.5,
+            "{spec}"
+        );
+        assert!(
+            (spec["left"].as_f64().unwrap() - pt(4.0)).abs() < 0.5,
+            "{spec}"
+        );
+        assert!(
+            (spec["right"].as_f64().unwrap() - pt(3.5)).abs() < 0.5,
+            "{spec}"
+        );
+        let width = spec["width"].as_f64().unwrap();
+        let page: serde_json::Value = serde_json::from_str(&s.page(0)).unwrap();
+        let lines = page.as_array().unwrap();
+        assert!(!lines.is_empty());
+        for l in lines {
+            let x0 = l["x0"].as_f64().unwrap();
+            assert!(x0 >= pt(4.0) - 0.5, "a line starts left of the margin: {l}");
+            let end = l["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r[0].as_f64().unwrap() + r[1].as_f64().unwrap())
+                .fold(0.0, f64::max);
+            assert!(
+                end <= width - pt(3.5) + 1.0,
+                "a line runs into the right margin: {l}"
+            );
+        }
+        // The header is drawn, inside the page and above the body's first line.
+        let furniture: serde_json::Value = serde_json::from_str(&s.page_furniture(0)).unwrap();
+        let header = furniture["lines"].as_array().unwrap();
+        assert!(!header.is_empty(), "{furniture}");
+        let body_top = lines
+            .iter()
+            .map(|l| l["y"].as_f64().unwrap())
+            .fold(f64::MAX, f64::min);
+        let head_y = header
+            .iter()
+            .map(|l| l["y"].as_f64().unwrap())
+            .fold(f64::MAX, f64::min);
+        assert!(head_y < body_top);
+        // Undo goes back to portrait.
+        let undone: serde_json::Value = serde_json::from_str(&s.undo()).unwrap();
+        assert_eq!(undone["ok"], true);
+        let spec: serde_json::Value = serde_json::from_str(&s.page_spec()).unwrap();
+        assert!(spec["width"].as_f64().unwrap() < spec["height"].as_f64().unwrap());
+    }
+
+    /// Header and footer paragraphs are flat paragraphs past the body and
+    /// notes: what counts the body (summary, outline, paragraph count) must
+    /// not change when they are edited, and the text of the body is not theirs.
+    #[test]
+    fn editing_a_header_leaves_the_bodys_counts_alone() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let before = (s.summary(), s.outline(), s.para_count());
+        let base = s.hf_base();
+        assert!(s.in_header_footer(base));
+        assert!(base >= s.para_count());
+        for flat in 0..base {
+            assert!(!s.in_header_footer(flat), "flat {flat} is not furniture");
+        }
+        let out: serde_json::Value =
+            serde_json::from_str(&s.insert(base, 0, " hvor mange ord mon", 0.0)).unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        assert!(s.para_text(base).contains("hvor mange ord mon"));
+        let after = (s.summary(), s.outline(), s.para_count());
+        assert_eq!(before, after);
+        for flat in 0..s.para_count() {
+            assert!(!s.para_text(flat).contains("hvor mange ord mon"));
+        }
     }
 }

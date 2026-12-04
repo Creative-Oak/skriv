@@ -94,11 +94,7 @@ fn replace_in_a_note_and_the_body_is_one_undo_step() {
     // A body paragraph and the note in one call.
     let cite = long_para(&ed, 40);
     let body_before = texts(&ed);
-    let r = ed.replace_all(
-        &[((note, 0), (note, 3)), ((cite, 0), (cite, 2))],
-        "Se",
-        0.0,
-    );
+    let r = ed.replace_all(&[((note, 0), (note, 3)), ((cite, 0), (cite, 2))], "Se", 0.0);
     assert!(r.outcome.ok, "{:?}", r.outcome.error);
     assert_eq!((r.replaced, r.skipped), (2, 0));
     assert_eq!(ed.input().all_paras()[note].text, "Se byggelovens § 16.");
@@ -125,10 +121,13 @@ fn replace_each_in_notes_and_endnotes() {
     let flat = long_para(&ed, 40);
     assert!(ed.insert_note((flat, 10), true, 0.0).ok);
     // The notes are numbered in the order of their citations: find each by its text.
-    let all: Vec<usize> = (ed.input().body_len()..ed.input().all_paras().len()).collect();
+    let all: Vec<usize> = (ed.input().body_len()..ed.input().hf_base()).collect();
     assert_eq!(all.len(), 2, "the letter's footnote and the new endnote");
     let at = |ed: &Editor, f: usize| ed.input().all_paras()[f].text.clone();
-    let foot_flat = *all.iter().find(|&&f| at(&ed, f).starts_with("Jf.")).unwrap();
+    let foot_flat = *all
+        .iter()
+        .find(|&&f| at(&ed, f).starts_with("Jf."))
+        .unwrap();
     let end = *all.iter().find(|&&f| f != foot_flat).unwrap();
     let notes = [foot_flat, end];
     assert!(ed.insert((end, 0), "alfa beta", 1.0).ok);

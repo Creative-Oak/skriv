@@ -127,6 +127,24 @@ pub struct Rule {
 /// The `para` of a line or picture that belongs to a header or footer.
 pub const FURNITURE: usize = usize::MAX;
 
+/// The `para` of the lines of the `k`-th header or footer paragraph (the
+/// order of [`input::Doc::hf_paras`]): counted down from just below
+/// [`FURNITURE`], so it can't be a body or note paragraph's flat index
+/// (which shifts as the body changes) and is still the same value on every
+/// page the header is drawn on. [`hf_ord`] gives `k` back.
+pub const fn hf_para(k: usize) -> usize {
+    FURNITURE - 1 - k
+}
+
+/// The `k` of a header or footer line's `para` (see [`hf_para`]).
+pub const fn hf_ord(para: usize) -> Option<usize> {
+    if para != FURNITURE && para > usize::MAX / 2 {
+        Some(FURNITURE - 1 - para)
+    } else {
+        None
+    }
+}
+
 /// A picture placed on a page, in points from the page's top-left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlacedImage {
@@ -231,13 +249,18 @@ pub struct Caret {
     pub x: f32,
     /// The line is one of the page's note lines.
     pub note: bool,
+    /// The line is one of the page's header or footer lines (`line`
+    /// indexes `furniture.lines`).
+    pub hf: bool,
 }
 
 impl Pages {
     /// The line a [`Caret`] is on.
     pub fn line(&self, c: &Caret) -> &Line {
         let p = &self.pages[c.page];
-        if c.note {
+        if c.hf {
+            &p.furniture.lines[c.line]
+        } else if c.note {
             &p.notes.lines[c.line]
         } else {
             &p.lines[c.line]
@@ -245,78 +268,122 @@ impl Pages {
     }
 }
 
+/// Where a caret line is on its page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    Body,
+    Note,
+    Hf,
+}
+
 /// A page's lines that hold text a caret can be in: the body's, then the
-/// notes' (not the citation labels, whose `para` is [`FURNITURE`]).
-fn caret_lines(p: &Page) -> impl Iterator<Item = (usize, bool, &Line)> {
+/// notes' (not the citation labels, whose `para` is [`FURNITURE`]), and
+/// where `hf` says so the header's and footer's (those with a paragraph of
+/// their own).
+fn caret_lines(p: &Page, hf: bool) -> impl Iterator<Item = (usize, Spot, &Line)> {
     p.lines
         .iter()
         .enumerate()
-        .map(|(i, l)| (i, false, l))
+        .map(|(i, l)| (i, Spot::Body, l))
         .chain(
             p.notes
                 .lines
                 .iter()
                 .enumerate()
                 .filter(|(_, l)| l.para != FURNITURE)
-                .map(|(i, l)| (i, true, l)),
+                .map(|(i, l)| (i, Spot::Note, l)),
+        )
+        .chain(
+            p.furniture
+                .lines
+                .iter()
+                .enumerate()
+                .filter(move |(_, l)| hf && hf_ord(l.para).is_some())
+                .map(|(i, l)| (i, Spot::Hf, l)),
         )
 }
 
 /// Caret position for character offset `offset` in paragraph `para`. At a
 /// line break the caret belongs to the line the offset starts (the next
-/// line), except at the end of the paragraph.
+/// line), except at the end of the paragraph. A header or footer paragraph
+/// is on every page that shows it: the first of them.
 pub fn locate(pages: &Pages, para: usize, offset: usize) -> Option<Caret> {
+    locate_near(pages, para, offset, None)
+}
+
+/// [`locate`], for a header or footer paragraph on page `page` if it is
+/// drawn there.
+pub fn locate_near(
+    pages: &Pages,
+    para: usize,
+    offset: usize,
+    page: Option<usize>,
+) -> Option<Caret> {
+    if hf_ord(para).is_some()
+        && let Some(pg) = page
+        && let Some(c) = locate_in(pages, para, offset, pg..pg + 1)
+    {
+        return Some(c);
+    }
+    locate_in(pages, para, offset, 0..pages.pages.len())
+}
+
+fn locate_in(
+    pages: &Pages,
+    para: usize,
+    offset: usize,
+    range: std::ops::Range<usize>,
+) -> Option<Caret> {
     // Characters a kernel didn't draw (whitespace collapsed at a line
     // break) get the caret at the end of the line before them.
     let mut last = None;
     let mut before: Option<(usize, Caret)> = None;
-    for (pi, p) in pages.pages.iter().enumerate() {
-        for (li, note, l) in caret_lines(p) {
+    for pi in range {
+        let Some(p) = pages.pages.get(pi) else { break };
+        for (li, spot, l) in caret_lines(p, true) {
             if l.para != para {
                 continue;
             }
+            let at = |x: f32| Caret {
+                page: pi,
+                line: li,
+                x,
+                note: spot == Spot::Note,
+                hf: spot == Spot::Hf,
+            };
             if offset >= l.range.start && offset < l.range.end {
-                return Some(Caret {
-                    page: pi,
-                    line: li,
-                    x: l.carets[offset - l.range.start],
-                    note,
-                });
+                return Some(at(l.carets[offset - l.range.start]));
             }
             if offset == l.range.end {
-                last = Some(Caret {
-                    page: pi,
-                    line: li,
-                    x: *l.carets.last()?,
-                    note,
-                });
+                last = Some(at(*l.carets.last()?));
             }
             if l.range.end < offset && before.is_none_or(|(end, _)| l.range.end >= end) {
-                before = Some((
-                    l.range.end,
-                    Caret {
-                        page: pi,
-                        line: li,
-                        x: *l.carets.last()?,
-                        note,
-                    },
-                ));
+                before = Some((l.range.end, at(*l.carets.last()?)));
             }
         }
     }
     last.or(before.map(|(_, c)| c))
 }
 
-/// The paragraph and character offset nearest to point (x, y) on `page`.
+/// The paragraph and character offset nearest to point (x, y) on `page`,
+/// in the body and the notes.
 pub fn hit(pages: &Pages, page: usize, x: f32, y: f32) -> Option<(usize, usize)> {
+    hit_in(pages, page, x, y, false)
+}
+
+/// [`hit`], or with `hf` the nearest in the page's header and footer
+/// instead (their paragraphs' `para` is [`hf_para`]).
+pub fn hit_in(pages: &Pages, page: usize, x: f32, y: f32, hf: bool) -> Option<(usize, usize)> {
     let p = pages.pages.get(page)?;
+    let lines = || {
+        caret_lines(p, hf)
+            .filter(move |(_, spot, _)| (*spot == Spot::Hf) == hf)
+            .map(|(_, _, l)| l)
+    };
     // Nearest line vertically; among lines at that distance (table cells
     // side by side), the one nearest horizontally.
-    let best = caret_lines(p)
-        .map(|(_, _, l)| dist(l, y))
-        .fold(f32::INFINITY, f32::min);
-    let line = caret_lines(p)
-        .map(|(_, _, l)| l)
+    let best = lines().map(|l| dist(l, y)).fold(f32::INFINITY, f32::min);
+    let line = lines()
         .filter(|l| dist(l, y) <= best + 0.01)
         .min_by(|a, b| xdist(a, x).total_cmp(&xdist(b, x)))?;
     let i = line

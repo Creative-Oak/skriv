@@ -84,7 +84,7 @@ impl Places {
             .body
             .iter()
             .filter(|n| {
-                !matches!(n, LNode::Container { kind, .. } if kind == skriv_crdt::codec::NOTES_KIND)
+                !matches!(n, LNode::Container { kind, .. } if kind == skriv_crdt::codec::NOTES_KIND || kind == skriv_crdt::codec::MASTERS_KIND)
             })
             .cloned()
             .collect();

@@ -107,17 +107,12 @@ impl PasteBlock {
     }
 }
 
-/// Text as the CRDT takes it: no controls, no object placeholders.
+/// Text as the CRDT takes it: no controls (a tab stays: it becomes a
+/// `text:tab`), no object placeholders.
 fn clean(text: &str) -> String {
     text.chars()
-        .map(|c| {
-            if matches!(c, '\t' | '\n' | '\r') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .filter(|c| !c.is_control() && *c != skriv_crdt::logical::OBJ)
+        .map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c })
+        .filter(|c| (*c == '\t' || !c.is_control()) && *c != skriv_crdt::logical::OBJ)
         .collect()
 }
 
@@ -227,10 +222,29 @@ fn slice(p: &Para, s: usize, e: usize, known: &[String]) -> Vec<PasteRun> {
         if lo >= hi {
             continue;
         }
-        let piece = Run {
-            text: r.text.chars().skip(lo - (at - n)).take(hi - lo).collect(),
-            marks: r.marks.clone(),
-        };
+        // A tab object copies as a tab character.
+        let objs = r
+            .marks
+            .get("obj")
+            .is_some_and(|j| crate::parafmt::is_tab_json(j));
+        let mut marks = r.marks.clone();
+        let text: String = r
+            .text
+            .chars()
+            .skip(lo - (at - n))
+            .take(hi - lo)
+            .map(|c| {
+                if objs && c == skriv_crdt::logical::OBJ {
+                    '\t'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if objs {
+            marks.remove("obj");
+        }
+        let piece = Run { text, marks };
         let run = paste_run(&piece, known);
         if !run.text.is_empty() {
             out.push(run);
@@ -250,8 +264,7 @@ impl Editor {
     pub fn copy_blocks(&self, a: Pos, b: Pos) -> Vec<PasteBlock> {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
         let known = known_keys();
-        let paras = self.input.paras();
-        let last = b.0.min(paras.len().saturating_sub(1));
+        let last = b.0.min(self.input.all_paras().len().saturating_sub(1));
         let mut out = Vec::new();
         let mut f = a.0;
         let region = self.region(a.0);
@@ -425,7 +438,7 @@ impl Editor {
             return self.refuse("a selection can't go between the text and a note");
         }
         // A note takes plain paragraphs with character formatting only.
-        let in_note = self.input.note_at(a.0).is_some();
+        let in_note = self.region(a.0).is_some();
         let in_cell = in_note || self.place(a.0).is_some();
         let item = self.places.items.get(&pid).cloned();
         let mut blocks = flatten(blocks, in_cell, item.is_some());
@@ -668,7 +681,7 @@ impl Editor {
         let hint = self.sync();
         let caret = self
             .input
-            .paras()
+            .all_paras()
             .iter()
             .position(|p| p.id == end.0)
             .map_or(a, |f| (f, self.map(f).to_offset(end.1)));
@@ -717,30 +730,35 @@ impl Editor {
     fn put_runs(&mut self, pid: &str, mut at: usize, runs: &[PasteRun]) -> usize {
         for r in runs {
             let text = clean(&r.text);
-            let n = text.chars().count();
-            if n == 0 {
-                continue;
-            }
-            self.crdt.insert_text(pid, at, &text);
             let want = run_marks(r);
-            if let Some(p) = self.crdt.para(pid) {
-                let mut keys: Vec<String> = p
-                    .runs
-                    .iter()
-                    .flat_map(|r| r.marks.keys().cloned())
-                    .collect();
-                keys.sort();
-                keys.dedup();
-                for k in keys {
-                    if !want.contains_key(&k) {
-                        self.crdt.mark(pid, at, at + n, &k, None);
+            for (i, piece) in text.split('\t').enumerate() {
+                if i > 0 && self.put_tab(pid, at) {
+                    at += 1;
+                }
+                let n = piece.chars().count();
+                if n == 0 {
+                    continue;
+                }
+                self.crdt.insert_text(pid, at, piece);
+                if let Some(p) = self.crdt.para(pid) {
+                    let mut keys: Vec<String> = p
+                        .runs
+                        .iter()
+                        .flat_map(|r| r.marks.keys().cloned())
+                        .collect();
+                    keys.sort();
+                    keys.dedup();
+                    for k in keys {
+                        if !want.contains_key(&k) {
+                            self.crdt.mark(pid, at, at + n, &k, None);
+                        }
                     }
                 }
+                for (k, v) in &want {
+                    self.crdt.mark(pid, at, at + n, k, Some(v));
+                }
+                at += n;
             }
-            for (k, v) in &want {
-                self.crdt.mark(pid, at, at + n, k, Some(v));
-            }
-            at += n;
         }
         at
     }
@@ -812,12 +830,27 @@ impl Editor {
             runs: b
                 .runs
                 .iter()
-                .filter_map(|r| {
-                    let text = clean(&r.text);
-                    (!text.is_empty()).then(|| Run {
-                        text,
-                        marks: run_marks(r),
-                    })
+                .flat_map(|r| {
+                    let marks = run_marks(r);
+                    let mut out = Vec::new();
+                    for (i, piece) in clean(&r.text).split('\t').enumerate() {
+                        if i > 0 {
+                            out.push(Run {
+                                text: skriv_crdt::logical::OBJ.to_string(),
+                                marks: BTreeMap::from([(
+                                    "obj".to_owned(),
+                                    crate::parafmt::tab_json(),
+                                )]),
+                            });
+                        }
+                        if !piece.is_empty() {
+                            out.push(Run {
+                                text: piece.to_owned(),
+                                marks: marks.clone(),
+                            });
+                        }
+                    }
+                    out
                 })
                 .collect(),
         }
