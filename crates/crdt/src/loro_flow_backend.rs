@@ -507,6 +507,81 @@ impl LoroFlowDocument {
         true
     }
 
+    /// The container holding the headers and footers of the master pages
+    /// (a top-level node of kind `masters`), if the document has one.
+    pub fn masters_root(&self) -> Option<TreeID> {
+        self.top_nodes()
+            .into_iter()
+            .rev()
+            .find(|n| self.kind(*n).as_deref() == Some(crate::codec::MASTERS_KIND))
+    }
+
+    /// The `hf` containers (one per header or footer of a master page):
+    /// ID, properties and paragraphs.
+    pub fn hf_containers(&self) -> Vec<(String, Props, Vec<LNode>)> {
+        let Some(root) = self.masters_root() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for n in self.read_top(root) {
+            if let LNode::Container { children, .. } = n {
+                for c in children {
+                    if let LNode::Container {
+                        id,
+                        props,
+                        children,
+                        ..
+                    } = c
+                    {
+                        out.push((id, props, children));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Put an `hf` container in the masters container, which is made, at
+    /// the end of the body, if there is none.
+    pub fn add_hf(&mut self, hf: &LNode) -> bool {
+        match self.masters_root() {
+            Some(r) => self.place(TreeParentId::Node(r), usize::MAX, hf),
+            None => {
+                let root = LNode::Container {
+                    id: crate::codec::MASTERS_ID.into(),
+                    kind: crate::codec::MASTERS_KIND.into(),
+                    props: Props::new(),
+                    children: vec![hf.clone()],
+                };
+                self.place(TreeParentId::Root, usize::MAX, &root);
+            }
+        }
+        true
+    }
+
+    /// The page layout edits: style-map entries whose key starts with
+    /// `prefix`, as (rest of the key, JSON).
+    pub fn styles_with(&self, prefix: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        self.doc.get_map("styles").for_each(|k, v| {
+            if let Some(rest) = k.strip_prefix(prefix)
+                && let Some(v) = crate::loro_backend::s(&v)
+            {
+                out.push((rest.to_owned(), v));
+            }
+        });
+        out
+    }
+
+    /// The style-map entry `key`, if there is one.
+    pub fn style(&self, key: &str) -> Option<String> {
+        self.doc
+            .get_map("styles")
+            .get(key)
+            .as_ref()
+            .and_then(crate::loro_backend::s)
+    }
+
     fn tree(&self) -> LoroTree {
         self.doc.get_tree("blocks")
     }

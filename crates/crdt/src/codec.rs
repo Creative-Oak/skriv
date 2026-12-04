@@ -349,6 +349,9 @@ pub struct Baseline {
     /// Paragraph ID → the IDs of the notes it cites.
     para_notes: HashMap<String, Vec<String>>,
     containers: HashMap<String, (Props, NodeMeta, Vec<Sig1>)>,
+    /// Headers and footers of the master pages as read, by container ID:
+    /// whether shown, and the IDs of their paragraphs.
+    masters: HashMap<String, (bool, Vec<String>)>,
     tables: HashMap<String, (LTable, Table)>,
     rows: HashMap<String, (Props, Vec<LCell>, TableRow)>,
     cells: HashMap<String, (LCell, TableCell)>,
@@ -653,6 +656,100 @@ pub const NOTES_ID: &str = "skriv:notes";
 
 /// The kind of the container holding one note's body paragraphs.
 pub const NOTE_KIND: &str = "note";
+
+/// The top-level container holding the headers and footers of the master
+/// pages (after the notes), its ID, and the kind of each of them: an `hf`
+/// container per master page slot, its children the paragraphs.
+pub const MASTERS_KIND: &str = "masters";
+pub const MASTERS_ID: &str = "skriv:masters";
+pub const HF_KIND: &str = "hf";
+/// Prefix of the style-map keys that hold a page layout's edited
+/// properties, `playout:<layout name>`: a JSON object, attribute → value
+/// (null: removed).
+pub const LAYOUT_KEY: &str = "playout:";
+
+/// The ID of the `hf` container of master page `master`'s `slot`
+/// (`header`, `footer-first`, …).
+pub fn hf_id(master: &str, slot: &str) -> String {
+    format!("hf:{master}|{slot}")
+}
+
+/// An edited header or footer, for the writer: see [`Exported::hf`].
+#[derive(Clone, Debug)]
+pub struct HfEdit {
+    pub master: String,
+    pub slot: String,
+    pub display: bool,
+    /// `None`: the element is not in the file.
+    pub blocks: Option<Vec<Block>>,
+}
+
+/// The headers and footers of `masters` that the CRDT can edit (the ones
+/// that are paragraphs only), as the `masters` container, remembered in
+/// `base`. `styles` are the document's.
+pub fn import_masters(
+    masters: &[MasterPage],
+    styles: &Styles,
+    base: &mut Baseline,
+) -> Option<LNode> {
+    let ix = StyleIndex::new(styles);
+    let mut imp = Importer {
+        ix: &ix,
+        base: std::mem::take(base),
+        embeds: 0,
+        note_conts: Vec::new(),
+    };
+    let mut conts = Vec::new();
+    for m in masters {
+        for (slot, hf) in [
+            ("header", &m.header),
+            ("header-left", &m.header_left),
+            ("header-first", &m.header_first),
+            ("footer", &m.footer),
+            ("footer-left", &m.footer_left),
+            ("footer-first", &m.footer_first),
+        ] {
+            let Some(hf) = hf else { continue };
+            let editable = hf.blocks.iter().all(|b| match b {
+                Block::Paragraph(_) => true,
+                Block::Opaque(s) => s.name.is_none() && s.raw.trim().is_empty(),
+                _ => false,
+            });
+            if !editable || !hf.blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+                continue;
+            }
+            let mut kids = Vec::new();
+            let mut ids = Vec::new();
+            for b in &hf.blocks {
+                if let Block::Paragraph(p) = b {
+                    ids.push(p.meta.id.0.clone());
+                    kids.push(LNode::Para(imp.para(p)));
+                }
+            }
+            let id = hf_id(&m.name, slot);
+            imp.base.masters.insert(id.clone(), (hf.display, ids));
+            let mut props = Props::new();
+            props.insert("@master".into(), m.name.clone());
+            props.insert("@slot".into(), slot.into());
+            if !hf.display {
+                props.insert("@display".into(), "0".into());
+            }
+            conts.push(LNode::Container {
+                id,
+                kind: HF_KIND.into(),
+                props,
+                children: kids,
+            });
+        }
+    }
+    *base = imp.base;
+    (!conts.is_empty()).then(|| LNode::Container {
+        id: MASTERS_ID.into(),
+        kind: MASTERS_KIND.into(),
+        props: Props::new(),
+        children: conts,
+    })
+}
 
 /// A note's body can live in the CRDT as paragraphs when it holds nothing
 /// but (at least one) paragraph.
@@ -1107,6 +1204,9 @@ impl Importer<'_> {
 // ---------------------------------------------------------------------------
 // Export.
 
+/// A page layout's name and the attributes to set (or, `None`, remove).
+pub type LayoutAttrs = (String, Vec<(String, Option<String>)>);
+
 /// The model rebuilt from the CRDT, and which source nodes changed.
 pub struct Exported {
     pub doc: Document,
@@ -1117,6 +1217,12 @@ pub struct Exported {
     pub reused: usize,
     /// Automatic styles minted for direct formatting the source never had.
     pub styles_added: usize,
+    /// Headers and footers whose content, visibility or presence changed
+    /// (see [`import_masters`]); the model blocks are for the writer.
+    pub hf: Vec<HfEdit>,
+    /// Page layouts with edited properties: layout name, attribute and its
+    /// new value (`None`: removed).
+    pub layouts: Vec<LayoutAttrs>,
 }
 
 /// Where the exporter finds a note's body paragraphs (by note ID): the
@@ -1208,6 +1314,27 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
         }
     }
     let lookup = |id: &str| bodies.get(id).cloned();
+    // The headers and footers: containers of their own, kept apart from the
+    // body.
+    let mut hfs: Vec<(String, Props, Vec<LNode>)> = Vec::new();
+    if let Some(at) = l
+        .body
+        .iter()
+        .position(|n| matches!(n, LNode::Container { kind, .. } if kind == MASTERS_KIND))
+        && let LNode::Container { children, .. } = l.body.remove(at)
+    {
+        for c in children {
+            if let LNode::Container {
+                id,
+                props,
+                children,
+                ..
+            } = c
+            {
+                hfs.push((id, props, children));
+            }
+        }
+    }
     let mut touched = Vec::new();
     let mut styles = export_styles(&l, base, &mut touched);
     let mut ex = Exporter {
@@ -1223,6 +1350,38 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
         reused: 0,
     };
     let body = ex.nodes(&l.body);
+    let mut hf = Vec::new();
+    for (id, props, kids) in &hfs {
+        let before = ex.regenerated;
+        let blocks = ex.nodes(kids);
+        let display = props.get("@display").is_none_or(|v| v != "0");
+        let removed = props.get("@removed").is_some_and(|v| v == "1");
+        let ids: Vec<String> = kids.iter().map(|k| k.id().to_owned()).collect();
+        let was = base.masters.get(id);
+        let same = was.is_some_and(|(d, b)| *d == display && *b == ids)
+            && ex.regenerated == before
+            && !removed;
+        if same || (removed && was.is_none()) {
+            continue;
+        }
+        let (Some(master), Some(slot)) = (props.get("@master"), props.get("@slot")) else {
+            continue;
+        };
+        hf.push(HfEdit {
+            master: master.clone(),
+            slot: slot.clone(),
+            display,
+            blocks: (!removed).then_some(blocks),
+        });
+    }
+    let mut layouts = Vec::new();
+    for (k, json) in &l.styles {
+        if let Some(name) = k.strip_prefix(LAYOUT_KEY)
+            && let Ok(m) = serde_json::from_str::<BTreeMap<String, Option<String>>>(json)
+        {
+            layouts.push((name.to_owned(), m.into_iter().collect()));
+        }
+    }
     let styles_added = ex.minter.created.len();
     styles.content_automatic.append(&mut ex.minter.created);
     let meta = if l.meta == base.meta.0 {
@@ -1242,6 +1401,8 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
         regenerated: ex.regenerated,
         reused: ex.reused,
         styles_added,
+        hf,
+        layouts,
     }
 }
 
@@ -1397,7 +1558,11 @@ impl Exporter<'_> {
                 props,
                 children,
             } => {
-                if kind == NOTES_KIND || kind == NOTE_KIND {
+                if kind == NOTES_KIND
+                    || kind == NOTE_KIND
+                    || kind == MASTERS_KIND
+                    || kind == HF_KIND
+                {
                     return None;
                 }
                 let orig = self.base.containers.get(id).map(|(p, m, _)| (p, m));
