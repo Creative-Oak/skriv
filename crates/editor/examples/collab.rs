@@ -15,6 +15,8 @@ use std::time::Instant;
 
 use skriv_editor::Editor;
 
+type Edit = Box<dyn FnMut(&mut Editor, usize) -> bool>;
+
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
@@ -42,7 +44,7 @@ fn main() {
         "{n} paragraphs, {} pages, opened in {open_ms:.0} ms",
         a.pages().pages.len()
     );
-    let mut time = |what: &str, mut edit: Box<dyn FnMut(&mut Editor, usize) -> bool>| {
+    let mut time = |what: &str, mut edit: Edit| {
         let mut v = Vec::new();
         for i in 0..9 {
             assert!(edit(&mut b, i));
