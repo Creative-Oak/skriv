@@ -75,7 +75,7 @@ export function label(id: ShortcutId): string {
   const parts: string[] = []
   if (s.mod) parts.push(isMac() ? 'Cmd' : 'Ctrl')
   if (s.alt) parts.push('Alt')
-  if (s.shift) parts.push('Skift')
+  if (s.shift === true) parts.push('Skift')
   parts.push(s.text ?? (s.key.length === 1 ? s.key.toUpperCase() : s.key))
   return parts.join('+')
 }

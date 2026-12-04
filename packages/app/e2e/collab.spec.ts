@@ -236,6 +236,22 @@ test.describe('co-editing', () => {
     expect(await anna.app.texts()).toEqual(before)
   })
 
+  test('a read-only person has the editing commands off in the palette, with the reason', async ({
+    browser,
+    input,
+  }) => {
+    const r = newRoom()
+    const ben = await join(browser, input, LETTER, r, 'Ben', 'ro')
+    await ben.app.caretAtEnd(SIGN)
+    const hit = await ben.app.paletteHit('Fed')
+    await expect(hit).toHaveAttribute('aria-disabled', 'true')
+    await expect(hit).toContainText('Dokumentet er skrivebeskyttet')
+    await ben.page.keyboard.press('Escape')
+    // The palette still works for what only reads: the shortcuts dialog.
+    await ben.app.command('Tastaturgenveje')
+    await expect(ben.page.locator('#keys-dialog')).toBeVisible()
+  })
+
   test('the version list restores a version; read-only cannot', async ({ browser, input }) => {
     const r = newRoom()
     const anna = await join(browser, input, LETTER, r, 'Anna')

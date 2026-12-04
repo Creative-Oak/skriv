@@ -251,7 +251,7 @@ export const COMMANDS: CommandDef[] = [
     da: 'Tastaturgenveje',
     en: 'Keyboard shortcuts',
     synonyms: ['genveje', 'shortcuts', 'hotkeys', 'taster', 'hjælp', 'help'],
-    group: 'help',
+    group: 'file',
     needsDoc: false,
     run: (ctx) => {
       ctx.app.keys()
