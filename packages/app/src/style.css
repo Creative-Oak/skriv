@@ -1134,9 +1134,9 @@ button:disabled {
 .tray .fmt-menu button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  min-height: var(--sk-control);
+  min-height: 36px;
   height: auto;
   padding: 6px 10px;
   border: 0;
@@ -1470,16 +1470,24 @@ button:disabled {
   width: 280px;
 }
 .fmt-menu .group {
-  padding: 4px 0;
+  padding: 6px 0;
 }
 .fmt-menu .group + .group {
   border-top: 1px solid var(--sk-line-subtle);
 }
 .fmt-menu .heading {
-  padding: 6px 10px 4px;
+  padding: 4px 10px 6px;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--sk-ink-2);
+  font-weight: 500;
+  color: var(--sk-ink-3);
+}
+/* A shortcut at the right of a row: muted and quiet, as Birk's MenuItem. */
+.fmt-menu .shortcut,
+.spell-menu .shortcut {
+  margin-left: auto;
+  font-family: var(--sk-font-mono);
+  font-size: 11px;
+  color: var(--sk-ink-3);
 }
 .fmt-menu .items {
   display: flex;
