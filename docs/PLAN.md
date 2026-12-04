@@ -338,3 +338,6 @@ No pushing or GitHub repo creation unless asked.
   190,000 characters of Danish), drawn as a blue dashed line with its own
   menu. A "Personlig ordbog" dialog over a small storage interface.
   `docs/phase1/m4-proofing.md`.
+- 2026-12-04: Page setup (Formatér › Sideopsætning…) and editable headers and
+  footers, with page number and page count fields in them, and tabs through
+  the clipboard (m3). Saved into ODT and DOCX. `docs/phase1/m3-pages.md`.

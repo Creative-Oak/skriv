@@ -3,8 +3,8 @@
 **Status: done for the common case (2026-11-18).** Pages get their own size,
 margins, header and footer from the document's master pages, and a paragraph
 that names a page style starts a new page in it. Headers and footers are
-drawn on every page with the right page number and page count. They are not
-editable yet.
+drawn on every page with the right page number and page count. Page setup and
+the headers and footers are editable (see "Editing" at the end).
 
 ## What works
 
@@ -21,8 +21,7 @@ editable yet.
 
 ## Approximations and not done
 
-- **Not editable**: header, footer and page-style properties can't be edited or
-  changed. They are preserved on save (untouched bytes).
+- ~~Not editable~~: now editable, see "Editing" below.
 - A paragraph that runs from a page of one width onto a page of another keeps
   its line breaks from the first (its lines are placed on the new page, but
   not re-broken). This only matters where a next style has other margins.
@@ -260,3 +259,34 @@ page, and the click that opened it, are blocked, so a click awaited before the
 dialog is answered can wait for the answer it holds up. The answer is now given
 by a `page.once('dialog')` handler registered before the click, and the test
 polls what was asked.
+
+## Editing: page setup, headers and footers (2026-12-04)
+
+- **Model.** Header and footer paragraphs are CRDT paragraphs in a top-level
+  `masters` container (one `hf` child per master page slot), so they use the
+  body's editing code. Their flat indices follow the body's and the notes':
+  `Doc::hf_base()`. `Doc::all_paras()` includes them; everything that counts
+  or lists the body (summary, outline, paragraph count, locked count, find,
+  spelling, the accessibility tree) still goes through `paras()` and is
+  unchanged (`editing_a_header_leaves_the_bodys_counts_alone`). Page layout
+  changes are `playout:<layout>` entries in the CRDT style map: one undo step.
+- **Saving.** `Odt::set_page_edits` gives `masters::apply` the edited slots and
+  layout attributes; they are spliced into `styles.xml`, everything else stays
+  byte-identical. A DOCX save goes ODT then DOCX, so both reach `.docx`
+  (`crates/docx/tests/mapping.rs`).
+- **Page setup.** Formatér › Sideopsætning…: paper (A4, A5, A3, Letter, Legal,
+  custom), orientation, margins, header, footer, a different first page. It
+  says whether it changes the whole document or every page with that page style.
+- **Headers and footers.** Double click in the band to edit it; Escape or a click
+  in the body leaves. An edit shows on every page. Headers or footers with
+  tables can't be switched or edited.
+- **Page number.** Indsæt › Sidetal and Antal sider work in a header or footer,
+  where they are drawn per page. They are greyed out in the body (with a
+  reason), because the layout would show only the number cached in the file.
+- **Clipboard.** A tab in copied text is a `text:tab` when pasted and `\t` when
+  copied as plain text.
+- **Find.** Search and replace see the headers and footers as ordinary text
+  (flat indices after the notes'); "Erstat alle" replaces in them with the rest,
+  in one undo step. "Erstat" one at a time steps through the text only.
+- **Not done.** Different left and right pages from the dialog (read and
+  written, not offered); a body page number.
