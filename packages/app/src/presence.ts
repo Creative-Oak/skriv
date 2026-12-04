@@ -14,7 +14,14 @@ import type { Pos } from './core'
 import { PX, pageTop } from './geometry'
 import { fromBase64 } from './replica'
 
-/** How many colours the sync service hands out (see `collab.css`). */
+import { TONES, toneOf } from './tone'
+
+/**
+ * How many colour indices the sync service hands out (`COLOURS` in
+ * `@birk/sheets-client`). They are a room's own numbering (the lowest nobody
+ * has), not the person's: a caret is drawn in the tone of the person's name
+ * (`tone.ts`, as Birk's avatar), see `collab.css`.
+ */
 export const COLOURS = 12
 
 export interface Person {
@@ -22,8 +29,10 @@ export interface Person {
   /** One person in two tabs or windows is two entries with one `user`. */
   user: string
   name: string
-  /** An index below `COLOURS`. */
+  /** An index below `COLOURS`, the room's. */
   colour: number
+  /** The tone (below `TONES`) when not the one the name has: two tabs of one person need two. */
+  tone?: number
   /** Where they are: two base64 cursors, or nowhere. */
   at: { anchor: string; head: string } | null
 }
@@ -155,10 +164,9 @@ export class Presence {
       s = { group, caret, flag, rects: [] }
       this.shown.set(p.id, s)
     }
-    s.group.style.setProperty(
-      '--who',
-      `var(--collab-${((p.colour % COLOURS) + COLOURS) % COLOURS})`,
-    )
+    const tone = p.tone === undefined ? toneOf(p.name) : ((p.tone % TONES) + TONES) % TONES
+    s.group.style.setProperty('--who', `var(--collab-${tone})`)
+    s.group.style.setProperty('--who-text', `var(--collab-${tone}-text)`)
     s.group.dataset.user = p.user
     if (s.flag.textContent !== p.name) s.flag.textContent = p.name
     return s

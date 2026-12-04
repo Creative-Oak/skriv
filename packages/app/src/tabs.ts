@@ -16,6 +16,7 @@
 import type { EditorContext } from './collab-api'
 import { COLOURS, type Person, Presence } from './presence'
 import { Replica, toBase64 } from './replica'
+import { TONES } from './tone'
 
 type Message =
   | { k: 'hello'; from: string; vv: Uint8Array; reply: boolean }
@@ -76,6 +77,7 @@ export function startTabs(ctx: EditorContext, key: string, hooks: TabsHooks = {}
         user: from,
         name: 'Anden fane',
         colour: h % COLOURS,
+        tone: h % TONES,
         at: null,
       })
     }

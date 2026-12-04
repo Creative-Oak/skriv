@@ -49,7 +49,7 @@ export class Versions {
   open(): void {
     if (this.dialog?.open) return
     this.opener = document.activeElement
-    const d = el('dialog', { className: 'versions' })
+    const d = el('dialog', { className: 'keys versions' })
     d.setAttribute('aria-labelledby', 'versions-title')
     d.addEventListener('close', () => {
       d.remove()
@@ -76,7 +76,7 @@ export class Versions {
   private frame(...body: Node[]): HTMLElement {
     return el(
       'div',
-      {},
+      { className: 'versions-body' },
       el('h2', { id: 'versions-title', textContent: 'Versionshistorik' }),
       ...body,
     )
@@ -93,7 +93,10 @@ export class Versions {
   }
 
   private async list(): Promise<void> {
-    this.show(el('p', { role: 'status', textContent: 'Henter versioner…' }), this.closeRow())
+    this.show(
+      el('p', { className: 'keys-note', role: 'status', textContent: 'Henter versioner…' }),
+      this.closeRow(),
+    )
     this.dialog?.querySelector('button')?.focus()
     let versions: VersionInfo[]
     try {
@@ -101,6 +104,7 @@ export class Versions {
     } catch {
       this.show(
         el('p', {
+          className: 'para-error',
           role: 'status',
           textContent: this.api.online()
             ? 'Versionerne kunne ikke hentes.'
@@ -112,7 +116,7 @@ export class Versions {
       return
     }
     const can = this.api.canRestore()
-    const items = versions.map((v, i) => {
+    const items = versions.map((v) => {
       const t = new Date(v.at)
       const label = Number.isNaN(t.getTime()) ? v.at : when.format(t)
       const b = el('button', {
@@ -133,13 +137,15 @@ export class Versions {
             className: 'who',
             textContent: v.by.length ? v.by.join(', ') : 'ukendt',
           }),
-          ...(i === 0 ? [] : []),
         ),
         b,
       )
     })
+    const list = el('ul', {}, ...items)
+    list.setAttribute('aria-labelledby', 'versions-list-title')
     const note = !can
       ? el('p', {
+          className: 'keys-note',
           role: 'status',
           textContent: this.api.online()
             ? 'Du kan kun læse dette dokument, så versioner kan ikke gendannes.'
@@ -148,9 +154,21 @@ export class Versions {
       : null
     this.show(
       ...(note ? [note] : []),
-      versions.length
-        ? el('ul', { ariaLabel: 'Gemte versioner' } as Partial<HTMLUListElement>, ...items)
-        : el('p', { textContent: 'Der er ikke gemt nogen versioner endnu.' }),
+      ...(versions.length
+        ? [
+            el('h3', {
+              id: 'versions-list-title',
+              className: 'versions-heading',
+              textContent: 'Gemte versioner',
+            }),
+            list,
+          ]
+        : [
+            el('p', {
+              className: 'keys-note',
+              textContent: 'Der er ikke gemt nogen versioner endnu.',
+            }),
+          ]),
       this.closeRow(),
     )
     ;(this.dialog?.querySelector('button:not(:disabled)') as HTMLElement | null)?.focus()
@@ -158,11 +176,12 @@ export class Versions {
 
   private confirm(v: VersionInfo, label: string): void {
     const no = el('button', { type: 'button', textContent: 'Annuller' })
-    const yes = el('button', { type: 'button', textContent: 'Gendan' })
+    const yes = el('button', { type: 'button', className: 'primary', textContent: 'Gendan' })
     no.addEventListener('click', () => void this.list())
     yes.addEventListener('click', () => void this.restore(v, label))
     this.show(
       el('p', {
+        className: 'keys-note',
         textContent: `Gendan versionen fra ${label}? Dokumentet sættes tilbage til, som det var dengang, for alle der arbejder i det. Det senere arbejde bliver gemt som en version, så du kan hente det igen.`,
       }),
       el('div', { className: 'confirm' }, no, yes),
@@ -171,12 +190,16 @@ export class Versions {
   }
 
   private async restore(v: VersionInfo, label: string): Promise<void> {
-    this.show(el('p', { role: 'status', textContent: 'Gendanner…' }))
+    this.show(el('p', { className: 'keys-note', role: 'status', textContent: 'Gendanner…' }))
     try {
       await this.api.restore(v.id)
     } catch {
       this.show(
-        el('p', { role: 'status', textContent: 'Versionen kunne ikke gendannes.' }),
+        el('p', {
+          className: 'para-error',
+          role: 'status',
+          textContent: 'Versionen kunne ikke gendannes.',
+        }),
         this.closeRow(),
       )
       this.dialog?.querySelector('button')?.focus()

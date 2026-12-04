@@ -41,8 +41,12 @@ async function join(
   roomId: string,
   who: string,
   mode: 'rw' | 'ro' = 'rw',
+  scheme: 'light' | 'dark' = 'light',
 ): Promise<Person> {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    colorScheme: scheme,
+  })
   const page = await context.newPage()
   const app = new App(page, input)
   const url = relay.url(roomId, who, who.toLowerCase(), mode)
@@ -241,6 +245,39 @@ test.describe('co-editing', () => {
     expect(texts[SIGN]).toContain('første')
     expect(texts[SIGN]).not.toContain('anden')
     expect(texts.length).toBe(start.length)
+  })
+
+  test('the version panel and the carets pass axe in the dark theme too', async ({
+    browser,
+    input,
+  }) => {
+    const r = newRoom()
+    const anna = await join(browser, input, LETTER, r, 'Anna', 'rw', 'dark')
+    const ben = await join(browser, input, LETTER, r, 'Ben', 'rw', 'dark')
+    await anna.app.select([SIGN, 2], [SIGN, 8])
+    await expect(ben.page.locator('#doc .remote-caret')).toBeVisible()
+    await anna.app.caretAtEnd(SIGN)
+    await anna.page.keyboard.type(' x')
+    await fetch(`http://127.0.0.1:${relay.port}/versions/${r}`, { method: 'POST' })
+    await ben.page.locator('#file-btn').click()
+    await ben.page.getByRole('menuitem', { name: 'Versionshistorik…' }).click()
+    const d = ben.page.getByRole('dialog', { name: 'Versionshistorik' })
+    await expect(d.getByRole('listitem')).toHaveCount(1)
+    for (const page of [ben.page]) {
+      const axe = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+        .analyze()
+      expect(
+        axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`),
+      ).toEqual([])
+    }
+    await d.getByRole('button', { name: /Gendan/ }).click()
+    await expect(d).toContainText('Gendan versionen')
+    const confirm = await new AxeBuilder({ page: ben.page })
+      .include('dialog.versions')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+      .analyze()
+    expect(confirm.violations.map((v) => v.id)).toEqual([])
   })
 
   test('the carets pass axe', async ({ browser, input }) => {

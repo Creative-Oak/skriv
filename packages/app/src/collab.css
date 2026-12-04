@@ -2,24 +2,45 @@
    License, v. 2.0. If a copy of the MPL was not distributed with this
    file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-/* Other people in the document. The sync service gives each person an index
-   into these twelve; every one holds white text at 4.5:1 or better, so the
-   name flag reads. Restyle by overriding the variables. */
+/* Other people in the document.
+
+   Their colours are Birk's avatar tones (tokens.css, `--birk-avatar-N-*`), so
+   a person's caret is the colour of their face in Birk: the tone is picked
+   from the name with Birk's own hash (`tone.ts`; Birk's Avatar has seven
+   tones, 1 to 7, the eighth is the muted grey), and --collab-0 to --collab-6
+   are tones 1 to 7.
+
+   The carets and flags are drawn on the page, which is white in both themes,
+   so these are fixed values, not the live --birk-avatar-* tokens: in Birk's
+   dark theme those are pale tints on dark, and a pale caret on white is gone.
+   They are the light theme's values, as --sk-page-* are. An embedder
+   restyles by setting --collab-N and --collab-N-text.
+
+     --collab-N        the avatar's ink: the caret, the flag, and (at
+                       --collab-selection-alpha) the selection
+     --collab-N-text   the avatar's tint: the name on the flag
+
+   Contrast (WCAG 2.x, computed): the ink on white 7.3:1 to 10.4:1 (needs
+   3:1 for the caret and the flag); the tint on the ink 6.0:1 to 8.0:1 (needs
+   4.5:1 for the name); the document's black on the selection 13:1 or more. */
 :root {
-  --collab-0: #b3261e;
-  --collab-1: #1565c0;
-  --collab-2: #2e7d32;
-  --collab-3: #8e24aa;
-  --collab-4: #bf360c;
-  --collab-5: #00695c;
-  --collab-6: #ad1457;
-  --collab-7: #4527a0;
-  --collab-8: #6d5d00;
-  --collab-9: #5d4037;
-  --collab-10: #0b6a8f;
-  --collab-11: #37474f;
-  --collab-flag-text: #fff;
-  --collab-selection-alpha: 22%;
+  --collab-0: #1c4a6b;
+  --collab-0-text: #d9e4ee;
+  --collab-1: #2e4a22;
+  --collab-1-text: #d7e3d2;
+  --collab-2: #46337a;
+  --collab-2-text: #e3e0f0;
+  --collab-3: #7a3426;
+  --collab-3-text: #f1e0d8;
+  --collab-4: #6a5418;
+  --collab-4-text: #f3e9d2;
+  --collab-5: #1d5650;
+  --collab-5-text: #e0ecec;
+  --collab-6: #7e3660;
+  --collab-6-text: #f6e4ec;
+  /* The tint alone is 1.2:1 on white, too faint to show where text is
+     selected; the ink at a quarter is 1.4:1 and shows the hue. */
+  --collab-selection-alpha: 25%;
 }
 
 .overlay .remote-caret {
@@ -38,8 +59,8 @@
   padding: 0 4px;
   border-radius: 3px 3px 3px 0;
   background: var(--who);
-  color: var(--collab-flag-text);
-  font: 600 11px / 16px var(--font-ui, system-ui, sans-serif);
+  color: var(--who-text);
+  font: 600 11px / 16px var(--sk-font, system-ui, sans-serif);
   white-space: nowrap;
   max-width: 14em;
   overflow: hidden;
@@ -62,26 +83,26 @@
   white-space: nowrap;
 }
 
-/* The version history. */
+/* The version history: the frame, the note, the buttons and the error panel
+   are style.css's (.keys, .keys-note, button.primary, .para-error). Here
+   only the list. */
 dialog.versions {
-  min-width: min(28rem, 92vw);
-  max-width: 92vw;
-  padding: 1rem 1.25rem;
-  border: 1px solid var(--line, #8888);
-  border-radius: 8px;
-  background: var(--paper, Canvas);
-  color: var(--ink, CanvasText);
-  font: inherit;
+  width: min(520px, calc(100vw - 32px));
 }
-dialog.versions::backdrop {
-  background: rgb(0 0 0 / 35%);
+dialog.versions .versions-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
-dialog.versions h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1.1rem;
+/* The muted heading, as the menus' and the "Indhold" pane's. */
+dialog.versions .versions-heading {
+  margin: 0 0 -8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sk-ink-2);
 }
 dialog.versions ul {
-  margin: 0.5rem 0;
+  margin: 0;
   padding: 0;
   list-style: none;
   max-height: 50vh;
@@ -89,24 +110,73 @@ dialog.versions ul {
 }
 dialog.versions li {
   display: flex;
-  gap: 0.75rem;
+  gap: 12px;
   align-items: center;
   justify-content: space-between;
-  padding: 0.35rem 0;
-  border-top: 1px solid var(--line, #8883);
+  min-height: 48px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--sk-line-subtle);
 }
-dialog.versions li:first-child {
-  border-top: 0;
+dialog.versions li:last-child {
+  border-bottom: 0;
+}
+dialog.versions li > span {
+  min-width: 0;
+}
+dialog.versions time {
+  display: block;
+  font-size: 14px;
+  color: var(--sk-ink);
 }
 dialog.versions .who {
   display: block;
-  font-size: 0.85em;
-  opacity: 0.85;
+  font-size: 12px;
+  color: var(--sk-ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 dialog.versions .row-buttons,
 dialog.versions .confirm {
   display: flex;
-  gap: 0.5rem;
+  gap: 8px;
   justify-content: flex-end;
-  margin-top: 0.75rem;
+}
+
+/* The status row's co-editing state: a dot and a word, as the row's other
+   parts (".state", ".omitted"). Connected is quiet; trouble takes the
+   warning ink; a document that cannot be shared takes the danger colour. */
+.status .collab-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.status .collab-state::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sk-ink-3);
+}
+.status .collab-state[data-state="connected"] {
+  color: var(--sk-success-ink);
+}
+.status .collab-state[data-state="connected"]::before {
+  background: var(--sk-success);
+}
+.status .collab-state[data-state="reconnecting"],
+.status .collab-state[data-state="offline"] {
+  color: var(--sk-warning-ink);
+}
+.status .collab-state[data-state="reconnecting"]::before,
+.status .collab-state[data-state="offline"]::before {
+  background: var(--sk-warning);
+}
+.status .collab-state[data-state="incompatible"] {
+  color: var(--sk-danger);
+}
+.status .collab-state[data-state="incompatible"]::before {
+  background: var(--sk-danger);
 }

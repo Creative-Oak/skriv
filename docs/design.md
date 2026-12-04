@@ -49,6 +49,19 @@ The things drawn on the page (selection, caret, picture frame, find matches,
 spelling and grammar lines) have fixed colours (`--sk-page-*`, Fjord's light
 value for the blue ones), so they read on white in the dark theme too.
 
+## Co-editing: people's colours (2026-12-04)
+
+A remote caret, its name flag and its selection are in the person's Birk
+avatar tone (`--birk-avatar-N-*`), chosen from the name with Birk's own hash
+(`tone.ts`, as `toneIndex` in `@birk/ui`: seven tones, the eighth is the muted
+grey). They are drawn on the white page, so the values are fixed (the light
+theme's `--birk-avatar-N-fg` and `-bg`, as `--collab-N` and `--collab-N-text`
+in `collab.css`) and not the live tokens, which are pale in the dark theme.
+The sync service's colour index is a room's own numbering (twelve, lowest
+free) and says nothing of the name, so it is not what picks the tone. The
+version panel and the status row's co-editing state use `.keys`, `.keys-note`,
+the buttons and `--sk-*` like the other dialogs and the status row.
+
 ## What is matched to what
 
 | skriv | Birk |
@@ -105,6 +118,5 @@ Change the scale only if Birk's interface scale changes.
 
 ## Not built yet
 
-- Remote carets' colours (co-editing): Birk's avatar tones are the candidates.
 - Styled tooltips: the toolbar's tooltips are the browser's `title`.
 - Familjen Grotesk and IBM Plex Mono are not shipped.

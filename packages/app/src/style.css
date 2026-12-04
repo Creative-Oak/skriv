@@ -353,6 +353,7 @@ button.chip,
 .find-btn,
 .keys.para button,
 .dict button,
+.versions button,
 .note-editor .row button {
   display: inline-flex;
   align-items: center;
@@ -378,6 +379,7 @@ button.chip:hover,
 .find-btn:hover,
 .keys.para button:hover:not(:disabled),
 .dict button:hover:not(:disabled),
+.versions button:not(.primary):hover:not(:disabled),
 .note-editor .row button:hover {
   background: var(--sk-sunken);
 }
