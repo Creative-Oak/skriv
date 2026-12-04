@@ -14,6 +14,9 @@ const DOCX = fileURLToPath(
   new URL('../../../crates/docx/tests/fixtures/danish-municipal-letter.docx', import.meta.url),
 )
 const NAME = 'brev.docx'
+const REVIEWED = fileURLToPath(
+  new URL('../../../crates/docx/tests/fixtures/tracked-changes-two-authors.docx', import.meta.url),
+)
 
 test.describe('Word documents', () => {
   test('open a .docx, type, save as .docx, reopen: the text is there', async ({
@@ -60,6 +63,33 @@ test.describe('Word documents', () => {
     expect(reopened[para]).toBe(edited[para])
     expect(reopened).toEqual(edited)
     await expect(again.locator('#st-format')).toHaveText('Word-dokument (.docx)')
+  })
+
+  test('a reviewed .docx lists its tracked changes under "Ikke vist" and keeps them on Gem', async ({
+    app,
+    page,
+  }, testInfo) => {
+    await app.start()
+    await page.setInputFiles('#file', {
+      name: 'svar.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: readFileSync(REVIEWED),
+    })
+    await app.ready()
+    await expect(page.locator('#st-omitted')).toContainText('registrerede ændringer')
+    const para = await app.findPara()
+    await app.caretAtEnd(para)
+    await page.keyboard.type(' x')
+    const downloading = page.waitForEvent('download')
+    await page.keyboard.press(`${MOD}+s`)
+    const file = testInfo.outputPath('reviewed.docx')
+    await (await downloading).saveAs(file)
+    // Zip entries are deflated: unpack to look at the changes.
+    const { execFileSync } = await import('node:child_process')
+    const xml = execFileSync('unzip', ['-p', file, 'word/document.xml']).toString()
+    expect(xml.match(/<w:ins /g)?.length).toBe(3)
+    expect(xml.match(/<w:del /g)?.length).toBe(3)
+    expect(xml).toContain('w:author="Bo Jensen"')
   })
 
   test('the File menu saves a copy as Word or as ODT', async ({ app, page }) => {

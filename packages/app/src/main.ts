@@ -221,7 +221,9 @@ addEventListener('drop', (e) => {
 
 async function openFile(f: File, h: FileHandle | null): Promise<void> {
   if (!formatOf(f.name)) {
-    showError(`«${f.name}» er hverken en .odt- eller en .docx-fil. skriv åbner ODF-tekst og Word-dokumenter.`)
+    showError(
+      `«${f.name}» er hverken en .odt- eller en .docx-fil. skriv åbner ODF-tekst og Word-dokumenter.`,
+    )
     return
   }
   await open(new Uint8Array(await f.arrayBuffer()), f.name, h)

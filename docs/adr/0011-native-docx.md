@@ -48,15 +48,21 @@ service.**
   lost or flattened on save (listed in `docs/phase1/docx.md`). The model's
   `Slot` holds ODF only, so unknown in-paragraph XML cannot be carried; a
   paragraph is rewritten from the model.
-- **Tracked changes remain the weak spot.** On reading, insertions are accepted
-  and deletions dropped, and the reader says so. Word's tracked-change records
-  (and formatting changes) do not survive a save. The ODF tracked-changes
-  model exists in the document model but has no DOCX mapping yet.
+- **Tracked changes are kept, not accepted.** `w:ins`, `w:del`, `w:moveTo` and
+  `w:moveFrom` become ODF change records (author, date, deleted text inside
+  the deletion) with change marks in the flow, the shape LibreOffice writes,
+  and are written back as `w:ins` / `w:del` / `w:delText`. The app lists them
+  under "Ikke vist" as it does for an ODT, and editing around them keeps them.
+  What is not carried: formatting changes (`w:rPrChange`, `w:pPrChange`),
+  inserted or deleted paragraph marks, and the pairing of a move's two ends
+  (a move comes back as a deletion and an insertion). The reader reports these.
 - Fields other than page number, page count and hyperlinks are written as the
   text they showed (a table of contents becomes plain paragraphs).
 - Text boxes, multi-column sections and drawing shapes are not read.
-- The reader and writer add about 380 KB gzipped to the wasm (see the size
-  note in `docs/phase1/docx.md`).
+- The reader and writer add about 200 KB gzipped to the wasm (2,164,332 B to
+  2,368,082 B; see the size note in `docs/phase1/docx.md`). Splitting DOCX into
+  a lazily loaded wasm module is the planned remedy if the size matters; the
+  decision is deferred to the embed bundle work.
 - Two readers of Word files (this and LibreOffice) can disagree; the fidelity
   corpus keeps LibreOffice as the oracle for what a file looks like
   ([ADR 0003](0003-libreoffice-as-oracle.md)).
