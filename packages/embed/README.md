@@ -43,8 +43,14 @@ the extensions below. The element needs a height; skriv fills it.
   after 10 s.
 - `onStateChange({ dirty, saving, error })` is called when it changes (not at
   mount: a freshly opened file is clean).
-- The Filer menu has no "Åbn…" and no save-to-disk. It keeps "Udskriv…",
-  "Gem som PDF…", and "Hent som Word-dokument / ODT" (a download of a copy).
+- The Filer menu has no "Åbn…" and no save-to-disk. It keeps "Udskriv…" and
+  "Hent som Word-dokument" (a download of a copy); "Hent som ODT" and "Gem som
+  PDF…" are in the command palette.
+- The command palette (Ctrl/Cmd+/ in the editor, or the toolbar button) and the
+  inline `%` commands (`%dato`, `%h1`, `%fig{...}`) are part of the editor: the
+  palette and the `%` menu are inside the mount root with scoped ids, their
+  listeners go on `destroy()`, and in a read-only document the editing commands
+  are off with the reason. See `docs/phase1/m12-commands.md`.
 - `readOnly: true` allows moving the caret, selecting, copying, searching and
   printing, and nothing that changes the document: no typing, paste, cut, drop,
   formatting or document dialogs (their menu items are disabled), and "Skrivebeskyttet" is
