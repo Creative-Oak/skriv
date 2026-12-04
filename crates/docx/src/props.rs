@@ -65,7 +65,8 @@ pub fn pt_str(pt: f64) -> String {
 
 pub fn emu_to_len(emu: i64) -> String {
     let cm = emu as f64 / 360_000.0;
-    let mut s = format!("{cm:.4}");
+    // Six decimals keep every EMU (one is 0.0000028 cm).
+    let mut s = format!("{cm:.6}");
     while s.ends_with('0') {
         s.pop();
     }

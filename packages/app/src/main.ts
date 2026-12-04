@@ -27,6 +27,17 @@ import {
 import { Editing, type TableOp } from './editing'
 import { Find } from './find'
 import { Flow } from './flow'
+import {
+  bytesIn,
+  type Format,
+  formatLabel,
+  formatOf,
+  mimeOf,
+  nativeFormat,
+  OPEN_TYPES,
+  stem,
+  withExtension,
+} from './formats'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { Local, type LocalState } from './local'
 import { isPictureFile, MAX_PICTURE_BYTES, PICTURE_TYPES } from './pictures'
@@ -116,13 +127,6 @@ interface FileHandle {
 const fsa = window as unknown as {
   showOpenFilePicker?: (o: object) => Promise<FileHandle[]>
 }
-const ODT_TYPES = [
-  {
-    description: 'ODF-tekst',
-    accept: { 'application/vnd.oasis.opendocument.text': ['.odt'] },
-  },
-]
-
 let current: Doc | null = null
 let flow: Flow | null = null
 let editing: Editing | null = null
@@ -149,7 +153,7 @@ async function pick(): Promise<void> {
   if (!confirmDiscard()) return
   if (fsa.showOpenFilePicker) {
     try {
-      const [h] = await fsa.showOpenFilePicker({ types: ODT_TYPES, multiple: false })
+      const [h] = await fsa.showOpenFilePicker({ types: OPEN_TYPES, multiple: false })
       if (h) await openFile(await h.getFile(), h)
     } catch {
       // Cancelled.
@@ -216,10 +220,8 @@ addEventListener('drop', (e) => {
 })
 
 async function openFile(f: File, h: FileHandle | null): Promise<void> {
-  if (!/\.odt$/i.test(f.name)) {
-    showError(
-      `«${f.name}» er ikke en .odt-fil. skriv kan endnu kun åbne ODF-tekst (.odt); Word-filer kommer senere.`,
-    )
+  if (!formatOf(f.name)) {
+    showError(`«${f.name}» er hverken en .odt- eller en .docx-fil. skriv åbner ODF-tekst og Word-dokumenter.`)
     return
   }
   await open(new Uint8Array(await f.arrayBuffer()), f.name, h)
@@ -268,14 +270,14 @@ async function open(
   closeAltEditor(false)
   ui.tableBtn.disabled = false
   ui.insertBtn.disabled = false
-  const title = doc.summary.title ?? name.replace(/\.odt$/i, '')
+  const title = doc.summary.title ?? stem(name)
   ui.title.textContent = title
   document.title = `${title} — skriv`
   setViewControls(true)
   caretPage = -1
   caretRegion = ''
   caretFlag = ''
-  ui.stFormat.textContent = 'ODF-tekst (.odt)'
+  ui.stFormat.textContent = formatLabel(nativeFormat(session, name))
   showOmissions(doc.summary.omitted)
   updateWords()
   buildOutline()
@@ -999,6 +1001,8 @@ ui.tableMenu.addEventListener('keydown', (e) => {
 const FILE_ITEMS: [id: string, label: string, needsDoc: boolean][] = [
   ['open', 'Åbn…', false],
   ['save', 'Gem', true],
+  ['docx', 'Gem som Word-dokument (.docx)', true],
+  ['odt', 'Gem som ODT', true],
   ['print', 'Udskriv…', true],
   ['pdf', 'Gem som PDF…', true],
   ['keys', 'Tastaturgenveje', false],
@@ -1034,6 +1038,7 @@ function openFileMenu(): void {
         }
         if (id === 'open') void pick()
         else if (id === 'save') void save()
+        else if (id === 'docx' || id === 'odt') saveAs(id)
         else void printDocument(id === 'pdf')
         if (id !== 'open') editing?.focus()
       })
@@ -1421,14 +1426,16 @@ ui.save.addEventListener('click', () => void save())
  */
 async function save(): Promise<void> {
   if (!current) return
+  const fmt = nativeFormat(session, fileName)
+  let odt: Uint8Array
   let bytes: Uint8Array
   try {
-    bytes = session.save()
+    ;({ odt, out: bytes } = bytesIn(session, fmt))
   } catch (e) {
     note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
     return
   }
-  const blob = new Blob([bytes as BlobPart], { type: 'application/vnd.oasis.opendocument.text' })
+  const blob = new Blob([bytes as BlobPart], { type: mimeOf(fmt) })
   if (handle) {
     try {
       // A handle restored from the browser copy needs the person's yes
@@ -1445,20 +1452,39 @@ async function save(): Promise<void> {
       await w.close()
       setSaved(true)
       announce('Gemt')
-      local.saved(bytes, handle, session.rebased())
+      local.saved(odt, handle, session.rebased())
       return
     } catch {
       // Fall through to a download.
     }
   }
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = fileName
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+  download(blob, withExtension(fileName, fmt))
   setSaved(true, 'Gemt som download')
   announce('Gemt som download')
-  local.saved(bytes, null, session.rebased())
+  local.saved(odt, null, session.rebased())
+}
+
+function download(blob: Blob, name: string): void {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+}
+
+/**
+ * "Gem som Word-dokument" and "Gem som ODT": a copy in the other format,
+ * downloaded. The open file and its saved state stay as they are.
+ */
+function saveAs(fmt: Format): void {
+  if (!current) return
+  try {
+    const { out } = bytesIn(session, fmt)
+    download(new Blob([out as BlobPart], { type: mimeOf(fmt) }), withExtension(fileName, fmt))
+    note(`Gemt som ${formatLabel(fmt)} (en kopi; den åbne fil er uændret).`)
+  } catch (e) {
+    note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
+  }
 }
 
 // ------------------------------------------------------------- layout and zoom

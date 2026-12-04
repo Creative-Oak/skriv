@@ -262,6 +262,9 @@ impl W<'_> {
         out: &mut String,
     ) {
         let (pstyle, mut pp, base_run, _master) = self.resolve_para(p.style_name());
+        // Normal is what a paragraph without a style is.
+        let normal = self.style_id("Standard", None);
+        let pstyle = pstyle.filter(|id| *id != normal);
         if let Some(l) = p.outline_level() {
             let from_style = self.named_outline(p.style_name().map(|n| {
                 // The named style an automatic one builds on.
@@ -302,7 +305,7 @@ impl W<'_> {
                 .first()
                 .is_some_and(|i| match i {
                     Inline::Text(t) => t.text.starts_with(char::is_whitespace),
-                    Inline::Control(c) => c.kind == ControlKind::Space,
+                    Inline::Control(c) => matches!(c.kind, ControlKind::Space | ControlKind::Tab | ControlKind::LineBreak),
                     _ => false,
                 });
             if !starts_space {
@@ -848,8 +851,9 @@ impl W<'_> {
                 out.push_str(&inner);
                 out.push_str("</w:tc>");
                 emitted_cells += 1;
-                skip_cover = 0;
-                col += span;
+                // The covered cells that follow are this cell's columns.
+                skip_cover = span - 1;
+                col += 1;
             }
             if emitted_cells == 0 {
                 // A row needs at least one cell.

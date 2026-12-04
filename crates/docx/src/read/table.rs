@@ -256,9 +256,6 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         tattrs.push(("fo:break-before".into(), "page".into()));
         st.pending_break = false;
     }
-    if let Some(m) = &master {
-        tattrs.push(("style:master-page-name".into(), m.clone()));
-    }
     tattrs.push((
         "style:may-break-between-rows".into(),
         "true".into(),
@@ -268,7 +265,12 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         let refs: Vec<(&str, &str)> = tattrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         body.empty("style:table-properties", &refs);
     }
-    let table_style = cx.auto_style("table", "Tbl", &[], &body.s);
+    // `style:master-page-name` belongs to the style, not its properties.
+    let master_attr: Vec<(&str, &str)> = master
+        .iter()
+        .map(|m| ("style:master-page-name", m.as_str()))
+        .collect();
+    let table_style = cx.auto_style("table", "Tbl", &master_attr, &body.s);
 
     let mut o = Out::new();
     o.start(

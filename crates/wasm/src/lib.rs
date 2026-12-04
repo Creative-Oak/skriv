@@ -41,6 +41,11 @@ pub struct Session {
     next: Option<Editor>,
     /// The last save became the baseline (see [`Session::rebased`]).
     rebased: bool,
+    /// The DOCX the open document was read from, if it was one: a DOCX save
+    /// carries the parts skriv does not edit through from it.
+    origin_docx: Option<Vec<u8>>,
+    /// Same for the document read by [`Session::begin`].
+    next_docx: Option<Vec<u8>>,
 }
 
 /// What the view shows about an opened document.
@@ -100,8 +105,17 @@ impl Session {
     /// [`Session::finish`]. The open document stays as it was until then.
     pub fn begin(&mut self, bytes: Vec<u8>, snapshot: Vec<u8>) -> Result<String, JsError> {
         let snap = (!snapshot.is_empty()).then_some(snapshot.as_slice());
+        // A Word document is read into the same model through an ODT the
+        // reader makes (deterministically, so a snapshot still fits).
+        let (bytes, docx) = if skriv_docx::sniff(&bytes) == Some(skriv_docx::Format::Docx) {
+            let c = skriv_docx::docx_to_odt(&bytes).map_err(|e| JsError::new(&e.to_string()))?;
+            (c.odt, Some(bytes))
+        } else {
+            (bytes, None)
+        };
         let ed = Editor::read(bytes, snap, self.fonts.clone()).map_err(|e| JsError::new(&e))?;
         let files = face_names(ed.needed_faces());
+        self.next_docx = docx;
         self.next = Some(ed);
         Ok(json(&files))
     }
@@ -115,6 +129,7 @@ impl Session {
             .ok_or_else(|| JsError::new("no document begun"))?;
         ed.lay_out();
         self.ed = Some(ed);
+        self.origin_docx = self.next_docx.take();
         Ok(self.summary())
     }
 
@@ -1003,6 +1018,25 @@ impl Session {
         let saved = ed.save().map_err(|e| JsError::new(&e))?;
         self.rebased = saved.rebased;
         Ok(saved.bytes)
+    }
+
+    /// The format the open document was read from: `"docx"` or `"odt"`.
+    pub fn origin_format(&self) -> String {
+        if self.origin_docx.is_some() { "docx" } else { "odt" }.into()
+    }
+
+    /// DOCX bytes for the ODT a [`Session::save`] returned. A document
+    /// that was opened as DOCX keeps every part skriv does not edit; any
+    /// other gets a fresh package.
+    pub fn to_docx(&self, odt: Vec<u8>) -> Result<Vec<u8>, JsError> {
+        skriv_docx::odt_to_docx(&odt, self.origin_docx.as_deref())
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// The document as DOCX bytes (a save, then [`Session::to_docx`]).
+    pub fn save_docx(&mut self) -> Result<Vec<u8>, JsError> {
+        let odt = self.save()?;
+        self.to_docx(odt)
     }
 
     /// Whether the last [`Session::save`] made the saved bytes the baseline:

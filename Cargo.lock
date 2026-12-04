@@ -2353,6 +2353,7 @@ dependencies = [
  "getrandom 0.4.3",
  "serde",
  "serde_json",
+ "skriv-docx",
  "skriv-editor",
  "skriv-layout",
  "skriv-model",

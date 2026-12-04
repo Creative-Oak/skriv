@@ -472,6 +472,7 @@ impl Ctx {
                 "w:commentRangeEnd" => {
                     if let Some(id) = c.int("w:id")
                         && self.comments_done.contains(&id)
+                        && self.comment_ended.insert(id)
                     {
                         items.push(Item::Raw(format!(
                             "<office:annotation-end office:name=\"cmt{id}\"/>"
@@ -681,7 +682,7 @@ impl Ctx {
                     if let Some(id) = c.int("w:id") {
                         flush!();
                         self.comment_start(st, id, items);
-                        if self.comments_done.contains(&id) {
+                        if self.comments_done.contains(&id) && self.comment_ended.insert(id) {
                             items.push(Item::Raw(format!(
                                 "<office:annotation-end office:name=\"cmt{id}\"/>"
                             )));

@@ -23,7 +23,7 @@
         </span>
         <button type="button" class="chip" id="open">Åbn…</button>
         <button type="button" class="primary" id="save" hidden title="Gem (Ctrl+S)">Gem</button>
-        <input type="file" id="file" accept=".odt,application/vnd.oasis.opendocument.text" hidden />
+        <input type="file" id="file" accept=".odt,.docx,application/vnd.oasis.opendocument.text,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden />
         <input type="file" id="picture-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" multiple hidden />
       </header>
 
@@ -124,7 +124,7 @@
               <button type="button" class="primary" id="resume-btn">Fortsæt</button>
             </div>
             <h2 id="welcome-h">Åbn et dokument</h2>
-            <p>Vælg en .odt-fil, eller træk den herind. Den bliver på din computer og sendes ikke nogen steder hen.</p>
+            <p>Vælg en .odt- eller .docx-fil, eller træk den herind. Den bliver på din computer og sendes ikke nogen steder hen.</p>
             <button type="button" class="primary" id="welcome-open">Åbn fil…</button>
             <div id="recent" hidden>
               <h3 id="recent-h">Seneste dokumenter</h3>
