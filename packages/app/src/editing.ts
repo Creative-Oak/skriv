@@ -110,6 +110,8 @@ export class Editing {
   composing: Pos | null = null
   /** Formatting chosen at the caret, for what is typed next. */
   pending: Pending = {}
+  /** The sync service lets this person follow, not edit: every edit is refused (see `collab.ts`). */
+  readOnly = false
   /** Until when the next paste is plain text (Shift+Ctrl/Cmd+V). */
   private plainUntil = 0
   /** For measuring: how long the core took for the last replace-all (ms). */
@@ -392,10 +394,29 @@ export class Editing {
   }
 
   edit(f: () => Outcome): boolean {
+    if (this.readOnly) return this.refuseReadOnly()
     if (!this.apply(f())) return false
     this.surface.sync()
     this.draw()
     return true
+  }
+
+  private refuseReadOnly(): false {
+    this.host.refused('read-only')
+    return false
+  }
+
+  /**
+   * Draw a change somebody else made (the sync's): not an undo step of ours,
+   * and the selection is the caller's to put back (`select`).
+   */
+  applyRemote(out: Outcome): void {
+    this.picSel = null
+    const before = this.doc.pages.length
+    const touched = this.doc.absorb(out)
+    if (out.structural || this.doc.notesChanged) this.view.reconcile()
+    this.view.update(touched, before !== out.pages)
+    this.host.changed(out, touched)
   }
 
   /**
@@ -844,6 +865,7 @@ export class Editing {
   /** An edit that keeps the selection where it was (formatting). */
   private keep(f: () => Outcome, anchor: Pos, head: Pos): boolean {
     const sel = this.picSel
+    if (this.readOnly) return this.refuseReadOnly()
     if (!this.apply(f())) return false
     this.picSel = sel
     this.anchor = anchor
@@ -1485,6 +1507,10 @@ class EditContextSurface implements Surface {
 
   onText(e: TextUpdateEvent): void {
     const ed = this.ed
+    if (ed.readOnly) {
+      this.sync()
+      return
+    }
     // The EditContext has already changed its own copy of the paragraph.
     const a = toChars(this.text, e.updateRangeStart)
     const b = toChars(this.text, e.updateRangeEnd)
@@ -1620,6 +1646,10 @@ class TextareaSurface implements Surface {
   onInput(e: InputEvent): void {
     const ed = this.ed
     const ta = this.ta
+    if (ed.readOnly) {
+      this.sync()
+      return
+    }
     const old = this.text
     const now = ta.value
     if (now === old) {
