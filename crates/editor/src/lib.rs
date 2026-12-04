@@ -39,6 +39,7 @@ mod pagesetup;
 mod parafmt;
 mod paste;
 mod pictures;
+pub use pictures::{Anchor, Placement, placement_of};
 mod places;
 mod tables;
 
@@ -1747,11 +1748,12 @@ impl Editor {
     pub fn save(&mut self) -> Result<Saved, String> {
         self.end_group();
         let l = self.crdt.read();
-        let ex = codec::export(&l, &self.base);
+        let mut ex = codec::export(&l, &self.base);
+        let frame_styles = self.resolve_frames(&mut ex.doc);
         let mut touched = ex.touched;
         // New automatic styles change their container, or, where the file
         // had none, the root the writer adds one to.
-        if (ex.styles_added > 0 || self.styles_added)
+        if (ex.styles_added > 0 || self.styles_added || frame_styles)
             && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
             && let Some(start) = src
                 .find("<office:automatic-styles")

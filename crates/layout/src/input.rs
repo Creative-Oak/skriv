@@ -423,6 +423,23 @@ impl Wrap {
     }
 }
 
+/// The room kept clear around a picture the text goes round, which skriv
+/// puts on (0.3 cm, as LibreOffice does by default), in points.
+pub const WRAP_MARGIN: f32 = 8.5;
+
+/// A float rule, as in LaTeX's `[ht]` and `[hb]`: the picture sits at its
+/// anchor paragraph, and if it does not fit on the page there it goes to
+/// the top (`Ht`) or the bottom (`Hb`) of the next page while the text
+/// goes on filling this one. Kept in the frame as `skriv:float="ht"` or
+/// `"hb"`; the placement is worked out by the layout every time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Float {
+    /// Here, else at the top of the next page (`ht`).
+    Ht,
+    /// Here, else at the bottom of the next page (`hb`).
+    Hb,
+}
+
 /// A picture (`draw:frame` around a `draw:image`), sized and positioned in
 /// points. An `AsChar` picture is one U+FFFC in the paragraph's text, at
 /// `at`; the others take no text.
@@ -464,6 +481,26 @@ pub struct Img {
     /// the frame's object by it, also for one the layout can't draw).
     #[serde(default)]
     pub ord: usize,
+    /// A float rule: the picture is placed by it, not by `y`, `x_page`,
+    /// `wrap` (see [`Float`]). Such a picture is full width, centred, with
+    /// the text above and below.
+    #[serde(default)]
+    pub float: Option<Float>,
+    /// The anchor is a character in the text (a zero-width U+FFFC at
+    /// `at`), shown as a chip on screen. Set for pictures that have a
+    /// float rule.
+    #[serde(default)]
+    pub chip: bool,
+    /// Drawn over the text (`style:run-through="foreground"`), not under it.
+    #[serde(default)]
+    pub front: bool,
+}
+
+impl Img {
+    /// The picture is one character of the paragraph's text, at `at`.
+    pub fn in_text(&self) -> bool {
+        self.anchor == ImgAnchor::AsChar || self.chip
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -806,7 +843,7 @@ impl Para {
             }
         }
         for i in &mut self.images {
-            if i.anchor == ImgAnchor::AsChar && i.at >= offset {
+            if i.in_text() && i.at >= offset {
                 i.at += 1;
             }
         }

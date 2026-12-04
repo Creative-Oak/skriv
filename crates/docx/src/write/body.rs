@@ -736,8 +736,17 @@ impl W<'_> {
                 .unwrap_or(0)
                 .max(0)
         };
+        // What skriv means by the placement (a float rule, a wrap), in
+        // attributes of its own namespace, declared ignorable (`mc:Ignorable`
+        // on the root): Word reads past them; skriv reads them back.
+        let mut intent = String::new();
+        for k in ["skriv:float", "skriv:wrap"] {
+            if let Some(v) = f.attrs.get(k) {
+                intent.push_str(&format!(" {k}=\"{}\"", dom::attr(v)));
+            }
+        }
         Some(format!(
-            "<w:drawing><wp:anchor distT=\"{}\" distB=\"{}\" distL=\"{}\" distR=\"{}\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"{hrel}\">{ph}</wp:positionH><wp:positionV relativeFrom=\"{vrel}\">{pv}</wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{doc_pr}{frame_pr}{graphic}</wp:anchor></w:drawing>",
+            "<w:drawing><wp:anchor{intent} distT=\"{}\" distB=\"{}\" distL=\"{}\" distR=\"{}\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"{hrel}\">{ph}</wp:positionH><wp:positionV relativeFrom=\"{vrel}\">{pv}</wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{doc_pr}{frame_pr}{graphic}</wp:anchor></w:drawing>",
             dist("top"),
             dist("bottom"),
             dist("left"),

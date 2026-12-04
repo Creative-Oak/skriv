@@ -65,6 +65,9 @@ const NAMESPACES: &[(&str, &str)] = &[
         "svg",
         "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0",
     ),
+    // skriv's own attributes on frames (`skriv:float`, `skriv:wrap`):
+    // foreign attributes, which ODF consumers ignore.
+    ("skriv", "urn:skriv:xmlns:odf:1.0"),
 ];
 
 fn check_namespaces(tree: &xml::Tree) -> Result<(), Error> {
@@ -549,7 +552,7 @@ fn declare_namespaces(xml: &mut String) {
     let tag = xml[start..end].to_owned();
     let mut add = String::new();
     for (prefix, uri) in NAMESPACES {
-        if matches!(*prefix, "xlink" | "svg" | "draw")
+        if matches!(*prefix, "xlink" | "svg" | "draw" | "skriv")
             && !tag.contains(&format!("xmlns:{prefix}="))
             && (xml[end..].contains(&format!("<{prefix}:"))
                 || xml[end..].contains(&format!(" {prefix}:")))

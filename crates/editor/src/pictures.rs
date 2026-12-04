@@ -22,7 +22,11 @@ use skriv_crdt::codec;
 use skriv_crdt::logical::OBJ;
 use skriv_layout::EditHint;
 use skriv_layout::input::{Block, Snap};
-use skriv_model::{Frame, FrameChild, Inline};
+use skriv_layout::{FloatEdge, PlacedImage};
+use skriv_model::{
+    Block as MBlock, Document, Frame, FrameChild, Inline, ListChild, NodeMeta, PropertySet, Style, StyleChild,
+    StyleEntry,
+};
 
 use super::{Editor, Kind, Outcome, Pos};
 
@@ -414,6 +418,19 @@ impl Editor {
     /// step; the caret goes after it. Refused with `UNSUPPORTED` for any
     /// other kind of file and `TOO_LARGE` over [`MAX_PICTURE_BYTES`].
     pub fn insert_picture(&mut self, at: Pos, bytes: Vec<u8>, now: f64) -> Outcome {
+        self.insert_picture_as(at, bytes, Placement::Inline, now)
+    }
+
+    /// Like [`Editor::insert_picture`], placed as `placement`. A float
+    /// (`Ht`, `Hb`) is only for paragraphs of the body (not in a table or
+    /// a list item): elsewhere the picture goes in the line.
+    pub fn insert_picture_as(
+        &mut self,
+        at: Pos,
+        bytes: Vec<u8>,
+        placement: Placement,
+        now: f64,
+    ) -> Outcome {
         if bytes.len() > MAX_PICTURE_BYTES {
             return self.refuse(TOO_LARGE);
         }
@@ -429,7 +446,13 @@ impl Editor {
         (w, h) = (w * k, h * k);
         let count: usize = self.input.paras().iter().map(|p| p.images.len()).sum();
         let href = self.add_picture(bytes, &s);
-        let frame = Frame::picture(&format!("Image{}", count + 1), &href, w, h);
+        let mut frame = Frame::picture(&format!("Image{}", count + 1), &href, w, h);
+        let placement = if self.floats_allowed(at.0) {
+            placement
+        } else {
+            Placement::Inline
+        };
+        self.place_frame(&mut frame, placement, (mw, w));
         let json = codec::object_json(&Inline::Frame(frame));
         self.begin(Kind::Structure, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
@@ -596,5 +619,433 @@ impl Editor {
             }
         }
         (used, unused)
+    }
+}
+
+/// How a picture sits (the choices of the picture menu): in the line, as a
+/// float with a LaTeX-like rule, or anchored with text wrapped around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// In the line, like a character ("I tekst").
+    Inline,
+    /// A float: here, else at the top of the next page (`[ht]`, the default).
+    Ht,
+    /// A float: here, else at the bottom of the next page (`[hb]`).
+    Hb,
+    /// Text on both sides ("Firkant").
+    Square(Anchor),
+    /// Text above and below ("Over og under").
+    TopBottom(Anchor),
+    /// Behind the text ("Bag tekst").
+    Behind(Anchor),
+    /// In front of the text ("Foran tekst").
+    Front(Anchor),
+}
+
+/// What a floating picture is anchored to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// At a character of the paragraph (the chip).
+    Char,
+    /// At the paragraph.
+    Para,
+    /// At a place on the page.
+    Page,
+}
+
+impl Placement {
+    /// From the names the app uses: `inline`, `ht`, `hb`, `square`,
+    /// `topbottom`, `behind`, `front`, and for the last four an anchor
+    /// (`char`, `para`, `page`).
+    pub fn parse(mode: &str, anchor: &str) -> Option<Placement> {
+        let a = match anchor {
+            "para" => Anchor::Para,
+            "page" => Anchor::Page,
+            _ => Anchor::Char,
+        };
+        Some(match mode {
+            "inline" => Placement::Inline,
+            "ht" => Placement::Ht,
+            "hb" => Placement::Hb,
+            "square" => Placement::Square(a),
+            "topbottom" => Placement::TopBottom(a),
+            "behind" => Placement::Behind(a),
+            "front" => Placement::Front(a),
+            _ => return None,
+        })
+    }
+
+    /// The names [`Placement::parse`] takes.
+    pub fn names(self) -> (&'static str, &'static str) {
+        let an = |a: Anchor| match a {
+            Anchor::Char => "char",
+            Anchor::Para => "para",
+            Anchor::Page => "page",
+        };
+        match self {
+            Placement::Inline => ("inline", ""),
+            Placement::Ht => ("ht", ""),
+            Placement::Hb => ("hb", ""),
+            Placement::Square(a) => ("square", an(a)),
+            Placement::TopBottom(a) => ("topbottom", an(a)),
+            Placement::Behind(a) => ("behind", an(a)),
+            Placement::Front(a) => ("front", an(a)),
+        }
+    }
+}
+
+
+/// The placement a frame holds: what `skriv:float`, `skriv:wrap` and the
+/// anchor say, or none for one placed by its style alone (a file's).
+pub fn placement_of(f: &Frame) -> Option<Placement> {
+    let anchor = match f.attrs.get("text:anchor-type") {
+        Some("as-char") => return Some(Placement::Inline),
+        Some("paragraph") => Anchor::Para,
+        Some("page") => Anchor::Page,
+        _ => Anchor::Char,
+    };
+    match f.attrs.get("skriv:float") {
+        Some("ht") => return Some(Placement::Ht),
+        Some("hb") => return Some(Placement::Hb),
+        _ => {}
+    }
+    Some(match f.attrs.get("skriv:wrap")? {
+        "square" => Placement::Square(anchor),
+        "topbottom" => Placement::TopBottom(anchor),
+        "behind" => Placement::Behind(anchor),
+        "front" => Placement::Front(anchor),
+        _ => return None,
+    })
+}
+
+impl Editor {
+    /// Floats and wrapped pictures have their anchor in a paragraph of the
+    /// body (the layout places them there), not in a table cell, which has
+    /// no room for them.
+    fn floats_allowed(&self, flat: usize) -> bool {
+        matches!(self.block_of(flat), Some((_, None)))
+    }
+
+    /// Put `placement` on `frame`: the anchor, the skriv attributes the
+    /// layout reads and the offsets. The saved file gets the standard ODF
+    /// form of it (see `resolve_frames`). `(room, width)` is the room a
+    /// picture of this size has across and its width, for a first offset.
+    fn place_frame(&self, frame: &mut Frame, placement: Placement, (room, width): (f32, f32)) {
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        let a = &mut frame.attrs;
+        for n in [
+            "skriv:float",
+            "skriv:wrap",
+            "svg:x",
+            "svg:y",
+            "draw:style-name",
+            "text:anchor-page-number",
+        ] {
+            a.remove(n);
+        }
+        let (mode, anchor) = placement.names();
+        match placement {
+            Placement::Inline => a.set("text:anchor-type", "as-char"),
+            Placement::Ht | Placement::Hb => {
+                a.set("text:anchor-type", "char");
+                a.set("skriv:float", mode);
+            }
+            Placement::Square(an)
+            | Placement::TopBottom(an)
+            | Placement::Behind(an)
+            | Placement::Front(an) => {
+                let _ = anchor;
+                a.set(
+                    "text:anchor-type",
+                    match an {
+                        Anchor::Char => "char",
+                        Anchor::Para => "paragraph",
+                        Anchor::Page => "page",
+                    },
+                );
+                a.set("skriv:wrap", mode);
+                // Square and the two through-the-text modes sit at the right
+                // margin to start with; "over og under" is centred.
+                let x = match placement {
+                    Placement::TopBottom(_) => ((room - width) / 2.0).max(0.0),
+                    _ => (room - width).max(0.0),
+                };
+                a.set("svg:x", cm(x));
+                a.set("svg:y", cm(0.0));
+            }
+        }
+    }
+
+    /// Give picture `ord` of paragraph `flat` a new placement: one undo
+    /// step. A float or a wrapped picture needs a paragraph of the body.
+    pub fn set_picture_placement(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        placement: Placement,
+        now: f64,
+    ) -> Outcome {
+        if placement != Placement::Inline && !self.floats_allowed(flat) {
+            return self.refuse("a picture in a table or a list stays in the line");
+        }
+        let (room, _) = self.picture_room(flat);
+        let this = self.clone_frame(flat, ord);
+        let width = this
+            .as_ref()
+            .and_then(|f| f.attrs.get("svg:width"))
+            .and_then(|w| w.strip_suffix("cm"))
+            .and_then(|w| w.parse::<f32>().ok())
+            .map_or(0.0, |cm| cm / 2.54 * 72.0);
+        if this.as_ref().and_then(placement_of) == Some(placement) {
+            return self.refuse("nothing changed");
+        }
+        self.rewrite_picture_ref(flat, ord, now, |ed, f| {
+            ed.place_frame(f, placement, (room, width));
+            true
+        })
+    }
+
+    fn clone_frame(&self, flat: usize, ord: usize) -> Option<Frame> {
+        let (pid, _) = self.body_at(flat)?;
+        self.picture_object(&pid, ord).map(|(_, f)| f)
+    }
+
+    /// Like `rewrite_picture`, with the editor lent to the change.
+    fn rewrite_picture_ref(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        now: f64,
+        change: impl FnOnce(&Self, &mut Frame) -> bool,
+    ) -> Outcome {
+        let Some((pid, _)) = self.body_at(flat) else {
+            return self.refuse(super::LOCKED);
+        };
+        let Some((_, mut frame)) = self.picture_object(&pid, ord) else {
+            return self.refuse("no such picture");
+        };
+        let copy = {
+            let mut tmp = frame.clone();
+            if !change(self, &mut tmp) {
+                return self.refuse("nothing changed");
+            }
+            tmp
+        };
+        frame = copy;
+        self.rewrite_picture(flat, ord, now, move |f| {
+            *f = frame;
+            true
+        })
+    }
+}
+
+/// The graphic properties of the ODF form of a placement, with the name of
+/// the automatic style that holds them, for a frame anchored to `anchor`
+/// (`paragraph`, `char` or `page`).
+fn graphic_style(name: &str, props: &[(&str, &str)]) -> StyleEntry {
+    let mut attrs = skriv_model::Attrs::default();
+    attrs.set("style:name", name);
+    attrs.set("style:family", "graphic");
+    let mut gp = skriv_model::Attrs::default();
+    for (k, v) in props {
+        gp.set(k, *v);
+    }
+    StyleEntry::Style(Style {
+        meta: NodeMeta::new(),
+        default: false,
+        attrs,
+        children: vec![StyleChild::Props(PropertySet {
+            meta: NodeMeta::new(),
+            name: "style:graphic-properties".into(),
+            attrs: gp,
+            children: Vec::new(),
+        })],
+    })
+}
+
+impl Editor {
+    /// The standard ODF form of every placement skriv holds as its own
+    /// attributes (`skriv:float`, `skriv:wrap`), written into the exported
+    /// model before saving: the anchor, an automatic graphic style
+    /// (`skrFloatHere` and so on: one for each kind, shared) and for a float
+    /// the place the layout gave it. The intent stays in the `skriv:`
+    /// attributes. A frame that already says all of it is left alone, so
+    /// saving a file again changes nothing. Returns whether styles were added.
+    pub(crate) fn resolve_frames(&self, doc: &mut Document) -> bool {
+        // Where the layout put each picture: (paragraph ID, ord) → page, edge.
+        let mut seen: std::collections::HashMap<(String, usize), (usize, Option<FloatEdge>)> =
+            std::collections::HashMap::new();
+        for (pg, page) in self.pages().pages.iter().enumerate() {
+            for im in &page.images {
+                let PlacedImage { id, ord, float, .. } = im;
+                seen.insert((id.clone(), *ord), (pg, float.map(|f| f.edge)));
+            }
+        }
+        let mut wanted: Vec<StyleEntry> = Vec::new();
+        for b in &mut doc.body {
+            resolve_block(b, &seen, &mut wanted);
+        }
+        let mut added = false;
+        for e in wanted {
+            let StyleEntry::Style(s) = &e else { continue };
+            let name = s.name().unwrap_or("");
+            if doc.styles.find("graphic", name).is_none() {
+                doc.styles.content_automatic.push(e);
+                added = true;
+            }
+        }
+        added
+    }
+}
+
+type Seen = std::collections::HashMap<(String, usize), (usize, Option<FloatEdge>)>;
+
+fn resolve_block(b: &mut MBlock, seen: &Seen, wanted: &mut Vec<StyleEntry>) {
+    match b {
+        MBlock::Paragraph(p) => {
+            let id = p.meta.id.0.clone();
+            let mut ord = 0usize;
+            let mut dirty = false;
+            for i in &mut p.content {
+                let Inline::Frame(f) = i else { continue };
+                if !f.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
+                    continue;
+                }
+                let this = ord;
+                ord += 1;
+                let Some(pl) = placement_of(f) else { continue };
+                if pl == Placement::Inline {
+                    continue;
+                }
+                let at = seen.get(&(id.clone(), this)).copied();
+                let before = f.attrs.clone();
+                let (name, anchor, page, props) = standard_form(pl, at);
+                f.attrs.set("text:anchor-type", anchor);
+                match page {
+                    Some(n) => f.attrs.set("text:anchor-page-number", n.to_string()),
+                    None => {
+                        f.attrs.remove("text:anchor-page-number");
+                    }
+                }
+                f.attrs.set("draw:style-name", name);
+                wanted.push(graphic_style(name, &props));
+                if f.attrs != before {
+                    f.meta.dirty = true;
+                    dirty = true;
+                }
+            }
+            let _ = dirty;
+        }
+        MBlock::List(l) => {
+            for c in &mut l.children {
+                if let ListChild::Item(i) = c {
+                    for b in &mut i.blocks {
+                        resolve_block(b, seen, wanted);
+                    }
+                }
+            }
+        }
+        MBlock::Section(s) => {
+            for b in &mut s.blocks {
+                resolve_block(b, seen, wanted);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The ODF form of a placement: style name, anchor type, anchor page number
+/// (1-based; a frame fixed to a page) and graphic properties, given where
+/// the layout put the picture (its page and, for a float, how it resolved).
+fn standard_form(
+    pl: Placement,
+    at: Option<(usize, Option<FloatEdge>)>,
+) -> (
+    &'static str,
+    &'static str,
+    Option<usize>,
+    Vec<(&'static str, &'static str)>,
+) {
+    let page_no = at.map(|(p, _)| p + 1);
+    let centred = |vpos: &'static str, vrel: &'static str| {
+        vec![
+            ("style:wrap", "none"),
+            ("style:vertical-pos", vpos),
+            ("style:vertical-rel", vrel),
+            ("style:horizontal-pos", "center"),
+            ("style:horizontal-rel", "page-content"),
+        ]
+    };
+    match pl {
+        Placement::Inline => unreachable!("an inline picture has no graphic style"),
+        Placement::Ht | Placement::Hb => match at.and_then(|a| a.1) {
+            Some(FloatEdge::Top) => (
+                "skrFloatTop",
+                "page",
+                page_no,
+                centred("top", "page-content"),
+            ),
+            Some(FloatEdge::Bottom) => (
+                "skrFloatBottom",
+                "page",
+                page_no,
+                centred("bottom", "page-content"),
+            ),
+            _ => (
+                "skrFloatHere",
+                "paragraph",
+                None,
+                centred("top", "paragraph"),
+            ),
+        },
+        Placement::Square(an)
+        | Placement::TopBottom(an)
+        | Placement::Behind(an)
+        | Placement::Front(an) => {
+            let (anchor, rel, page, tag) = match an {
+                Anchor::Char => ("char", "paragraph", None, "Char"),
+                Anchor::Para => ("paragraph", "paragraph", None, "Para"),
+                Anchor::Page => ("page", "page", page_no, "Page"),
+            };
+            let (kind, wrap, run): (&str, &str, Option<&str>) = match pl {
+                Placement::Square(_) => ("Square", "parallel", None),
+                Placement::TopBottom(_) => ("TopBottom", "none", None),
+                Placement::Behind(_) => ("Behind", "run-through", Some("background")),
+                _ => ("Front", "run-through", Some("foreground")),
+            };
+            let name: &'static str = match (kind, tag) {
+                ("Square", "Char") => "skrSquareChar",
+                ("Square", "Para") => "skrSquarePara",
+                ("Square", _) => "skrSquarePage",
+                ("TopBottom", "Char") => "skrTopBottomChar",
+                ("TopBottom", "Para") => "skrTopBottomPara",
+                ("TopBottom", _) => "skrTopBottomPage",
+                ("Behind", "Char") => "skrBehindChar",
+                ("Behind", "Para") => "skrBehindPara",
+                ("Behind", _) => "skrBehindPage",
+                ("Front", "Char") => "skrFrontChar",
+                ("Front", "Para") => "skrFrontPara",
+                _ => "skrFrontPage",
+            };
+            let mut props = vec![
+                ("style:wrap", wrap),
+                ("style:horizontal-pos", "from-left"),
+                ("style:horizontal-rel", rel),
+                ("style:vertical-pos", "from-top"),
+                ("style:vertical-rel", rel),
+            ];
+            if let Some(r) = run {
+                props.push(("style:run-through", r));
+            }
+            if kind == "Square" {
+                // Measured: LibreOffice puts a frame at its offset whatever its
+                // top margin, so skriv's wrap frames keep none above and below.
+                props.push(("fo:margin-top", "0cm"));
+                props.push(("fo:margin-bottom", "0cm"));
+                props.push(("fo:margin-left", "0.300cm"));
+                props.push(("fo:margin-right", "0.300cm"));
+            }
+            (name, anchor, page, props)
+        }
     }
 }

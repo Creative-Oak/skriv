@@ -977,6 +977,17 @@ impl Ctx {
             "text:anchor-type".into(),
             if anchored { "paragraph" } else { "as-char" }.into(),
         ));
+        // skriv's own intent, where a file of skriv's kept it.
+        for k in ["skriv:float", "skriv:wrap"] {
+            if anchored && let Some(v) = holder.attr(k) {
+                attrs.push((k.into(), v.to_owned()));
+                if k == "skriv:float"
+                    && let Some(a) = attrs.iter_mut().find(|(n, _)| n == "text:anchor-type")
+                {
+                    a.1 = "char".into();
+                }
+            }
+        }
         attrs.extend(at);
         attrs.push(("svg:width".into(), w));
         attrs.push(("svg:height".into(), h));

@@ -372,6 +372,43 @@ fn pictures_inline_and_anchored_become_frames() {
 }
 
 #[test]
+fn a_float_rule_survives_in_an_ignorable_attribute() {
+    // skriv keeps its float rule (`skriv:float`) on the wp:anchor, in a
+    // namespace the root declares ignorable, so Word reads past it.
+    let anchor = "<wp:anchor skriv:float=\"ht\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"0\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"margin\"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:align>top</wp:align></wp:positionV><wp:extent cx=\"1800000\" cy=\"900000\"/><wp:wrapTopAndBottom/><wp:docPr id=\"7\" name=\"Bil\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"x.png\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdP\"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:anchor>";
+    let body = p(&format!("<w:r><w:drawing>{anchor}</w:drawing></w:r><w:r><w:t>tekst</w:t></w:r>"));
+    let bytes = docx(
+        &body,
+        HEADINGS,
+        &[("word/media/x.png", "stand-in for picture bytes")],
+        &[("rIdP", "image", "media/x.png")],
+    );
+    let m = model(&bytes);
+    let f = paras(&m.doc.body)
+        .iter()
+        .flat_map(|p| p.content.iter())
+        .find_map(|i| if let Inline::Frame(f) = i { Some(f.clone()) } else { None })
+        .expect("a frame");
+    assert_eq!(f.attrs.get("skriv:float"), Some("ht"));
+    assert_eq!(f.anchor(), Some("char"));
+    let saved = odt_to_docx(
+        &skriv_odf::read(docx_to_odt(&bytes).unwrap().odt)
+            .unwrap()
+            .write()
+            .unwrap()
+            .bytes,
+        Some(&bytes),
+    )
+    .unwrap();
+    assert!(validate(&saved).is_empty(), "{:?}", validate(&saved));
+    let pkg = skriv_docx::pkg::Package::open(&saved).unwrap();
+    let d = pkg.get_str("word/document.xml").unwrap();
+    assert!(d.contains("skriv:float=\"ht\""), "{d}");
+    assert!(d.contains("mc:Ignorable=\"skriv\""));
+    assert!(d.contains("<wp:wrapTopAndBottom/>"));
+}
+
+#[test]
 fn footnotes_hyperlinks_fields_and_bookmarks() {
     let notes = format!(
         "<w:footnotes {NS}><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id=\"1\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> Kilden.</w:t></w:r></w:p></w:footnote></w:footnotes>"

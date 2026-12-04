@@ -167,6 +167,34 @@ pub struct PlacedImage {
     /// picture is the one character there.
     #[serde(default)]
     pub at: usize,
+    /// How the layout resolved the picture's float rule (see
+    /// `input::Float`), if it has one.
+    #[serde(default)]
+    pub float: Option<PlacedFloat>,
+    /// The picture's anchor is a character of the text (shown as a chip).
+    #[serde(default)]
+    pub chip: bool,
+    /// Drawn over the text.
+    #[serde(default)]
+    pub front: bool,
+}
+
+/// Where a float came out: at its paragraph, or moved to the top or the
+/// bottom of a later page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedFloat {
+    pub rule: input::Float,
+    pub edge: FloatEdge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FloatEdge {
+    /// At its paragraph: it fitted.
+    Here,
+    /// Deferred to the top of a page.
+    Top,
+    /// Deferred to the bottom of a page.
+    Bottom,
 }
 
 /// A table cell's box on a page, in page coordinates (points). A cell that

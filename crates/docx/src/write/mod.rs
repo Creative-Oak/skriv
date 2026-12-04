@@ -27,7 +27,10 @@ const ROOT_NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessin
 xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
 xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
 xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
-xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"";
+xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" \
+xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
+xmlns:skriv=\"urn:skriv:xmlns:docx:1.0\" \
+mc:Ignorable=\"skriv\"";
 
 /// A relationship being built.
 #[derive(Clone, Debug)]

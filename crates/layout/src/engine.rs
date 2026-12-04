@@ -35,7 +35,9 @@ use std::sync::Arc;
 
 use crate::input::PageSpec;
 use crate::input::{Align, Block, Doc, Img, ImgAnchor, LineHeight, Para, XPos, YPos};
-use crate::{CellBox, EditHint, Engine, Furniture, Line, Page, Pages, PlacedImage, Run};
+use crate::{
+    CellBox, EditHint, Engine, FloatEdge, Furniture, Line, Page, Pages, PlacedFloat, PlacedImage, Run,
+};
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
     StyleProperty,
@@ -148,7 +150,27 @@ struct Flow {
     /// before at its top (it drops it at the top of a page reached by the
     /// text running over).
     keep: bool,
+    /// Floats that did not fit where their paragraph is, waiting for the
+    /// next page, in document order (see [`Deferred`]).
+    defer: [Option<Deferred>; MAX_DEFER],
+    /// Space at the foot of this page taken by floats put there.
+    bottom: f32,
 }
+
+/// A float waiting for a page: picture `k` of block `b`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Deferred {
+    b: usize,
+    k: usize,
+    rule: crate::input::Float,
+}
+
+/// How many floats can wait for a page at once (more are put where they are).
+const MAX_DEFER: usize = 6;
+
+/// The share of a page's body that floats put at its top and foot may take
+/// (the rest of them wait for the next page).
+const FLOAT_SHARE: f32 = 0.7;
 
 /// How many wrapped pictures one page keeps track of at a time.
 const MAX_OBS: usize = 3;
@@ -469,6 +491,20 @@ impl Paginator {
                 n.break_before = false;
             }
         }
+        // The anchor of a float is one character without width.
+        for im in p.images.iter().filter(|i| i.chip) {
+            let Some(c) = out.iter_mut().find(|c| c.chars.start == im.at) else {
+                continue;
+            };
+            c.advance = 0.0;
+            c.ascent = 0.0;
+            c.descent = 0.0;
+            c.leading = 0.0;
+            c.space = false;
+            c.letter = false;
+            c.break_before = false;
+            c.object = true;
+        }
         out
     }
 
@@ -615,7 +651,11 @@ impl Paginator {
         // stack at its top, one under the other.
         let mut lead = 0.0f32;
         let mut anchored = Vec::new();
-        for im in p.images.iter().filter(|i| i.anchor != ImgAnchor::AsChar) {
+        for im in p
+            .images
+            .iter()
+            .filter(|i| i.anchor != ImgAnchor::AsChar && i.float.is_none())
+        {
             let dy = match im.y {
                 YPos::From(v) if im.anchor == ImgAnchor::Para => v,
                 _ => 0.0,
@@ -1074,6 +1114,20 @@ impl Paginator {
             self.placed_rep[b] = out.rep;
             b += 1;
         }
+        // Floats still waiting when the text ends get pages of their own.
+        while state.defer[0].is_some() {
+            let before = state.defer;
+            state = self.turn(doc, &state, true);
+            spec = self.spec_for(doc, &state, &mut memo);
+            let mut out = Placed::default();
+            self.start_page(doc, &mut state, &spec, &mut out);
+            if let Some(last) = self.placed_img.last_mut() {
+                last.extend(out.imgs);
+            }
+            if state.defer == before {
+                break;
+            }
+        }
         self.starts = starts;
         doc.blocks.len()
     }
@@ -1092,7 +1146,7 @@ impl Paginator {
         let has_beside = p
             .images
             .iter()
-            .any(|i| i.anchor != ImgAnchor::AsChar && i.wrap.beside());
+            .any(|i| i.anchor != ImgAnchor::AsChar && i.float.is_none() && i.wrap.beside());
         let mut obs: Vec<Obstacle> = st.obs.iter().flatten().copied().collect();
         obs.extend(own);
         if !has_beside && obs.is_empty() {
@@ -1130,10 +1184,12 @@ impl Paginator {
                 *state = Self::switch(state, m);
                 state.keep &= !turned;
                 *spec = self.spec_for(doc, state, memo);
+                self.start_page(doc, state, spec, out);
             } else if p.style.page_break_before && state.y > 0.0 {
                 *state = self.turn(doc, state, false);
                 state.keep = false;
                 *spec = self.spec_for(doc, state, memo);
+                self.start_page(doc, state, spec, out);
             }
             return;
         }
@@ -1166,10 +1222,12 @@ impl Paginator {
         if let Some(m) = named {
             *state = Self::switch(state, m);
             *spec = self.spec_for(doc, state, memo);
+            self.start_page(doc, state, spec, out);
             bx = self.body_box(p, spec, state);
         } else if bx.page_break_before && state.y > 0.0 {
             *state = self.turn(doc, state, false);
             *spec = self.spec_for(doc, state, memo);
+            self.start_page(doc, state, spec, out);
             bx = self.body_box(p, spec, state);
         }
         let total: f32 = bx.lead + bx.lines.iter().map(|l| l.pre + l.height).sum::<f32>();
@@ -1180,10 +1238,11 @@ impl Paginator {
         };
         if bx.keep_with_next
             && state.y > 0.0
-            && state.y + before + total + need_next + state.notes > spec.body_height()
+            && state.y + before + total + need_next + state.notes + state.bottom > spec.body_height()
         {
             *state = self.turn(doc, state, true);
             *spec = self.spec_for(doc, state, memo);
+            self.start_page(doc, state, spec, out);
             bx = self.body_box(p, spec, state);
         }
         // Where the page's text starts: after a kept space before it is
@@ -1194,6 +1253,12 @@ impl Paginator {
         }
         if state.y > 0.0 || state.keep {
             state.y += bx.space_before;
+        }
+        // Floats of this paragraph: here if they fit, else they wait.
+        for k in 0..p.images.len() {
+            if p.images[k].float.is_some() {
+                self.place_float((b, flat0), p, k, state, spec, out);
+            }
         }
         // Decide page breaks inside the paragraph.
         let n = bx.lines.len();
@@ -1211,7 +1276,7 @@ impl Paginator {
             .collect();
         let mut i = 0;
         while i < n {
-            let room = spec.body_height() - state.y;
+            let room = spec.body_height() - state.bottom - state.y;
             let mut fit = 0;
             // The pictures the text starts below go with the
             // first line.
@@ -1305,10 +1370,84 @@ impl Paginator {
             if i < n {
                 *state = self.turn(doc, state, true);
                 *spec = self.spec_for(doc, state, memo);
+                self.start_page(doc, state, spec, out);
                 top_y = 0.0;
             }
         }
         state.y += bx.space_after;
+    }
+
+    /// A float of paragraph `p` (picture `k`): put at the paragraph if it
+    /// fits on the page there and no earlier float is still waiting
+    /// (floats keep their order), otherwise it waits for the next page.
+    #[allow(clippy::too_many_arguments)]
+    fn place_float(
+        &mut self,
+        (b, flat0): (usize, usize),
+        p: &Para,
+        k: usize,
+        state: &mut Flow,
+        spec: &PageSpec,
+        out: &mut Placed,
+    ) {
+        let im = &p.images[k];
+        let Some(rule) = im.float else { return };
+        let need = im.margin[0] + im.h + im.margin[2];
+        let room = spec.body_height() - state.bottom - state.y - state.notes;
+        let waiting = state.defer[0].is_some();
+        let fits = need <= room + 0.01 || state.y <= 0.01;
+        if (fits && !waiting) || state.defer[MAX_DEFER - 1].is_some() {
+            let y = state.y;
+            push_float(out, spec, state.page, (flat0, &p.id), im, y, FloatEdge::Here);
+            state.y += need;
+        } else if let Some(slot) = state.defer.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(Deferred { b, k, rule });
+        }
+    }
+
+    /// A page has begun: the floats that were waiting go onto it, those for
+    /// the top first (up to [`FLOAT_SHARE`] of the body), then those for the
+    /// foot; what does not fit waits for the next page. The text goes on
+    /// between them.
+    fn start_page(&mut self, doc: &Doc, state: &mut Flow, spec: &PageSpec, out: &mut Placed) {
+        if state.defer[0].is_none() {
+            return;
+        }
+        let starts = doc.block_starts();
+        let cap = spec.body_height() * FLOAT_SHARE;
+        let (mut used, mut first, mut stuck) = (0.0f32, true, false);
+        let mut rest = [None; MAX_DEFER];
+        let mut n = 0;
+        for d in state.defer.into_iter().flatten() {
+            let Some(Block::Para(p)) = doc.blocks.get(d.b) else {
+                continue;
+            };
+            let Some(im) = p.images.get(d.k) else { continue };
+            let need = im.margin[0] + im.h + im.margin[2];
+            if stuck || (!first && used + need > cap) {
+                // A float never passes an earlier one.
+                stuck = true;
+                rest[n] = Some(d);
+                n += 1;
+                continue;
+            }
+            first = false;
+            used += need;
+            let who = (starts[d.b], p.id.as_str());
+            match d.rule {
+                crate::input::Float::Ht => {
+                    let y = state.y;
+                    push_float(out, spec, state.page, who, im, y, FloatEdge::Top);
+                    state.y += need;
+                }
+                crate::input::Float::Hb => {
+                    state.bottom += need;
+                    let y = spec.body_height() - state.bottom;
+                    push_float(out, spec, state.page, who, im, y, FloatEdge::Bottom);
+                }
+            }
+        }
+        state.defer = rest;
     }
 
     /// The footnotes cited in lines `lines` of the paragraphs of a table.
@@ -1330,6 +1469,7 @@ impl Paginator {
         if let Some(m) = doc.format_named(t.master.as_deref()) {
             *state = Self::switch(state, m);
             *spec = self.spec_for(doc, state, memo);
+            self.start_page(doc, state, spec, out);
         }
         let tb = self.table_rows(t);
         let paras: Vec<&Para> = t
@@ -1378,7 +1518,8 @@ impl Paginator {
             } else {
                 0.0
             };
-            let fits = state.y + h + state.notes + gn + sep <= spec.body_height();
+            let fits =
+                state.y + h + state.notes + gn + sep + state.bottom <= spec.body_height();
             let splittable = g.len() == 1 && !tb.rows[g.start].keep && !whole;
             if !fits && splittable {
                 self.split_row(&mut cx, g.start, state, spec, memo, out);
@@ -1430,6 +1571,7 @@ impl Paginator {
     ) {
         *state = self.turn(cx.doc, state, true);
         *spec = self.spec_for(cx.doc, state, memo);
+        self.start_page(cx.doc, state, spec, out);
         cx.floor = 0.0;
         if cx.started && cx.header > 0 && row >= cx.header {
             let mut f = Furniture::default();
@@ -1482,7 +1624,7 @@ impl Paginator {
         let mut from = vec![0usize; row.paras.len()];
         loop {
             let at_top = state.y <= cx.floor + 0.01;
-            let room = spec.body_height() - state.y - state.notes;
+            let room = spec.body_height() - state.bottom - state.y - state.notes;
             let mut avail = room;
             let mut chosen: Option<(RowPart, f32, f32)> = None;
             // The footnotes the lines bring take room too: shrink the part
@@ -1637,6 +1779,11 @@ impl Paginator {
             .placed
             .iter()
             .flat_map(|v| v.iter().map(|(p, _)| *p))
+            .chain(
+                self.placed_img
+                    .iter()
+                    .flat_map(|v| v.iter().map(|(p, i)| if i.float.is_some() { *p } else { 0 })),
+            )
             .max()
             .map_or(1, |p| p + 1);
         let last = last.unwrap_or(total_pages - 1).min(total_pages - 1);
@@ -1718,6 +1865,39 @@ impl Paginator {
     }
 }
 
+/// A float's picture on `page`, centred in the text column, its margin box
+/// starting `y` below the body's top.
+fn push_float(
+    out: &mut Placed,
+    spec: &PageSpec,
+    page: usize,
+    who: (usize, &str),
+    im: &Img,
+    y: f32,
+    edge: FloatEdge,
+) {
+    let Some(rule) = im.float else { return };
+    out.imgs.push((
+        page,
+        PlacedImage {
+            para: who.0,
+            id: who.1.to_owned(),
+            anchor: ImgAnchor::Para,
+            x: spec.left + (spec.body_width() - im.w) / 2.0,
+            y: spec.body_top() + y + im.margin[0],
+            w: im.w,
+            h: im.h,
+            href: im.href.clone(),
+            alt: im.alt.clone(),
+            ord: im.ord,
+            at: im.at,
+            float: Some(PlacedFloat { rule, edge }),
+            chip: im.chip,
+            front: false,
+        },
+    ));
+}
+
 /// Where a picture anchored to a paragraph or a page is: x, y from the
 /// page's top-left, and the page. `at` is the container's left edge and
 /// the top of the space reserved for the pictures (from the body's top),
@@ -1787,6 +1967,9 @@ fn place_anchored(
                 alt: im.alt.clone(),
                 ord: im.ord,
                 at: im.at,
+                float: None,
+                chip: false,
+                front: im.front,
             },
         ));
     }
@@ -1816,6 +1999,9 @@ fn place_line_images(
                 alt: im.alt.clone(),
                 ord: im.ord,
                 at: im.at,
+                float: None,
+                chip: false,
+                front: false,
             },
         ));
     }
@@ -1957,6 +2143,8 @@ impl Paginator {
                         master: doc.first_format.min(doc.formats.len().saturating_sub(1)),
                         first: true,
                         keep: true,
+                        defer: [None; MAX_DEFER],
+                        bottom: 0.0,
                     },
                     None,
                 );
@@ -1991,6 +2179,8 @@ impl Paginator {
                 master: m,
                 first: true,
                 keep: true,
+                defer: st.defer,
+                bottom: 0.0,
             }
         } else {
             Flow {
@@ -2024,6 +2214,8 @@ impl Paginator {
             master,
             first,
             keep: !auto,
+            defer: st.defer,
+            bottom: 0.0,
         }
     }
 

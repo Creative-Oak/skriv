@@ -1479,6 +1479,12 @@ impl Builder<'_> {
                                 Self::push(acc, "\u{FFFC}", cs);
                                 acc.images.push(img);
                             }
+                            Some(img) if img.chip => {
+                                // The anchor of a float: one zero-width
+                                // character, shown as a chip on screen.
+                                Self::push(acc, "\u{FFFC}", cs);
+                                acc.images.push(img);
+                            }
                             Some(img) => acc.images.push(img),
                             None => self.omitted.borrow_mut().images += 1,
                         }
@@ -1554,26 +1560,55 @@ impl Builder<'_> {
         let (vpos, vrel) = (gp("style:vertical-pos"), gp("style:vertical-rel"));
         let wrap = gp("style:wrap");
         let off = |attr| f.attrs.get(attr).and_then(length).unwrap_or(0.0);
+        // A float rule (`skriv:float`): placed by the layout, whatever the
+        // anchor and style say (they hold the placement last worked out).
+        let float = match f.attrs.get("skriv:float") {
+            Some("ht") if anchor != ImgAnchor::AsChar => Some(input::Float::Ht),
+            Some("hb") if anchor != ImgAnchor::AsChar => Some(input::Float::Hb),
+            _ => None,
+        };
+        if float.is_some() {
+            anchor = ImgAnchor::Para;
+        }
+        // A wrap skriv put on the frame (`skriv:wrap`): the file gets it as
+        // a graphic style when saved; until then the frame says it itself.
+        let skriv_wrap = f.attrs.get("skriv:wrap");
+        let wrap = match skriv_wrap {
+            Some("square") => Some("parallel"),
+            Some("topbottom") => Some("none"),
+            Some("behind" | "front") => Some("run-through"),
+            _ => wrap,
+        };
+        let front = skriv_wrap == Some("front")
+            || skriv_wrap.is_none() && gp("style:run-through") == Some("foreground");
+        let chip = float.is_some() || skriv_wrap.is_some();
         // Set against the page rather than the paragraph: fixed to the page.
-        if anchor == ImgAnchor::Para && matches!(vrel, Some("page" | "page-content")) {
+        if float.is_none()
+            && anchor == ImgAnchor::Para
+            && matches!(vrel, Some("page" | "page-content"))
+        {
             anchor = ImgAnchor::Page;
         }
-        let x = match hpos {
+        let x = if float.is_some() { XPos::Center } else { match hpos {
             Some("center") => XPos::Center,
             Some("right" | "outside") => XPos::End,
             Some("left" | "inside") => XPos::From(0.0),
             _ => XPos::From(off("svg:x")),
-        };
-        let y = match vpos {
+        } };
+        let y = if float.is_some() { YPos::From(0.0) } else { match vpos {
             Some("middle") => YPos::Middle,
             Some("bottom") => YPos::End,
             Some("top") => YPos::From(0.0),
             _ => YPos::From(off("svg:y")),
-        };
-        let x_page = matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
-            || anchor == ImgAnchor::Page && hrel != Some("page-content");
-        let y_page = vrel != Some("page-content") && anchor == ImgAnchor::Page;
+        } };
+        let x_page = float.is_none()
+            && (matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
+                || anchor == ImgAnchor::Page && hrel != Some("page-content"));
+        let y_page = float.is_none() && vrel != Some("page-content") && anchor == ImgAnchor::Page;
         Some(input::Img {
+            float,
+            chip,
+            front,
             anchor,
             at,
             w,
@@ -1582,8 +1617,8 @@ impl Builder<'_> {
             x_page,
             y,
             y_page,
-            reserve: anchor == ImgAnchor::Para && wrap != Some("run-through"),
-            wrap: match wrap {
+            reserve: anchor == ImgAnchor::Para && (float.is_some() || wrap != Some("run-through")),
+            wrap: if float.is_some() { input::Wrap::None } else { match wrap {
                 Some("left") => input::Wrap::Left,
                 Some("right") => input::Wrap::Right,
                 Some("parallel") => input::Wrap::Parallel,
@@ -1591,8 +1626,12 @@ impl Builder<'_> {
                 Some("biggest") => input::Wrap::Biggest,
                 Some("run-through") => input::Wrap::RunThrough,
                 _ => input::Wrap::None,
-            },
-            margin: {
+            } },
+            margin: if skriv_wrap == Some("square") {
+                [0.0, input::WRAP_MARGIN, 0.0, input::WRAP_MARGIN]
+            } else if skriv_wrap.is_some() || float.is_some() {
+                [0.0; 4]
+            } else {
                 let all = gp("fo:margin").and_then(length);
                 let side = |n: &str| {
                     gp(&format!("fo:margin-{n}"))

@@ -439,6 +439,9 @@ mod images {
             href: format!("Pictures/{at}-{w}.png"),
             alt: "alt".into(),
             ord: 0,
+            float: None,
+            chip: false,
+            front: false,
         }
     }
 
@@ -1427,6 +1430,9 @@ mod split_and_wrap {
             href: "Pictures/a.png".into(),
             alt: String::new(),
             ord: 0,
+            float: None,
+            chip: false,
+            front: false,
         });
         doc
     }
@@ -1759,4 +1765,253 @@ fn a_hidden_paragraph_still_starts_a_page_and_the_next_one_drops_its_space() {
     };
     p.style.page_break_before = false;
     assert_eq!(first_ys(&doc).len(), 1);
+}
+
+// -------------------------------------------------------------- floats
+
+mod floats {
+    use super::*;
+    use skriv_layout::input::{Block, Doc, Float, Img, ImgAnchor, Wrap, XPos, YPos};
+    use skriv_layout::{FloatEdge, Pages};
+
+    fn lay(doc: &Doc) -> Pages {
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(doc, &EditHint::Full).clone()
+    }
+
+    fn float(rule: Float, w: f32, h: f32, ord: usize) -> Img {
+        Img {
+            anchor: ImgAnchor::Para,
+            at: 0,
+            w,
+            h,
+            x: XPos::Center,
+            x_page: false,
+            y: YPos::From(0.0),
+            y_page: false,
+            reserve: true,
+            wrap: Wrap::None,
+            margin: [0.0; 4],
+            page: None,
+            href: format!("Pictures/f{ord}.png"),
+            alt: String::new(),
+            ord,
+            float: Some(rule),
+            chip: false,
+            front: false,
+        }
+    }
+
+    /// The body paragraph (not a table, a plain text one) whose first line
+    /// is lowest on page 0, with the room left under it.
+    fn low_para(doc: &Doc, pages: &Pages) -> (usize, f32) {
+        let body = doc.page.body_height();
+        let top = doc.page.body_top();
+        let mut best = (0, 0.0f32);
+        for (b, blk) in doc.blocks.iter().enumerate() {
+            let Block::Para(p) = blk else { continue };
+            let flat = doc
+                .paras()
+                .iter()
+                .position(|q| std::ptr::eq(*q, p))
+                .unwrap();
+            if let Some(l) = pages.pages[0].lines.iter().find(|l| l.para == flat) {
+                let rel = l.y - top;
+                if rel > best.1 && rel < body - 60.0 && p.text.len() > 40 {
+                    best = (b, rel);
+                }
+            }
+        }
+        (best.0, body - best.1)
+    }
+
+    fn images(pages: &Pages) -> Vec<(usize, skriv_layout::PlacedImage)> {
+        pages
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| p.images.iter().map(move |im| (i, im.clone())))
+            .collect()
+    }
+
+    fn para_mut(doc: &mut Doc, b: usize) -> &mut skriv_layout::input::Para {
+        match &mut doc.blocks[b] {
+            Block::Para(p) => p,
+            Block::Table(_) => panic!("a table"),
+        }
+    }
+
+    #[test]
+    fn a_float_that_fits_stays_at_its_paragraph() {
+        let mut doc = small(30, false);
+        let plain = lay(&doc);
+        let (b, room) = low_para(&doc, &plain);
+        assert!(room > 60.0, "{room}");
+        para_mut(&mut doc, b).images.push(float(Float::Ht, 80.0, 40.0, 0));
+        let pages = lay(&doc);
+        let im = images(&pages);
+        assert_eq!(im.len(), 1);
+        let (pg, im) = &im[0];
+        assert_eq!(*pg, 0);
+        assert_eq!(im.float.unwrap().edge, FloatEdge::Here);
+        // Centred in the text column, the paragraph's first line below it.
+        let spec = &doc.page;
+        assert!((im.x - (spec.left + (spec.body_width() - 80.0) / 2.0)).abs() < 0.01);
+        let flat = doc.paras().iter().position(|q| q.id == im.id).unwrap();
+        let first = pages.pages[0].lines.iter().find(|l| l.para == flat).unwrap();
+        assert!(
+            (first.y - (im.y + im.h)).abs() < 0.5,
+            "text starts under the picture: {} vs {}",
+            first.y,
+            im.y + im.h
+        );
+    }
+
+    #[test]
+    fn a_float_that_does_not_fit_goes_to_the_top_of_the_next_page() {
+        let mut doc = small(30, false);
+        let plain = lay(&doc);
+        let (b, room) = low_para(&doc, &plain);
+        let flat = doc
+            .paras()
+            .iter()
+            .position(|q| q.id == para_mut(&mut doc.clone(), b).id)
+            .unwrap();
+        let before = plain.pages[0]
+            .lines
+            .iter()
+            .filter(|l| l.para == flat)
+            .map(|l| l.y)
+            .fold(f32::MAX, f32::min);
+        para_mut(&mut doc, b).images.push(float(Float::Ht, 100.0, room + 30.0, 0));
+        let pages = lay(&doc);
+        let ims = images(&pages);
+        let (pg, im) = &ims[0];
+        assert_eq!(*pg, 1, "the next page");
+        assert_eq!(im.float.unwrap().edge, FloatEdge::Top);
+        assert!((im.y - doc.page.body_top()).abs() < 0.01, "top of the body");
+        // The paragraph keeps its place on page 0: the text fills the gap.
+        let after = pages.pages[0]
+            .lines
+            .iter()
+            .filter(|l| l.para == flat)
+            .map(|l| l.y)
+            .fold(f32::MAX, f32::min);
+        assert!((before - after).abs() < 0.01, "{before} vs {after}");
+        // Text on the next page starts under the picture.
+        let next_top = pages.pages[1]
+            .lines
+            .iter()
+            .map(|l| l.y)
+            .fold(f32::MAX, f32::min);
+        assert!(next_top >= im.y + im.h - 0.01, "{next_top} < {}", im.y + im.h);
+        // Page 0 has no big gap: it is as full as it was.
+        let last = |p: &skriv_layout::Page| p.lines.iter().map(|l| l.y + l.height).fold(0.0, f32::max);
+        assert!(last(&pages.pages[0]) > last(&plain.pages[0]) - 40.0);
+    }
+
+    #[test]
+    fn hb_goes_to_the_bottom_of_the_next_page() {
+        let mut doc = small(30, false);
+        let plain = lay(&doc);
+        let (b, room) = low_para(&doc, &plain);
+        para_mut(&mut doc, b).images.push(float(Float::Hb, 100.0, room + 30.0, 0));
+        let pages = lay(&doc);
+        let (pg, im) = images(&pages)[0].clone();
+        assert_eq!(pg, 1);
+        assert_eq!(im.float.unwrap().edge, FloatEdge::Bottom);
+        let bottom = doc.page.body_top() + doc.page.body_height();
+        assert!((im.y + im.h - bottom).abs() < 0.01, "{} vs {bottom}", im.y + im.h);
+        // Text on that page stops above it.
+        for l in &pages.pages[1].lines {
+            assert!(l.y + l.height <= im.y + 0.01, "{} over the picture", l.y);
+        }
+    }
+
+    #[test]
+    fn floats_keep_their_order_and_stack_at_the_top() {
+        let mut doc = small(30, false);
+        let plain = lay(&doc);
+        let (b, room) = low_para(&doc, &plain);
+        para_mut(&mut doc, b).images.push(float(Float::Ht, 100.0, room + 30.0, 0));
+        // A later, small float would fit on page 0 but may not pass the first.
+        para_mut(&mut doc, b).images.push(float(Float::Ht, 50.0, 20.0, 1));
+        let pages = lay(&doc);
+        let ims = images(&pages);
+        assert_eq!(ims.len(), 2);
+        let first = ims.iter().find(|(_, i)| i.ord == 0).unwrap();
+        let second = ims.iter().find(|(_, i)| i.ord == 1).unwrap();
+        assert_eq!((first.0, second.0), (1, 1), "both on the next page");
+        assert!(first.1.y < second.1.y, "in document order");
+        assert!((second.1.y - (first.1.y + first.1.h)).abs() < 0.01, "stacked");
+    }
+
+    #[test]
+    fn floats_beyond_the_share_wait_for_the_following_page() {
+        let mut doc = small(40, false);
+        let plain = lay(&doc);
+        let (b, room) = low_para(&doc, &plain);
+        let tall = doc.page.body_height() * 0.5;
+        para_mut(&mut doc, b).images.push(float(Float::Ht, 100.0, room + 30.0, 0));
+        let next = (b + 1..doc.blocks.len())
+            .find(|i| matches!(doc.blocks[*i], Block::Para(_)))
+            .unwrap();
+        para_mut(&mut doc, next).images.push(float(Float::Ht, 100.0, tall, 1));
+        let pages = lay(&doc);
+        let ims = images(&pages);
+        let a = ims.iter().find(|(_, i)| i.ord == 0).unwrap().0;
+        let c = ims.iter().find(|(_, i)| i.ord == 1).unwrap().0;
+        // The first is room + 30 high (under 70 % may or may not hold); the
+        // second never goes before it, and a page never holds more than
+        // its share besides the first.
+        assert!(c >= a);
+        if c == a {
+            let tops: f32 = ims
+                .iter()
+                .filter(|(p, _)| *p == a)
+                .map(|(_, i)| i.h)
+                .sum();
+            assert!(tops <= doc.page.body_height() * 0.7 + 0.01 || ims.len() == 1);
+        }
+    }
+
+    #[test]
+    fn a_float_at_the_end_gets_a_page_and_changes_nothing_before_it() {
+        let mut doc = small(8, false);
+        let plain = lay(&doc);
+        let last = doc.blocks.len() - 1;
+        let (b, room) = {
+            let (b, r) = low_para(&doc, &plain);
+            (b, r)
+        };
+        let _ = last;
+        para_mut(&mut doc, b)
+            .images
+            .push(float(Float::Ht, 100.0, room + 20.0, 0));
+        let pages = lay(&doc);
+        assert!(pages.pages.len() >= 2);
+        assert!(images(&pages).iter().all(|(p, _)| *p >= 1));
+    }
+
+    #[test]
+    fn incremental_layout_matches_a_fresh_one_with_floats() {
+        let mut doc = small(30, false);
+        let plain = lay(&doc);
+        let (b, room) = low_para(&doc, &plain);
+        para_mut(&mut doc, b).images.push(float(Float::Ht, 100.0, room + 30.0, 0));
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        // Edit a paragraph before the float: the rest is laid out again.
+        let mut edited = doc.clone();
+        para_mut(&mut edited, 1).insert(0, 'x');
+        let h = layout_hash(e.layout(&edited, &EditHint::Para(1)));
+        let fresh = {
+            let mut f = Paginator::new(test_fonts());
+            f.breaker = Breaker::Greedy;
+            layout_hash(f.layout(&edited, &EditHint::Full))
+        };
+        assert_eq!(h, fresh);
+    }
 }

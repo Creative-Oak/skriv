@@ -162,7 +162,8 @@ xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" \
 xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
 xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
 xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" \
-xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"";
+xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
+xmlns:skriv=\"urn:skriv:xmlns:odf:1.0\"";
 
 fn font_decls(fonts: &[String]) -> String {
     if fonts.is_empty() {
