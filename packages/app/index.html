@@ -86,10 +86,6 @@
       </div>
 
       <div class="body">
-        <nav class="outline" id="outline" aria-label="Indhold" data-region="outline" hidden>
-          <span class="outline-head">Indhold</span>
-          <ol id="outline-list"></ol>
-        </nav>
         <div class="main-wrap">
         <search class="find" id="find" aria-label="Søg og erstat" data-region="find" hidden>
           <div class="find-row">
@@ -120,6 +116,11 @@
           </div>
           <p class="find-error" id="find-r-error" hidden></p>
         </search>
+        <div class="viewport">
+        <nav class="outline" id="outline" aria-label="Indhold" data-region="outline" hidden>
+          <span class="outline-head">Indhold</span>
+          <ol id="outline-list"></ol>
+        </nav>
         <main class="scroller" id="scroller" aria-label="Dokument" data-region="document">
           <section class="welcome" id="welcome" aria-labelledby="welcome-h">
             <div class="resume" id="resume" hidden>
@@ -143,6 +144,7 @@
             <div class="overlay" aria-hidden="true"></div>
           </div>
         </main>
+        </div>
         <div class="pill" id="pill" role="toolbar" aria-label="Typografi og tekst" data-region="toolbar" hidden>
           <button type="button" class="style-btn" id="style-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="style-menu">
             <span class="aa" aria-hidden="true">Aa</span>
@@ -211,7 +213,7 @@
       <dialog class="keys" id="keys-dialog" aria-labelledby="keys-h">
         <div class="keys-head">
           <h2 id="keys-h">Tastaturgenveje</h2>
-          <button type="button" class="primary" data-close>Luk</button>
+          <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
         </div>
         <p class="keys-note">På en Mac bruges Cmd i stedet for Ctrl. Genvejene virker i dokumentet, medmindre andet er nævnt.</p>
         <table>
@@ -262,6 +264,7 @@
         <form id="para-form" novalidate>
           <div class="keys-head">
             <h2 id="para-h">Afsnit</h2>
+            <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
           </div>
           <p class="para-error" id="para-error" hidden></p>
           <fieldset>
@@ -330,6 +333,7 @@
         <form id="page-form" novalidate>
           <div class="keys-head">
             <h2 id="page-h">Sideopsætning</h2>
+            <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
           </div>
           <p id="ps-scope"></p>
           <p class="para-error" id="ps-error" hidden></p>

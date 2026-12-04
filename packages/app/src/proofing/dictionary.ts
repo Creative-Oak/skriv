@@ -10,6 +10,10 @@
 
 import { cleanWord } from './personal'
 
+/** Birk's lucide `x`, the same markup as the dialogs in index.html. */
+const X_ICON =
+  '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>'
+
 export interface DictionaryHost {
   list(): readonly string[]
   add(word: string): Promise<void>
@@ -43,8 +47,10 @@ export class DictionaryDialog {
     h.textContent = 'Personlig ordbog'
     const close = document.createElement('button')
     close.type = 'button'
-    close.className = 'primary'
-    close.textContent = 'Luk'
+    close.className = 'dialog-x'
+    close.setAttribute('aria-label', 'Luk')
+    close.title = 'Luk (Esc)'
+    close.innerHTML = X_ICON
     close.addEventListener('click', () => {
       el.close()
       this.finish(el)

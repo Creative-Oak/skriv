@@ -154,6 +154,7 @@ export function pageSetupDialog(
     announce('Sideopsætning ændret')
   })
   $('ps-cancel').addEventListener('click', () => dlg.close())
+  dlg.querySelector('.dialog-x')?.addEventListener('click', () => dlg.close())
 
   dlg.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return
