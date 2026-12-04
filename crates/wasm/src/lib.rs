@@ -1381,6 +1381,62 @@ mod tests {
 
     /// Superscript and subscript, indents, spacing, line spacing, tabs and a
     /// page break through the session's API, and what `page()` tells the view.
+    /// Writes an ODT with every paragraph-layout property set, for a person to
+    /// open in LibreOffice (see docs/phase1/m3-formatting.md):
+    /// `SKRIV_SAMPLE_OUT=/tmp/layout.odt cargo test -p skriv-wasm -- --ignored sample_for_libreoffice`.
+    #[test]
+    #[ignore = "writes a file for a manual check"]
+    fn sample_for_libreoffice() {
+        let out = std::env::var("SKRIV_SAMPLE_OUT").expect("SKRIV_SAMPLE_OUT");
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flats: Vec<usize> = (0..s.para_count())
+            .filter(|f| s.editable(*f) && !s.in_table(*f) && s.para_text(*f).chars().count() > 25)
+            .take(7)
+            .collect();
+        assert!(flats.len() >= 7);
+        let mut now = 100.0;
+        let mut set = |s: &mut Session, f: usize, json: &str| {
+            now += 100.0;
+            let v: serde_json::Value =
+                serde_json::from_str(&s.set_paragraph(f, f, json, now)).unwrap();
+            assert_eq!(v["ok"], true, "{v}");
+        };
+        set(
+            &mut s,
+            flats[0],
+            r#"{"line": {"kind": "percent", "value": 150}}"#,
+        );
+        set(
+            &mut s,
+            flats[1],
+            r#"{"line": {"kind": "exact", "value": 24}}"#,
+        );
+        set(
+            &mut s,
+            flats[2],
+            r#"{"line": {"kind": "atleast", "value": 30}}"#,
+        );
+        set(&mut s, flats[3], r#"{"left": 2, "right": 2, "first": 1}"#);
+        set(
+            &mut s,
+            flats[4],
+            r#"{"left": 3, "first": -1.5, "before": 1, "after": 1}"#,
+        );
+        s.set_tab_stop(flats[5], flats[5], 6.0, "right", 900.0);
+        s.set_tab_stop(flats[5], flats[5], 3.0, "center", 910.0);
+        s.insert_tab(flats[5], 5, 920.0);
+        s.insert_tab(flats[5], 7, 930.0);
+        s.format(flats[6], 0, flats[6], 3, 4, true, 940.0);
+        s.format(flats[6], 5, flats[6], 8, 5, true, 950.0);
+        s.insert_page_break(flats[6], 12, 960.0);
+        std::fs::write(out, s.save().ok().unwrap()).unwrap();
+    }
+
     #[test]
     fn paragraph_layout_reaches_the_lines_the_view_draws() {
         let mut s = session();

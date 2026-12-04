@@ -316,3 +316,10 @@ No pushing or GitHub repo creation unless asked.
   from the keyboard (m10); spelling suggestions ranked across Danish and
   English by a typing distance (m4); axe in both themes (m7).
   - Next: the deferred Spike 2 manual runs (screen readers first).
+- 2026-12-04: Paragraph layout controls (m3).
+  - Line spacing, indents (also +/- 1.25 cm), space before/after, tab stops,
+    Ctrl/Cmd+Enter page break, keep with next / lines together and
+    superscript/subscript, through the core, layout, drawing, print, clipboard
+    (skriv to skriv) and saved ODT; the "Afsnit…" dialog and Formatér / Indsæt
+    items. LibreOffice reads the saved properties back (m3-formatting).
+  - Tab in body text now types a tab; F6 and Shift+Tab leave the text.

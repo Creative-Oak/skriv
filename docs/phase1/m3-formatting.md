@@ -313,3 +313,48 @@ plain text. Pasting 50 formatted paragraphs (5 headings) into the 100-page
 letter, Chromium: 64 ms for the event (core 68 ms on a second paste), no full
 derive. A paste that needs a list style the document lacks adds one and
 derives the whole document, as making a list does.
+
+## Paragraph layout
+
+Line spacing (single, 1.15, 1.5, double, exactly and at least N pt), left,
+right, first-line and hanging indents, space before and after, tab stops
+(left, centre, right, decimal), a page break before a paragraph, keep with next
+and keep lines together, and raised and lowered text. All of it is direct
+formatting: `fo:line-height` / `style:line-height-at-least`, `fo:margin-*`,
+`fo:text-indent`, `style:tab-stops`, `fo:break-before`, `fo:keep-with-next`,
+`fo:keep-together` and `style:text-position` ("super 58%", "sub 58%").
+
+- **Core.** `crates/editor/src/parafmt.rs`: one `ParaChange` (lengths in cm; a
+  field left out stays, `null` goes back to the style) over a range of
+  paragraphs is one undo step; nonsense (out of range, wrong type) is refused
+  with nothing changed. Tab stops are one Δ key holding the element, so they
+  survive import and export unchanged.
+- **Layout.** Explicit stops win over the default every 1.25 cm; the nearest
+  style in the chain that has any `style:tab-stops` is used whole (LibreOffice
+  merges parent and child stops: a difference). Positions are from the left
+  indent. Raised runs are drawn at 58 % size, lifted (lowered) 0.33 of the font size
+ ; `Run.raise` carries it to the view and to print.
+- **UI.** Formatér: Hævet skrift, Sænket skrift, Linjeafstand (submenu),
+  Forøg/Formindsk indrykning, afstand før/efter, and "Afsnit…" (a modal dialog:
+  indents, spacing, line spacing, page breaking, tabs; one undo step; Escape
+  closes and focus returns to the text). Indsæt: Sideskift. Shortcuts:
+  Ctrl/Cmd+Enter, Ctrl/Cmd+Shift+= (raise), Ctrl/Cmd+= (lower). Tab in a
+  paragraph that is not a list item or in a table types a tab; Shift+Tab and F6
+  leave the text.
+- **Not done.** Leaders and other `style:tab-stop` attributes are dropped when
+  stops are edited; tabs are not carried by the clipboard (a pasted tab becomes
+  a space) and the HTML flavour carries no paragraph layout (skriv to skriv does);
+  a justified paragraph with tabs is broken greedily, not by Knuth-Plass; a tab
+  at the end of a line does not hang into the margin.
+
+**Verification.** `cargo test -p skriv-editor tests::parafmt` (per property:
+set, reset, undone, several paragraphs in one undo step, refused, save and
+reopen), `tests::paste` (layout travels with whole paragraphs), layout
+`engine.rs` (tab stops, super/subscript), and `skriv-wasm`
+`paragraph_layout_reaches_the_lines_the_view_draws` (runs carry the raise;
+indents, spacing and line spacing move lines). `paragraph.spec.ts`: the dialog,
+the menus, the shortcuts, axe. LibreOffice: `SKRIV_SAMPLE_OUT=x.odt cargo test
+-p skriv-wasm -- --ignored sample_for_libreoffice` writes a file with each
+property set; `soffice --headless --convert-to pdf` lays it out (the page
+break starts page 2, in the middle of the split paragraph) and
+`--convert-to odt:writer8` writes every property back (lengths in inches).
