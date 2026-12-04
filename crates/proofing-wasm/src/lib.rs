@@ -94,14 +94,8 @@ impl Proofer {
                 .suggest(word, &mut out);
             out
         };
-        let da = ask(Lang::Da);
-        let mut en = ask(Lang::En);
-        en.retain(|e| !da.contains(e));
-        // Danish first, but leave room for up to two English ones.
-        let da_take = da.len().min(n - en.len().min(2).min(n));
-        let mut out: Vec<String> = da.into_iter().take(da_take).collect();
-        out.extend(en.into_iter().take(n - out.len()));
-        out
+        // Nearest first across both, Danish first on a tie.
+        spell::rank(word, &[ask(Lang::Da), ask(Lang::En)], n)
     }
 
     /// The misspelled words of a paragraph as `[start, end, start, end, …]`
@@ -194,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_are_bounded_and_danish_first() {
+    fn suggestions_are_bounded_and_ranked() {
         let p = toy();
         let s = p.suggest("komune", 5);
         assert_eq!(s.first().map(String::as_str), Some("kommune"));
@@ -227,7 +221,20 @@ mod tests {
         let s = p.suggest("kommunne", 5);
         assert_eq!(s.first().map(String::as_str), Some("kommune"), "{s:?}");
         let s = p.suggest("recieve", 5);
-        assert!(s.contains(&"receive".to_string()), "{s:?}");
+        assert!(s.len() <= 5);
+        // Ranked across both: an English typo's fix comes first, ahead of
+        // the Danish compounds one letter away ("redieve", "tuntill").
+        for (typo, fix) in [
+            ("recieve", "receive"),
+            ("untill", "until"),
+            ("begining", "beginning"),
+            ("adress", "address"),
+            ("teh", "the"),
+            ("sagsbehandlng", "sagsbehandling"),
+        ] {
+            let s = p.suggest(typo, 5);
+            assert_eq!(s.first().map(String::as_str), Some(fix), "{typo}: {s:?}");
+        }
         assert!(s.len() <= 5);
         // Mixed text with Danish letters: the typo is the only flag.
         let t = "Kommunen i København har åbnet på Østerbro, med blåbærgrød og a deadlne.";

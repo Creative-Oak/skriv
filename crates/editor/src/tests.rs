@@ -1535,6 +1535,17 @@ fn every_corpus_file_reopens_from_its_snapshot() {
 /// The letter's footnote, as the file has it.
 const LETTER_NOTE: &str = "<text:note text:id=\"ftn0\" text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p text:style-name=\"Footnote\">Jf. byggelovens § 16.</text:p></text:note-body></text:note>";
 
+/// The citation note `id` shows.
+fn noted_label(ed: &Editor, id: &str) -> String {
+    ed.input()
+        .paras()
+        .iter()
+        .flat_map(|p| &p.notes)
+        .find(|n| n.id == id)
+        .map(|n| n.label.clone())
+        .expect("the note")
+}
+
 /// The paragraph that cites the letter's footnote.
 fn noted(ed: &Editor) -> usize {
     ed.input()
@@ -1579,11 +1590,14 @@ fn inserting_a_footnote_numbers_it_and_undoes() {
     let flat = long_para(&ed, 40);
     let out = ed.insert_note((flat, 10), false, 0.0);
     assert!(out.ok, "{:?}", out.error);
-    // The caret is after the citation, which shows the next number.
+    // The caret is after the citation. The note comes before the letter's
+    // own footnote, so it is 1 and that one 2 now (as LibreOffice numbers).
     assert_eq!(out.caret, (flat, 11));
+    let old = noted_label(&ed, "ftn0");
+    assert_eq!(old, "2");
     let p = &ed.input().paras()[flat];
     let n = p.notes.last().expect("the note");
-    assert_eq!((n.label.as_str(), n.id.as_str()), ("2", "ftn1"));
+    assert_eq!((n.label.as_str(), n.id.as_str()), ("1", "ftn1"));
     assert_eq!(n.paras.len(), 1);
     assert!(n.paras[0].text.is_empty());
     assert_eq!(ed.note_text(flat, p.notes.len() - 1).as_deref(), Some(""));
@@ -1610,16 +1624,18 @@ fn inserting_a_footnote_numbers_it_and_undoes() {
     assert!(saved.content_xml.contains(LETTER_NOTE));
     assert!(saved.content_xml.contains("text:id=\"ftn1\""));
     let mut back = save_and_reopen(&mut ed);
+    assert_eq!(noted_label(&back, "ftn1"), "1");
+    assert_eq!(noted_label(&back, "ftn0"), "2");
     let flat = back
         .input()
         .paras()
         .iter()
-        .position(|p| p.notes.iter().any(|n| n.label == "2"))
+        .position(|p| p.notes.iter().any(|n| n.id == "ftn1"))
         .expect("the new note after reopening");
     let k = back.input().paras()[flat]
         .notes
         .iter()
-        .position(|n| n.label == "2")
+        .position(|n| n.id == "ftn1")
         .unwrap();
     assert_eq!(
         back.note_text(flat, k).as_deref(),
@@ -1634,8 +1650,11 @@ fn inserting_a_footnote_numbers_it_and_undoes() {
         ed.input().paras()[flat]
             .notes
             .iter()
-            .all(|n| n.label != "2")
+            .all(|n| n.id != "ftn1")
     );
+    // The letter's footnote is 1 again, on the page too.
+    assert_eq!(noted_label(&ed, "ftn0"), "1");
+    assert_eq!(ed.pages().pages[0].notes.texts[0], "1");
     assert_eq!(ed.pages().pages.len(), before);
     assert!(ed.redo().ok);
     assert!(ed.redo().ok);
@@ -1643,8 +1662,9 @@ fn inserting_a_footnote_numbers_it_and_undoes() {
         ed.input().paras()[flat]
             .notes
             .iter()
-            .any(|n| n.label == "2")
+            .any(|n| n.id == "ftn1" && n.label == "1")
     );
+    assert_eq!(noted_label(&ed, "ftn0"), "2");
     let _ = back.undo();
 }
 
@@ -1694,7 +1714,8 @@ fn endnotes_go_on_pages_after_the_body() {
         .find(|n| n.endnote)
         .expect("the endnote")
         .clone();
-    assert_eq!((n.label.as_str(), n.id.as_str()), ("1", "edn0"));
+    // The letter numbers endnotes in lower-case roman numerals.
+    assert_eq!((n.label.as_str(), n.id.as_str()), ("i", "edn0"));
     let k = ed.input().paras()[flat]
         .notes
         .iter()

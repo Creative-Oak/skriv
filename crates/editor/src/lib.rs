@@ -261,6 +261,11 @@ pub struct Editor {
     /// An edit inside a paragraph changed how many note paragraphs follow
     /// the body: the layout must renumber the notes after it.
     notes_shifted: bool,
+    /// How the document numbers its notes, and the citation each note
+    /// shows (its number in the sequence): kept current by
+    /// [`Editor::renumber_notes`] after every edit.
+    numbering: from_model::NoteNumbering,
+    note_labels: from_model::NoteLabels,
     /// How often the document was derived in pieces ([`Editor::sync`]) and
     /// whole, since opening (diagnosis and tests).
     derivations: (usize, usize),
@@ -624,6 +629,7 @@ impl Editor {
             Some(bytes) => LoroFlowDocument::load(bytes, fresh_peer()),
         };
         let styles = odt.doc.styles.clone();
+        let numbering = from_model::NoteNumbering::of(&styles);
         let (input, omitted) = from_model::shell(&styles, &masters);
         let places = Places::default();
         let mut undo = UndoManager::new(&crdt.doc);
@@ -664,6 +670,8 @@ impl Editor {
             derivations: (0, 0),
             note_sigs: HashMap::new(),
             notes_shifted: false,
+            numbering,
+            note_labels: from_model::NoteLabels::new(),
             #[cfg(debug_assertions)]
             verify: cfg!(test),
         };
@@ -1884,7 +1892,13 @@ impl Editor {
         let lookup = |id: &str| crdt.note_body(id);
         let (mp, created) = self.exporter.para(&lp, &self.base, &lookup);
         self.styles.content_automatic.extend(created);
-        let np = from_model::para(&self.styles, &mp, old.label.clone(), old.list_indent);
+        let np = from_model::para(
+            &self.styles,
+            &mp,
+            old.label.clone(),
+            old.list_indent,
+            &self.note_labels,
+        );
         // What the paragraph leaves out may have changed (a comment deleted).
         let top = self.top_at(flat);
         let missing = |ed: &Editor, p: &input::Para| {
@@ -2035,6 +2049,8 @@ impl Editor {
         self.input.blocks = blocks;
         self.note_sigs = self.crdt.note_sigs();
         self.notes_shifted = false;
+        self.numbering = from_model::NoteNumbering::of(&self.styles);
+        self.renumber_notes();
         self.sum_omitted();
         // Everything is fresh: whatever the events said is settled.
         self.crdt.take_touched();
@@ -2049,8 +2065,12 @@ impl Editor {
             self.exporter
                 .nodes(std::slice::from_ref(node), &self.base, &lookup);
         self.styles.content_automatic.extend(created);
-        let (blocks, mut omitted) =
-            from_model::blocks(&self.styles, self.input.page.body_width(), &blocks);
+        let (blocks, mut omitted) = from_model::blocks(
+            &self.styles,
+            self.input.page.body_width(),
+            &blocks,
+            &self.note_labels,
+        );
         let (mut paras, mut missing) = (0, 0);
         for p in blocks.iter().flat_map(input::Block::paras) {
             paras += 1;
@@ -2379,6 +2399,13 @@ impl Editor {
         // events about them are settled.
         self.crdt.take_touched();
         self.notes_shifted = false;
+        // A note inserted, deleted or moved: the ones after it show new
+        // numbers, so their pages are laid out again.
+        let hint = if self.renumber_notes() {
+            EditHint::Full
+        } else {
+            hint
+        };
         let dirty = self.relayout(&hint);
         #[cfg(debug_assertions)]
         if self.verify
@@ -2412,6 +2439,33 @@ impl Editor {
             structural,
             caret,
         }
+    }
+
+    /// Give every note the number it has in the document's sequence now:
+    /// the paragraphs citing a note whose number changed are derived again.
+    /// True if any was.
+    fn renumber_notes(&mut self) -> bool {
+        let want = from_model::note_labels(&self.input.blocks, &self.numbering);
+        if want == self.note_labels {
+            return false;
+        }
+        self.note_labels = want;
+        let stale: Vec<usize> = self
+            .input
+            .all_paras()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.notes
+                    .iter()
+                    .any(|n| self.note_labels.get(&n.id).is_some_and(|l| *l != n.label))
+            })
+            .map(|(f, _)| f)
+            .collect();
+        for f in &stale {
+            self.rederive(*f);
+        }
+        !stale.is_empty()
     }
 
     /// Lay out again and return the pages whose content changed.

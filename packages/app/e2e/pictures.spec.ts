@@ -399,6 +399,51 @@ test.describe('alternative text', () => {
     await page.locator('#alt-save').click()
     await expect(page.getByRole('img', { name: NO_ALT })).toHaveCount(1)
   })
+
+  test('Indsæt › Billedstørrelse… sets the size in cm from the keyboard, keeping the aspect', async ({
+    app,
+    page,
+  }) => {
+    const img = await withPicture(app, 'Første')
+    const b = await sizeOf(img)
+    await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
+    await page.locator('#insert-btn').click()
+    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billedstørrelse…' }).click()
+    const w = page.locator('#pic-w')
+    const h = page.locator('#pic-h')
+    await expect(w).toBeFocused()
+    const w0 = Number(await w.inputValue())
+    const h0 = Number(await h.inputValue())
+    expect(w0).toBeGreaterThan(0)
+    // The picture is twice as wide as it is high: the height follows.
+    await w.fill(`${w0 * 2}`)
+    await expect(h).toHaveValue(`${Math.round(h0 * 2 * 100) / 100}`)
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#alt-editor')).toBeHidden()
+    await expect.poll(async () => (await sizeOf(img)).w).toBeGreaterThan(b.w * 1.9)
+    const big = await sizeOf(img)
+    expect(Math.abs(big.w / big.h - b.w / b.h)).toBeLessThan(0.02)
+    // The text was not touched: one undo step takes the size back.
+    await expect(page.locator('#doc .flow img[alt="Første"]')).toHaveCount(1)
+    await app.undo.click()
+    await expect.poll(async () => (await sizeOf(img)).w).toBeLessThan(b.w * 1.1)
+
+    // Without "Bevar forholdet" each side is its own; nonsense is refused.
+    await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
+    await page.locator('#insert-btn').click()
+    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billedstørrelse…' }).click()
+    await page.getByLabel('Bevar forholdet').uncheck()
+    await h.fill('0')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#alt-editor')).toBeVisible()
+    await expect(h).toBeFocused()
+    await h.fill(`${h0 * 2}`)
+    await expect(w).toHaveValue(`${w0}`)
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#alt-editor')).toBeHidden()
+    await expect.poll(async () => (await sizeOf(img)).h).toBeGreaterThan(b.h * 1.9)
+    expect(Math.abs((await sizeOf(img)).w - b.w)).toBeLessThan(2)
+  })
 })
 
 test.describe('keeping it', () => {

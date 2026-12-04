@@ -155,6 +155,16 @@ Of the native 1.3–3.5 ms, deriving is ≈ 0.2 ms; the rest is the paginator's
 splice (it rebuilds the pages after the edit). `crates/editor/examples/structural.rs`
 measures this.
 
+## Selecting with the mouse (2026-12-04)
+
+A double click selects a word (or a run of spaces or of the same
+punctuation), a triple click the paragraph, and dragging on from there
+extends by words or paragraphs; Shift+click still extends. The clicks are
+counted by the app (within 500 ms and 6 px), since Chromium's
+`PointerEvent.detail` is 0 on `pointerdown`; taps count the same way. The
+caret on a new, empty line now stands where its text will start (it was
+drawn after the line's placeholder space, 3 pt to the right).
+
 ## Not done
 
 - **Formatting** (bold, italic, styles), lists (Enter in a list item adds a

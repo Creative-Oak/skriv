@@ -56,7 +56,8 @@ step in one call to the core; see
 [docs/phase1/m9-find.md](docs/phase1/m9-find.md).
 Pictures can be inserted (Indsæt › Billede…, a dropped image file, a pasted
 image), selected, resized with the corner handles, deleted and given
-alternative text, and they come back after a reload and in LibreOffice; see
+alternative text, and they come back after a reload and in LibreOffice; their
+size can also be set in cm from the keyboard; see
 [docs/phase1/m10-pictures.md](docs/phase1/m10-pictures.md).
 The core is 1.98 MB gzipped (1.44 MB brotli, down from 2.54 MB) and the build
 writes precompressed `.br` and `.gz` files for the host to serve; see

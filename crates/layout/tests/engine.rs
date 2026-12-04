@@ -40,6 +40,40 @@ fn lines_stay_within_the_measure() {
 }
 
 #[test]
+fn an_empty_paragraphs_caret_is_where_its_text_will_start() {
+    use skriv_layout::input::Align;
+    let doc = small(3, false);
+    let mut e = Paginator::new(test_fonts());
+    let width = doc.page.body_width();
+    for align in [Align::Start, Align::Center, Align::End] {
+        let mut full = doc.paras()[0].clone();
+        full.style.align = align;
+        let mut empty = full.clone();
+        empty.text.clear();
+        empty.spans.clear();
+        let b = e.para_box(&empty, width);
+        assert_eq!(b.lines.len(), 1);
+        assert_eq!(b.lines[0].carets.len(), 1);
+        let caret = b.lines[0].carets[0];
+        if align == Align::Start {
+            // Where the first character of the same paragraph goes (not
+            // after the space an empty line is measured with).
+            let first = e.para_box(&full, width).lines[0].carets[0];
+            assert!((caret - first).abs() < 0.01, "{caret} vs {first}");
+        } else {
+            let mid = full.style.indent_left
+                + (width - full.style.indent_left - full.style.indent_right) / 2.0;
+            let want = if align == Align::Center {
+                mid
+            } else {
+                width - full.style.indent_right
+            };
+            assert!((caret - want).abs() < 0.01, "{align:?}: {caret} vs {want}");
+        }
+    }
+}
+
+#[test]
 fn incremental_layout_equals_a_fresh_one() {
     for justify in [false, true] {
         let mut doc = small(60, justify);

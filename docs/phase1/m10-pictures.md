@@ -177,10 +177,12 @@ in `META-INF/manifest.xml` and the bytes as the part `Pictures/…`.
 
 ## Not done
 
-- **Keyboard resize and move:** the handles are mouse and touch only; there is no key
-  for a size (the size is not in the alt panel). A picture can't be moved by
-  dragging, nor anchored differently (to the paragraph, the page) or wrapped by text:
-  insertion is always as a character. Existing pictures keep whatever they had.
+- **Moving:** a picture can't be moved by dragging, nor anchored differently (to the
+  paragraph, the page) or wrapped by text: insertion is always as a character. Existing
+  pictures keep whatever they had. (Resizing from the keyboard is done: Indsæt ›
+  Billedstørrelse… opens the alternative-text panel with Bredde and Højde in cm,
+  "Bevar forholdet" on by default; Enter saves, as one undo step; a size outside
+  0.1–100 cm is refused and said aloud.)
 - **Cropping, rotation, captions, borders;** EXIF orientation of a JPEG (a rotated
   photo comes in at the pixel size of its file, and the browser may draw it rotated).
 - **Copy and cut of a picture:** the clipboard carries text and blocks; a selected picture

@@ -12,7 +12,7 @@
 //! Footnote and endnote bodies are built as paragraphs (`input::Note`).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 use skriv_model::*;
@@ -378,8 +378,102 @@ fn first_page_layout(styles: &Styles) -> Option<&str> {
         })
 }
 
+/// The citation each note shows, by `text:id`: its number in the
+/// document's sequence ([`note_labels`]). A note not in it shows the
+/// citation the file stored.
+pub type NoteLabels = HashMap<String, String>;
+
+/// How the document numbers its notes, from `text:notes-configuration`:
+/// per class, `style:num-format` and the offset of the first number
+/// (`text:start-value`; LibreOffice writes 0 for notes that start at 1).
+/// `None` where numbering restarts on each page or chapter, which skriv
+/// doesn't follow: those notes show their stored citations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteNumbering {
+    pub footnotes: Option<(String, usize)>,
+    pub endnotes: Option<(String, usize)>,
+}
+
+impl NoteNumbering {
+    /// The document's configuration, or LibreOffice's defaults ("1" for
+    /// footnotes, "i" for endnotes, from the first) where it has none.
+    pub fn of(styles: &Styles) -> NoteNumbering {
+        let mut n = NoteNumbering {
+            footnotes: Some(("1".into(), 0)),
+            endnotes: Some(("i".into(), 0)),
+        };
+        for e in &styles.named {
+            let StyleEntry::Opaque(slot) = e else {
+                continue;
+            };
+            if slot.name.as_deref() != Some("text:notes-configuration") {
+                continue;
+            }
+            let tag = slot.raw.split('>').next().unwrap_or("");
+            let attr = |name: &str| {
+                let key = format!("{name}=\"");
+                tag.find(&key).and_then(|at| {
+                    let v = &tag[at + key.len()..];
+                    v.find('"').map(|end| v[..end].to_owned())
+                })
+            };
+            let rule = match attr("text:start-numbering-at").as_deref() {
+                None | Some("document") => Some((
+                    attr("style:num-format").unwrap_or_else(|| "1".into()),
+                    attr("text:start-value")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0),
+                )),
+                Some(_) => None,
+            };
+            match attr("text:note-class").as_deref() {
+                Some("endnote") => n.endnotes = rule,
+                _ => n.footnotes = rule,
+            }
+        }
+        n
+    }
+}
+
+/// What every automatically numbered note in `blocks` should show: its
+/// place in the document's sequence of notes of its class (notes with a
+/// citation of their own are not counted, as in LibreOffice), in the
+/// document's number format. Notes that have no `text:id` count but get no
+/// entry.
+pub fn note_labels(blocks: &[input::Block], numbering: &NoteNumbering) -> NoteLabels {
+    let mut out = NoteLabels::new();
+    let (mut feet, mut ends) = (0usize, 0usize);
+    for p in blocks.iter().flat_map(input::Block::paras) {
+        for n in p.notes.iter().filter(|n| !n.custom) {
+            let (count, rule) = if n.endnote {
+                (&mut ends, &numbering.endnotes)
+            } else {
+                (&mut feet, &numbering.footnotes)
+            };
+            *count += 1;
+            if let Some((format, start)) = rule
+                && !n.id.is_empty()
+            {
+                out.insert(n.id.clone(), input::number_text(start + *count, format));
+            }
+        }
+    }
+    out
+}
+
+/// Whether some note in `blocks` shows another label than `labels` gives it.
+fn labels_differ(blocks: &[input::Block], labels: &NoteLabels) -> bool {
+    blocks
+        .iter()
+        .flat_map(input::Block::paras)
+        .flat_map(|p| &p.notes)
+        .any(|n| labels.get(&n.id).is_some_and(|l| *l != n.label))
+}
+
 struct Builder<'a> {
     styles: &'a Styles,
+    /// The citations notes show, by ID; none: the stored ones.
+    labels: Option<&'a NoteLabels>,
     body_width: f32,
     omitted: RefCell<Omissions>,
     /// Building a header or footer: page number and count fields are
@@ -397,14 +491,17 @@ struct Builder<'a> {
 /// against `styles`, as it would be built in place: `label` and
 /// `list_indent` are what its list gave it (see [`input::ParaMap`]). For
 /// re-deriving a paragraph after an edit, without rebuilding the document.
+/// Its notes show the citations `labels` gives them.
 pub fn para(
     styles: &Styles,
     p: &Paragraph,
     label: Option<String>,
     list_indent: f32,
+    labels: &NoteLabels,
 ) -> input::Para {
     let b = Builder {
         styles,
+        labels: Some(labels),
         body_width: 0.0,
         omitted: RefCell::default(),
         furniture: false,
@@ -427,10 +524,20 @@ pub fn build_reporting(doc: &Document) -> (input::Doc, Omissions) {
 /// `skriv_odf::Odt::masters`): pages get their own size, margins, header
 /// and footer. Without master pages every page is the first page layout
 /// in the styles, without header or footer.
+///
+/// Notes are numbered in document order ([`note_labels`]), as LibreOffice
+/// does on opening, whatever citations the file stored.
 pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissions) {
     let (mut out, mut omitted) = shell(&doc.styles, masters);
-    let (blocks, more) = blocks(&doc.styles, out.page.body_width(), &doc.body);
-    out.blocks = blocks;
+    let width = out.page.body_width();
+    let (mut body, mut more) = blocks(&doc.styles, width, &doc.body, &NoteLabels::new());
+    // Stored citations that are out of date (a note inserted before them):
+    // built again with the numbers they have now.
+    let labels = note_labels(&body, &NoteNumbering::of(&doc.styles));
+    if labels_differ(&body, &labels) {
+        (body, more) = blocks(&doc.styles, width, &doc.body, &labels);
+    }
+    out.blocks = body;
     omitted.add(&more);
     (out, omitted)
 }
@@ -472,10 +579,17 @@ pub fn shell(styles: &Styles, masters: &[MasterPage]) -> (input::Doc, Omissions)
 /// Each top-level block is converted on its own (a list's numbering starts
 /// again in the next one), so the result for a few blocks is what the same
 /// blocks give inside the whole body. `body_width` is the first page's
-/// ([`shell`]'s `page.body_width()`).
-pub fn blocks(styles: &Styles, body_width: f32, body: &[Block]) -> (Vec<input::Block>, Omissions) {
+/// ([`shell`]'s `page.body_width()`). Notes show the citations `labels`
+/// gives them (where it has none, the stored ones).
+pub fn blocks(
+    styles: &Styles,
+    body_width: f32,
+    body: &[Block],
+    labels: &NoteLabels,
+) -> (Vec<input::Block>, Omissions) {
     let b = Builder {
         styles,
+        labels: Some(labels),
         body_width,
         omitted: RefCell::default(),
         furniture: false,
@@ -527,6 +641,7 @@ fn page_format(styles: &Styles, m: &MasterPage, omitted: &RefCell<Omissions>) ->
     }
     let b = Builder {
         styles,
+        labels: None,
         body_width: spec.body_width(),
         omitted: RefCell::new(Omissions::default()),
         furniture: true,
@@ -578,6 +693,15 @@ struct ListCtx {
 }
 
 impl Builder<'_> {
+    /// The citation note `n` shows: its number in the sequence, or what the
+    /// file stored.
+    fn citation(&self, n: &Note) -> String {
+        n.id()
+            .and_then(|id| self.labels?.get(id))
+            .cloned()
+            .unwrap_or_else(|| n.citation.text.clone())
+    }
+
     fn blocks(&self, v: &[Block], out: &mut Vec<input::Block>, lists: &mut ListCtx) {
         for b in v {
             match b {
@@ -1132,7 +1256,7 @@ impl Builder<'_> {
                         size: cs.size * 0.58,
                         ..cs.clone()
                     };
-                    Self::push(acc, &n.citation.text, &small);
+                    Self::push(acc, &self.citation(n), &small);
                 }
                 Inline::Note(n) => {
                     let mut blocks = Vec::new();
@@ -1148,9 +1272,11 @@ impl Builder<'_> {
                             input::Block::Table(_) => None,
                         })
                         .collect();
+                    let label = self.citation(n);
                     acc.notes.push(input::Note {
                         at: acc.len,
-                        label: n.citation.text.clone(),
+                        label: label.clone(),
+                        custom: n.citation.attrs.get("text:label").is_some(),
                         id: n.id().unwrap_or_default().to_owned(),
                         endnote: n.class() == NoteClass::Endnote,
                         paras,
@@ -1159,7 +1285,7 @@ impl Builder<'_> {
                         size: cs.size * 0.58,
                         ..cs.clone()
                     };
-                    Self::push(acc, &n.citation.text, &small);
+                    Self::push(acc, &label, &small);
                 }
                 // A note we could not read as one: the citation is shown, and
                 // the note's text, tags removed, stands in for its body.
@@ -1195,6 +1321,10 @@ impl Builder<'_> {
                     acc.notes.push(input::Note {
                         at: acc.len,
                         label: cit.to_owned(),
+                        custom: raw
+                            .find("<text:note-citation")
+                            .and_then(|s| raw[s..].find('>').map(|e| &raw[s..s + e]))
+                            .is_some_and(|tag| tag.contains("text:label=")),
                         id: String::new(),
                         endnote: raw.contains("text:note-class=\"endnote\""),
                         paras: vec![self.para(&p, None, 0.0)],

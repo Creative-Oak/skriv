@@ -67,9 +67,10 @@ for the layout.
 - No editing, no saving (milestone 2).
 - No screen-reader check of the viewer; the structure is view B's, which
   Spike 2 has not yet tested with a screen reader either.
-- Dark mode: the UI design has dark boards; the app's colours are tokens
-  but only the light theme is defined.
-- The UI font (IBM Plex Sans) isn't loaded; the app falls back to the
-  system UI font.
+- ~~Dark mode~~ and ~~the UI font~~: done 2026-12-04. The app follows the
+  system's light or dark setting (`prefers-color-scheme`; the chrome's tokens
+  get dark values, the pages stay white paper) and loads IBM Plex Sans 400,
+  500 and 600 (Latin, `@fontsource/ibm-plex-sans`, bundled by Vite). axe
+  runs on every screen in both themes.
 - CI's lint step was already failing on `main` before this work (spike
   result JSON and prototype scripts); not changed here.

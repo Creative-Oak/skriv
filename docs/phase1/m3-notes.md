@@ -222,15 +222,27 @@ replace-all under load; run alone they pass, with or without it.
 cover the body only); a click on a citation number in the note area doesn't
 go to the citation (Indsæt › Tilbage til teksten does).
 
+## Renumbering (2026-12-04)
+
+Notes are numbered in document order, footnotes and endnotes each from
+their own start, in the format the file's `text:notes-configuration` gives
+(`style:num-format`, `text:start-value`; LibreOffice's default for endnotes
+is `i`, `ii`, …). A note inserted before others takes its number and the
+ones after it move up; undo puts them back. A note with its own label
+(`text:label`) keeps it and is not counted. The labels are derived
+(`from_model::note_labels`), so the layout's full and incremental paths
+agree; the stored `text:note-citation` of a note nobody touched is written
+back as it was, and LibreOffice and Word number the notes themselves on
+opening.
+
 ## Not done
 
 - A long note split across pages (LibreOffice does), and the separator for a
   note continued from the page before.
-- Endnotes at the end of a section; endnote and footnote configuration of the
-  file (numbering format, start value, restart per page or chapter, citation
-  styles, the "Endnote" page style): the stored citation is shown instead.
-- Citation numbers are not renumbered when a note is inserted in the middle
-  (LibreOffice renumbers its own on opening; skriv shows what is stored).
+- Endnotes at the end of a section; restart per page or chapter, citation
+  styles and the "Endnote" page style of the file's note configuration (a
+  file that restarts per page or chapter keeps its stored citations).
+- ~~Renumbering~~: done 2026-12-04, see below.
 - Notes in headers, footers, text frames and comments.
 - Notes holding lists or tables are shown but can't be edited.
 

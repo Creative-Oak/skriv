@@ -443,9 +443,15 @@ pub struct Img {
 pub struct Note {
     /// Where the citation sits in the paragraph's text (characters).
     pub at: usize,
-    /// The stored citation text ("1", "iv", "*"), shown before the note.
+    /// The citation shown ("1", "iv", "*"): the note's number in the
+    /// document's sequence (see [`crate::from_model::note_labels`]), or the
+    /// stored citation where it isn't numbered automatically.
     #[serde(default)]
     pub label: String,
+    /// A citation of its own (`text:label`, "*"): not numbered, and not
+    /// counted in the sequence.
+    #[serde(default)]
+    pub custom: bool,
     /// `text:id`: what the note is called in the file.
     #[serde(default)]
     pub id: String,

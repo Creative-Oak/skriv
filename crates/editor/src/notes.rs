@@ -41,31 +41,38 @@ impl Editor {
         })
     }
 
-    /// The citation and `text:id` for a new note of `class`: the next
-    /// number after the ones the document has, and an ID not used yet.
-    fn next_note(&self, class: NoteClass) -> (String, String) {
+    /// The citation and `text:id` for a new note of `class` at `at`: its
+    /// number in the document's sequence there, in the document's format
+    /// (the notes after it are renumbered, see `Editor::renumber_notes`),
+    /// and an ID not used yet.
+    fn next_note(&self, class: NoteClass, at: Pos) -> (String, String) {
         let endnote = class == NoteClass::Endnote;
-        let mut count = 0usize;
-        let mut max = 0usize;
+        let (mut before, mut count) = (0usize, 0usize);
         let mut ids = std::collections::HashSet::new();
-        for p in self.input.paras() {
+        for (f, p) in self.input.paras().iter().enumerate() {
             for n in &p.notes {
                 ids.insert(n.id.clone());
-                if n.endnote == endnote {
+                if n.endnote == endnote && !n.custom {
                     count += 1;
-                    if let Ok(v) = n.label.trim().parse::<usize>() {
-                        max = max.max(v);
+                    if f < at.0 || (f == at.0 && n.at < at.1) {
+                        before += 1;
                     }
                 }
             }
         }
-        let citation = max.max(count) + 1;
+        let rule = if endnote {
+            &self.numbering.endnotes
+        } else {
+            &self.numbering.footnotes
+        };
+        let (format, start) = rule.clone().unwrap_or_else(|| ("1".into(), 0));
+        let citation = skriv_layout::input::number_text(start + before + 1, &format);
         let prefix = if endnote { "edn" } else { "ftn" };
-        let mut k = citation - 1;
+        let mut k = count;
         while ids.contains(&format!("{prefix}{k}")) {
             k += 1;
         }
-        (citation.to_string(), format!("{prefix}{k}"))
+        (citation, format!("{prefix}{k}"))
     }
 
     /// Insert a new, empty footnote (or endnote) at `at`: cited with the
@@ -81,7 +88,7 @@ impl Editor {
         } else {
             NoteClass::Footnote
         };
-        let (citation, id) = self.next_note(class);
+        let (citation, id) = self.next_note(class, at);
         let style = self.note_style(class);
         let mut note = Note::new(class, &id, &citation, style.as_deref());
         // The body's paragraphs live in the notes container, one `note`

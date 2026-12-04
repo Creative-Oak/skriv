@@ -6,6 +6,7 @@
 // uses, the other faces come after it, every file is fetched once, and a
 // face is never missing when a layout needs it.
 
+import type { Page } from '@playwright/test'
 import { expect, MOD, test } from './fixtures'
 
 /** A generated sample whose text is all Liberation Serif Regular. */
@@ -36,6 +37,14 @@ async function hold(page: import('@playwright/test').Page) {
 const used = (page: import('@playwright/test').Page) =>
   page.evaluate(() => JSON.parse(window.skriv.session.needed_faces()) as string[])
 
+/** The document's faces the page has registered (the chrome's IBM Plex Sans left out). */
+function layoutFaces(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      [...document.fonts].filter((f) => f.family.replace(/"/g, '').startsWith('Liberation')).length,
+  )
+}
+
 test.describe('fonts on demand', () => {
   test('a regular-only document draws its first page with one face', async ({ app, page }) => {
     const h = await hold(page)
@@ -43,10 +52,10 @@ test.describe('fonts on demand', () => {
     // The page is up (text drawn) while the other seven faces are still held.
     await expect(page.locator('.flow .r').first()).toBeVisible()
     expect(await used(page)).toEqual([REGULAR])
-    expect(await page.evaluate(() => document.fonts.size)).toBe(1)
+    expect(await layoutFaces(page)).toBe(1)
     h.release()
     // Then the rest come, each file once.
-    await expect.poll(() => page.evaluate(() => document.fonts.size)).toBe(ALL)
+    await expect.poll(() => layoutFaces(page)).toBe(ALL)
     expect([...h.requests].sort()).toEqual([...new Set(h.requests)].sort())
     expect(h.requests.length).toBe(ALL)
   })
@@ -63,7 +72,7 @@ test.describe('fonts on demand', () => {
       'LiberationSans-Regular.ttf',
       REGULAR,
     ])
-    await expect.poll(() => page.evaluate(() => document.fonts.size)).toBe(ALL)
+    await expect.poll(() => layoutFaces(page)).toBe(ALL)
     expect(h.requests.length).toBe(ALL)
   })
 
@@ -102,7 +111,7 @@ test.describe('fonts on demand', () => {
 
   test('bold after the background fetch is applied at once', async ({ app, page }) => {
     await app.open(REGULAR_ONLY)
-    await expect.poll(() => page.evaluate(() => document.fonts.size)).toBe(ALL)
+    await expect.poll(() => layoutFaces(page)).toBe(ALL)
     const p = await app.findPara(20)
     await app.select([p, 5], [p, 0])
     await page.keyboard.press(`${MOD}+b`)

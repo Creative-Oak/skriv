@@ -168,6 +168,7 @@ pub fn note(id: &str, label: &str, at: usize, words: usize) -> Note {
     Note {
         at,
         label: label.into(),
+        custom: false,
         id: id.into(),
         endnote: false,
         paras: vec![p],

@@ -7,6 +7,11 @@
 // own engine; the document lives in Loro; saving keeps every untouched
 // part of the file byte for byte (milestone 2).
 
+// The chrome's typeface (IBM Plex Sans, SIL OFL 1.1), Latin only, in the
+// three weights the chrome uses; Vite serves the files beside the app.
+import '@fontsource/ibm-plex-sans/latin-400.css'
+import '@fontsource/ibm-plex-sans/latin-500.css'
+import '@fontsource/ibm-plex-sans/latin-600.css'
 import './style.css'
 import { announce, keysDialog, regions } from './a11y'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
@@ -88,6 +93,9 @@ const ui = {
   altText: $<HTMLTextAreaElement>('alt-text'),
   altSave: $<HTMLButtonElement>('alt-save'),
   altCancel: $<HTMLButtonElement>('alt-cancel'),
+  picW: $<HTMLInputElement>('pic-w'),
+  picH: $<HTMLInputElement>('pic-h'),
+  picKeep: $<HTMLInputElement>('pic-keep'),
   pictureInput: $<HTMLInputElement>('picture-input'),
   bullets: $<HTMLButtonElement>('bullets'),
   numbers: $<HTMLButtonElement>('numbers'),
@@ -1109,7 +1117,7 @@ addEventListener(
 
 // ------------------------------------------------------------- Indsæt menu
 
-type InsertOp = 'footnote' | 'endnote' | 'go-note' | 'picture' | 'alt-text'
+type InsertOp = 'footnote' | 'endnote' | 'go-note' | 'picture' | 'alt-text' | 'pic-size'
 
 /**
  * The menu's items. "Gå til noten" goes from a citation to its note's text;
@@ -1122,6 +1130,7 @@ const INSERT_ITEMS: [op: InsertOp, label: string][] = [
   ['go-note', 'Gå til noten'],
   ['picture', 'Billede…'],
   ['alt-text', 'Alternativ tekst…'],
+  ['pic-size', 'Billedstørrelse…'],
 ]
 
 ui.insertBtn.addEventListener('click', () => {
@@ -1148,7 +1157,7 @@ function openInsert(): void {
       b.textContent = op === 'go-note' && inNote ? 'Tilbage til teksten' : label
       b.disabled =
         (op === 'go-note' && !inNote && !cited) ||
-        (op === 'alt-text' && !ed.selectedPicture()) ||
+        ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
         // A note can't hold a note.
         ((op === 'footnote' || op === 'endnote') && !!inNote)
       b.addEventListener('click', () => {
@@ -1162,8 +1171,8 @@ function openInsert(): void {
           ui.pictureInput.click()
           return
         }
-        if (op === 'alt-text') {
-          openAltEditor()
+        if (op === 'alt-text' || op === 'pic-size') {
+          openAltEditor(op === 'pic-size')
           return
         }
         // The caret goes into the new, empty note: its text is typed there.
@@ -1245,10 +1254,14 @@ async function insertPictureFiles(files: File[], at: Pos | null): Promise<void> 
   else ed.focus()
 }
 
-/** The alternative text of the selected picture is edited here. */
+/** The alternative text and the size of the selected picture are edited here. */
 let altTarget: PageImage | null = null
 
-function openAltEditor(): void {
+const CM = 72 / 2.54
+/** Points as centimetres, as the size fields show them. */
+const cm = (pt: number) => `${Math.round((pt / CM) * 100) / 100}`
+
+function openAltEditor(size = false): void {
   const pic = editing?.selectedPicture()
   if (!pic) return
   closeFile(false)
@@ -1258,9 +1271,40 @@ function openAltEditor(): void {
   closeInsert(false)
   altTarget = pic.im
   ui.altText.value = pic.im.alt
+  ui.picW.value = cm(pic.im.w)
+  ui.picH.value = cm(pic.im.h)
+  ui.picKeep.checked = true
   ui.altEditor.hidden = false
-  ui.altText.focus()
-  ui.altText.setSelectionRange(ui.altText.value.length, ui.altText.value.length)
+  if (size) {
+    ui.picW.focus()
+    ui.picW.select()
+  } else {
+    ui.altText.focus()
+    ui.altText.setSelectionRange(ui.altText.value.length, ui.altText.value.length)
+  }
+}
+
+// With "Bevar forholdet", one field follows the other.
+for (const [from, to] of [
+  [ui.picW, ui.picH],
+  [ui.picH, ui.picW],
+] as const) {
+  from.addEventListener('input', () => {
+    const t = altTarget
+    const v = Number(from.value)
+    if (!t || !ui.picKeep.checked || !(v > 0)) return
+    const ratio = from === ui.picW ? t.h / t.w : t.w / t.h
+    to.value = `${Math.round(v * ratio * 100) / 100}`
+  })
+  from.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      saveAlt()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      closeAltEditor(true)
+    }
+  })
 }
 
 function closeAltEditor(refocus: boolean): void {
@@ -1273,7 +1317,18 @@ function closeAltEditor(refocus: boolean): void {
 function saveAlt(): void {
   const t = altTarget
   if (!t || !editing) return
-  editing.setPictureAlt(t, ui.altText.value, performance.now())
+  // A size that changed (0.1 to 100 cm) is one undo step, the text another.
+  const w = Number(ui.picW.value)
+  const h = Number(ui.picH.value)
+  const ok = (v: number) => v >= 0.1 && v <= 100
+  if (!ok(w) || !ok(h)) {
+    announce('Størrelsen skal være mellem 0,1 og 100 cm')
+    ;(ok(w) ? ui.picH : ui.picW).focus()
+    return
+  }
+  if (ui.picW.value !== cm(t.w) || ui.picH.value !== cm(t.h))
+    editing.resizePicture(t, w * CM, h * CM, performance.now())
+  if (ui.altText.value !== t.alt) editing.setPictureAlt(t, ui.altText.value, performance.now())
   closeAltEditor(true)
 }
 

@@ -695,26 +695,27 @@ test.describe('footnotes and endnotes', () => {
     await page.locator('#insert-btn').click()
     await expect(page.locator('#insert-menu')).toBeVisible()
     await page.locator('#insert-menu').getByRole('menuitem', { name: 'Fodnote' }).click()
-    // The citation is numbered after the letter's own note; the caret is in the note.
-    await expect.poll(() => app.text(flat)).toContain('2')
-    const own = await noteFlat(page, '2')
+    // The citation comes before the letter's own note: it is 1, and that one 2.
+    await expect.poll(() => app.text(flat)).toContain('1')
+    const own = await noteFlat(page, '1')
     expect(own).toBeGreaterThan(0)
     expect(await app.head()).toEqual([own, 0])
     await page.keyboard.type('Se også § 7.')
     await page.keyboard.press('Enter')
     await page.keyboard.type('Stk. 2.')
-    await expect(note(page, 'Fodnote 2').locator('p')).toHaveText(['Se også § 7.', 'Stk. 2.'])
-    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16.')
+    await expect(note(page, 'Fodnote 1').locator('p')).toHaveText(['Se også § 7.', 'Stk. 2.'])
+    await expect(note(page, 'Fodnote 2')).toHaveText('Jf. byggelovens § 16.')
     await expect(app.state).toHaveText('Ikke gemt')
     // The body is untouched by the typing.
     expect(await app.text(flat)).not.toContain('Se også')
     // Undo: the second paragraph's text, the paragraph, the first's text, the note.
     for (let i = 0; i < 3; i++) await app.undo.click()
-    await expect(note(page, 'Fodnote 2')).toHaveText('')
+    await expect(note(page, 'Fodnote 1')).toHaveText('')
     await app.undo.click()
-    await expect(note(page, 'Fodnote 2')).toHaveCount(0)
     await expect(page.locator('.flow .notes [role=note]')).toHaveCount(1)
-    expect(await app.text(flat)).not.toContain('2')
+    // The letter's own note is 1 again.
+    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16.')
+    expect(await app.text(flat)).not.toContain('1')
   })
 
   test("a click in a note's text puts the caret there; the note keeps to itself", async ({
@@ -780,12 +781,13 @@ test.describe('footnotes and endnotes', () => {
     await page.locator('#insert-menu').getByRole('menuitem', { name: 'Slutnote' }).click()
     await page.keyboard.type('Kilde: kommunens sagsdatabase.')
     await expect(page.locator('.pages .page')).toHaveCount(before + 1)
-    await expect(note(page, 'Slutnote 1')).toHaveText('Kilde: kommunens sagsdatabase.')
-    await expect(paper(page, before).locator('.note-label')).toHaveText('1')
+    // Numbered as the letter's settings say: i, ii, …
+    await expect(note(page, 'Slutnote i')).toHaveText('Kilde: kommunens sagsdatabase.')
+    await expect(paper(page, before).locator('.note-label')).toHaveText('i')
     await expect(page.locator('.pages .page').nth(before).locator('.note-rule')).toHaveCount(0)
     // The note's text is on that page.
     const sheet = await page.locator('.pages .page').nth(before).boundingBox()
-    const text = await note(page, 'Slutnote 1').locator('.r').first().boundingBox()
+    const text = await note(page, 'Slutnote i').locator('.r').first().boundingBox()
     expect(text?.y ?? 0).toBeGreaterThan(sheet?.y ?? 1e9)
   })
 

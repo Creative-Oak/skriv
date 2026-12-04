@@ -756,8 +756,11 @@ impl Paginator {
                 }
                 x += w;
             }
+            // An empty paragraph is laid out as one space (for its height);
+            // its caret is where typing starts, before that space.
             if p.text.is_empty() {
                 carets.clear();
+                x = x0;
             }
             carets.truncate(chars_end - chars_start);
             while carets.len() < chars_end - chars_start {

@@ -951,10 +951,62 @@ export class Editing {
     return h.length === 2 ? [h[0] as number, h[1] as number] : null
   }
 
+  /**
+   * The word (letters and digits), the run of spaces, or the run of one
+   * punctuation mark at `p` (1), or its whole paragraph (2 and more): what
+   * a double and a triple click select.
+   */
+  private unitAt(p: Pos, clicks: number): [Pos, Pos] {
+    const text = [...this.doc.text(p[0])]
+    if (clicks >= 3)
+      return [
+        [p[0], 0],
+        [p[0], text.length],
+      ]
+    const word = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c)
+    const space = (c: string | undefined) => c !== undefined && /\s/u.test(c)
+    // On a word's end (or the paragraph's), the character before counts.
+    let i = p[1]
+    if (i >= text.length || (!word(text[i]) && word(text[i - 1]))) i = Math.max(0, i - 1)
+    const c = text[i]
+    const same = word(c) ? word : space(c) ? space : (d: string | undefined) => d === c
+    let s = i
+    let t = i
+    if (c === undefined) return [p, p]
+    while (s > 0 && same(text[s - 1])) s--
+    while (t < text.length && same(text[t])) t++
+    return [
+      [p[0], s],
+      [p[0], t],
+    ]
+  }
+
   private mouse(): void {
     const el = this.host.docEl
     let dragging = false
     let downAt: { x: number; y: number; type: string } | null = null
+    // Clicks in a row at one place (the browser's `detail` is 0 for
+    // pointer events in Chromium): 2 selects a word, 3 the paragraph, and a
+    // drag from there extends by words or paragraphs.
+    let clicks = 0
+    let last = { t: -1e9, x: 0, y: 0 }
+    let unit: [Pos, Pos] | null = null
+    const count = (e: PointerEvent) => {
+      const near = Math.hypot(e.clientX - last.x, e.clientY - last.y) < 6
+      clicks = e.timeStamp - last.t < 500 && near ? Math.min(clicks + 1, 3) : 1
+      last = { t: e.timeStamp, x: e.clientX, y: e.clientY }
+      return clicks
+    }
+    /** Select the word or paragraph at `p` (`n` clicks); true if `n` > 1. */
+    const selectUnit = (p: Pos, n: number) => {
+      if (n < 2) {
+        unit = null
+        return false
+      }
+      unit = this.unitAt(p, n)
+      this.select(unit[0], unit[1], false, false)
+      return true
+    }
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
       // A picture is selected, not a place in the text.
@@ -970,17 +1022,8 @@ export class Editing {
       const p = this.posAt(e)
       if (!p) return
       this.focus()
-      if (e.detail === 2) {
-        // Double click: the word.
-        const text = [...this.doc.text(p[0])]
-        let s = p[1]
-        let t = p[1]
-        while (s > 0 && /[\p{L}\p{N}]/u.test(text[s - 1] ?? '')) s--
-        while (t < text.length && /[\p{L}\p{N}]/u.test(text[t] ?? '')) t++
-        this.select([p[0], s], [p[0], t], false, false)
-        return
-      }
-      this.select(e.shiftKey ? this.anchor : p, p, false, false)
+      const n = e.shiftKey ? 1 : count(e)
+      if (!selectUnit(p, n)) this.select(e.shiftKey ? this.anchor : p, p, false, false)
       dragging = true
       el.setPointerCapture(e.pointerId)
     })
@@ -989,7 +1032,24 @@ export class Editing {
       // A drag doesn't leave the region it started in (the body, or a note).
       const at = this.posAt(e)
       const p = at && this.doc.clamp(this.anchor, at)
-      if (p && cmp(p, this.head) !== 0) {
+      if (!p) return
+      if (unit) {
+        // By whole words or paragraphs: the first one stays selected, and
+        // the selection reaches the far side of the one under the pointer.
+        const [a, b] = unit
+        const [s, t] = this.unitAt(p, clicks)
+        const back = cmp(p, a) < 0
+        const anchor = back ? b : a
+        const head = back ? s : cmp(t, b) > 0 ? t : b
+        const clamped = this.doc.clamp(anchor, head)
+        if (cmp(anchor, this.anchor) !== 0 || cmp(clamped, this.head) !== 0) {
+          this.anchor = anchor
+          this.head = clamped
+          this.draw(false)
+        }
+        return
+      }
+      if (cmp(p, this.head) !== 0) {
         this.head = p
         this.draw(false)
       }
@@ -999,7 +1059,8 @@ export class Editing {
       if (downAt?.type === 'touch' && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10) {
         const p = this.posAt(e)
         if (p) {
-          this.select(p, p, false, false)
+          // A double tap selects the word, a triple tap the paragraph.
+          if (!selectUnit(p, count(e))) this.select(p, p, false, false)
           this.focus()
         }
       }

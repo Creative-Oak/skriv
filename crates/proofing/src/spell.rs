@@ -161,9 +161,112 @@ impl Speller {
     }
 }
 
+/// Merge suggestion lists from several dictionaries, best first, at most
+/// `n`, without repeats. Each list is in its dictionary's own order (best
+/// first); across lists the nearer word wins: by [`distance`] to `word`,
+/// then by its place in its own list, then by the order of `lists` (Danish
+/// first). So an English typo's English fix is not put after Danish
+/// near-misses, nor after the compounds Danish makes one letter away.
+pub fn rank(word: &str, lists: &[Vec<String>], n: usize) -> Vec<String> {
+    let target: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+    let mut all: Vec<(u32, usize, usize, &String)> = Vec::new();
+    for (l, list) in lists.iter().enumerate() {
+        for (i, w) in list.iter().enumerate() {
+            if all.iter().any(|(.., x)| *x == w) {
+                continue;
+            }
+            let cand: Vec<char> = w.chars().flat_map(char::to_lowercase).collect();
+            all.push((distance(&target, &cand), i, l, w));
+        }
+    }
+    all.sort_by_key(|&(d, i, l, _)| (d, i, l));
+    all.into_iter().take(n).map(|(.., w)| w.clone()).collect()
+}
+
+/// A full edit (a letter put in, taken out or changed).
+const EDIT: u32 = 10;
+/// Two neighbouring letters swapped ("recieve").
+const SWAP: u32 = 6;
+/// A letter doubled or undoubled ("adress", "untill").
+const DOUBLE: u32 = 5;
+/// Added to an edit of the first letter, which is seldom mistyped.
+const FIRST: u32 = 5;
+
+/// How far apart two words are as typing goes, in tenths of an edit: an
+/// optimal string alignment distance in which a swap and a doubled or
+/// undoubled letter cost less than a full edit, and an edit of the first
+/// letter costs more. Letter case is the caller's to fold.
+pub fn distance(a: &[char], b: &[char]) -> u32 {
+    let w = b.len() + 1;
+    let at = |i: usize, j: usize| i * w + j;
+    let first = |k: usize| if k == 1 { FIRST } else { 0 };
+    // Is the letter at `k` (0-based) of `s` one of a doubled pair?
+    let doubled = |s: &[char], k: usize| {
+        (k > 0 && s[k - 1] == s[k]) || s.get(k + 1).is_some_and(|c| *c == s[k])
+    };
+    let mut d = vec![0u32; (a.len() + 1) * w];
+    for j in 1..w {
+        d[at(0, j)] = d[at(0, j - 1)] + if doubled(b, j - 1) { DOUBLE } else { EDIT } + first(j);
+    }
+    for i in 1..=a.len() {
+        d[at(i, 0)] = d[at(i - 1, 0)] + if doubled(a, i - 1) { DOUBLE } else { EDIT } + first(i);
+        for j in 1..=b.len() {
+            let del = d[at(i - 1, j)] + if doubled(a, i - 1) { DOUBLE } else { EDIT } + first(i);
+            let ins = d[at(i, j - 1)] + if doubled(b, j - 1) { DOUBLE } else { EDIT } + first(j);
+            let change = if a[i - 1] == b[j - 1] {
+                0
+            } else {
+                EDIT + first(i.max(j))
+            };
+            let mut v = del.min(ins).min(d[at(i - 1, j - 1)] + change);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[at(i - 2, j - 2)] + SWAP + first(i - 1));
+            }
+            d[at(i, j)] = v;
+        }
+    }
+    d[at(a.len(), b.len())]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn suggestions_are_ranked_across_dictionaries_by_distance() {
+        let da = strings(&["recive", "receptive", "Rice"]);
+        let en = strings(&["receive", "relieve", "recive"]);
+        // A swap is nearer than a letter taken out.
+        assert_eq!(
+            rank("recieve", &[da.clone(), en.clone()], 3),
+            ["receive", "recive", "relieve"]
+        );
+        assert_eq!(rank("recieve", &[da, en], 1), ["receive"]);
+        // Case is not an edit; a tie keeps each list's order, then Danish first.
+        let da = strings(&["Kommune", "kommunen"]);
+        let en = strings(&["commune"]);
+        assert_eq!(
+            rank("kommunne", &[da, en], 5),
+            ["Kommune", "kommunen", "commune"]
+        );
+        assert!(rank("x", &[vec![], vec![]], 5).is_empty());
+        // A doubled letter is a small slip; a first letter a big one.
+        let d = |a: &str, b: &str| {
+            distance(
+                &a.chars().collect::<Vec<_>>(),
+                &b.chars().collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(d("hus", "hus"), 0);
+        assert!(d("untill", "until") < d("untill", "tuntill"));
+        assert!(d("adress", "address") < d("adress", "adresse"));
+        assert!(d("adress", "adresse") < d("adress", "dress"));
+        assert!(d("teh", "the") < d("teh", "te"));
+    }
 
     const AFF: &str = "SET UTF-8\nFLAG num\nTRY esrntliadkogmufbvphæøå\nSFX 1 Y 1\nSFX 1 0 n .\n";
     const DIC: &str = "4\nkommune/1\nhus\n\"A/S\"\nf.eks.\n";

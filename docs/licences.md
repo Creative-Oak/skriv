@@ -105,7 +105,8 @@ from the npm registry metadata.
 
 Tooling: `@biomejs/biome` (MIT OR Apache-2.0), `typescript`
 (Apache-2.0), `vitest` (MIT). `packages/app` adds `vite` 8.3.8 (MIT) for its
-dev server and build; it has no runtime dependency other than `@skriv/core`.
+dev server and build; its runtime dependencies are `@skriv/core`,
+`@skriv/proofing` and `@fontsource/ibm-plex-sans` (below).
 
 ## Core size (verified 2026-11-18)
 
@@ -121,6 +122,12 @@ No new Rust crates: the change takes features *out* (`zip` without
 `zopfli`, Apache-2.0, and `loro` without `counter`), so the dependency list
 only gets shorter. The app's build compresses with Node's built-in `zlib`
 (gzip and brotli), no package.
+
+## The app's UI font (verified 2026-12-04)
+
+| Dependency | Licence | Used by |
+|---|---|---|
+| `@fontsource/ibm-plex-sans` 5.3.0 (IBM Plex Sans, Latin, 400/500/600) | SIL OFL 1.1 | `packages/app`: the interface font, bundled by Vite (the document is still drawn in Liberation) |
 
 ## Phase 1, milestone 2: editing (verified 2026-11-18)
 

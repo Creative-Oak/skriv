@@ -12,7 +12,7 @@ switched automatically. Language detection stays out of the browser bundle.
 | **Checker in wasm** | `crates/proofing-wasm`, published as `@skriv/proofing` (`packages/proofing`, built by `build.sh`): `new Proofer()`, `load("da" \| "en", aff, dic)` from bytes, `check(word)`, `suggest(word, n)` and `misspelled(paragraph)`, which returns `[start, end, …]` in characters (what the editor's positions are). The word rules are the `proofing` crate's: numbers, words with digits, ALL-CAPS abbreviations, single letters and addresses are skipped; a full stop after a word is tried for abbreviations ("f.eks."); the three unparseable `da_DK.dic` lines (`"A/S"`, `"c/o"`, `"I/S"`) are escaped in memory when loading. |
 | **Worker** | `packages/app/src/proofing/worker.ts` loads the wasm and the four dictionary files from `public/dicts/` (copied by `scripts/assets.mjs` with the READMEs) and answers `check` and `suggest`. The page's side is `client.ts`; results are cached by paragraph text in the page, so only a paragraph that changed is checked again. The main thread never waits for the worker. |
 | **Wavy lines** | A wavy red line under each misspelled word, drawn in the overlay below the caret, from the engine's `selection_rects` (no layout reads while typing). Paragraphs on screen (and half a screen either way) are checked first, the rest of the document in idle time, 40 paragraphs at a time. After an edit the paragraph is checked again after 300 ms of quiet; paragraphs whose lines moved are redrawn at once from the cache. The word the caret is in is left alone for 1.2 s after an edit, so a word is not flagged half-typed. |
-| **Suggestions** | Right-click on a flagged word, the context-menu key, Shift+F10, Alt+F7 (LibreOffice's spelling shortcut) or Ctrl+. opens a menu under the word (role="menu", arrow keys, Home and End, Escape returns to the document): up to five suggestions (Danish first, then English; at least two English ones when there are any), "Ignorer" (this session) and "Tilføj til ordbog" (kept in this browser's `localStorage`, key `skriv.dictionary`, in try/catch). The word is selected while the menu is open. With the caret not in a flagged word, the keyboard shortcuts go to the next one in the paragraph, or say "Ingen stavefejl ved markøren." |
+| **Suggestions** | Right-click on a flagged word, the context-menu key, Shift+F10, Alt+F7 (LibreOffice's spelling shortcut) or Ctrl+. opens a menu under the word (role="menu", arrow keys, Home and End, Escape returns to the document): up to five suggestions, the nearest first across both dictionaries (see "Suggestion order" below), "Ignorer" (this session) and "Tilføj til ordbog" (kept in this browser's `localStorage`, key `skriv.dictionary`, in try/catch). The word is selected while the menu is open. With the caret not in a flagged word, the keyboard shortcuts go to the next one in the paragraph, or say "Ingen stavefejl ved markøren." |
 | **One undo step** | Choosing a suggestion calls the new `Editor::replace` (`replace` in `@skriv/core`): a delete and an insert in one undo group. Undo puts the misspelled word back. The typing before stays a step of its own. |
 | **Switch** | The status row's "Stavekontrol: dansk og engelsk" button (`aria-pressed`) turns it off ("Stavekontrol: fra", the line through the text) and on; the choice is remembered in `localStorage` (`skriv.proofing`). While the dictionaries load it says "Stavekontrol: henter ordbøger…"; if they can't be fetched, "ikke tilgængelig", and the editor works as before. |
 
@@ -36,12 +36,21 @@ worker thinks, and a suggestion that takes over 4 s is given up ("Ingen
 forslag") and the worker is replaced, so checking is never stuck behind it.
 Replacing the worker costs one more dictionary load (about 0.13 s).
 
+## Suggestion order (2026-12-04)
+
+Each dictionary gives its own suggestions, best first; the two lists are
+merged by how far each word is from the typo, as typing goes
+(`spell::rank`, `spell::distance`): an edit costs 1, two letters swapped
+0.6, a letter doubled or undoubled 0.5, and an edit of the first letter 0.5
+more. Ties keep each dictionary's order, then Danish first. Plain edit
+distance was not enough: Danish compounding offers words one letter away
+("redieve", "tuntill", "begning") that tie with the real fix. Now the right
+word is first for recieve, untill, begining, adress, teh, sagsbehandlng and
+kommunne (`proofing-wasm`'s test with the real dictionaries); before,
+`receive` was fourth of five.
+
 ## Not done
 
-- **Suggestion order across languages.** "Danish first, then English" puts
-  Danish near-misses before the right English word for an English typo
-  ("recieve": `receive` is fourth of five). Ranking both lists by edit
-  distance would be better; it needs the dictionaries' scores.
 - **Misspellings the dictionaries accept** (ADR 0009's consequences): Danish
   compounding accepts "tidspunk", and a word the other language knows
   ("born") is never flagged.

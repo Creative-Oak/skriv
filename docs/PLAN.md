@@ -308,4 +308,11 @@ No pushing or GitHub repo creation unless asked.
   (HTML `<s>`, `<mark>`, `background-color`). The writer declares a
   `style:font-face` for any font a rewritten `content.xml` names without one;
   LibreOffice keeps all three. Milestone 3 is done. `docs/phase1/m3-formatting.md`.
+- 2026-12-04: Polish of the gaps. Dark theme (follows the system) and the IBM
+  Plex Sans UI font (m1); notes renumbered in document order in the file's
+  format when one is inserted mid-document (m3-notes); double click selects a
+  word, triple click the paragraph, dragging extends by them, and the caret
+  on a new empty line stands where its text starts (m2); picture size in cm
+  from the keyboard (m10); spelling suggestions ranked across Danish and
+  English by a typing distance (m4); axe in both themes (m7).
   - Next: the deferred Spike 2 manual runs (screen readers first).

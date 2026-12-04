@@ -32,104 +32,109 @@ async function audit(page: Page, what: string): Promise<void> {
   expect(lines, `axe on ${what}`).toEqual([])
 }
 
-test.describe('axe (WCAG 2.1 A and AA)', () => {
-  test('the start screen', async ({ app, page }) => {
-    await app.start()
-    await audit(page, 'the start screen')
-  })
+// In the light and the dark theme (the chrome follows the system's choice).
+for (const scheme of ['light', 'dark'] as const)
+  test.describe(`axe (WCAG 2.1 A and AA), ${scheme} theme`, () => {
+    test.use({ colorScheme: scheme })
 
-  test('the recent-documents list', async ({ app, page }) => {
-    await app.open(LETTER)
-    await app.kept()
-    await app.start()
-    await expect(page.locator('#recent-list li')).toHaveCount(1)
-    await audit(page, 'the recent-documents list')
-  })
+    test('the start screen', async ({ app, page }) => {
+      await app.start()
+      await audit(page, 'the start screen')
+    })
 
-  test('an open document', async ({ app, page }) => {
-    await app.open(LETTER)
-    await audit(page, 'the municipal letter')
-  })
+    test('the recent-documents list', async ({ app, page }) => {
+      await app.open(LETTER)
+      await app.kept()
+      await app.start()
+      await expect(page.locator('#recent-list li')).toHaveCount(1)
+      await audit(page, 'the recent-documents list')
+    })
 
-  test('the Filer menu', async ({ app, page }) => {
-    await app.open(LETTER)
-    await page.locator('#file-btn').click()
-    await expect(page.locator('#file-menu')).toBeVisible()
-    await audit(page, 'the Filer menu')
-  })
+    test('an open document', async ({ app, page }) => {
+      await app.open(LETTER)
+      await audit(page, 'the municipal letter')
+    })
 
-  test('the Formatér menu', async ({ app, page }) => {
-    await app.open(LETTER)
-    await app.caretAtEnd(SIGN)
-    await page.locator('#format-btn').click()
-    await expect(page.locator('#format-menu')).toBeVisible()
-    await audit(page, 'the Formatér menu')
-  })
+    test('the Filer menu', async ({ app, page }) => {
+      await app.open(LETTER)
+      await page.locator('#file-btn').click()
+      await expect(page.locator('#file-menu')).toBeVisible()
+      await audit(page, 'the Filer menu')
+    })
 
-  test('the Tabel menu', async ({ app, page }) => {
-    await app.open(TABLES)
-    const cell = (await app.tables())[0]?.[1]?.[1] as number
-    await app.select([cell, 0])
-    await page.locator('#table-btn').click()
-    await expect(page.locator('#table-menu')).toBeVisible()
-    await audit(page, 'the Tabel menu')
-  })
+    test('the Formatér menu', async ({ app, page }) => {
+      await app.open(LETTER)
+      await app.caretAtEnd(SIGN)
+      await page.locator('#format-btn').click()
+      await expect(page.locator('#format-menu')).toBeVisible()
+      await audit(page, 'the Formatér menu')
+    })
 
-  test('the style menu', async ({ app, page }) => {
-    await app.open(LETTER)
-    await app.caretAtEnd(SIGN)
-    await page.locator('#style-btn').click()
-    await expect(page.locator('#style-menu')).toBeVisible()
-    await audit(page, 'the style menu')
-  })
+    test('the Tabel menu', async ({ app, page }) => {
+      await app.open(TABLES)
+      const cell = (await app.tables())[0]?.[1]?.[1] as number
+      await app.select([cell, 0])
+      await page.locator('#table-btn').click()
+      await expect(page.locator('#table-menu')).toBeVisible()
+      await audit(page, 'the Tabel menu')
+    })
 
-  test('the spelling suggestions menu', async ({ app, page }) => {
-    await app.open(LETTER)
-    await page.waitForFunction(
-      () => window.skriv.proofing.state === 'ready' && window.skriv.proofing.stats.bulkMs !== null,
-    )
-    await app.caretAtEnd(SIGN)
-    await page.keyboard.type(' kommunne ')
-    await expect(page.locator('#doc .squig').last()).toBeVisible({ timeout: 8000 })
-    const p = await app.pointAt(SIGN, 'Byggesagsafdelingen '.length + 4)
-    await page.mouse.click(p.x, p.y, { button: 'right' })
-    await expect(page.locator('#spell-menu')).toBeVisible()
-    await expect(page.locator('#spell-menu .sug').first()).toBeVisible({ timeout: 8000 })
-    await audit(page, 'the spelling menu')
-  })
+    test('the style menu', async ({ app, page }) => {
+      await app.open(LETTER)
+      await app.caretAtEnd(SIGN)
+      await page.locator('#style-btn').click()
+      await expect(page.locator('#style-menu')).toBeVisible()
+      await audit(page, 'the style menu')
+    })
 
-  test('the "Ikke vist" panel', async ({ app, page }) => {
-    await app.open('comments-ranged.odt')
-    const b = page.locator('#st-omitted')
-    await expect(b).toBeVisible()
-    await b.click()
-    await expect(page.locator('#omitted-panel')).toBeVisible()
-    await audit(page, 'the "Ikke vist" panel')
-  })
+    test('the spelling suggestions menu', async ({ app, page }) => {
+      await app.open(LETTER)
+      await page.waitForFunction(
+        () =>
+          window.skriv.proofing.state === 'ready' && window.skriv.proofing.stats.bulkMs !== null,
+      )
+      await app.caretAtEnd(SIGN)
+      await page.keyboard.type(' kommunne ')
+      await expect(page.locator('#doc .squig').last()).toBeVisible({ timeout: 8000 })
+      const p = await app.pointAt(SIGN, 'Byggesagsafdelingen '.length + 4)
+      await page.mouse.click(p.x, p.y, { button: 'right' })
+      await expect(page.locator('#spell-menu')).toBeVisible()
+      await expect(page.locator('#spell-menu .sug').first()).toBeVisible({ timeout: 8000 })
+      await audit(page, 'the spelling menu')
+    })
 
-  test('the keyboard shortcuts dialog', async ({ app, page }) => {
-    await app.open(LETTER)
-    await page.keyboard.press(`${MOD}+/`)
-    await expect(page.locator('#keys-dialog')).toBeVisible()
-    await audit(page, 'the shortcuts dialog')
-  })
+    test('the "Ikke vist" panel', async ({ app, page }) => {
+      await app.open('comments-ranged.odt')
+      const b = page.locator('#st-omitted')
+      await expect(b).toBeVisible()
+      await b.click()
+      await expect(page.locator('#omitted-panel')).toBeVisible()
+      await audit(page, 'the "Ikke vist" panel')
+    })
 
-  test('the find bar, with matches and with the replace row', async ({ app, page }) => {
-    await app.open(LETTER)
-    await page.keyboard.press(`${MOD}+f`)
-    await page.locator('#find-q').fill('kommune')
-    await expect(page.locator('#find-count')).toHaveText(/^1 af \d+$/)
-    await audit(page, 'the find bar')
-    await page.keyboard.press(`${MOD}+h`)
-    await expect(page.locator('#find-replace-row')).toBeVisible()
-    await page.locator('#find-r').fill('kommunen')
-    await audit(page, 'the find bar with the replace row')
-    // Nothing found says so in the bar as well.
-    await page.locator('#find-q').fill('zzzqqq')
-    await expect(page.locator('#find-count')).toHaveText('Ingen resultater')
-    await audit(page, 'the find bar with no results')
+    test('the keyboard shortcuts dialog', async ({ app, page }) => {
+      await app.open(LETTER)
+      await page.keyboard.press(`${MOD}+/`)
+      await expect(page.locator('#keys-dialog')).toBeVisible()
+      await audit(page, 'the shortcuts dialog')
+    })
+
+    test('the find bar, with matches and with the replace row', async ({ app, page }) => {
+      await app.open(LETTER)
+      await page.keyboard.press(`${MOD}+f`)
+      await page.locator('#find-q').fill('kommune')
+      await expect(page.locator('#find-count')).toHaveText(/^1 af \d+$/)
+      await audit(page, 'the find bar')
+      await page.keyboard.press(`${MOD}+h`)
+      await expect(page.locator('#find-replace-row')).toBeVisible()
+      await page.locator('#find-r').fill('kommunen')
+      await audit(page, 'the find bar with the replace row')
+      // Nothing found says so in the bar as well.
+      await page.locator('#find-q').fill('zzzqqq')
+      await expect(page.locator('#find-count')).toHaveText('Ingen resultater')
+      await audit(page, 'the find bar with no results')
+    })
   })
-})
 
 test.describe('zoom', () => {
   // Browser zoom of 200 % on a 1280 x 900 window is a 640 x 450 viewport (WCAG 1.4.4, 1.4.10).
