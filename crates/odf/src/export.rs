@@ -170,7 +170,9 @@ impl<'a> Writer<'a> {
         };
         for a in ordered
             .into_iter()
-            .filter(|a| !a.name.starts_with("skriv:"))
+            // The table of contents' own bookkeeping is not written as
+            // attributes; the placement attributes (`skriv:float`, ...) are.
+            .filter(|a| !a.name.starts_with("skriv:toc-"))
         {
             self.out.push(' ');
             self.out.push_str(&a.name);
