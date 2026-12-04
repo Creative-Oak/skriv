@@ -649,31 +649,43 @@ test.describe('page styles, headers and footers', () => {
 })
 
 test.describe('footnotes and endnotes', () => {
-  const notes = (page: import('@playwright/test').Page, i = 0) =>
+  const paper = (page: import('@playwright/test').Page, i = 0) =>
     page.locator('.pages .page').nth(i).locator('.furniture')
+  const note = (page: import('@playwright/test').Page, name: string) =>
+    page.locator('.flow .notes').getByRole('note', { name, exact: true })
+  /** The flat index of the first paragraph of the note whose label is `label`. */
+  const noteFlat = (page: import('@playwright/test').Page, label: string) =>
+    page.evaluate(
+      (l) => window.skriv.doc.noteParas.find((n) => n.label === l && n.note[2] === 0)?.flat ?? -1,
+      label,
+    )
 
-  test("the letter's footnote text is drawn at the foot of page 1", async ({ app, page }) => {
+  test("the letter's footnote is text at the foot of page 1, under the rule", async ({
+    app,
+    page,
+  }) => {
     await app.open(LETTER)
     const first = page.locator('.pages .page').first()
-    await expect(notes(page)).toContainText('Jf. byggelovens § 16.')
-    // Under a short rule, below the body text, inside the paper.
-    await expect(first.locator('.furniture .note-rule')).toBeVisible()
-    const rule = await first.locator('.furniture .note-rule').boundingBox()
-    const text = await notes(page).locator('.note').last().boundingBox()
-    const paper = await first.boundingBox()
-    const body = await page.locator('.flow p span.r').last().boundingBox()
-    expect(rule && text && paper && body).toBeTruthy()
-    expect((text?.y ?? 0) > (rule?.y ?? 1e9)).toBe(true)
-    expect((text?.y ?? 0) > (body?.y ?? 1e9)).toBe(true)
+    // The text is in the flow, after the body, as a note named by its number.
+    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16.')
+    // The paper has the short rule and the number.
+    await expect(paper(page).locator('.note-rule')).toBeVisible()
+    await expect(paper(page).locator('.note-label')).toHaveText('1')
+    await expect(paper(page)).not.toContainText('Jf. byggelovens')
+    const rule = await paper(page).locator('.note-rule').boundingBox()
+    const text = await note(page, 'Fodnote 1').locator('.r').first().boundingBox()
+    const sheet = await first.boundingBox()
+    const body = await page.locator('.flow > p span.r').last().boundingBox()
+    expect(rule && text && sheet && body).toBeTruthy()
+    expect(text?.y ?? 0).toBeGreaterThan(rule?.y ?? 1e9)
+    expect(text?.y ?? 0).toBeGreaterThan(body?.y ?? 1e9)
     expect((text?.y ?? 0) + (text?.height ?? 0)).toBeLessThanOrEqual(
-      (paper?.y ?? 0) + (paper?.height ?? 0),
+      (sheet?.y ?? 0) + (sheet?.height ?? 0),
     )
-    // It is not in the text flow, and no longer reported as left out.
-    await expect(page.locator('.flow')).not.toContainText('Jf. byggelovens')
     await expect(page.locator('#st-omitted')).not.toContainText('fodnote')
   })
 
-  test('Indsæt › Fodnote adds a numbered note, its text is typed in the note panel, and undo removes it', async ({
+  test('Indsæt › Fodnote puts the caret in the new note, its text is typed there, and undo removes it', async ({
     app,
     page,
   }) => {
@@ -683,54 +695,83 @@ test.describe('footnotes and endnotes', () => {
     await page.locator('#insert-btn').click()
     await expect(page.locator('#insert-menu')).toBeVisible()
     await page.locator('#insert-menu').getByRole('menuitem', { name: 'Fodnote' }).click()
-    // The caret is after the citation, which is numbered after the letter's own note.
-    expect(await app.head()).toEqual([flat, 11])
-    await expect(page.locator('#note-editor')).toBeVisible()
-    await expect(page.locator('#note-text')).toBeFocused()
+    // The citation is numbered after the letter's own note; the caret is in the note.
+    await expect.poll(() => app.text(flat)).toContain('2')
+    const own = await noteFlat(page, '2')
+    expect(own).toBeGreaterThan(0)
+    expect(await app.head()).toEqual([own, 0])
     await page.keyboard.type('Se også § 7.')
-    await page.keyboard.press(`${MOD}+Enter`)
-    await expect(page.locator('#note-editor')).toBeHidden()
-    const page0 = notes(page)
-    await expect(page0.locator('.note')).toContainText(['2', 'Se også § 7.'])
-    await expect(page0.locator('.note')).toContainText(['1', 'Jf. byggelovens § 16.'])
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('Stk. 2.')
+    await expect(note(page, 'Fodnote 2').locator('p')).toHaveText(['Se også § 7.', 'Stk. 2.'])
+    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16.')
     await expect(app.state).toHaveText('Ikke gemt')
-    // Typing goes on in the body, after the citation.
-    await page.keyboard.type('x')
-    await expect.poll(() => app.text(flat)).toContain('2x')
-    // Undo: the typing, the note's text, the note.
+    // The body is untouched by the typing.
+    expect(await app.text(flat)).not.toContain('Se også')
+    // Undo: the second paragraph's text, the paragraph, the first's text, the note.
+    for (let i = 0; i < 3; i++) await app.undo.click()
+    await expect(note(page, 'Fodnote 2')).toHaveText('')
     await app.undo.click()
-    await app.undo.click()
-    await expect(page0.locator('.note')).toContainText(['2'])
-    await expect(page0).not.toContainText('Se også')
-    await app.undo.click()
-    await expect(page0.locator('.note')).toHaveCount(2)
-    await expect(page0).toContainText('Jf. byggelovens § 16.')
+    await expect(note(page, 'Fodnote 2')).toHaveCount(0)
+    await expect(page.locator('.flow .notes [role=note]')).toHaveCount(1)
+    expect(await app.text(flat)).not.toContain('2')
   })
 
-  test("a click on a note's text edits the note; the citation keeps its number", async ({
+  test("a click in a note's text puts the caret there; the note keeps to itself", async ({
     app,
     page,
   }) => {
     await app.open(LETTER)
-    // The paper layer lies under the text layer: click where the text is.
-    const last = notes(page).locator('.note').last()
-    await last.scrollIntoViewIfNeeded()
-    const box = await last.boundingBox()
-    await page.mouse.click((box?.x ?? 0) + 10, (box?.y ?? 0) + (box?.height ?? 0) / 2)
-    await expect(page.locator('#note-editor')).toBeVisible()
-    await expect(page.locator('#note-text')).toHaveValue('Jf. byggelovens § 16.')
-    await page.locator('#note-text').fill('Jf. byggelovens § 18.\nStk. 2.')
-    await page.locator('#note-save').click()
-    await expect(page.locator('#note-editor')).toBeHidden()
-    await expect(notes(page).locator('.note')).toContainText([
-      '1',
-      'Jf. byggelovens § 18.',
-      'Stk. 2.',
-    ])
-    await expect(notes(page)).not.toContainText('§ 16')
+    const flat = await noteFlat(page, '1')
+    const end = [...'Jf. byggelovens § 16.'].length
+    const at = await app.pointAt(flat, end)
+    // The caret elsewhere first, without scrolling away from the note.
+    await app.select([0, 0], [0, 0], false)
+    await page.mouse.click(at.x + 1, at.y)
+    expect(await app.head()).toEqual([flat, end])
+    await page.keyboard.type(' Stk. 2.')
+    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16. Stk. 2.')
+    // Backspace at the note's start, Delete at its end, and the arrow keys
+    // don't leave it; select all is the note's text.
+    await page.keyboard.press('Delete')
+    await app.select([flat, 0])
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('ArrowLeft')
+    expect(await app.head()).toEqual([flat, 0])
+    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16. Stk. 2.')
+    await page.keyboard.press(`${MOD}+a`)
+    expect(await app.anchor()).toEqual([flat, 0])
+    expect(await app.head()).toEqual([flat, [...'Jf. byggelovens § 16. Stk. 2.'].length])
+    // Bold works in a note as in the body.
+    await page.keyboard.press(`${MOD}+b`)
+    await expect(app.bold).toHaveAttribute('aria-pressed', 'true')
   })
 
-  test('Indsæt › Slutnote puts the note on a page after the body', async ({ app, page }) => {
+  test('Indsæt › Tilbage til teksten and Gå til noten move between a citation and its note', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const flat = await noteFlat(page, '1')
+    await app.select([flat, 3])
+    await page.locator('#insert-btn').click()
+    const menu = page.locator('#insert-menu')
+    // A note can't hold a note.
+    await expect(menu.getByRole('menuitem', { name: 'Fodnote' })).toBeDisabled()
+    await menu.getByRole('menuitem', { name: 'Tilbage til teksten' }).click()
+    const [citing, off] = await app.head()
+    expect(citing).toBeLessThan(flat)
+    expect(await app.text(citing)).toContain('1')
+    await page.locator('#insert-btn').click()
+    await menu.getByRole('menuitem', { name: 'Gå til noten' }).click()
+    expect(await app.head()).toEqual([flat, [...'Jf. byggelovens § 16.'].length])
+    expect(off).toBeGreaterThan(0)
+  })
+
+  test('Indsæt › Slutnote puts the note on a page after the body, typed in place', async ({
+    app,
+    page,
+  }) => {
     await app.open(LETTER)
     const before = await page.locator('.pages .page').count()
     const flat = await app.findPara(60)
@@ -738,13 +779,29 @@ test.describe('footnotes and endnotes', () => {
     await page.locator('#insert-btn').click()
     await page.locator('#insert-menu').getByRole('menuitem', { name: 'Slutnote' }).click()
     await page.keyboard.type('Kilde: kommunens sagsdatabase.')
-    await page.keyboard.press(`${MOD}+Enter`)
     await expect(page.locator('.pages .page')).toHaveCount(before + 1)
-    await expect(notes(page, before).locator('.note')).toContainText([
-      '1',
-      'Kilde: kommunens sagsdatabase.',
-    ])
+    await expect(note(page, 'Slutnote 1')).toHaveText('Kilde: kommunens sagsdatabase.')
+    await expect(paper(page, before).locator('.note-label')).toHaveText('1')
     await expect(page.locator('.pages .page').nth(before).locator('.note-rule')).toHaveCount(0)
+    // The note's text is on that page.
+    const sheet = await page.locator('.pages .page').nth(before).boundingBox()
+    const text = await note(page, 'Slutnote 1').locator('.r').first().boundingBox()
+    expect(text?.y ?? 0).toBeGreaterThan(sheet?.y ?? 1e9)
+  })
+
+  test('a note that wraps is drawn line by line, each character once', async ({ app, page }) => {
+    await app.open(LETTER)
+    const flat = await noteFlat(page, '1')
+    const long =
+      ' Denne note er gjort lang med vilje, så den bryder over flere linjer i noteområdet nederst på siden, og hver linje tegnes for sig.'
+    await app.caretAtEnd(flat)
+    await page.keyboard.type(long)
+    const runs = note(page, 'Fodnote 1').locator('.r')
+    await expect.poll(() => runs.count()).toBeGreaterThan(1)
+    await expect(note(page, 'Fodnote 1')).toHaveText(`Jf. byggelovens § 16.${long}`)
+    // The lines stack: each run below the one before.
+    const ys = await runs.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))
+    for (let i = 1; i < ys.length; i++) expect(ys[i]).toBeGreaterThan(ys[i - 1] as number)
   })
 })
 

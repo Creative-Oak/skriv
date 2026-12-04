@@ -18,6 +18,10 @@
 // see real context; edits across paragraphs (Enter, Backspace at a
 // paragraph's start, deleting a selection) are handled here. Every edit
 // goes to the core, which answers with the pages to redraw.
+//
+// Footnotes and endnotes are edited in place: their paragraphs have flat
+// indices after the body's, and the caret and selection stay in one region,
+// the body or one note (the core keeps edits there too).
 
 import {
   type Block,
@@ -30,6 +34,7 @@ import type {
   Align,
   CharValues,
   Doc,
+  NotePara,
   Outcome,
   PageImage,
   Pending,
@@ -50,8 +55,6 @@ export interface Host {
   /** An edit the core refused (a locked part of the document, say). */
   refused(why: string): void
   save(): void
-  /** A click on a note's text: edit that note (paragraph, and which of its notes). */
-  openNote(flat: number, k: number): void
   /** Image files pasted (or dropped, at `at`): to go in at the caret. */
   pictures(files: File[], at: Pos | null): void
   /** The caret or selection moved, or its formatting changed. */
@@ -342,6 +345,8 @@ export class Editing {
   }
 
   select(a: Pos, h: Pos = a, keepGoal = false, scroll = true): void {
+    // A selection stays in the body or in one note.
+    h = this.doc.clamp(a, h)
     this.picSel = null
     if (cmp(a, this.anchor) !== 0 || cmp(h, this.head) !== 0) this.pending = {}
     this.anchor = a
@@ -364,7 +369,7 @@ export class Editing {
     this.picSel = null
     const before = this.doc.pages.length
     const touched = this.doc.absorb(out)
-    if (out.structural) this.view.reconcile()
+    if (out.structural || this.doc.notesChanged) this.view.reconcile()
     this.view.update(touched, before !== out.pages)
     this.anchor = out.caret
     this.head = out.caret
@@ -562,15 +567,47 @@ export class Editing {
     })
   }
 
-  /** Insert a footnote (or endnote) at the caret; where the caret ends, or null if refused. */
-  insertNote(endnote: boolean, now: number): Pos | null {
+  /**
+   * Insert a footnote (or endnote) at the caret and put the caret in its
+   * (empty) paragraph, where its text is typed. Returns the new note's first
+   * paragraph, or null if refused.
+   */
+  insertNote(endnote: boolean, now: number): NotePara | null {
     this.deleteSelection(now)
-    return this.edit(() => this.doc.insertNote(this.head, endnote, now)) ? this.head : null
+    this.named(endnote ? 'Slutnote' : 'Fodnote')
+    if (!this.edit(() => this.doc.insertNote(this.head, endnote, now))) return null
+    const [flat, off] = this.head
+    const k = this.doc.noteAt(flat, off)
+    const n = this.doc.noteParas.find(
+      (p) => p.note[0] === flat && p.note[1] === k && p.note[2] === 0,
+    )
+    if (!n) return null
+    this.select([n.flat, 0])
+    return n
   }
 
-  /** Replace the text of a note (one undo step). */
-  setNoteText(flat: number, k: number, text: string, now: number): void {
-    this.edit(() => this.doc.setNoteText(flat, k, text, now))
+  /** The note cited at the caret (at or right after its citation), if any. */
+  citedNote(): NotePara | undefined {
+    const [flat, off] = this.head
+    if (this.doc.noteOf(flat)) return undefined
+    const k = this.doc.noteAt(flat, off)
+    if (k < 0) return undefined
+    return this.doc.noteParas.find((p) => p.note[0] === flat && p.note[1] === k && p.note[2] === 0)
+  }
+
+  /** From a citation to the end of its note's text. */
+  goToNote(n: NotePara): void {
+    const [, last] = this.doc.region(n.flat)
+    this.select([last, this.doc.length(last)])
+    this.focus()
+  }
+
+  /** From a note back to just after its citation in the text. */
+  backToCitation(): void {
+    const n = this.doc.noteOf(this.head[0])
+    if (!n) return
+    this.select([n.note[0], n.at + [...n.label].length])
+    this.focus()
   }
 
   /** Give the selected paragraphs a style. */
@@ -626,12 +663,15 @@ export class Editing {
     this.edit(() => this.doc.split(this.head, now))
   }
 
+  // At the start of a note's first paragraph (the end of its last) there
+  // is nothing to join: the note's text stops there.
   backspace(now: number): void {
     if (this.deleteSelection(now)) return
     const [p, o] = this.head
     this.named('Sletning')
     if (o > 0) this.edit(() => this.doc.delete([p, o - 1], [p, o], now))
-    else if (p > 0) this.edit(() => this.doc.delete([p - 1, this.doc.length(p - 1)], [p, 0], now))
+    else if (p > this.doc.region(p)[0])
+      this.edit(() => this.doc.delete([p - 1, this.doc.length(p - 1)], [p, 0], now))
   }
 
   forwardDelete(now: number): void {
@@ -639,8 +679,7 @@ export class Editing {
     const [p, o] = this.head
     this.named('Sletning')
     if (o < this.doc.length(p)) this.edit(() => this.doc.delete([p, o], [p, o + 1], now))
-    else if (p + 1 < this.doc.paras.length)
-      this.edit(() => this.doc.delete([p, o], [p + 1, 0], now))
+    else if (p < this.doc.region(p)[1]) this.edit(() => this.doc.delete([p, o], [p + 1, 0], now))
   }
 
   undo(): void {
@@ -687,37 +726,35 @@ export class Editing {
   // ------------------------------------------------------------- keyboard
 
   private lineEnds(pos: Pos): [number, number] {
-    const c = this.doc.s.locate(pos[0], pos[1])
-    if (c.length < 2) return [0, this.doc.length(pos[0])]
-    const line = this.doc.pages[c[0] as number]?.[c[1] as number]
+    const line = this.doc.lineAt(this.doc.s.locate(pos[0], pos[1]))
     return line ? [line.s, line.e] : [0, this.doc.length(pos[0])]
   }
 
-  /** The first and last paragraphs that are shown (not hidden text). */
+  /** The first and last paragraphs shown (not hidden text) of the region the caret is in. */
   private firstShown(): number {
-    return Math.max(
-      0,
-      this.doc.paras.findIndex((p) => !p.hidden),
-    )
+    const [lo, hi] = this.doc.region(this.head[0])
+    for (let q = lo; q <= hi; q++) if (!this.doc.paras[q]?.hidden) return q
+    return lo
   }
 
   private lastShown(): number {
-    return Math.max(
-      0,
-      this.doc.paras.findLastIndex((p) => !p.hidden),
-    )
+    const [lo, hi] = this.doc.region(this.head[0])
+    for (let q = hi; q >= lo; q--) if (!this.doc.paras[q]?.hidden) return q
+    return hi
   }
 
   private step(pos: Pos, dir: number, word: boolean): Pos {
     const [p, o] = pos
     const text = [...this.doc.text(p)]
+    // The caret stays in its region (the body, or its note).
+    const [lo, hi] = this.doc.region(p)
     // Hidden paragraphs have no lines to stand in: the caret goes past them.
     const shown = (q: number) => !this.doc.paras[q]?.hidden
     if (dir < 0) {
       if (o === 0) {
         let q = p - 1
-        while (q >= 0 && !shown(q)) q--
-        return q >= 0 ? [q, this.doc.length(q)] : pos
+        while (q >= lo && !shown(q)) q--
+        return q >= lo ? [q, this.doc.length(q)] : pos
       }
       let k = o - 1
       if (word) {
@@ -728,8 +765,8 @@ export class Editing {
     }
     if (o >= text.length) {
       let q = p + 1
-      while (q < this.doc.paras.length && !shown(q)) q++
-      return q < this.doc.paras.length ? [q, 0] : pos
+      while (q <= hi && !shown(q)) q++
+      return q <= hi ? [q, 0] : pos
     }
     let k = o + 1
     if (word) {
@@ -887,35 +924,12 @@ export class Editing {
     return h.length === 2 ? [h[0] as number, h[1] as number] : null
   }
 
-  /** The note (paragraph, and which of its notes) whose text is under the pointer. */
-  private noteUnder(e: { clientX: number; clientY: number }): [number, number] | null {
-    const r = this.host.docEl.getBoundingClientRect()
-    const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
-    for (const l of this.doc.notes[page]?.lines ?? []) {
-      if (y < l.y || y > l.y + l.h) continue
-      const owner = /^fn:(\d+)\.(\d+)\./.exec(l.id)
-      if (!owner) continue
-      // Across the text the line shows (an empty note: a stretch from its start).
-      const x0 = l.runs.length ? Math.min(...l.runs.map((r) => r[0])) : (l.x0 ?? 0)
-      const x1 = l.runs.length ? Math.max(...l.runs.map((r) => r[0] + r[1])) : x0 + 120
-      if (x >= x0 - 4 && x <= x1 + 4) return [Number(owner[1]), Number(owner[2])]
-    }
-    return null
-  }
-
   private mouse(): void {
     const el = this.host.docEl
     let dragging = false
     let downAt: { x: number; y: number; type: string } | null = null
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
-      // A note's text is not body text: a click on it edits the note.
-      const noted = this.noteUnder(e)
-      if (noted) {
-        e.preventDefault()
-        this.host.openNote(noted[0], noted[1])
-        return
-      }
       // A picture is selected, not a place in the text.
       const pic = this.pictureUnder(e)
       if (pic) {
@@ -944,11 +958,10 @@ export class Editing {
       el.setPointerCapture(e.pointerId)
     })
     el.addEventListener('pointermove', (e) => {
-      if (!dragging) {
-        if (e.pointerType === 'mouse') el.style.cursor = this.noteUnder(e) ? 'pointer' : ''
-        return
-      }
-      const p = this.posAt(e)
+      if (!dragging) return
+      // A drag doesn't leave the region it started in (the body, or a note).
+      const at = this.posAt(e)
+      const p = at && this.doc.clamp(this.anchor, at)
       if (p && cmp(p, this.head) !== 0) {
         this.head = p
         this.draw(false)
@@ -1077,7 +1090,7 @@ interface Surface {
 }
 
 function domPoint(ed: Editing, pos: Pos): [Node, number] | null {
-  const id = ed.doc.paras[pos[0]]?.id
+  const id = ed.doc.idOf(pos[0])
   const el = id ? ed.view.paraEls.get(id) : undefined
   if (!el) return null
   let best: [Node, number] | null = [el, 0]

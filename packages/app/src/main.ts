@@ -83,11 +83,6 @@ const ui = {
   tableMenu: $('table-menu'),
   insertBtn: $<HTMLButtonElement>('insert-btn'),
   insertMenu: $('insert-menu'),
-  noteEditor: $('note-editor'),
-  noteTitle: $('note-title'),
-  noteText: $<HTMLTextAreaElement>('note-text'),
-  noteSave: $<HTMLButtonElement>('note-save'),
-  noteCancel: $<HTMLButtonElement>('note-cancel'),
   altEditor: $('alt-editor'),
   altText: $<HTMLTextAreaElement>('alt-text'),
   altSave: $<HTMLButtonElement>('alt-save'),
@@ -261,7 +256,6 @@ async function open(
   closeTable(false)
   closeFile(false)
   closeInsert(false)
-  closeNoteEditor(false)
   closeAltEditor(false)
   ui.tableBtn.disabled = false
   ui.insertBtn.disabled = false
@@ -270,6 +264,7 @@ async function open(
   document.title = `${title} — skriv`
   setViewControls(true)
   caretPage = -1
+  caretRegion = ''
   caretFlag = ''
   ui.stFormat.textContent = 'ODF-tekst (.odt)'
   showOmissions(doc.summary.omitted)
@@ -525,7 +520,6 @@ function host() {
     save: () => void save(),
     selection: () => schedulePill(),
     announce,
-    openNote: (flat: number, k: number) => openNoteEditor(flat, k),
     pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
   }
 }
@@ -590,6 +584,8 @@ function updatePill(): void {
 /** The page the caret was on, and the misspelled word it is in: -1 and '' when none or not yet known. */
 let caretPage = -1
 let caretFlag = ''
+/** The note the caret is in (`citing.k`), or '' in the body. */
+let caretRegion = ''
 let flagAnnouncedAt = 0
 
 /**
@@ -598,6 +594,14 @@ let flagAnnouncedAt = 0
  * keystroke (the word being typed is left alone, as the squiggle is).
  */
 function announceCaret(doc: Doc, ed: Editing): void {
+  // Into a note, out of it: said once, as the page is.
+  const n = doc.noteOf(ed.head[0])
+  const region = n ? `${n.note[0]}.${n.note[1]}` : ''
+  if (region !== caretRegion) {
+    if (n) announce(`${n.endnote ? 'Slutnote' : 'Fodnote'} ${n.label}`.trim())
+    else if (caretRegion) announce('Tilbage i teksten')
+    caretRegion = region
+  }
   const c = doc.s.locate(ed.head[0], ed.head[1])
   const page = c.length >= 5 ? (c[0] as number) : -1
   if (page >= 0 && page !== caretPage) {
@@ -1050,12 +1054,17 @@ addEventListener(
 
 // ------------------------------------------------------------- Indsæt menu
 
-type InsertOp = 'footnote' | 'endnote' | 'edit-note' | 'picture' | 'alt-text'
+type InsertOp = 'footnote' | 'endnote' | 'go-note' | 'picture' | 'alt-text'
 
+/**
+ * The menu's items. "Gå til noten" goes from a citation to its note's text;
+ * with the caret in a note it says "Tilbage til teksten" and goes back to
+ * just after the citation.
+ */
 const INSERT_ITEMS: [op: InsertOp, label: string][] = [
   ['footnote', 'Fodnote'],
   ['endnote', 'Slutnote'],
-  ['edit-note', 'Rediger note'],
+  ['go-note', 'Gå til noten'],
   ['picture', 'Billede…'],
   ['alt-text', 'Alternativ tekst…'],
 ]
@@ -1073,19 +1082,25 @@ function openInsert(): void {
   closeTable(false)
   const ed = editing
   const doc = current
-  const at = doc.noteAt(ed.head[0], ed.head[1])
+  const inNote = doc.noteOf(ed.head[0])
+  const cited = ed.citedNote()
   ui.insertMenu.replaceChildren(
     ...INSERT_ITEMS.map(([op, label]) => {
       const b = document.createElement('button')
       b.type = 'button'
       b.setAttribute('role', 'menuitem')
       b.dataset.op = op
-      b.textContent = label
-      b.disabled = (op === 'edit-note' && at < 0) || (op === 'alt-text' && !ed.selectedPicture())
+      b.textContent = op === 'go-note' && inNote ? 'Tilbage til teksten' : label
+      b.disabled =
+        (op === 'go-note' && !inNote && !cited) ||
+        (op === 'alt-text' && !ed.selectedPicture()) ||
+        // A note can't hold a note.
+        ((op === 'footnote' || op === 'endnote') && !!inNote)
       b.addEventListener('click', () => {
         closeInsert(false)
-        if (op === 'edit-note') {
-          openNoteEditor(ed.head[0], at)
+        if (op === 'go-note') {
+          if (inNote) ed.backToCitation()
+          else if (cited) ed.goToNote(cited)
           return
         }
         if (op === 'picture') {
@@ -1096,10 +1111,9 @@ function openInsert(): void {
           openAltEditor()
           return
         }
-        const caret = ed.insertNote(op === 'endnote', performance.now())
-        // The new note is empty: its text is typed in the note editor.
-        if (caret) openNoteEditor(caret[0], doc.noteAt(caret[0], caret[1]))
-        else ed.focus()
+        // The caret goes into the new, empty note: its text is typed there.
+        ed.insertNote(op === 'endnote', performance.now())
+        ed.focus()
       })
       return b
     }),
@@ -1133,57 +1147,6 @@ ui.insertMenu.addEventListener('keydown', (e) => {
     editing?.focus()
   } else if (e.key === 'Tab') {
     closeInsert(false)
-  }
-})
-
-// ------------------------------------------------------------- note editor
-
-/**
- * A note's text is edited here, not in the page: a panel with the text,
- * one note paragraph per line. (The caret, selection and typing code work on
- * the body; editing a note in place is not built yet.)
- */
-let noteTarget: { flat: number; k: number } | null = null
-
-function openNoteEditor(flat: number, k: number): void {
-  if (!current || k < 0) return
-  closeFile(false)
-  closeMenu(false)
-  closeFormat(false)
-  closeTable(false)
-  closeInsert(false)
-  closeAltEditor(false)
-  noteTarget = { flat, k }
-  ui.noteTitle.textContent = 'Rediger note'
-  ui.noteText.value = current.noteText(flat, k)
-  ui.noteEditor.hidden = false
-  ui.noteText.focus()
-  ui.noteText.setSelectionRange(ui.noteText.value.length, ui.noteText.value.length)
-}
-
-function closeNoteEditor(refocus: boolean): void {
-  if (ui.noteEditor.hidden) return
-  ui.noteEditor.hidden = true
-  noteTarget = null
-  if (refocus) editing?.focus()
-}
-
-function saveNote(): void {
-  const t = noteTarget
-  if (!t || !editing) return
-  editing.setNoteText(t.flat, t.k, ui.noteText.value, performance.now())
-  closeNoteEditor(true)
-}
-
-ui.noteSave.addEventListener('click', saveNote)
-ui.noteCancel.addEventListener('click', () => closeNoteEditor(true))
-ui.noteText.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    closeNoteEditor(true)
-  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-    e.preventDefault()
-    saveNote()
   }
 })
 
@@ -1238,7 +1201,6 @@ function openAltEditor(): void {
   closeFormat(false)
   closeTable(false)
   closeInsert(false)
-  closeNoteEditor(false)
   altTarget = pic.im
   ui.altText.value = pic.im.alt
   ui.altEditor.hidden = false

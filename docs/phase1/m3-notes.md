@@ -1,16 +1,14 @@
 # Milestone 3: footnotes and endnotes
 
-**Status: shown, insertable and, in the core, editable in place
-(2026-11-19).** Footnotes are laid out at the foot of the page their
-citation is on, under LibreOffice's short rule, with the note's own
-paragraph styles and character formatting. Endnotes go on pages after the
-body. A footnote or endnote can be inserted at the caret (Indsæt menu) and its
-text edited in the panel (click on it, or Indsæt › Rediger note). **New in the
-core: the paragraphs of a note are paragraphs of the document**: typing,
-Enter, Backspace, Delete, bold/italic/underline, paste, undo and redo work in
-them through the same paths as in the body, and the caret, `locate` and `hit`
-find them in the note area (see "Notes in place (core)" below). The app still
-uses the panel; switching it to in-place editing is the second half.
+**Status: shown, insertable and editable in place (2026-12-04).** Footnotes
+are laid out at the foot of the page their citation is on, under
+LibreOffice's short rule, with the note's own paragraph styles and character
+formatting. Endnotes go on pages after the body. A footnote or endnote can be
+inserted at the caret (Indsæt menu), and the caret goes into it: **a note's
+paragraphs are paragraphs of the document**, typed in where they are drawn.
+Typing, Enter, Backspace, Delete, bold/italic/underline, paste, undo and redo
+work in them through the same paths as in the body (see "Notes in place
+(core)" and "Notes in place (app)" below). The note panel is gone.
 
 ## Design: a typed inline, `Inline::Note`
 
@@ -38,9 +36,9 @@ the same route comments (`Inline::Annotation`) took.
 | **Notes in tables** | A row group reserves the heights of the notes of its cells; notes are placed on the page of the line that cites them. |
 | **Endnotes** | Collected after the body on pages of their own, in the style of the last body page, from the top margin, each note whole (a page is filled, then the next). Checked against LibreOffice (`text:note-class="endnote"` in the letter): one more page, notes at the top margin, text at the Endnote indent. LibreOffice numbers them from the file's configuration (the municipal letter's endnotes would read i, ii); skriv shows the **stored** citation. Endnotes in a section whose style has its own notes configuration (LibreOffice: collected at the end of the section) are not placed; they are listed in "Ikke vist" (`text:note (slutnote samlet i afsnit)`). |
 | **Incremental layout** | The note area is in the pagination state (`Flow.notes`) as before; the notes of a page are derived from its placed lines when pages are rebuilt, so splices and single-paragraph edits give the same pages as a fresh layout (tested with typing in and around cited paragraphs and with splits between them). Endnote pages are recomputed after every layout (they are few). `layout_hash` and the editor's page hash cover the notes. |
-| **The view** | `Session::page_notes(i)` (lines as `page_furniture`, plus the rule); `Doc.notes`, drawn in the page's paper layer next to headers and footers (`flow.ts`, `style.css`). Like furniture they are hidden from assistive technology as part of the paper layer: **the note panel is the accessible way to read a note for now.** |
-| **Inserting a note** | Indsæt menu (next to Tabel): Fodnote, Slutnote, Rediger note (enabled with the caret at a citation). `Editor::insert_note(at, endnote, now)`: an object character at the caret with a new `Note` (citation: the next number after the highest in the document, `text:id` `ftnN` or `ednN` not yet used, body: one empty paragraph in the "Footnote" or "Endnote" style if the document has one), the caret after the citation, one undo step. The app then opens the note panel on the new note. |
-| **Editing a note's text** | A panel above the status row (`#note-editor`): the note's text, one note paragraph per line; Ctrl/Cmd+Enter or Gem saves, Escape or Annullér closes. A click on a note's text in the page opens it too. `Editor::set_note_text(flat, k, text, now)` rewrites the note object (a new value for its mark): one undo step, the number stays, each paragraph keeps its style, **the new text is plain** (character formatting inside the note is lost on edit). Refused for a note holding a list or a table. |
+| **The view** | `Session::page_notes(i)` (lines as `page_furniture`, plus the rule); `Doc.notes`. The rule and the citation numbers are drawn in the page's paper layer next to headers and footers; the notes' text is in the flow, after the body, one `role="note"` group per note ("Fodnote 1"), so a screen reader reads it (see "Notes in place (app)"). |
+| **Inserting a note** | Indsæt menu (next to Tabel): Fodnote, Slutnote, and Gå til noten (with the caret at a citation; in a note it reads Tilbage til teksten). `Editor::insert_note(at, endnote, now)`: an object character at the caret with a new `Note` (citation: the next number after the highest in the document, `text:id` `ftnN` or `ednN` not yet used, body: one empty paragraph in the "Footnote" or "Endnote" style if the document has one), one undo step. The app then puts the caret in the note's empty paragraph. Fodnote and Slutnote are off with the caret in a note. |
+| **Editing a note's text** | In place, as body text (below). The core still has `Editor::set_note_text(flat, k, text, now)` (the note's text as plain lines, one undo step), which the app no longer uses. |
 | **Saving** | An untouched note: its source bytes, also when the paragraph around it is edited (checked). An edited or new one: regenerated, `text:note-citation` kept. LibreOffice opens the result and its text export has the note text (see below). |
 
 ## What editing in place needed (done in the core, see below)
@@ -171,9 +169,58 @@ indices. That pre-existing difference between a paragraph derived alone and
 the whole section (the omission of the endnote) makes `check_derived` fail in
 one corpus file (`ooo32780-1`) when typing in it; it is not new.
 
-**Not done in this half:** the app (note paragraphs in the flow, caret and
-selection in the note area, the status row), notes in headers, footers and
-text frames, and the notes still opaque (lists or tables in a note body).
+## Notes in place (app)
+
+**Drawn as text.** `Doc.noteParas` (from `Session::note_structure`: ID, flat
+index, `[citing, k, j]`, the stored label, where the citation is, endnote or
+not, locked) is read with the structure and again after every edit
+(`Doc.readNotes`): inserting a note or pressing Enter in one isn't a
+structural edit of the body, so the core doesn't say "structural"; when the
+notes change the flow is reconciled. `Doc.linesOf` finds a note paragraph's
+lines in the pages' note lines by flat index (`notePages` keeps which pages);
+`Flow` gives each note paragraph a `<p data-note>` in a `div.notes` after the
+body, grouped per note in `role="note"` elements named "Fodnote 2" or
+"Slutnote i", drawn exactly as body paragraphs are. The paper layer keeps the
+rule and the citation numbers (`.note-label`).
+
+**Caret and keys.** `Session::locate` says whether the caret is on a note line
+(a sixth value), so Home and End use that line (`Doc.lineAt`). The caret and
+the selection stay in their region, the body or one note
+(`Session::region_bounds`, `Session::clamp`): a drag from the body stops at its
+end; the arrow keys, Ctrl/Cmd+Home and End and select all stay in the note;
+Backspace at a note's start and Delete at its end do nothing. A click on a
+note's text puts the caret there (it used to open the panel). Going into a
+note says "Fodnote 1" to a screen reader, and leaving it "Tilbage i
+teksten". Both input surfaces (EditContext and the textarea) hold the note
+paragraph as they hold a body paragraph.
+
+**A bug on the way.** `page_notes` cut each line's last run at the end of its
+paragraph instead of where the next line starts, so a note of two lines drew
+its text twice, the first line running on past the margin. Fixed in
+`furniture_json` (the next line of the same paragraph has the same ID), which
+helps headers and footers that wrap too.
+
+**Printing.** Footnotes and endnotes were never printed: the print pages had
+the body, headers and footers only. Now they have the rule, the numbers and
+the notes' text.
+
+**Numbers (2026-12-04).** `cargo test --workspace`: 210 tests, all pass (1 new
+in `crates/wasm`: a wrapped note's lines each hold their own text, `locate`
+marks note lines, `region_bounds` and `clamp`). App e2e, the notes' 6 tests in
+each of the 3 browser projects (18): the footnote as text under the rule;
+Indsæt › Fodnote, typing, Enter, undo in four steps; a click in the note,
+Backspace, Delete, arrows and select all stay in it, Ctrl+B; Gå til noten and
+Tilbage til teksten; Indsæt › Slutnote typed in place; a long note line by
+line. And one print test (the footnote is in the PDF). Full suite: 481 passed,
+21 skipped, 8 failed. The 8 failures are clipboard and find tests that
+also fail when the suite runs in parallel without this change: they press
+Ctrl+B or paste bold text while the bold font is still on its way, or time
+replace-all under load; run alone they pass, with or without it.
+
+**Not done:** notes in headers, footers and text frames; the notes still opaque
+(lists or tables in a note body); spell checking and find in notes (they
+cover the body only); a click on a citation number in the note area doesn't
+go to the citation (Indsæt › Tilbage til teksten does).
 
 ## Not done
 
@@ -210,6 +257,9 @@ text frames, and the notes still opaque (lists or tables in a note body).
 
 ## Tests
 
+- `packages/app/e2e/app.spec.ts` (footnotes and endnotes) and
+  `e2e/print.spec.ts`: see "Notes in place (app)".
+- `crates/wasm/src/lib.rs`: `note_paragraphs_are_drawn_line_by_line_and_located`.
 - `crates/layout/tests/engine.rs`: every note on its citation's page, below
   the text, above the foot, one label per note; a note that doesn't fit moves
   its citation's line to the next page; incremental and spliced layout with
@@ -219,9 +269,6 @@ text frames, and the notes still opaque (lists or tables in a note body).
   body); inserting a footnote (number, ID, caret, text, save and reopen, undo
   and redo); editing a note's text changes only that note; typing around a
   note leaves it byte-identical; endnotes on a page after the body.
-- `packages/app/e2e`: the letter's footnote is drawn at the foot of page 1,
-  not in the flow; Indsæt › Fodnote and undo; a click on a note's text;
-  Indsæt › Slutnote.
 - `crates/editor/examples/stress.rs` and `fidelity/scripts/edit_roundtrip.py`:
   a footnote is inserted into every file's first suitable paragraph and the
   first existing footnote's text replaced; skriv finds both again on

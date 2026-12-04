@@ -29,10 +29,10 @@ follow the document's page styles (size, margins, landscape sections) and
 show their headers and footers with page numbers; table rows split across
 pages with repeated header rows, and text wraps beside pictures; see
 [docs/phase1/m3-pages.md](docs/phase1/m3-pages.md). Footnotes are drawn at
-the foot of their page and endnotes after the body; a note can be inserted
-(Indsæt menu). In the core a note's paragraphs are ordinary editable
-paragraphs (typing, Enter, formatting, paste, undo); the app still edits
-note text in a panel until it draws them in place; see [docs/phase1/m3-notes.md](docs/phase1/m3-notes.md).
+the foot of their page and endnotes after the body; a note is inserted
+from the Indsæt menu and its text is typed in place, in the note area
+(Enter, formatting, paste and undo as in the body; the caret stays in the
+note); they print too; see [docs/phase1/m3-notes.md](docs/phase1/m3-notes.md).
 Spell checking while typing, Danish and English together (a word is right
 if either dictionary knows it), works in the app, in a worker, with
 suggestions on right-click; see

@@ -108,6 +108,13 @@ test.describe('print', () => {
     })
   }
 
+  test("the letter's footnote is printed at the foot of page 1", async ({ app, page }, info) => {
+    await app.open('danish-municipal-letter.odt')
+    const file = info.outputPath('footnote.pdf')
+    writeFileSync(file, await page.pdf({ preferCSSPageSize: true, printBackground: true }))
+    expect(squash(pdfText(file, 1))).toContain('Jf. byggelovens § 16.')
+  })
+
   test('the landscape page prints landscape, in the middle', async ({ app, page }, info) => {
     await app.open('landscape-page-in-the-middle.odt')
     const file = info.outputPath('landscape.pdf')

@@ -6,10 +6,10 @@
 // again, from what the engine placed, into a print-only container with one
 // box per page at the page's own size, at 1 pt = 4/3 CSS px (96 dpi) and
 // without anything that belongs to editing (caret, selection, squiggles,
-// notes). The pages' text, pictures, table cells and headers and footers
-// come from the `Doc` cache, which holds every page, so nothing depends on
-// what the live view has drawn yet (it draws paragraphs outside the window
-// in idle time). Each distinct page size gets a named `@page`.
+// status notes). The pages' text, pictures, table cells, headers, footers
+// and footnotes come from the `Doc` cache, which holds every page, so
+// nothing depends on what the live view has drawn yet (it draws paragraphs
+// outside the window in idle time). Each distinct page size gets a named `@page`.
 
 import type { Doc, Line, PageImage, Run } from './core'
 import { cellsSvg, PX, PX_100, setScale } from './geometry'
@@ -159,6 +159,17 @@ export function prepare(doc: Doc): Prepared {
         }
       }
       for (const l of doc.furniture[i]?.lines ?? [])
+        for (const r of l.runs) page.append(span('r', l, r, r[2]))
+      // Footnotes (or endnotes): the rule, the numbers and the text.
+      const notes = doc.notes[i]
+      if (notes?.rule) {
+        const rule = document.createElement('div')
+        rule.className = 'note-rule'
+        const { x, y, w, h } = notes.rule
+        rule.style.cssText = `left:${px(x)};top:${px(y)};width:${px(w)};height:${px(Math.max(h, 0.5))}`
+        page.append(rule)
+      }
+      for (const l of notes?.lines ?? [])
         for (const r of l.runs) page.append(span('r', l, r, r[2]))
       frag.append(page)
     }

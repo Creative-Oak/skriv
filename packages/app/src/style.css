@@ -987,7 +987,7 @@ button.chip:hover {
   }
 }
 
-/* The note editor: a panel above the status row. */
+/* A panel above the status row (alternative text). */
 .note-editor {
   position: fixed;
   left: 50%;
@@ -1040,8 +1040,7 @@ button.chip:hover {
   background: var(--chip);
   color: var(--ink);
 }
-.note-editor .row #alt-save,
-.note-editor .row #note-save {
+.note-editor .row #alt-save {
   background: var(--accent);
   color: #fff;
 }
@@ -1400,6 +1399,10 @@ button.chip:hover {
 }
 #print-root .lbl {
   text-align: right;
+}
+#print-root .note-rule {
+  position: absolute;
+  background: var(--doc-ink);
 }
 #print-root img {
   position: absolute;

@@ -37,6 +37,7 @@ interface Hook {
     paraStyle(flat: number): { name: string | null; display: string } | null
     pages: { id: string; runs: [number, number, string, number, string, number, boolean][] }[][]
     structure: { t: string; rows?: { paras: { flat: number }[] }[][] }[]
+    noteParas: { flat: number; label: string; note: [number, number, number] }[]
   }
   editing: {
     host: { flowEl: HTMLElement }

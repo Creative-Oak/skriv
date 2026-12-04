@@ -6,13 +6,16 @@
 // semantic blocks (<h1>–<h6>, <p>, <table>) in reading order, each
 // paragraph's text in absolutely positioned runs placed by the engine. The
 // paper lives in a separate, aria-hidden layer, so a screen reader reads
-// paragraphs continuously across pages.
+// paragraphs continuously across pages. Footnotes and endnotes follow the
+// body, one `role="note"` group per note: their paragraphs are text like the
+// body's (the caret goes in them), drawn where the engine put them in the
+// note area.
 //
 // Two-phase updates: paragraphs on the pages in view are redrawn at once;
 // the rest (pages pushed down by an edit) are queued and redrawn in idle
 // time.
 
-import type { BlockInfo, Doc, PageImage, ParaInfo, Run } from './core'
+import type { BlockInfo, Doc, NotePara, PageImage, ParaInfo, Run } from './core'
 import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runPos } from './geometry'
 
 /** What a picture without alternative text is announced as. */
@@ -23,6 +26,9 @@ export class Flow {
   private tableEls = new Map<string, { el: HTMLElement; ids: string }>()
   /** Runs of list items, each in a `role="list"` wrapper (keyed by the first item). */
   private listEls = new Map<string, HTMLElement>()
+  /** The notes after the body, and one `role="note"` group per note (keyed by its first paragraph). */
+  private notesEl: HTMLElement
+  private noteEls = new Map<string, HTMLElement>()
   private queue = new Set<string>()
   private cellQueue = new Set<number>()
   private idle = 0
@@ -40,6 +46,10 @@ export class Flow {
     this.layer = document.createElement('div')
     this.layer.className = 'page-images'
     docEl.insertBefore(this.layer, flow)
+    // No box of its own: the note paragraphs keep the flow as their
+    // containing block, as list wrappers do.
+    this.notesEl = document.createElement('div')
+    this.notesEl.className = 'notes'
   }
 
   /** A picture, placed on its page. */
@@ -66,7 +76,9 @@ export class Flow {
     page.querySelector(':scope > .furniture')?.remove()
     const f = this.doc.furniture[i]
     const n = this.doc.notes[i]
-    const hasNotes = !!n && (n.lines.length > 0 || !!n.rule)
+    // The notes' text is in the flow; the paper has their rule and numbers.
+    const labels = n?.lines.filter((l) => l.p < 0) ?? []
+    const hasNotes = labels.length > 0 || !!n?.rule
     if ((!f || (!f.lines.length && !f.images.length)) && !hasNotes) return
     const host = document.createElement('div')
     host.className = 'furniture'
@@ -78,14 +90,11 @@ export class Flow {
       rule.style.cssText = `left:${n.rule.x * PX}px;top:${n.rule.y * PX}px;width:${n.rule.w * PX}px;height:${Math.max(n.rule.h * PX, 1)}px`
       host.append(rule)
     }
-    for (const l of n?.lines ?? []) {
+    for (const l of labels) {
       for (const r of l.runs) {
         const span = document.createElement('span')
-        span.className = 'r note'
+        span.className = 'r note-label'
         span.textContent = r[2]
-        // `fn:{paragraph}.{note}.{n}`: which note this line is part of.
-        const owner = /^fn:(\d+)\.(\d+)\./.exec(l.id)
-        if (owner) span.dataset.note = `${owner[1]}.${owner[2]}`
         const { x, y } = runPos(l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
         const deco = r[9] ? ';text-decoration:underline' : ''
@@ -152,6 +161,7 @@ export class Flow {
     this.paraEls.clear()
     this.tableEls.clear()
     this.listEls.clear()
+    this.noteEls.clear()
     this.queue.clear()
     this.cellQueue.clear()
     this.flow.replaceChildren()
@@ -167,6 +177,54 @@ export class Flow {
     if (p.hidden) el.hidden = true
     this.paraEls.set(p.id, el)
     return el
+  }
+
+  private makeNotePara(n: NotePara): HTMLElement {
+    const el = document.createElement('p')
+    el.dataset.id = n.id
+    el.dataset.note = ''
+    if (n.locked) el.dataset.locked = ''
+    this.paraEls.set(n.id, el)
+    return el
+  }
+
+  /**
+   * The notes, after the body: one group per note, named by its kind and
+   * number ("Fodnote 2"), holding its paragraphs.
+   */
+  private notesBlock(): HTMLElement | null {
+    // The note paragraphs come in flat order, each note's together.
+    const notes: NotePara[][] = []
+    let key = ''
+    for (const n of this.doc.noteParas) {
+      const k = `${n.note[0]}.${n.note[1]}`
+      if (k !== key || !notes.length) notes.push([])
+      key = k
+      notes[notes.length - 1]?.push(n)
+    }
+    const groups: HTMLElement[] = []
+    const seen = new Set<string>()
+    for (const paras of notes) {
+      const first = paras[0] as NotePara
+      let g = this.noteEls.get(first.id)
+      if (!g) {
+        g = document.createElement('div')
+        g.setAttribute('role', 'note')
+        this.noteEls.set(first.id, g)
+      }
+      const label = `${first.endnote ? 'Slutnote' : 'Fodnote'} ${first.label}`.trim()
+      if (g.getAttribute('aria-label') !== label) g.setAttribute('aria-label', label)
+      place(
+        g,
+        paras.map((n) => this.paraEls.get(n.id) ?? this.makeNotePara(n)),
+      )
+      groups.push(g)
+      seen.add(first.id)
+    }
+    for (const id of [...this.noteEls.keys()]) if (!seen.has(id)) this.noteEls.delete(id)
+    if (!groups.length) return null
+    place(this.notesEl, groups)
+    return this.notesEl
   }
 
   private tableEl(b: Extract<BlockInfo, { t: 'table' }>): HTMLElement {
@@ -190,7 +248,7 @@ export class Flow {
 
   /** Bring the block elements in line with the document's structure. */
   reconcile(): void {
-    const live = new Set(this.doc.paras.map((p) => p.id))
+    const live = new Set([...this.doc.paras, ...this.doc.noteParas].map((p) => p.id))
     for (const id of [...this.paraEls.keys()]) {
       if (!live.has(id)) {
         this.paraEls.get(id)?.remove()
@@ -235,6 +293,8 @@ export class Flow {
     for (const id of [...this.listEls.keys()]) {
       if (!want.includes(this.listEls.get(id) as HTMLElement)) this.listEls.delete(id)
     }
+    const notes = this.notesBlock()
+    if (notes) want.push(notes)
     place(this.flow, want)
   }
 
@@ -383,7 +443,7 @@ export class Flow {
       }
     }
     for (const id of touched) {
-      const pages = this.doc.paraPages.get(id)
+      const pages = this.doc.pagesOf(id)
       const inView = !pages || pages.size === 0 || [...pages].some((p) => p >= a && p <= b)
       if (inView) this.renderPara(id)
       else this.queue.add(id)

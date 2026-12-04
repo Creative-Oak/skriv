@@ -297,6 +297,10 @@ No pushing or GitHub repo creation unless asked.
   paragraphs of the CRDT (a `notes` container) with flat indices after the
   body's, so typing, Enter, formatting, paste and undo work in them; untouched
   notes still byte-identical. `docs/phase1/m3-notes.md`.
-  - Next: the app half (note paragraphs drawn in place, caret and selection
-    in the note area); then font family, background colour, strikethrough;
-    the deferred Spike 2 manual runs (screen readers first).
+- 2026-12-04: Notes in place, the app half: note paragraphs are text in the
+  flow (one `role="note"` group per note), the caret and selection stay in
+  the body or one note, Indsæt › Fodnote puts the caret in the new note, and
+  the note panel is gone. Fixed on the way: a wrapped note drew its text
+  twice; footnotes weren't printed. `docs/phase1/m3-notes.md`.
+  - Next: font family, background colour, strikethrough; the deferred
+    Spike 2 manual runs (screen readers first).

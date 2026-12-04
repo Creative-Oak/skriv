@@ -401,13 +401,22 @@ impl Session {
         }
     }
 
-    /// Caret for (paragraph, offset): `[page, line, x, y, height]` or `[]`.
+    /// Caret for (paragraph, offset): `[page, line, x, y, height, note]`
+    /// or `[]`. `note` is 1 when the line is one of the page's note lines
+    /// (`line` then indexes the lines of [`Session::page_notes`]), else 0.
     pub fn locate(&self, flat: usize, offset: usize) -> Vec<f32> {
         let pages = self.pages();
         match skriv_layout::locate(pages, flat, offset) {
             Some(c) => {
                 let l = pages.line(&c);
-                vec![c.page as f32, c.line as f32, c.x, l.y, l.height]
+                vec![
+                    c.page as f32,
+                    c.line as f32,
+                    c.x,
+                    l.y,
+                    l.height,
+                    f32::from(u8::from(c.note)),
+                ]
             }
             None => Vec::new(),
         }
@@ -809,20 +818,27 @@ impl Session {
     }
 
     /// The note paragraphs (JSON): `[{id, flat, note: [citing, k, j],
-    /// locked}]`, in flat order.
+    /// label, at, endnote, locked}]`, in flat order; `label` is the note's
+    /// stored citation ("1") and `at` where it sits in the citing
+    /// paragraph's text (characters).
     pub fn note_structure(&self) -> String {
         let Some(ed) = &self.ed else {
             return "[]".into();
         };
-        let base = ed.input().body_len();
-        let v: Vec<_> = ed
-            .input()
+        let input = ed.input();
+        let body = input.paras();
+        let base = input.body_len();
+        let v: Vec<_> = input
             .note_paras()
             .into_iter()
             .enumerate()
             .map(|(i, (c, k, j, p))| {
+                let n = body.get(c).and_then(|b| b.notes.get(k));
                 serde_json::json!({
                     "id": p.id, "flat": base + i, "note": [c, k, j],
+                    "label": n.map_or("", |n| n.label.as_str()),
+                    "at": n.map_or(0, |n| n.at),
+                    "endnote": n.is_some_and(|n| n.endnote),
                     "locked": !ed.editable(base + i),
                 })
             })
@@ -842,6 +858,23 @@ impl Session {
             .iter()
             .position(|n| offset >= n.at && offset <= n.at + n.label.chars().count())
             .map_or(-1, |k| k as i32)
+    }
+
+    /// The first and last flat paragraphs of the region paragraph `flat`
+    /// is in (the body, or one note): `[first, last]`.
+    pub fn region_bounds(&self, flat: usize) -> Vec<u32> {
+        let Some(ed) = &self.ed else {
+            return vec![0, 0];
+        };
+        let (a, b) = ed.region_bounds(flat);
+        vec![a as u32, b as u32]
+    }
+
+    /// The selection's focus (fb, ob) kept in the region its anchor (fa, oa)
+    /// is in, as editing keeps it: `[flat, offset]`.
+    pub fn clamp(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> Vec<u32> {
+        let (f, o) = self.focus(fa, oa, fb, ob);
+        vec![f as u32, o as u32]
     }
 
     /// Replace the text of the `k`-th note cited in paragraph `flat`, one
@@ -1068,9 +1101,17 @@ fn furniture_json(f: &skriv_layout::Furniture) -> String {
         .lines
         .iter()
         .zip(&f.texts)
-        .map(|(l, t)| {
+        .enumerate()
+        .map(|(i, (l, t))| {
             let text: Vec<char> = t.chars().collect();
-            let mut v = line_json(l, &text, text.len());
+            // Where the next line of the same paragraph starts (lines of one
+            // paragraph share an ID): a line's last run ends there, not at
+            // the paragraph's end.
+            let next = f.lines[i + 1..]
+                .iter()
+                .find(|m| m.id == l.id && m.para == l.para && m.range.start >= l.range.end)
+                .map_or(text.len(), |m| m.range.start);
+            let mut v = line_json(l, &text, next);
             v["p"] = if l.para == skriv_layout::FURNITURE {
                 (-1).into()
             } else {
@@ -1136,6 +1177,62 @@ mod tests {
         let mut again = session();
         again.open(bytes).unwrap();
         assert!(again.para_text(flat).starts_with("Hej "));
+    }
+
+    /// A note paragraph is a place the caret can be: its lines carry its
+    /// flat index, each line's runs hold only that line's text (a long note
+    /// wraps), `locate` says it is a note line, and a selection from the
+    /// body is kept out of the note.
+    #[test]
+    fn note_paragraphs_are_drawn_line_by_line_and_located() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let notes: serde_json::Value = serde_json::from_str(&s.note_structure()).unwrap();
+        let first = &notes[0];
+        let flat = first["flat"].as_u64().unwrap() as usize;
+        assert_eq!(flat, s.para_count());
+        assert_eq!(first["label"], "1");
+        assert_eq!(first["endnote"], false);
+        assert_eq!(s.region_bounds(flat), vec![flat as u32, flat as u32]);
+        assert_eq!(s.region_bounds(0), vec![0, s.para_count() as u32 - 1]);
+        let long = " Denne note er gjort lang med vilje, så den bryder over flere linjer i noteområdet nederst på siden.";
+        let end = s.para_text(flat).chars().count();
+        let out: serde_json::Value = serde_json::from_str(&s.insert(flat, end, long, 0.0)).unwrap();
+        assert_eq!(out["ok"], true);
+        let text = s.para_text(flat);
+        let page = (0..s.page_count())
+            .find(|&i| s.page_notes(i).contains(&format!("\"p\":{flat}")))
+            .unwrap();
+        let f: serde_json::Value = serde_json::from_str(&s.page_notes(page)).unwrap();
+        let lines: Vec<_> = f["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["p"] == flat)
+            .collect();
+        assert!(lines.len() >= 2, "the note should wrap");
+        let drawn: String = lines
+            .iter()
+            .flat_map(|l| l["runs"].as_array().unwrap())
+            .map(|r| r[2].as_str().unwrap())
+            .collect();
+        assert_eq!(drawn, text, "each character is drawn once");
+        for l in &lines {
+            assert!(l["e"].as_u64() <= Some(text.chars().count() as u64));
+        }
+        assert!(lines[0]["e"].as_u64() < lines[1]["e"].as_u64());
+        let c = s.locate(flat, 0);
+        assert_eq!(c.len(), 6);
+        assert_eq!(c[5], 1.0);
+        assert_eq!(s.locate(0, 0)[5], 0.0);
+        // A drag from the body into the note stops at the body's end.
+        let last = s.para_count() - 1;
+        let end = s.para_text(last).chars().count() as u32;
+        assert_eq!(s.clamp(0, 0, flat, 3), vec![last as u32, end]);
     }
 
     /// Underline, size, colour and alignment through the session's API,

@@ -118,6 +118,24 @@ export interface ParaInfo {
   hidden: boolean
 }
 
+/**
+ * A paragraph of a footnote or endnote. Note paragraphs are numbered after
+ * the body's (`flat` ≥ the body's paragraph count); `note` is the flat index
+ * of the paragraph citing the note, the note's index among that paragraph's
+ * notes, and this paragraph's index in the note.
+ */
+export interface NotePara {
+  id: string
+  flat: number
+  note: [number, number, number]
+  /** The stored citation ("1", "iv"). */
+  label: string
+  /** Where the citation is in the citing paragraph's text (characters). */
+  at: number
+  endnote: boolean
+  locked: boolean
+}
+
 export type BlockInfo =
   | ({ t: 'p' } & ParaInfo)
   | {
@@ -361,9 +379,18 @@ export class Doc {
   private cellSigs: string[] = []
   /** Pages each paragraph (by ID) has lines on. */
   paraPages = new Map<string, Set<number>>()
-  /** Flat index → paragraph info, and ID → flat index. */
+  /** Flat index → paragraph info, and ID → flat index (the body's paragraphs). */
   paras: ParaInfo[] = []
   flatOf = new Map<string, number>()
+  /** The notes' paragraphs, in flat order after the body's, and ID → flat index. */
+  noteParas: NotePara[] = []
+  noteFlatOf = new Map<string, number>()
+  /** Pages each note paragraph (by ID) has lines on, and the note paragraphs on each page. */
+  private notePages = new Map<string, Set<number>>()
+  private noteIds: string[][] = []
+  private notesJson = ''
+  /** The last edit changed which notes there are (or their paragraphs): the view regroups them. */
+  notesChanged = false
 
   /**
    * Open a document: read it, fetch the font faces its text uses, lay it out
@@ -401,12 +428,30 @@ export class Doc {
       else for (const row of b.rows) for (const c of row) this.paras.push(...c.paras)
     }
     this.flatOf = new Map(this.paras.map((p) => [p.id, p.flat]))
+    this.readNotes()
     const changed = new Set<string>()
     for (const p of this.paras) {
       const was = before.get(p.id)
       if (was !== undefined && was !== `${p.label}|${p.h}|${p.indent}`) changed.add(p.id)
     }
     return changed
+  }
+
+  /**
+   * Re-read the note paragraphs. A note can come and go, or gain a
+   * paragraph, without a structural edit of the body (inserting one,
+   * Enter in one): returns whether the notes the view groups changed.
+   */
+  readNotes(): boolean {
+    const json = this.s.note_structure()
+    if (json === this.notesJson) return false
+    this.notesJson = json
+    const key = (ns: NotePara[]) =>
+      ns.map((n) => `${n.id}|${n.note[0]}.${n.note[1]}|${n.label}|${n.endnote}|${n.locked}`).join()
+    const before = key(this.noteParas)
+    this.noteParas = JSON.parse(json)
+    this.noteFlatOf = new Map(this.noteParas.map((p) => [p.id, p.flat]))
+    return key(this.noteParas) !== before
   }
 
   /**
@@ -468,8 +513,30 @@ export class Doc {
     const notesJson = this.s.page_notes(i)
     if (notesJson !== this.noteSigs[i]) {
       this.noteSigs[i] = notesJson
-      this.notes[i] = JSON.parse(notesJson)
+      const notes: Furniture = JSON.parse(notesJson)
+      this.notes[i] = notes
       this.cellsDirty.add(i)
+      // The note paragraphs on the page: those that were and those that are
+      // are drawn again (their lines live in the flow, like the body's).
+      for (const id of this.noteIds[i] ?? []) {
+        touched?.add(id)
+        this.notePages.get(id)?.delete(i)
+      }
+      const ids = new Set<string>()
+      for (const l of notes.lines) {
+        const id = this.noteParas[l.p - this.paras.length]?.id
+        if (l.p >= 0 && id) ids.add(id)
+      }
+      this.noteIds[i] = [...ids]
+      for (const id of ids) {
+        touched?.add(id)
+        let set = this.notePages.get(id)
+        if (!set) {
+          set = new Set()
+          this.notePages.set(id, set)
+        }
+        set.add(i)
+      }
     }
     for (const l of old) this.paraPages.get(l.id)?.delete(i)
     this.pages[i] = lines
@@ -546,8 +613,10 @@ export class Doc {
   /** Apply an edit's outcome: re-read dirty pages; returns touched paragraph IDs. */
   absorb(out: Outcome): Set<string> {
     const touched = new Set<string>()
+    this.notesChanged = false
     if (!out.ok) return touched
     if (out.structural) for (const id of this.readStructure()) touched.add(id)
+    else this.notesChanged = this.readNotes()
     for (let i = out.pages; i < this.pages.length; i++) {
       for (const l of this.pages[i] ?? []) {
         touched.add(l.id)
@@ -567,8 +636,15 @@ export class Doc {
     this.cellSigs.length = this.pages.length
     this.furniture.length = this.pages.length
     this.furnitureSigs.length = this.pages.length
+    for (let i = out.pages; i < this.noteIds.length; i++) {
+      for (const id of this.noteIds[i] ?? []) {
+        touched.add(id)
+        this.notePages.get(id)?.delete(i)
+      }
+    }
     this.notes.length = this.pages.length
     this.noteSigs.length = this.pages.length
+    this.noteIds.length = Math.min(this.noteIds.length, this.pages.length)
     const moved = this.readSizes()
     for (const i of out.dirty) this.readPage(i, touched)
     // Pages after one that changed size moved: everything on them is
@@ -583,12 +659,54 @@ export class Doc {
     return touched
   }
 
-  /** All lines of a paragraph, in order, with the page each is on. */
+  /** All lines of a paragraph (the body's or a note's), in order, with the page each is on. */
   linesOf(id: string): [Line, number][] {
     const out: [Line, number][] = []
+    const flat = this.noteFlatOf.get(id)
+    if (flat !== undefined) {
+      const pages = [...(this.notePages.get(id) ?? [])].sort((a, b) => a - b)
+      for (const p of pages)
+        for (const l of this.notes[p]?.lines ?? []) if (l.p === flat) out.push([l, p])
+      return out
+    }
     const pages = [...(this.paraPages.get(id) ?? [])].sort((a, b) => a - b)
     for (const p of pages) for (const l of this.pages[p] ?? []) if (l.id === id) out.push([l, p])
     return out
+  }
+
+  /** The pages a paragraph (the body's or a note's) has lines on. */
+  pagesOf(id: string): Set<number> | undefined {
+    return this.paraPages.get(id) ?? this.notePages.get(id)
+  }
+
+  /** The ID of paragraph `flat`, the body's or a note's. */
+  idOf(flat: number): string | undefined {
+    return this.paras[flat]?.id ?? this.noteParas[flat - this.paras.length]?.id
+  }
+
+  /** The note paragraph `flat` is, or undefined for the body's. */
+  noteOf(flat: number): NotePara | undefined {
+    return flat < this.paras.length ? undefined : this.noteParas[flat - this.paras.length]
+  }
+
+  /** The first and last paragraphs of the region `flat` is in: the body, or one note. */
+  region(flat: number): [number, number] {
+    const r = this.s.region_bounds(flat)
+    return [r[0] ?? 0, r[1] ?? 0]
+  }
+
+  /** `head` kept in the region `anchor` is in (a selection never leaves the body or its note). */
+  clamp(anchor: Pos, head: Pos): Pos {
+    const c = this.s.clamp(anchor[0], anchor[1], head[0], head[1])
+    return c.length === 2 ? [c[0] as number, c[1] as number] : head
+  }
+
+  /** The line a caret from `Session.locate` is on (a body line or a note line). */
+  lineAt(c: ArrayLike<number>): Line | undefined {
+    if (c.length < 5) return undefined
+    const page = c[0] as number
+    const line = c[1] as number
+    return c[5] ? this.notes[page]?.lines[line] : this.pages[page]?.[line]
   }
 
   /** Where paragraph `flat` starts: page and y in points. */
@@ -717,18 +835,9 @@ export class Doc {
     return JSON.parse(this.s.insert_note(at[0], at[1], endnote, now))
   }
 
-  /** The text of paragraph `flat`'s `k`-th note, one note paragraph per line. */
-  noteText(flat: number, k: number): string {
-    return this.s.note_text(flat, k)
-  }
-
   /** Which of paragraph `flat`'s notes is cited at `offset` (or right after it); -1 if none. */
   noteAt(flat: number, offset: number): number {
     return this.s.note_at(flat, offset)
-  }
-
-  setNoteText(flat: number, k: number, text: string, now: number): Outcome {
-    return JSON.parse(this.s.set_note_text(flat, k, text, now))
   }
 
   insertRow(flat: number, below: boolean, now: number): Outcome {
