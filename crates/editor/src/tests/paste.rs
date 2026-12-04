@@ -401,3 +401,53 @@ fn copying_a_list_and_a_table_gives_their_structure() {
     let one = ed.copy_blocks((start, 0), (start, 1));
     assert!(one.iter().all(|b| b.table.is_none()));
 }
+
+#[test]
+fn paragraph_layout_travels_with_whole_paragraphs() {
+    let mut ed = open(&letter());
+    let f = long_para(&ed, 40);
+    let c: ParaChange = serde_json::from_str(
+        r#"{"left": 2, "first": -1, "before": 0.5, "line": {"kind": "percent", "value": 150},
+            "tabs": [{"pos": 6, "kind": "right"}]}"#,
+    )
+    .unwrap();
+    assert!(ed.set_paragraph(f, f, &c, 0.0).ok);
+    let len = ed.input().paras()[f].char_len();
+    let blocks = ed.copy_blocks((f, 0), (f, len));
+    assert_eq!(blocks.len(), 1);
+    assert!(
+        blocks[0]
+            .props
+            .contains_key("Δstyle:paragraph-properties|fo:margin-left")
+    );
+    // The JSON the app carries between documents holds them too.
+    let json = serde_json::to_string(&blocks).unwrap();
+    let back: Vec<PasteBlock> = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, blocks);
+    // Part of a paragraph brings none of it.
+    let part = ed.copy_blocks((f, 3), (f, 10));
+    assert!(part[0].props.is_empty());
+    // Pasted as a paragraph of its own (after another one), it keeps them.
+    let other = (0..ed.input().paras().len())
+        .find(|g| *g != f && ed.place(*g).is_none() && ed.input().paras()[*g].char_len() > 10)
+        .unwrap();
+    let tail = ed.input().paras()[other].char_len();
+    let mut two = back.clone();
+    two.insert(0, para(vec![run("first")]));
+    assert!(
+        ed.paste_blocks((other, tail), (other, tail), &two, 5000.0)
+            .ok
+    );
+    let v = ed.para_values(other + 1);
+    assert_eq!(
+        (v.left, v.first, v.before, v.line_value),
+        (2.0, -1.0, 0.5, 150.0)
+    );
+    assert_eq!(v.tabs.len(), 1);
+    assert_eq!(v.tabs[0].kind, "right");
+    let again = save_and_reopen(&mut ed);
+    assert_eq!(again.para_values(other + 1).tabs.len(), 1);
+    let paras = ed.input().paras().len();
+    ed.undo();
+    assert!(ed.input().paras().len() < paras);
+}

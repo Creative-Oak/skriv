@@ -28,6 +28,9 @@ use crate::{Editor, Kind, LOCKED, Outcome, Pos, places};
 /// Prefix of every direct character property key in the CRDT.
 const TEXT_PROPS: &str = "Δstyle:text-properties|";
 
+/// Prefix of every direct paragraph property key in the CRDT.
+const PARA_PROPS: &str = "Δstyle:paragraph-properties|";
+
 /// Most cells a pasted table may have (the same limits as `insert_table`).
 const MAX_ROWS: usize = 200;
 const MAX_COLS: usize = 26;
@@ -91,6 +94,11 @@ pub struct PasteBlock {
     pub list: Option<PasteList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<Vec<Vec<Vec<PasteBlock>>>>,
+    /// Direct paragraph properties (indents, spacing, line spacing, tab
+    /// stops, alignment), as the CRDT keys them: copied between skriv
+    /// documents, with whole paragraphs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, String>,
 }
 
 impl PasteBlock {
@@ -275,6 +283,7 @@ impl Editor {
         } else {
             block.style = None;
             block.heading = None;
+            block.props.clear();
         }
         Some(block)
     }
@@ -290,10 +299,18 @@ impl Editor {
                     .and_then(|l| l.parse().ok())
                     .filter(|l: &u8| (1..=6).contains(l))
             });
+        // A page break belongs to one place, not to the paragraph's text.
+        let props = lp
+            .props
+            .iter()
+            .filter(|(k, _)| k.starts_with(PARA_PROPS) && !k.ends_with("fo:break-before"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         PasteBlock {
             runs,
             style,
             heading,
+            props,
             ..PasteBlock::default()
         }
     }
@@ -783,6 +800,12 @@ impl Editor {
             }
             None => base.clone(),
         };
+        let mut props = props;
+        for (k, v) in &b.props {
+            if k.starts_with(PARA_PROPS) && !k.ends_with("fo:break-before") {
+                props.insert(k.clone(), v.clone());
+            }
+        }
         Para {
             id: NodeId::mint().0,
             props,

@@ -30,6 +30,10 @@ use crate::logical::*;
 
 const ORDER: &str = "@order";
 
+/// The paragraph property that holds a style's tab stops: the source text of
+/// its `style:tab-stops` element (also the element's name).
+pub const TAB_STOPS: &str = "style:tab-stops";
+
 // ---------------------------------------------------------------------------
 // Styles: decomposition of automatic styles into parent + property delta.
 
@@ -65,6 +69,24 @@ fn decompose(s: &Style) -> Option<Sig> {
             StyleChild::Props(p) if p.children.is_empty() => {
                 for a in p.attrs.iter() {
                     delta.push((format!("Δ{}|{}", p.name, a.name), a.value.clone()));
+                }
+            }
+            // Tab stops are an element, not an attribute: they ride as one
+            // property holding the element's source text.
+            StyleChild::Props(p) if p.name == "style:paragraph-properties" => {
+                let mut stops = None;
+                for slot in &p.children {
+                    match slot.name.as_deref() {
+                        Some(TAB_STOPS) if stops.is_none() => stops = Some(slot.raw.clone()),
+                        None if slot.is_whitespace() => {}
+                        _ => return None,
+                    }
+                }
+                for a in p.attrs.iter() {
+                    delta.push((format!("Δ{}|{}", p.name, a.name), a.value.clone()));
+                }
+                if let Some(raw) = stops {
+                    delta.push((format!("Δ{}|{TAB_STOPS}", p.name), raw));
                 }
             }
             _ => return None,
@@ -160,23 +182,28 @@ impl Minter {
         if let Some(p) = parent {
             attrs.set("style:parent-style-name", p);
         }
-        let mut sets: BTreeMap<(u8, &str), Attrs> = BTreeMap::new();
+        let mut sets: BTreeMap<(u8, &str), (Attrs, Vec<Slot>)> = BTreeMap::new();
         for (k, v) in delta {
             let k = &k["Δ".len()..];
             if let Some(a) = k.strip_prefix('@') {
                 attrs.set(a, *v);
             } else if let Some((set, a)) = k.split_once('|') {
-                sets.entry((prop_rank(set), set)).or_default().set(a, *v);
+                let e = sets.entry((prop_rank(set), set)).or_default();
+                if a == TAB_STOPS {
+                    e.1.push(Slot::odf(Some(TAB_STOPS), *v));
+                } else {
+                    e.0.set(a, *v);
+                }
             }
         }
         let children = sets
             .into_iter()
-            .map(|((_, set), attrs)| {
+            .map(|((_, set), (attrs, children))| {
                 StyleChild::Props(PropertySet {
                     meta: NodeMeta::new(),
                     name: set.to_owned(),
                     attrs,
-                    children: Vec::new(),
+                    children,
                 })
             })
             .collect();

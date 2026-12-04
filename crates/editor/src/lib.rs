@@ -33,6 +33,7 @@
 mod format;
 mod lists;
 mod notes;
+mod parafmt;
 mod paste;
 mod pictures;
 mod places;
@@ -56,6 +57,7 @@ use skriv_model::{NodeId, Origin, Styles};
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lists::ListKind;
 pub use loro::UndoManager;
+pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};
 pub use paste::{PasteBlock, PasteList, PasteRun};
 pub use pictures::{MAX_PICTURE_BYTES, Sniffed, TOO_LARGE, UNSUPPORTED, sniff};
 use places::Places;
@@ -135,6 +137,8 @@ pub struct CharValues {
     pub mixed_color: bool,
     pub direct_color: bool,
     pub strike: bool,
+    pub superscript: bool,
+    pub subscript: bool,
     /// Background (highlight) `#rrggbb`; none is no background (or several).
     pub background: Option<String>,
     pub mixed_background: bool,
@@ -981,6 +985,11 @@ impl Editor {
     /// list. At the end of a paragraph, the new one takes its style's next
     /// style (a heading is followed by body text).
     pub fn split(&mut self, at: Pos, now: f64) -> Outcome {
+        self.split_with(at, now, false)
+    }
+
+    /// [`Editor::split`], the new paragraph starting a page if `page_break`.
+    fn split_with(&mut self, at: Pos, now: f64, page_break: bool) -> Outcome {
         let Some((pid, map)) = self.para_at(at.0) else {
             return self.refuse(LOCKED);
         };
@@ -1036,6 +1045,10 @@ impl Editor {
             return self.refuse("the paragraph can't be split here");
         }
         self.after_split(&lp, &id, at_end);
+        if page_break {
+            self.crdt
+                .set_para_prop(&id, parafmt::BREAK_KEY, Some("page"));
+        }
         self.textify(&pid);
         let hint = self.sync();
         let caret = self
@@ -1222,6 +1235,12 @@ impl Editor {
             CharProp::Italic => s.italic,
             CharProp::Underline => s.underline,
             CharProp::Strike => s.strike,
+            CharProp::Superscript => {
+                matches!(s.script, input::Script::Shift { raise, .. } if raise > 0.0)
+            }
+            CharProp::Subscript => {
+                matches!(s.script, input::Script::Shift { raise, .. } if raise < 0.0)
+            }
         };
         if a == b {
             let Some(p) = paras.get(a.0) else {
@@ -1330,6 +1349,8 @@ impl Editor {
             italic: self.has(a, b, CharProp::Italic),
             underline: self.has(a, b, CharProp::Underline),
             strike: self.has(a, b, CharProp::Strike),
+            superscript: self.has(a, b, CharProp::Superscript),
+            subscript: self.has(a, b, CharProp::Subscript),
             ..CharValues::default()
         };
         // The spans the selection (or the character at the caret) covers.
