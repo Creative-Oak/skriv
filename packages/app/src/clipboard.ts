@@ -32,6 +32,8 @@
 // the core as a picture (docs/phase1/m10-pictures.md). The core inserts the blocks at the caret,
 // replacing the selection, as one undo step.
 
+import type { ClipPicture } from './core'
+
 /** A stretch of text with one set of character formatting. */
 export interface Run {
   text: string
@@ -52,6 +54,11 @@ export interface Run {
   marks?: Record<string, string>
   /** The address the text links to: http, https, mailto or `#bookmark` (the core checks it again). */
   link?: string
+  /**
+   * A picture's anchor (the chip): this run is that one character, and the
+   * picture goes with it, its frame and bytes (skriv to skriv).
+   */
+  pic?: ClipPicture
 }
 
 /** A paragraph (with style, heading level and list), or a table of cells of blocks. */
@@ -84,7 +91,18 @@ export function safeHref(href: string | null | undefined): string | undefined {
   return /^(https?:\/\/[^/]|mailto:[^?]|#.)/i.test(h) ? h : undefined
 }
 
+/** The token the plain-text flavour has in place of a picture's chip. */
+export const figToken = (label: string): string => `%fig{${label.replace(/[{}\n\r]/g, ' ').trim()}}`
+
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'])
+
 function runHtml(r: Run): string {
+  // A picture is a real <img> (a data: URL: nothing is fetched, in or out).
+  if (r.pic) {
+    const mime = IMAGE_MIMES.has(r.pic.mime) ? r.pic.mime : 'image/png'
+    if (!/^[A-Za-z0-9+/=]*$/.test(r.pic.bytes)) return ''
+    return `<img src="data:${mime};base64,${r.pic.bytes}" alt="${escAttr(r.pic.label)}">`
+  }
   let h = esc(r.text)
   // A tab keeps its width in another program only where white space is kept.
   if (r.text.includes('\t')) h = `<span style="white-space:pre">${h}</span>`
@@ -176,7 +194,8 @@ export function blocksToText(blocks: Block[]): string {
   return lines.join('\n')
 }
 
-const blockText = (b: Block): string => (b.runs ?? []).map((r) => r.text).join('')
+const blockText = (b: Block): string =>
+  (b.runs ?? []).map((r) => (r.pic ? figToken(r.pic.label) : r.text)).join('')
 
 // ------------------------------------------------------------------- in
 
@@ -228,6 +247,7 @@ export function isPlainText(blocks: Block[]): boolean {
         !r.bg &&
         !r.font &&
         !r.marks &&
+        !r.pic &&
         !r.link,
     )
   )
@@ -652,4 +672,52 @@ function tidy(blocks: Block[]): Block[] {
 export function htmlToBlocks(html: string): Block[] {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   return new Importer().run(doc.body, { b: false, i: false, u: false, s: false })
+}
+
+// ------------------------------------------------------------- tokens
+
+/** The pictures of the last copy made here, by the plain text it put out (same copy: bytes known). */
+let lastCopy: { text: string; pics: Map<string, ClipPicture> } | null = null
+
+/** Remember the pictures of a copy, so its plain text can bring them back. */
+export function rememberCopy(blocks: Block[], text: string): void {
+  const pics = new Map<string, ClipPicture>()
+  const walk = (bs: Block[]) => {
+    for (const b of bs) {
+      for (const r of b.runs ?? []) if (r.pic) pics.set(figToken(r.pic.label), r.pic)
+      for (const row of b.table ?? []) for (const cell of row) walk(cell)
+    }
+  }
+  walk(blocks)
+  lastCopy = pics.size > 0 ? { text, pics } : null
+}
+
+/**
+ * Plain text with `%fig{label}` tokens as blocks with the pictures they stand
+ * for, if the bytes are known: from the same copy (`rememberCopy`), else
+ * from the document (`find`). A token nothing knows stays text. Null when no
+ * token was resolved. Nothing is fetched.
+ */
+export function figBlocks(
+  text: string,
+  find: (label: string) => ClipPicture | null,
+): Block[] | null {
+  if (!text.includes('%fig{')) return null
+  const same = lastCopy && lastCopy.text === text ? lastCopy.pics : null
+  let any = false
+  const blocks = text.split('\n').map((line): Block => {
+    const runs: Run[] = []
+    let at = 0
+    for (const m of line.matchAll(/%fig\{([^{}\n]*)\}/g)) {
+      const pic = same?.get(m[0]) ?? find(m[1] ?? '')
+      if (!pic) continue
+      any = true
+      if (m.index > at) runs.push({ text: line.slice(at, m.index) })
+      runs.push({ text: '', pic })
+      at = m.index + m[0].length
+    }
+    if (at < line.length) runs.push({ text: line.slice(at) })
+    return { runs }
+  })
+  return any ? blocks : null
 }

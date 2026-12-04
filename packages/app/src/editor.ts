@@ -147,7 +147,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     coreRef?.dispose()
     root.replaceChildren()
     root.classList.remove('skriv-root')
-    for (const k of ['theme', 'mode', 'input', 'readonly']) delete root.dataset[k]
+    for (const k of ['theme', 'mode', 'input', 'readonly', 'anchors']) delete root.dataset[k]
   }
 
   try {
@@ -176,6 +176,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       zoomFit: $<HTMLButtonElement>('zoom-fit'),
       zoomIn: $<HTMLButtonElement>('zoom-in'),
       toggleOutline: $<HTMLButtonElement>('toggle-outline'),
+      toggleAnchors: $<HTMLButtonElement>('toggle-anchors'),
       outline: $('outline'),
       outlineList: $('outline-list'),
       scroller: $('scroller'),
@@ -2126,8 +2127,19 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     })
 
     function setViewControls(on: boolean): void {
-      for (const b of [ui.zoomIn, ui.zoomOut, ui.zoomFit, ui.toggleOutline]) b.disabled = !on
+      for (const b of [ui.zoomIn, ui.zoomOut, ui.zoomFit, ui.toggleOutline, ui.toggleAnchors])
+        b.disabled = !on
     }
+
+    // ------------------------------------------------------------- anchors
+
+    // "Vis ankre": the chips of floating pictures, on screen only (on by default).
+    ui.toggleAnchors.addEventListener('click', () => {
+      const on = ui.toggleAnchors.getAttribute('aria-pressed') !== 'true'
+      ui.toggleAnchors.setAttribute('aria-pressed', `${on}`)
+      if (on) delete root.dataset.anchors
+      else root.dataset.anchors = 'off'
+    })
 
     // ------------------------------------------------------------- outline
 

@@ -89,3 +89,10 @@
   background-image: linear-gradient(var(--dot), var(--dot));
   background-size: 100% 0.06em;
 }
+
+/* The anchors of floating pictures (the chips) are for the screen: the print
+   drawing is made from the pages, not from the view, and never has them.
+   A picture in front of the text is drawn over it. */
+[data-skriv-print] img.front {
+  z-index: 2;
+}

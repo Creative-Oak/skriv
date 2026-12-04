@@ -80,6 +80,26 @@ export interface PageImage {
   h: number
   href: string
   alt: string
+  /** Its anchor is a character of the text, shown as a chip (a float or a wrapped picture). */
+  c?: boolean
+  /** Drawn over the text ("Foran tekst"). */
+  f?: boolean
+}
+
+/** How a picture is placed: the menu's choices (the core's names). */
+export type PictureMode = 'inline' | 'ht' | 'hb' | 'square' | 'topbottom' | 'behind' | 'front'
+export type PictureAnchor = 'char' | 'para' | 'page'
+export interface PicturePlacement {
+  mode: PictureMode
+  anchor: string
+}
+
+/** A picture on the clipboard: its frame and bytes (base64), as the core gives them. */
+export interface ClipPicture {
+  frame: string
+  bytes: string
+  label: string
+  mime: string
 }
 
 /** A border of a table cell: width in points, `#rrggbb`, ODF's line style. */
@@ -1221,6 +1241,42 @@ export class Doc {
   removePicture(flat: number, ord: number, now: number): Outcome {
     if (this.readOnly) return this.refused()
     return JSON.parse(this.s.remove_picture(flat, ord, now))
+  }
+
+  /** Give a picture a placement (one undo step). */
+  setPicturePlacement(
+    flat: number,
+    ord: number,
+    mode: PictureMode,
+    anchor: PictureAnchor | '',
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.set_picture_placement(flat, ord, mode, anchor, now))
+  }
+
+  /** How a picture is placed; null for one placed by its file's own style. */
+  picturePlacement(flat: number, ord: number): PicturePlacement | null {
+    const p = JSON.parse(this.s.picture_placement(flat, ord))
+    return p.mode ? p : null
+  }
+
+  /** Move a picture's anchor to a place in the text (one undo step). */
+  movePicture(flat: number, ord: number, to: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.move_picture(flat, ord, to[0], to[1], now))
+  }
+
+  /** Nudge a wrapped picture by points (one undo step). */
+  nudgePicture(flat: number, ord: number, dx: number, dy: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.nudge_picture(flat, ord, dx, dy, now))
+  }
+
+  /** The picture a `%fig{label}` stands for, if this document has it. */
+  pictureForLabel(label: string): ClipPicture | null {
+    const p = JSON.parse(this.s.picture_for_label(label))
+    return p.frame ? p : null
   }
 
   /** The pictures of the body (not the header, footer or notes) paragraph `flat` has, with their pages. */

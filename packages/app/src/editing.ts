@@ -28,7 +28,9 @@ import {
   blocksFromClipboard,
   blocksToHtml,
   blocksToText,
+  figBlocks,
   isPlainText,
+  rememberCopy,
 } from './clipboard'
 import type {
   Align,
@@ -51,9 +53,10 @@ import type {
 } from './core'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
+import { PictureBar, type PictureChoice, WRAP_MODES } from './picbar'
 import { isPictureFile, PictureFrame } from './pictures'
 import type { Scope } from './scope'
-import { matches } from './shortcuts'
+import { isMenuKey, matches, pictureNudge } from './shortcuts'
 
 export interface Host {
   scope: Scope
@@ -135,6 +138,16 @@ export class Editing {
   private caretEl = document.createElement('div')
   /** The frame with handles round the selected picture. */
   private picFrame: PictureFrame
+  /** The bar and the menu of the ways a picture can be placed. */
+  private picBar: PictureBar
+  /** A picture being dragged to another place (see `mouse`). */
+  private picDrag: {
+    im: PageImage
+    x: number
+    y: number
+    moved: boolean
+    ghost: HTMLElement
+  } | null = null
   /** A picture selected by a click that is not in the line (`as-char` ones are selected as their character). */
   private picSel: { flat: number; ord: number } | null = null
   /** The picture the frame was last drawn for (it is announced once). */
@@ -157,6 +170,13 @@ export class Editing {
       (im, w, h) => this.resizePicture(im, w, h, performance.now()),
       !host.readOnly,
     )
+    this.picBar = new PictureBar(
+      host.scope,
+      host.overlay,
+      (c) => this.placePicture(c, performance.now()),
+      () => this.focus(),
+    )
+    view.onChip = (im) => this.selectPicture(im)
     this.useEC = 'EditContext' in window && host.input !== 'textarea'
     this.surface = this.useEC ? new EditContextSurface(this) : new TextareaSurface(this)
     host.scope.root.dataset.input = this.surface.name
@@ -172,6 +192,7 @@ export class Editing {
   reset(doc: Doc, view: Flow): void {
     this.doc = doc
     this.view = view
+    view.onChip = (im) => this.selectPicture(im)
     this.composing = null
     this.picSel = null
     this.pending = {}
@@ -239,6 +260,10 @@ export class Editing {
     // A selected picture: the frame with its handles; no caret beside it.
     const pic = this.selectedPicture()
     this.picFrame.show(pic)
+    this.picBar.show(
+      pic && !this.readOnly ? pic : null,
+      pic ? this.doc.picturePlacement(pic.im.p, pic.im.o) : null,
+    )
     this.caretEl.style.visibility = pic ? 'hidden' : ''
     const picKey = pic ? `${pic.im.p}.${pic.im.o}` : ''
     if (picKey && picKey !== this.shownPic)
@@ -314,13 +339,13 @@ export class Editing {
     if (this.collapsed()) return null
     const [a, b] = this.ordered()
     if (a[0] !== b[0] || b[1] !== a[1] + 1) return null
-    const f = pics(a[0]).find(([im]) => im.a === 'char' && im.t === a[1])
+    const f = pics(a[0]).find(([im]) => (im.a === 'char' || im.c) && im.t === a[1])
     return f ? { im: f[0], page: f[1] } : null
   }
 
   /** Select a picture (a click on it). */
   selectPicture(im: PageImage): void {
-    if (im.a === 'char') this.select([im.p, im.t], [im.p, im.t + 1], false, false)
+    if (im.a === 'char' || im.c) this.select([im.p, im.t], [im.p, im.t + 1], false, false)
     else {
       this.select([im.p, im.t], [im.p, im.t], false, false)
       this.picSel = { flat: im.p, ord: im.o }
@@ -334,14 +359,19 @@ export class Editing {
     const r = this.host.docEl.getBoundingClientRect()
     const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
     const im = this.doc.pictureAt(page, x, y)
-    return im && im.a !== 'page' ? im : null
+    if (!im) return null
+    // Text over a picture behind it is still text: a click there is a caret,
+    // the picture is chosen by its chip.
+    if (im.c && this.doc.picturePlacement(im.p, im.o)?.mode === 'behind') return null
+    return im
   }
 
   /** Delete the selected picture (Delete, Backspace): one undo step. */
   private deletePicture(pic: { im: PageImage }, now: number): void {
     const { im } = pic
     this.named('Sletning')
-    if (im.a === 'char') this.edit(() => this.doc.delete([im.p, im.t], [im.p, im.t + 1], now))
+    if (im.a === 'char' || im.c)
+      this.edit(() => this.doc.delete([im.p, im.t], [im.p, im.t + 1], now))
     else this.edit(() => this.doc.removePicture(im.p, im.o, now))
   }
 
@@ -360,6 +390,98 @@ export class Editing {
     this.keepPicture(() => this.doc.setPictureAlt(im.p, im.o, text, now))
   }
 
+  /** The picture menu's choice for the selected picture: one undo step; it stays selected. */
+  placePicture(c: PictureChoice, now: number): void {
+    const pic = this.selectedPicture()
+    if (!pic || this.readOnly) return
+    const { im } = pic
+    this.named('Billedplacering')
+    // Where the anchor character is afterwards: a picture put in the line or out of it keeps its place.
+    const flat = im.p
+    if (!this.edit(() => this.doc.setPicturePlacement(flat, im.o, c.mode, c.anchor, now))) return
+    this.host.announce(`Billedet er sat til: ${c.label}`)
+    this.reselect(flat, im.o)
+  }
+
+  /** Select picture `ord` of paragraph `flat` again after an edit. */
+  private reselect(flat: number, ord: number): void {
+    const f = this.doc.picturesOf(flat).find(([im]) => im.o === ord)
+    if (f) this.selectPicture(f[0])
+  }
+
+  /** Whether the selected picture has an offset from its anchor (a wrap mode). */
+  private nudgeable(im: PageImage): boolean {
+    const p = this.doc.picturePlacement(im.p, im.o)
+    return !!p && WRAP_MODES.includes(p.mode)
+  }
+
+  /** Nudge the selected picture (the arrow keys): one undo step; it stays selected. */
+  private nudgePicture(im: PageImage, dx: number, dy: number, now: number): void {
+    this.named('Billedet flyttet')
+    this.keepPicture(() => this.doc.nudgePicture(im.p, im.o, dx, dy, now))
+    this.host.announce('Billedet er flyttet')
+  }
+
+  /** The picture is being dragged: a ghost of its frame follows the pointer. */
+  private dragPicture(e: PointerEvent): void {
+    const d = this.picDrag
+    if (!d) return
+    const dx = e.clientX - d.x
+    const dy = e.clientY - d.y
+    if (!d.moved && Math.hypot(dx, dy) < 5) return
+    if (!d.moved) {
+      d.moved = true
+      this.host.overlay.append(d.ghost)
+    }
+    const page = this.doc.picturesOf(d.im.p).find(([im]) => im.o === d.im.o)?.[1] ?? 0
+    Object.assign(d.ghost.style, {
+      left: `${d.im.x * PX + dx}px`,
+      top: `${pageTop(page) + d.im.y * PX + dy}px`,
+      width: `${d.im.w * PX}px`,
+      height: `${d.im.h * PX}px`,
+    })
+  }
+
+  private endPictureDrag(): void {
+    this.picDrag?.ghost.remove()
+    this.picDrag = null
+  }
+
+  /**
+   * The picture is let go. A float (or one in the line) moves its anchor to
+   * the text under the pointer; a wrapped one keeps its anchor and moves by
+   * what the pointer moved (its offset), unless it is dropped in another
+   * paragraph, where the anchor goes. One undo step either way.
+   */
+  private dropPicture(e: PointerEvent): void {
+    const d = this.picDrag
+    this.endPictureDrag()
+    if (!d?.moved || this.readOnly) return
+    const { im } = d
+    const dx = (e.clientX - d.x) / PX
+    const dy = (e.clientY - d.y) / PX
+    const to = this.posAt(e)
+    const pl = this.doc.picturePlacement(im.p, im.o)
+    const wrapped = !!pl && WRAP_MODES.includes(pl.mode)
+    this.named('Billedet flyttet')
+    if (wrapped && (pl.anchor === 'page' || (to && to[0] === im.p))) {
+      this.keepPicture(() => this.doc.nudgePicture(im.p, im.o, dx, dy, performance.now()))
+    } else if (to && !(to[0] === im.p && (to[1] === im.t || to[1] === im.t + 1))) {
+      if (!this.edit(() => this.doc.movePicture(im.p, im.o, to, performance.now()))) return
+      const [flat, off] = this.head
+      const f = this.doc.picturesOf(flat).find(([x]) => (x.a === 'char' || x.c) && x.t === off - 1)
+      if (f) this.selectPicture(f[0])
+    } else return
+    this.host.announce('Billedet er flyttet')
+  }
+
+  /** Open the placement menu for the selected picture at a point of the window. */
+  openPictureMenu(x: number, y: number): void {
+    const pic = this.selectedPicture()
+    if (!pic || this.readOnly) return
+    this.picBar.openMenu(x, y, this.doc.picturePlacement(pic.im.p, pic.im.o))
+  }
+
   /** An edit of a picture that leaves the selection where it was. */
   private keepPicture(f: () => Outcome): void {
     this.keep(f, this.anchor, this.head)
@@ -376,7 +498,9 @@ export class Editing {
     this.named('Billede')
     if (!this.edit(() => this.doc.insertPicture(this.head, bytes, now))) return null
     const [flat, off] = this.head
-    const f = this.doc.picturesOf(flat).find(([im]) => im.a === 'char' && im.t === off - 1)
+    const f = this.doc
+      .picturesOf(flat)
+      .find(([im]) => (im.a === 'char' || im.c) && im.t === off - 1)
     if (!f) return null
     this.selectPicture(f[0])
     return f[0]
@@ -1198,6 +1322,21 @@ export class Editing {
         return this.select(this.ordered()[1])
       }
       if (e.key === 'Enter') this.select(this.ordered()[1])
+      // Arrow keys nudge a floating picture (Shift: further); a picture in the
+      // line or a float by rule has no offset, and they move the caret off it.
+      const n = pictureNudge(e)
+      if (n && this.nudgeable(pic.im)) {
+        e.preventDefault()
+        return this.nudgePicture(pic.im, n[0], n[1], now)
+      }
+    }
+    if (pic && !this.readOnly && isMenuKey(e)) {
+      e.preventDefault()
+      const r = this.host.docEl.getBoundingClientRect()
+      return this.openPictureMenu(
+        r.left + pic.im.x * PX,
+        r.top + pageTop(pic.page) + (pic.im.y + pic.im.h) * PX,
+      )
     }
     if (e.key === 'Escape' && !mod && !e.altKey && this.inHeaderFooter()) {
       e.preventDefault()
@@ -1454,6 +1593,13 @@ export class Editing {
       if (pic) {
         e.preventDefault()
         this.selectPicture(pic)
+        // Held and moved, it is dragged to another place.
+        if (!this.readOnly && e.pointerType !== 'touch') {
+          const ghost = document.createElement('div')
+          ghost.className = 'pic-ghost'
+          this.picDrag = { im: pic, x: e.clientX, y: e.clientY, moved: false, ghost }
+          el.setPointerCapture(e.pointerId)
+        }
         return
       }
       // Ctrl/Cmd+click follows a link; a plain click only places the caret.
@@ -1493,6 +1639,7 @@ export class Editing {
       el.setPointerCapture(e.pointerId)
     })
     el.addEventListener('pointermove', (e) => {
+      if (this.picDrag) return this.dragPicture(e)
       if (!dragging) return
       // A drag doesn't leave the region it started in (the body, or a note).
       const at = this.posAt(e)
@@ -1519,7 +1666,17 @@ export class Editing {
         this.draw(false)
       }
     })
+    el.addEventListener('pointercancel', () => this.endPictureDrag())
+    // A right click on a picture opens its placement menu.
+    el.addEventListener('contextmenu', (e) => {
+      const pic = this.pictureUnder(e)
+      if (!pic || this.readOnly) return
+      e.preventDefault()
+      this.selectPicture(pic)
+      this.openPictureMenu(e.clientX, e.clientY)
+    })
     el.addEventListener('pointerup', (e) => {
+      if (this.picDrag) return this.dropPicture(e)
       dragging = false
       if (downAt?.type === 'touch' && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10) {
         const p = this.posAt(e)
@@ -1548,7 +1705,11 @@ export class Editing {
       const blocks = this.doc.copyBlocks(a, b)
       const dt = e.clipboardData
       if (!dt) return
-      dt.setData('text/plain', this.selectedText())
+      // A picture's chip is `%fig{...}` in the plain text.
+      const hasPic = JSON.stringify(blocks).includes('"pic":')
+      const text = hasPic ? blocksToText(blocks) : this.selectedText()
+      dt.setData('text/plain', text)
+      rememberCopy(blocks, text)
       if (blocks.length === 0) return
       dt.setData('text/html', blocksToHtml(blocks))
       try {
@@ -1594,6 +1755,15 @@ export class Editing {
         // One plain paragraph in HTML: the text, as it is typed.
         if (blocks && !text) {
           this.pasteText(blocksToText(blocks), e.timeStamp)
+          return
+        }
+      }
+      // `%fig{...}` brings the picture back if its bytes are known (this
+      // document, or the copy just made here); otherwise it stays text.
+      if (text && !plain) {
+        const figs = figBlocks(text, (label) => this.doc.pictureForLabel(label))
+        if (figs) {
+          this.pasteBlocks(figs, e.timeStamp, text)
           return
         }
       }

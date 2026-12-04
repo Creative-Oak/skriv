@@ -54,3 +54,29 @@ export function fillShortcuts(root: ParentNode = document): void {
     if (id in SHORTCUTS) el.textContent = label(id)
   }
 }
+
+/** How far the arrow keys move a selected floating picture: points, and with Shift. */
+export const NUDGE = 1
+export const NUDGE_FAR = 10
+
+/** The move (dx, dy in points) an arrow key asks of a selected picture, or null if `e` is not one. */
+export function pictureNudge(e: KeyboardEvent): [number, number] | null {
+  if (e.ctrlKey || e.metaKey || e.altKey) return null
+  const d = e.shiftKey ? NUDGE_FAR : NUDGE
+  switch (e.key) {
+    case 'ArrowLeft':
+      return [-d, 0]
+    case 'ArrowRight':
+      return [d, 0]
+    case 'ArrowUp':
+      return [0, -d]
+    case 'ArrowDown':
+      return [0, d]
+    default:
+      return null
+  }
+}
+
+/** Shift+F10 and the menu key open the picture menu with a picture selected. */
+export const isMenuKey = (e: KeyboardEvent): boolean =>
+  e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')

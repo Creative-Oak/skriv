@@ -65,6 +65,7 @@ function imageEl(doc: Doc, im: PageImage): HTMLImageElement | null {
   const el = document.createElement('img')
   el.src = src
   el.alt = ''
+  if (im.f) el.classList.add('front')
   el.style.cssText = `left:${px(im.x)};top:${px(im.y)};width:${px(im.w)};height:${px(im.h)}`
   return el
 }

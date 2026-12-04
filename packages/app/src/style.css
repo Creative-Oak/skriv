@@ -1290,6 +1290,7 @@ button:disabled {
    floats, 32 px items with a sunken hover. */
 .style-menu,
 .fmt-menu,
+.pic-menu,
 .spell-menu {
   padding: 4px;
   border: 1px solid var(--sk-line);
@@ -1314,6 +1315,7 @@ button:disabled {
   overflow-y: auto;
 }
 .style-menu button,
+.pic-menu button,
 .spell-menu button,
 .tray .fmt-menu button {
   display: flex;
@@ -1336,6 +1338,8 @@ button:disabled {
 }
 .style-menu button:hover,
 .style-menu button:focus-visible,
+.pic-menu button:hover,
+.pic-menu button:focus-visible,
 .spell-menu button:hover,
 .spell-menu button:focus-visible,
 .tray .fmt-menu button:hover:not(:disabled),
@@ -1344,6 +1348,7 @@ button:disabled {
   color: var(--sk-ink);
 }
 .style-menu button[aria-checked="true"],
+.pic-menu button[aria-checked="true"],
 .tray .fmt-menu button[aria-checked="true"] {
   font-weight: 600;
 }
@@ -2237,6 +2242,7 @@ button:disabled {
   .caret.blink,
   .style-menu,
   .fmt-menu,
+  .pic-menu,
   .spell-menu,
   .keys[open] {
     animation: none;
@@ -2262,4 +2268,83 @@ button:disabled {
 .r.leader[data-leader="_"] {
   background-image: linear-gradient(var(--dot), var(--dot));
   background-size: 100% 0.06em;
+}
+
+/* Floating pictures: the bar over a selected picture, its placement menu, the
+   ghost while one is dragged, the layer in front of the text and the anchors
+   (chips) of floats. The chips are screen only: print.css hides them. */
+.overlay .pic-bar {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--sk-line);
+  border-radius: var(--sk-radius-card);
+  background: var(--sk-surface);
+  box-shadow: var(--sk-shadow-overlay);
+  pointer-events: auto;
+}
+.overlay .pic-bar[hidden] {
+  display: none;
+}
+.pic-place {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: var(--sk-radius-control);
+  background: transparent;
+  color: var(--sk-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.pic-place:hover,
+.pic-place:focus-visible,
+.pic-place[aria-expanded="true"] {
+  background: var(--sk-sunken);
+}
+.pic-menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 240px;
+}
+.pic-menu[hidden] {
+  display: none;
+}
+.overlay .pic-ghost {
+  position: absolute;
+  outline: 2px dashed var(--sk-page-accent);
+  background: var(--sk-page-sel-soft);
+  pointer-events: none;
+}
+.flow img.front {
+  z-index: 2;
+}
+.page-images.front {
+  z-index: 2;
+}
+.anchor-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.anchor-chip {
+  position: absolute;
+  transform: translate(-50%, -70%);
+  padding: 0 6px;
+  border: 1px solid var(--sk-line);
+  border-radius: 999px;
+  background: var(--sk-sunken);
+  color: var(--sk-ink);
+  font: 600 10px / 14px var(--sk-font, system-ui, sans-serif);
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+}
+.app[data-anchors="off"] .anchor-layer,
+[data-anchors="off"] .anchor-layer {
+  display: none;
 }

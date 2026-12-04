@@ -90,6 +90,9 @@ pub struct PastePic {
     /// Its caption, alternative text or name: what the token says.
     #[serde(default)]
     pub label: String,
+    /// The media type of the bytes (for an `<img>` in the HTML flavour).
+    #[serde(default)]
+    pub mime: String,
 }
 
 /// A list item's place: kind and nesting level (0 is the outermost list).
@@ -269,6 +272,7 @@ fn slice(p: &Para, s: usize, e: usize, known: &[String]) -> Vec<PasteRun> {
                     frame: j.clone(),
                     bytes: String::new(),
                     label: crate::pictures::picture_label(&f),
+                    mime: String::new(),
                 }),
                 ..PasteRun::default()
             });
@@ -1047,9 +1051,10 @@ impl Editor {
             let Some(pic) = &mut r.pic else { continue };
             if let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(&pic.frame)
                 && let Some(href) = crate::pictures::frame_href(&f)
-                && let Some((bytes, _)) = self.image(href)
+                && let Some((bytes, mime)) = self.image(href)
             {
                 pic.bytes = b64_encode(&bytes);
+                pic.mime = mime;
             }
         }
     }
@@ -1069,11 +1074,12 @@ impl Editor {
                     continue;
                 }
                 let href = crate::pictures::frame_href(&f)?;
-                let (bytes, _) = self.image(href)?;
+                let (bytes, mime) = self.image(href)?;
                 return Some(PastePic {
                     frame: skriv_crdt::codec::object_json(&skriv_model::Inline::Frame(f)),
                     bytes: b64_encode(&bytes),
                     label: label.to_owned(),
+                    mime,
                 });
             }
         }
@@ -1119,6 +1125,7 @@ impl Editor {
                     frame,
                     bytes: String::new(),
                     label: pic.label,
+                    mime: String::new(),
                 });
             }
         }

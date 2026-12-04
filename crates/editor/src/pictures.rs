@@ -817,8 +817,27 @@ impl Editor {
         if this.as_ref().and_then(placement_of) == Some(placement) {
             return self.refuse("nothing changed");
         }
+        // Fixed to the page, a picture stays where it is on it.
+        let now_at = self
+            .pid_of(flat)
+            .and_then(|pid| {
+                self.pages().pages.iter().find_map(|p| {
+                    p.images
+                        .iter()
+                        .find(|i| i.id == pid && i.ord == ord)
+                        .map(|i| (i.x, i.y))
+                })
+            });
         self.rewrite_picture_ref(flat, ord, now, |ed, f| {
             ed.place_frame(f, placement, (room, width));
+            if let (Placement::Square(Anchor::Page) | Placement::TopBottom(Anchor::Page)
+            | Placement::Behind(Anchor::Page) | Placement::Front(Anchor::Page), Some((x, y))) =
+                (placement, now_at)
+            {
+                let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+                f.attrs.set("svg:x", cm(x));
+                f.attrs.set("svg:y", cm(y));
+            }
             true
         })
     }
@@ -924,6 +943,10 @@ impl Editor {
             f.attrs.set("svg:y", cm(y));
             true
         })
+    }
+
+    fn pid_of(&self, flat: usize) -> Option<String> {
+        self.body_at(flat).map(|(pid, _)| pid)
     }
 
     fn clone_frame(&self, flat: usize, ord: usize) -> Option<Frame> {

@@ -1,0 +1,181 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The picture bar and the picture menu. With a picture selected a small
+// toolbar stands over its frame with one button, "Placering", which opens
+// the menu of the eight ways a picture can sit; a right click on a picture
+// (or Shift+F10 / the menu key with one selected) opens the same menu.
+// Same pattern as the other menus: role="menu", arrow keys, Escape, focus
+// back in the document. Nothing here is built from document strings.
+
+import type { PageImage, PictureAnchor, PictureMode, PicturePlacement } from './core'
+import { PX, pageTop } from './geometry'
+import type { Scope } from './scope'
+
+export interface PictureChoice {
+  label: string
+  mode: PictureMode
+  anchor: PictureAnchor | ''
+}
+
+/** What the menu offers, in order. */
+export const PLACEMENTS: PictureChoice[] = [
+  { label: 'Flydende: her, ellers øverst', mode: 'ht', anchor: '' },
+  { label: 'Flydende: her, ellers nederst', mode: 'hb', anchor: '' },
+  { label: 'I tekst', mode: 'inline', anchor: '' },
+  { label: 'Firkant', mode: 'square', anchor: 'char' },
+  { label: 'Over og under', mode: 'topbottom', anchor: 'char' },
+  { label: 'Bag tekst', mode: 'behind', anchor: 'char' },
+  { label: 'Foran tekst', mode: 'front', anchor: 'char' },
+  { label: 'Fast på siden', mode: 'square', anchor: 'page' },
+]
+
+/** The modes with an offset from their anchor: the arrow keys nudge these. */
+export const WRAP_MODES: PictureMode[] = ['square', 'topbottom', 'behind', 'front']
+
+/** Which menu entry a placement is: the one it was chosen as (a page anchor is "Fast på siden"). */
+export function choiceOf(p: PicturePlacement | null): number {
+  if (!p) return -1
+  if (p.anchor === 'page' && WRAP_MODES.includes(p.mode)) {
+    // Behind or in front, fixed to the page, are still those; any other is "Fast på siden".
+    return p.mode === 'behind' || p.mode === 'front'
+      ? PLACEMENTS.findIndex((c) => c.mode === p.mode)
+      : PLACEMENTS.length - 1
+  }
+  return PLACEMENTS.findIndex((c) => c.mode === p.mode)
+}
+
+export class PictureBar {
+  readonly el = document.createElement('div')
+  private readonly button = document.createElement('button')
+  private readonly menu = document.createElement('div')
+  private onClose: (() => void) | null = null
+  private current: PicturePlacement | null = null
+
+  /**
+   * `pick` gets the choice made; `closed` is called when the menu closes
+   * with Escape or after a choice, to put focus back in the document.
+   */
+  constructor(
+    private readonly scope: Scope,
+    overlay: HTMLElement,
+    private readonly pick: (c: PictureChoice) => void,
+    private readonly closed: () => void,
+  ) {
+    const el = this.el
+    el.className = 'pic-bar'
+    el.hidden = true
+    el.setAttribute('role', 'toolbar')
+    el.setAttribute('aria-label', 'Billede')
+    this.button.type = 'button'
+    this.button.className = 'pic-place'
+    this.button.setAttribute('aria-haspopup', 'menu')
+    this.button.setAttribute('aria-expanded', 'false')
+    this.button.textContent = 'Placering'
+    this.button.addEventListener('pointerdown', (e) => e.stopPropagation())
+    this.button.addEventListener('click', () => {
+      const r = this.button.getBoundingClientRect()
+      if (this.menu.hidden) this.openMenu(r.left, r.bottom, this.current)
+      else this.closeMenu(true)
+    })
+    el.append(this.button)
+    overlay.append(el)
+    scope.onDispose(() => el.remove())
+
+    const m = this.menu
+    m.className = 'pic-menu'
+    m.setAttribute('role', 'menu')
+    m.setAttribute('aria-label', 'Placering af billede')
+    m.hidden = true
+    scope.root.append(m)
+    scope.onDispose(() => m.remove())
+    m.addEventListener('keydown', (e) => this.onKey(e))
+    scope.on(scope.window, 'pointerdown', (e) => {
+      const t = e.target as Node
+      if (!m.hidden && !m.contains(t) && !el.contains(t)) this.closeMenu(false)
+    })
+    scope.on(scope.window, 'blur', () => this.closeMenu(false))
+    scope.on(scope.window, 'resize', () => this.closeMenu(false))
+  }
+
+  get isOpen(): boolean {
+    return !this.menu.hidden
+  }
+
+  /** Stand over `sel`'s frame, or go away. */
+  show(sel: { im: PageImage; page: number } | null, current: PicturePlacement | null): void {
+    this.current = current
+    if (!sel) {
+      this.el.hidden = true
+      if (!this.menu.hidden) this.closeMenu(false)
+      return
+    }
+    const top = pageTop(sel.page) + sel.im.y * PX
+    // Over the frame, or under it at the top of a page.
+    const y = top > 40 ? top - 36 : top + sel.im.h * PX + 6
+    Object.assign(this.el.style, { left: `${sel.im.x * PX}px`, top: `${y}px` })
+    this.el.hidden = false
+  }
+
+  private buttons(): HTMLButtonElement[] {
+    return [...this.menu.querySelectorAll<HTMLButtonElement>('button')]
+  }
+
+  /** Open the menu at a point of the window; `current` is checked. */
+  openMenu(x: number, y: number, current: PicturePlacement | null): void {
+    this.current = current
+    const at = choiceOf(current)
+    this.menu.replaceChildren(
+      ...PLACEMENTS.map((c, i) => {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.setAttribute('role', 'menuitemradio')
+        b.setAttribute('aria-checked', String(i === at))
+        b.textContent = c.label
+        b.addEventListener('click', () => {
+          this.closeMenu(true)
+          this.pick(c)
+        })
+        return b
+      }),
+    )
+    this.onClose = this.closed
+    this.menu.hidden = false
+    this.button.setAttribute('aria-expanded', 'true')
+    const { innerWidth: w, innerHeight: h } = this.scope.window
+    const r = this.menu.getBoundingClientRect()
+    this.menu.style.left = `${Math.max(8, Math.min(x, w - r.width - 8))}px`
+    this.menu.style.top = `${Math.max(8, Math.min(y + 4, h - r.height - 8))}px`
+    ;(this.buttons()[Math.max(0, at)] ?? this.buttons()[0])?.focus()
+  }
+
+  /** Close the menu; `refocus` puts focus back in the document. */
+  closeMenu(refocus: boolean): void {
+    if (this.menu.hidden) return
+    this.menu.hidden = true
+    this.button.setAttribute('aria-expanded', 'false')
+    const f = this.onClose
+    this.onClose = null
+    if (refocus) f?.()
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    const bs = this.buttons()
+    const i = bs.indexOf(this.scope.document.activeElement as HTMLButtonElement)
+    const n = bs.length
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      bs[(i + (e.key === 'ArrowDown' ? 1 : n - 1) + n) % n]?.focus()
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault()
+      bs[e.key === 'Home' ? 0 : n - 1]?.focus()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      this.closeMenu(true)
+    } else if (e.key === 'Tab') {
+      this.closeMenu(false)
+    }
+  }
+}

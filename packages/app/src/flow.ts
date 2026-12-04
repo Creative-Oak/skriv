@@ -35,6 +35,12 @@ export class Flow {
   private disposed = false
   /** Pictures fixed to pages: above the paper, below the text. */
   private layer: HTMLElement
+  /** Pictures fixed to pages and drawn over the text ("Foran tekst"). */
+  private front: HTMLElement
+  /** The anchors of floating pictures: small chips at their place in the text (screen only). */
+  private chips: HTMLElement
+  /** A chip was pressed: select its picture. */
+  onChip: ((im: PageImage) => void) | null = null
   private layerVersion = -1
   private sizesSeen = 0
 
@@ -47,6 +53,12 @@ export class Flow {
     this.layer = document.createElement('div')
     this.layer.className = 'page-images'
     docEl.insertBefore(this.layer, flow)
+    this.front = document.createElement('div')
+    this.front.className = 'page-images front'
+    this.chips = document.createElement('div')
+    this.chips.className = 'anchor-layer'
+    this.chips.setAttribute('aria-hidden', 'true')
+    flow.after(this.front, this.chips)
     // No box of its own: the note paragraphs keep the flow as their
     // containing block, as list wrappers do.
     this.notesEl = document.createElement('div')
@@ -63,8 +75,44 @@ export class Flow {
     // reader doesn't pass over it as if it were decoration.
     el.alt = im.alt || (im.p >= 0 ? NO_ALT : '')
     el.draggable = false
+    if (im.f) el.classList.add('front')
     el.style.cssText = `left:${im.x * PX}px;top:${pageTop(page) + im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
     return el
+  }
+
+  /** The chips of the pictures that have one: "Figur N" in the order of the text, at their anchors. */
+  private drawChips(): void {
+    const out: HTMLElement[] = []
+    let n = 0
+    const all: [PageImage, number][] = []
+    this.doc.images.forEach((ims, page) => {
+      for (const im of ims) if (im.c && im.p >= 0) all.push([im, page])
+    })
+    // One chip per picture, in document order (a picture fixed to another page shows on its anchor's).
+    all.sort((a, b) => a[0].p - b[0].p || a[0].t - b[0].t)
+    const seen = new Set<string>()
+    for (const [im] of all) {
+      const key = `${im.p}.${im.o}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      n++
+      const c = this.doc.locate(im.p, im.t)
+      if (c.length < 5) continue
+      const [page, , x, y] = c as unknown as number[]
+      const el = document.createElement('span')
+      el.className = 'anchor-chip'
+      el.textContent = `Figur ${n}`
+      el.title = im.alt ? `Anker: ${im.alt}` : 'Ankeret til et billede'
+      el.style.left = `${(x as number) * PX}px`
+      el.style.top = `${pageTop(page as number) + (y as number) * PX}px`
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        this.onChip?.(im)
+      })
+      out.push(el)
+    }
+    this.chips.replaceChildren(...out)
   }
 
   /**
@@ -136,12 +184,21 @@ export class Flow {
     const out: HTMLElement[] = []
     this.doc.images.forEach((ims, page) => {
       for (const im of ims) {
-        if (im.a !== 'page') continue
+        if (im.a !== 'page' || im.f) continue
         const el = this.imageEl(im, page)
         if (el) out.push(el)
       }
     })
     this.layer.replaceChildren(...out)
+    const over: HTMLElement[] = []
+    this.doc.images.forEach((ims, page) => {
+      for (const im of ims) {
+        if (im.a !== 'page' || !im.f) continue
+        const el = this.imageEl(im, page)
+        if (el) over.push(el)
+      }
+    })
+    this.front.replaceChildren(...over)
   }
 
   /** Draw everything (a new document, or a new scale). */
@@ -155,6 +212,7 @@ export class Flow {
     this.reconcile()
     for (const id of this.paraEls.keys()) this.renderPara(id)
     this.drawLayer()
+    this.drawChips()
   }
 
   /** Start over with another document. */
@@ -440,6 +498,7 @@ export class Flow {
       else this.cellQueue.add(i)
     }
     this.doc.cellsDirty.clear()
+    this.drawChips()
     // A paragraph that joined or left a list without a restructuring edit.
     for (const id of touched) {
       if (this.misplaced(id)) {
