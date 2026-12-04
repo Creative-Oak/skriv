@@ -2237,6 +2237,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "skriv-docx"
+version = "0.0.0"
+dependencies = [
+ "quick-xml",
+ "skriv-model",
+ "skriv-odf",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
 name = "skriv-editor"
 version = "0.0.0"
 dependencies = [
