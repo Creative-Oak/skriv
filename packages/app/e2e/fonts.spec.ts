@@ -37,7 +37,7 @@ async function hold(page: import('@playwright/test').Page) {
 const used = (page: import('@playwright/test').Page) =>
   page.evaluate(() => JSON.parse(window.skriv.session.needed_faces()) as string[])
 
-/** The document's faces the page has registered (the chrome's IBM Plex Sans left out). */
+/** The document's faces the page has registered (the chrome's Instrument Sans left out). */
 function layoutFaces(page: Page): Promise<number> {
   return page.evaluate(
     () =>

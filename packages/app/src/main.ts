@@ -7,11 +7,7 @@
 // own engine; the document lives in Loro; saving keeps every untouched
 // part of the file byte for byte (milestone 2).
 
-// The chrome's typeface (IBM Plex Sans, SIL OFL 1.1), Latin only, in the
-// three weights the chrome uses; Vite serves the files beside the app.
-import '@fontsource/ibm-plex-sans/latin-400.css'
-import '@fontsource/ibm-plex-sans/latin-500.css'
-import '@fontsource/ibm-plex-sans/latin-600.css'
+// The chrome's look: Birk's Daylight tokens and Instrument Sans (style.css).
 import './style.css'
 import { announce, keysDialog, regions } from './a11y'
 import { blocksToHtml, htmlToBlocks } from './clipboard'

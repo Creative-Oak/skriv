@@ -154,6 +154,8 @@ test.describe('print', () => {
     await expect(menu.getByRole('menuitem')).toHaveText([
       'Åbn…',
       'Gem',
+      'Gem som Word-dokument (.docx)',
+      'Gem som ODT',
       'Udskriv…',
       'Gem som PDF…',
       'Tastaturgenveje',

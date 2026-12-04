@@ -1,10 +1,13 @@
 /* Grammar issues, and the personal dictionary dialog. Spelling's red wavy
-   line is in style.css; grammar is a blue dashed line, with gaps (the paper stays white in the dark theme), so the two
-   differ in pattern as well as in colour. */
+   line is in style.css; grammar is a blue dashed line, with gaps, so the two
+   differ in pattern as well as in colour. Both are drawn on the page, which
+   is white in both themes, so the line is Fjord's light value, fixed. The
+   dialog's frame, fields and buttons are style.css's (.keys), in the --sk-*
+   tokens. */
 .gsquig {
   position: absolute;
   height: 2px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='2'%3E%3Cpath d='M0 1h5' fill='none' stroke='%231f4f7a' stroke-width='1.6'/%3E%3C/svg%3E")
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='2'%3E%3Cpath d='M0 1h5' fill='none' stroke='%23255e86' stroke-width='1.6'/%3E%3C/svg%3E")
     repeat-x left bottom;
 }
 .dict {
@@ -16,35 +19,16 @@
   gap: 8px;
 }
 .dict-add label {
-  color: var(--muted);
+  font-weight: 500;
+  color: var(--sk-ink);
 }
 .dict-add input {
   flex: 1;
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--sep);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-}
-.dict button:not(.primary) {
-  padding: 5px 10px;
-  border: 1px solid var(--sep);
-  border-radius: 6px;
-  background: var(--tray);
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-.dict button:not(.primary):hover {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
 }
 .dict-status {
   min-height: 1.4em;
   margin: 0;
-  color: var(--muted);
+  color: var(--sk-ink-2);
 }
 .dict-list {
   max-height: 280px;
@@ -58,11 +42,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 2px;
-  border-bottom: 1px solid var(--hairline);
-}
-.menu-heading {
-  padding: 7px 10px 3px;
-  color: var(--muted);
-  font-size: 12px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--sk-line-subtle);
 }
