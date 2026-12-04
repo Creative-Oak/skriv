@@ -68,3 +68,24 @@
     display: block;
   }
 }
+
+/* A tab with a leader (the dots of a table of contents): the run is as wide as
+   the tab, drawn as a row of dots, dashes or a rule on the baseline. */
+[data-skriv-print] .r.leader {
+  overflow: hidden;
+  color: transparent;
+  background-repeat: repeat-x;
+  background-position: 0 84%;
+}
+[data-skriv-print] .r.leader[data-leader="."] {
+  background-image: radial-gradient(circle at 50% 50%, var(--dot) 0 38%, transparent 44%);
+  background-size: 0.34em 0.12em;
+}
+[data-skriv-print] .r.leader[data-leader="-"] {
+  background-image: linear-gradient(to right, var(--dot) 0 60%, transparent 60%);
+  background-size: 0.5em 0.06em;
+}
+[data-skriv-print] .r.leader[data-leader="_"] {
+  background-image: linear-gradient(var(--dot), var(--dot));
+  background-size: 100% 0.06em;
+}

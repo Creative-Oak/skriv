@@ -214,7 +214,22 @@ pub fn parse_tab_stops(raw: &str) -> Vec<TabStop> {
         let decimal = attr(tag, "style:char")
             .and_then(|c| c.chars().next())
             .unwrap_or('.');
-        out.push(TabStop { pos, kind, decimal });
+        // `style:leader-text` is the character; otherwise the style names a
+        // line: dots, dashes or a solid rule.
+        let leader = attr(tag, "style:leader-text")
+            .and_then(|t| t.chars().next())
+            .or_else(|| match attr(tag, "style:leader-style").as_deref() {
+                Some("dotted") => Some('.'),
+                Some("dash" | "long-dash" | "dot-dash" | "dot-dot-dash") => Some('-'),
+                Some("solid") => Some('_'),
+                _ => None,
+            });
+        out.push(TabStop {
+            pos,
+            kind,
+            decimal,
+            leader,
+        });
     }
     out
 }

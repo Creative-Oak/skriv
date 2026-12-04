@@ -242,6 +242,8 @@ struct Cl {
     object: bool,
     /// A tab: as wide as the next tab stop makes it (see `fit_tabs`).
     tab: bool,
+    /// The leader of the stop a tab goes to.
+    leader: Option<char>,
 }
 
 impl Paginator {
@@ -430,6 +432,7 @@ impl Paginator {
                         letter: first.is_alphabetic(),
                         object: false,
                         tab,
+                        leader: None,
                     });
                 }
             }
@@ -791,6 +794,7 @@ impl Paginator {
                             strike: s.is_some_and(|s| s.strike),
                             background: s.and_then(|s| s.background.clone()),
                             word_spacing: extra,
+                            leader: if c.tab { c.leader } else { None },
                         });
                     }
                 }
@@ -2505,7 +2509,9 @@ fn fit_tabs(
                     pos: (((x + 0.01) / st.tab_interval).floor() + 1.0) * st.tab_interval,
                     kind: TabKind::Left,
                     decimal: '.',
+                    leader: None,
                 });
+            cls[k].leader = stop.leader;
             // The text the stop lines up: up to the next tab or the line's end.
             let mut w = 0.0;
             let mut j = k + 1;

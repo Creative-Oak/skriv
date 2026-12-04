@@ -224,7 +224,41 @@ pub struct Section {
     pub blocks: Vec<Block>,
 }
 
+/// A table of contents is a [`Section`] whose attributes carry the
+/// definition it was built from (the source text of
+/// `text:table-of-content-source`), and whose paragraphs are the index body.
+/// These names are the model's own (the `skriv:` prefix is never written as
+/// an attribute): the source, the attributes of `text:index-title`, and the
+/// marker on the paragraphs that are the index's title.
+pub const TOC_SOURCE: &str = "skriv:toc-source";
+pub const TOC_TITLE_ATTRS: &str = "skriv:toc-title-attrs";
+pub const TOC_TITLE: &str = "skriv:toc-title";
+
+/// The source text of `text:table-of-content-source` for a table listing the
+/// headings up to `levels`, titled `title`: LibreOffice's own shape (a link
+/// from the text through a right tab with a dot leader to the page number).
+pub fn toc_source(levels: u8, title: &str) -> String {
+    let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut s = format!("<text:table-of-content-source text:outline-level=\"{levels}\">");
+    s.push_str(&format!(
+        "<text:index-title-template text:style-name=\"Contents_20_Heading\">{}</text:index-title-template>",
+        esc(title)
+    ));
+    for l in 1..=levels {
+        s.push_str(&format!(
+            "<text:table-of-content-entry-template text:outline-level=\"{l}\" text:style-name=\"Contents_20_{l}\"><text:index-entry-link-start text:style-name=\"Index_20_Link\"/><text:index-entry-chapter/><text:index-entry-text/><text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\"/><text:index-entry-page-number/><text:index-entry-link-end/></text:table-of-content-entry-template>"
+        ));
+    }
+    s.push_str("</text:table-of-content-source>");
+    s
+}
+
 impl Section {
+    /// Whether this section is a table of contents.
+    pub fn is_toc(&self) -> bool {
+        self.attrs.get(TOC_SOURCE).is_some()
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.attrs.get("text:name")
     }

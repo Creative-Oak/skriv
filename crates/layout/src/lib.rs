@@ -238,6 +238,10 @@ pub struct Run {
     /// size they are drawn at.
     #[serde(default)]
     pub raise: f32,
+    /// A tab with a leader: the character that fills its width (`.` for
+    /// dots, `-` for dashes, `_` for a solid rule).
+    #[serde(default)]
+    pub leader: Option<char>,
 }
 
 /// Where a caret is: page, line on that page, and x.

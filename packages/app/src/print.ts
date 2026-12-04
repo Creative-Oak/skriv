@@ -74,6 +74,11 @@ function span(cls: string, l: Line, r: Run, text: string): HTMLSpanElement {
   s.className = cls
   s.textContent = text
   s.style.cssText = runStyle(l, r)
+  if (r[14]) {
+    s.classList.add('leader')
+    s.dataset.leader = r[14]
+    s.style.cssText += `;width:${px(r[1])};--dot:${r[10] ?? '#000'}`
+  }
   return s
 }
 

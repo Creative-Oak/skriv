@@ -549,6 +549,10 @@ pub struct TabStop {
     pub kind: TabKind,
     /// The character a decimal stop lines up on.
     pub decimal: char,
+    /// What fills the space the tab leaves (a dot leader in a table of
+    /// contents): the view draws it between the text and the stop.
+    #[serde(default)]
+    pub leader: Option<char>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

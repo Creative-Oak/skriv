@@ -44,6 +44,8 @@ export type Run = [
   boolean,
   string | null,
   number,
+  /** A tab with a leader: the character that fills it (`.`, `-` or `_`). */
+  (string | null)?,
 ]
 
 export interface Line {
