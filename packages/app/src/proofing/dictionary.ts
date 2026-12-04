@@ -4,7 +4,9 @@
 
 // "Personlig ordbog": a dialog listing the words the spell checker accepts,
 // with a field to add one and a button to remove each. Built here rather
-// than in index.html; it looks like the keyboard-shortcuts dialog.
+// than in index.html, when it is opened, and taken out of the page when it
+// closes (its status line is a live region; the app has one the rest of the
+// time). It looks like the keyboard-shortcuts dialog.
 
 import { cleanWord } from './personal'
 
@@ -15,14 +17,21 @@ export interface DictionaryHost {
 }
 
 export class DictionaryDialog {
-  private readonly el = document.createElement('dialog')
-  private readonly list = document.createElement('ul')
-  private readonly input = document.createElement('input')
-  private readonly empty = document.createElement('p')
-  private readonly status = document.createElement('p')
+  private el = document.createElement('dialog')
+  private list = document.createElement('ul')
+  private input = document.createElement('input')
+  private empty = document.createElement('p')
+  private status = document.createElement('p')
   private onClose: (() => void) | null = null
 
-  constructor(private readonly host: DictionaryHost) {
+  constructor(private readonly host: DictionaryHost) {}
+
+  private build(): void {
+    this.el = document.createElement('dialog')
+    this.list = document.createElement('ul')
+    this.input = document.createElement('input')
+    this.empty = document.createElement('p')
+    this.status = document.createElement('p')
     const el = this.el
     el.className = 'keys dict'
     el.id = 'dict-dialog'
@@ -36,7 +45,10 @@ export class DictionaryDialog {
     close.type = 'button'
     close.className = 'primary'
     close.textContent = 'Luk'
-    close.addEventListener('click', () => el.close())
+    close.addEventListener('click', () => {
+      el.close()
+      this.finish(el)
+    })
     head.append(h, close)
 
     const note = document.createElement('p')
@@ -72,30 +84,36 @@ export class DictionaryDialog {
     this.list.className = 'dict-list'
     this.list.setAttribute('aria-label', 'Ord i ordbogen')
     el.append(head, note, form, this.status, this.empty, this.list)
-    el.addEventListener('close', () => {
-      const f = this.onClose
-      this.onClose = null
-      f?.()
-    })
+    // Escape closes it too.
+    el.addEventListener('close', () => this.finish(el))
     document.body.append(el)
   }
 
+  /** The dialog closed: take it out of the page and give focus back (once). */
+  private finish(el: HTMLDialogElement): void {
+    el.remove()
+    const f = this.onClose
+    this.onClose = null
+    f?.()
+  }
+
   get isOpen(): boolean {
-    return this.el.open
+    return this.el.isConnected && this.el.open
   }
 
   /** Show the dialog; `onClose` runs when it has closed (to give focus back). */
   open(onClose?: () => void): void {
+    if (this.isOpen) return
+    this.build()
     this.onClose = onClose ?? null
-    this.status.textContent = ''
-    this.input.value = ''
     this.render()
-    if (!this.el.open) this.el.showModal()
+    this.el.showModal()
     this.input.focus()
   }
 
   /** The words changed from outside (or here): draw the list again. */
   render(): void {
+    if (!this.el.isConnected) return
     const words = this.host.list()
     this.empty.hidden = words.length > 0
     this.list.hidden = words.length === 0
