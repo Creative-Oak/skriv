@@ -10,6 +10,29 @@ use crate::dom::{self, Out};
 use crate::props::{Border, ParaProps, RunProps, len_to_emu, len_to_tw, tw_to_len};
 use skriv_model::*;
 
+/// A graphic style's fill and outline, as DrawingML and as VML attributes.
+struct Look {
+    fill: String,
+    ln: String,
+    vml_fill: String,
+    vml_stroke: String,
+}
+
+/// An attribute of a start tag as written (entities undone).
+fn raw_attr(tag: &str, name: &str) -> Option<String> {
+    let key = format!(" {name}=\"");
+    let i = tag.find(&key)? + key.len();
+    let v = &tag[i..];
+    let v = &v[..v.find('"')?];
+    Some(
+        v.replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
 /// The character formatting in force while writing a run.
 #[derive(Clone, Default)]
 pub(crate) struct RunCtx {
@@ -639,7 +662,12 @@ impl W<'_> {
                     flush!();
                     self.change_mark(m, rs, out);
                 }
-                Inline::Opaque(_) => {}
+                Inline::Opaque(slot) => {
+                    flush!();
+                    if let Some(x) = self.shape(slot) {
+                        self.run(rs, &x, out);
+                    }
+                }
             }
         }
         flush!();
@@ -792,6 +820,203 @@ impl W<'_> {
         Some(self.placed_drawing(f, (cx, cy), &effect, &doc_pr, frame_pr, &graphic))
     }
 
+    /// The fill and outline of a graphic style, as DrawingML (`a:solidFill` or `a:noFill`,
+    /// `a:ln`) and as VML attributes. `line`: a line with no outline named is black.
+    fn graphic_look(&self, style: Option<&str>, line: bool) -> Look {
+        let g = |a: &str| {
+            style.and_then(|n| {
+                self.doc
+                    .styles
+                    .resolve("graphic", n, "style:graphic-properties", a)
+                    .map(|r| r.value.to_owned())
+            })
+        };
+        let hex = |c: Option<String>| {
+            c.map(|c| c.trim_start_matches('#').to_uppercase())
+                .filter(|c| c.len() == 6 && c.chars().all(|d| d.is_ascii_hexdigit()))
+        };
+        let solid = |c: &str| format!("<a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill>");
+        let (fill, vml_fill) = match (g("draw:fill").as_deref(), hex(g("draw:fill-color"))) {
+            (Some("solid"), Some(c)) => (solid(&c), format!(" fillcolor=\"#{c}\"")),
+            _ => ("<a:noFill/>".to_owned(), " filled=\"f\"".to_owned()),
+        };
+        let border = g("fo:border").or_else(|| g("fo:border-top"));
+        let outline = if g("draw:stroke").is_some_and(|v| v != "none")
+            && let Some(c) = hex(g("svg:stroke-color"))
+        {
+            let w = g("svg:stroke-width")
+                .and_then(|v| len_to_emu(&v))
+                .unwrap_or(9525);
+            Some((c, w))
+        } else if let Some(b) = border.filter(|b| !b.starts_with("none")) {
+            let mut it = b.split_whitespace();
+            let w = it.next().and_then(len_to_emu).unwrap_or(9525);
+            let c = hex(it.nth(1).map(str::to_owned)).unwrap_or_else(|| "000000".into());
+            Some((c, w))
+        } else if line && g("draw:stroke").as_deref() != Some("none") {
+            Some(("000000".to_owned(), 9525))
+        } else {
+            None
+        };
+        let pt = |e: i64| format!("{:.2}pt", e as f64 / 12_700.0);
+        let (ln, vml_stroke) = match outline {
+            Some((c, w)) => (
+                format!("<a:ln w=\"{w}\">{}</a:ln>", solid(&c)),
+                format!(" strokecolor=\"#{c}\" strokeweight=\"{}\"", pt(w)),
+            ),
+            None => (
+                "<a:ln><a:noFill/></a:ln>".to_owned(),
+                " stroked=\"f\"".to_owned(),
+            ),
+        };
+        Look {
+            fill,
+            ln,
+            vml_fill,
+            vml_stroke,
+        }
+    }
+
+    /// A drawn shape without text (`draw:rect`, `draw:ellipse`, `draw:line`, a custom
+    /// shape of the rectangle, round rectangle or ellipse type) as Word writes one:
+    /// `mc:AlternateContent` with `wps:wsp` (`prstGeom`, fill, `a:ln`) in a `w:drawing`,
+    /// and a VML shape (`v:rect`, `v:roundrect`, `v:oval`, `v:line`) as the fallback.
+    /// Element order is that of ECMA-376 (CT_WordprocessingShape: `cNvSpPr` or
+    /// `cNvCnPr`, `spPr`, `bodyPr`; CT_ShapeProperties: `xfrm`, geometry, fill, `ln`).
+    fn shape(&mut self, slot: &Slot) -> Option<String> {
+        let name = slot.name.as_deref()?;
+        if !name.starts_with("draw:") {
+            return None;
+        }
+        let tag = &slot.raw[..slot.raw.find('>').unwrap_or(slot.raw.len())];
+        let at = |n: &str| raw_attr(tag, n);
+        let emu = |n: &str| at(n).as_deref().and_then(len_to_emu);
+        let mut attrs = Attrs::default();
+        for k in [
+            "draw:style-name",
+            "draw:name",
+            "text:anchor-type",
+            "text:anchor-page-number",
+            "svg:x",
+            "svg:y",
+        ] {
+            if let Some(v) = at(k) {
+                attrs.set(k, v);
+            }
+        }
+        // Geometry (`prst`), VML element, and whether a line runs up to the right.
+        let (prst, vml) = match name {
+            "draw:rect" if at("draw:corner-radius").is_some() || at("svg:rx").is_some() => {
+                ("roundRect", "roundrect")
+            }
+            "draw:rect" => ("rect", "rect"),
+            "draw:ellipse" | "draw:circle" => ("ellipse", "oval"),
+            "draw:custom-shape" => {
+                let ty = slot.raw.find("draw:type=\"").map(|i| {
+                    let r = &slot.raw[i + 11..];
+                    &r[..r.find('"').unwrap_or(0)]
+                });
+                match ty {
+                    Some("rectangle") => ("rect", "rect"),
+                    Some("round-rectangle") => ("roundRect", "roundrect"),
+                    Some("ellipse") => ("ellipse", "oval"),
+                    _ => {
+                        self.note("drawn shapes other than rectangles, rounded rectangles, ellipses and lines are not written");
+                        return None;
+                    }
+                }
+            }
+            "draw:line" => ("line", "line"),
+            _ => {
+                self.note("drawn objects other than text boxes and simple shapes are not written");
+                return None;
+            }
+        };
+        let line = prst == "line";
+        let (cx, cy, flip);
+        if line {
+            let (x1, y1, x2, y2) = (
+                emu("svg:x1").unwrap_or(0),
+                emu("svg:y1").unwrap_or(0),
+                emu("svg:x2").unwrap_or(0),
+                emu("svg:y2").unwrap_or(0),
+            );
+            (cx, cy) = ((x2 - x1).abs(), (y2 - y1).abs());
+            flip = (x1 < x2) != (y1 < y2);
+            attrs.set("svg:x", format!("{}pt", x1.min(x2) as f64 / 12_700.0));
+            attrs.set("svg:y", format!("{}pt", y1.min(y2) as f64 / 12_700.0));
+        } else {
+            (cx, cy, flip) = (emu("svg:width")?, emu("svg:height")?, false);
+        }
+        let (cx, cy) = (cx.max(1), cy.max(1));
+        attrs.set("svg:width", format!("{}pt", cx as f64 / 12_700.0));
+        attrs.set("svg:height", format!("{}pt", cy as f64 / 12_700.0));
+        let f = Frame {
+            meta: NodeMeta::new(),
+            attrs,
+            children: Vec::new(),
+        };
+        self.doc_pr += 1;
+        let id = self.doc_pr;
+        let shape_name = f.attrs.get("draw:name").unwrap_or("Form").to_owned();
+        let doc_pr = format!(
+            "<wp:docPr id=\"{id}\" name=\"{}\"/>",
+            dom::attr(&shape_name)
+        );
+        let look = self.graphic_look(f.attrs.get("draw:style-name"), line);
+        let c_nv = if line {
+            "<wps:cNvCnPr/>"
+        } else {
+            "<wps:cNvSpPr/>"
+        };
+        let flip_attr = if flip { " flipV=\"1\"" } else { "" };
+        let geom = if prst == "roundRect" {
+            "<a:prstGeom prst=\"roundRect\"><a:avLst><a:gd name=\"adj\" fmla=\"val 16667\"/></a:avLst></a:prstGeom>".to_owned()
+        } else {
+            format!("<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>")
+        };
+        // A line has no fill.
+        let fill = if line { "" } else { look.fill.as_str() };
+        let graphic = format!(
+            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp>{c_nv}<wps:spPr><a:xfrm{flip_attr}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>{geom}{fill}{}</wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>",
+            look.ln
+        );
+        let drawing = self.placed_drawing(
+            &f,
+            (cx, cy),
+            "l=\"0\" t=\"0\" r=\"0\" b=\"0\"",
+            &doc_pr,
+            "<wp:cNvGraphicFramePr/>",
+            &graphic,
+        );
+        let pt = |e: i64| format!("{:.2}pt", e as f64 / 12_700.0);
+        let size = format!("position:absolute;width:{};height:{}", pt(cx), pt(cy));
+        let pict = match vml {
+            "line" => {
+                let (from, to) = if flip {
+                    (format!("0,{}", pt(cy)), format!("{},0", pt(cx)))
+                } else {
+                    ("0,0".to_owned(), format!("{},{}", pt(cx), pt(cy)))
+                };
+                format!(
+                    "<w:pict><v:line id=\"sp{id}\" style=\"position:absolute\" from=\"{from}\" to=\"{to}\"{}/></w:pict>",
+                    look.vml_stroke
+                )
+            }
+            "roundrect" => format!(
+                "<w:pict><v:roundrect id=\"sp{id}\" style=\"{size}\" arcsize=\"10923f\"{}{}/></w:pict>",
+                look.vml_fill, look.vml_stroke
+            ),
+            tag => format!(
+                "<w:pict><v:{tag} id=\"sp{id}\" style=\"{size}\"{}{}/></w:pict>",
+                look.vml_fill, look.vml_stroke
+            ),
+        };
+        Some(format!(
+            "<mc:AlternateContent><mc:Choice Requires=\"wps\">{drawing}</mc:Choice><mc:Fallback>{pict}</mc:Fallback></mc:AlternateContent>"
+        ))
+    }
+
     /// A text box as Word writes it: `wps:wsp` with `wps:txbx` in a `w:drawing`, and
     /// a VML text box (`v:rect`, `v:textbox`) as the fallback for readers that do not
     /// know `wps`. Element order is that of ECMA-376 (CT_WordprocessingShape:
@@ -806,6 +1031,7 @@ impl W<'_> {
         let name = f.attrs.get("draw:name").unwrap_or("Tekstboks");
         let doc_pr = format!("<wp:docPr id=\"{id}\" name=\"{}\"/>", dom::attr(name));
         let style = f.attrs.get("draw:style-name");
+        let look = self.graphic_look(style, false);
         let g = |a: &str| {
             style.and_then(|n| {
                 self.doc
@@ -813,34 +1039,6 @@ impl W<'_> {
                     .resolve("graphic", n, "style:graphic-properties", a)
                     .map(|r| r.value.to_owned())
             })
-        };
-        let hex = |c: Option<String>| {
-            c.map(|c| c.trim_start_matches('#').to_uppercase())
-                .filter(|c| c.len() == 6 && c.chars().all(|d| d.is_ascii_hexdigit()))
-        };
-        let fill = match (g("draw:fill").as_deref(), hex(g("draw:fill-color"))) {
-            (Some("solid"), Some(c)) => format!("<a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill>"),
-            _ => "<a:noFill/>".to_owned(),
-        };
-        let border = g("fo:border").or_else(|| g("fo:border-top"));
-        let (ln, vml_stroke) = if g("draw:stroke").is_some_and(|v| v != "none")
-            && let Some(c) = hex(g("svg:stroke-color"))
-        {
-            let w = g("svg:stroke-width").and_then(|v| len_to_emu(&v)).unwrap_or(9525);
-            (
-                format!("<a:ln w=\"{w}\"><a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill></a:ln>"),
-                Some((c, w)),
-            )
-        } else if let Some(b) = border.filter(|b| !b.starts_with("none")) {
-            let mut it = b.split_whitespace();
-            let w = it.next().and_then(len_to_emu).unwrap_or(9525);
-            let c = hex(it.nth(1).map(str::to_owned)).unwrap_or_else(|| "000000".into());
-            (
-                format!("<a:ln w=\"{w}\"><a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill></a:ln>"),
-                Some((c, w)),
-            )
-        } else {
-            ("<a:ln><a:noFill/></a:ln>".to_owned(), None)
         };
         let all = g("fo:padding");
         let pad = |side: &str, d: i64| {
@@ -857,7 +1055,8 @@ impl W<'_> {
             inner.push_str("<w:p/>");
         }
         let graphic = format!(
-            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{fill}{ln}</wps:spPr><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx><wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" bIns=\"{b}\" anchor=\"t\" anchorCtr=\"0\"><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>"
+            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}{}</wps:spPr><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx><wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" bIns=\"{b}\" anchor=\"t\" anchorCtr=\"0\"><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>",
+            look.fill, look.ln
         );
         let drawing = self.placed_drawing(
             f,
@@ -868,14 +1067,7 @@ impl W<'_> {
             &graphic,
         );
         let pt = |e: i64| format!("{:.2}pt", e as f64 / 12_700.0);
-        let fill_attr = match g("draw:fill-color").and_then(|c| hex(Some(c))) {
-            Some(c) if g("draw:fill").as_deref() == Some("solid") => format!(" fillcolor=\"#{c}\""),
-            _ => " filled=\"f\"".to_owned(),
-        };
-        let stroke_attr = match vml_stroke {
-            Some((c, w)) => format!(" strokecolor=\"#{c}\" strokeweight=\"{}\"", pt(w)),
-            None => " stroked=\"f\"".to_owned(),
-        };
+        let (fill_attr, stroke_attr) = (look.vml_fill.as_str(), look.vml_stroke.as_str());
         // The fallback has its own copy of the content (pictures in it get ids of their own).
         let mut fallback = String::new();
         let _ = self.blocks(&tb.blocks, &mut fallback);

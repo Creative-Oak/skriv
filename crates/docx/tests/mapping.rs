@@ -867,3 +867,109 @@ fn a_text_box_and_shapes_are_read() {
         .any(|i| matches!(i, Inline::Frame(f) if f.children.iter().any(|c| matches!(c, FrameChild::TextBox(_)))));
     assert!(has);
 }
+
+#[test]
+fn plain_shapes_survive_docx_to_skriv_to_docx() {
+    // A rectangle, a rounded rectangle, an ellipse and a line (one running up), as Word
+    // writes them: each comes back out as `wps:wsp` with the same geometry, fill and outline
+    // inside `mc:AlternateContent`, with a VML shape as the fallback.
+    let wsp = |geom: &str, ext: &str, xfrm: &str, look: &str, name: &str| {
+        format!(
+            "<w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"1\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>360000</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx=\"1800000\" cy=\"900000\"/><wp:wrapSquare wrapText=\"bothSides\"/><wp:docPr id=\"3\" name=\"{name}\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm{xfrm}><a:off x=\"0\" y=\"0\"/><a:ext {ext}/></a:xfrm><a:prstGeom prst=\"{geom}\"><a:avLst/></a:prstGeom>{look}</wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent></w:r>"
+        )
+    };
+    let fill = "<a:solidFill><a:srgbClr val=\"FFFFCC\"/></a:solidFill><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"003366\"/></a:solidFill></a:ln>";
+    let green = "<a:solidFill><a:srgbClr val=\"99CC00\"/></a:solidFill><a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"336600\"/></a:solidFill></a:ln>";
+    let red = "<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"CC0000\"/></a:solidFill></a:ln>";
+    let ext = "cx=\"1800000\" cy=\"900000\"";
+    let body = p(&format!(
+        "{}{}{}{}{}<w:r><w:t>tekst</w:t></w:r>",
+        wsp("rect", ext, "", fill, "Firkant"),
+        wsp("roundRect", ext, "", green, "Afrundet"),
+        wsp("ellipse", ext, "", fill, "Oval"),
+        wsp("line", ext, "", red, "Linje"),
+        wsp("line", ext, " flipV=\"1\"", red, "Linje op"),
+    ));
+    let bytes = docx(&body, HEADINGS, &[], &[]);
+    let saved = odt_to_docx(
+        &skriv_odf::read(docx_to_odt(&bytes).unwrap().odt)
+            .unwrap()
+            .write()
+            .unwrap()
+            .bytes,
+        Some(&bytes),
+    )
+    .unwrap();
+    if let Ok(dir) = std::env::var("SKRIV_TEST_OUT") {
+        std::fs::write(std::path::Path::new(&dir).join("shapes.docx"), &saved).unwrap();
+    }
+    let pkg = skriv_docx::pkg::Package::open(&saved).unwrap();
+    let d = pkg.get_str("word/document.xml").unwrap();
+    assert_eq!(d.matches("<wps:wsp>").count(), 5, "{d}");
+    for g in ["rect", "roundRect", "ellipse", "line"] {
+        assert!(
+            d.contains(&format!("<a:prstGeom prst=\"{g}\">")),
+            "{g} in {d}"
+        );
+    }
+    assert_eq!(d.matches("<a:prstGeom prst=\"line\">").count(), 2);
+    // Fill and outline are kept; a line has no fill.
+    assert!(d.contains("<a:srgbClr val=\"FFFFCC\"/>") && d.contains("<a:srgbClr val=\"003366\"/>"));
+    assert!(
+        d.contains("<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"336600\"/>"),
+        "{d}"
+    );
+    assert!(
+        d.contains("<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"CC0000\"/>"),
+        "{d}"
+    );
+    assert_eq!(d.matches(" flipV=\"1\"").count(), 1, "{d}");
+    // The VML fallback, one shape each, after the choice.
+    for v in ["<v:rect ", "<v:roundrect ", "<v:oval ", "<v:line "] {
+        assert!(d.contains(v), "{v} in {d}");
+    }
+    assert!(d.find("</mc:Choice>").unwrap() < d.find("<mc:Fallback><w:pict><v:rect").unwrap());
+    assert!(d.contains("fillcolor=\"#FFFFCC\"") && d.contains("strokecolor=\"#CC0000\""));
+    // In the order of ECMA-376.
+    let mut errors = Vec::new();
+    check_order(
+        &skriv_docx::dom::parse(&d).unwrap(),
+        "document.xml",
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    // And read again, every shape is still there (once saved, once more: the same).
+    let kinds = |bytes: &[u8]| -> Vec<String> {
+        let m = model(bytes);
+        paras(&m.doc.body)
+            .iter()
+            .flat_map(|p| p.content.iter())
+            .filter_map(|i| match i {
+                Inline::Opaque(s) => Some(s.raw.split_once("draw:type=\"").map_or_else(
+                    || s.name.clone().unwrap_or_default(),
+                    |(_, r)| r[..r.find('"').unwrap()].to_owned(),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    let want = [
+        "rectangle",
+        "round-rectangle",
+        "ellipse",
+        "draw:line",
+        "draw:line",
+    ];
+    assert_eq!(kinds(&bytes), want);
+    assert_eq!(kinds(&saved), want);
+    let again = odt_to_docx(
+        &skriv_odf::read(docx_to_odt(&saved).unwrap().odt)
+            .unwrap()
+            .write()
+            .unwrap()
+            .bytes,
+        Some(&saved),
+    )
+    .unwrap();
+    assert_eq!(kinds(&again), want);
+}

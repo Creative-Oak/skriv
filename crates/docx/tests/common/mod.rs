@@ -362,6 +362,20 @@ const ANCHOR: &[&str] = &[
     "cNvGraphicFramePr", "graphic",
 ];
 const INLINE: &[&str] = &["extent", "effectExtent", "docPr", "cNvGraphicFramePr", "graphic"];
+/// CT_WordprocessingShape, CT_ShapeProperties (the geometry and fill choices are one slot each),
+/// CT_LineProperties and CT_Transform2D.
+const WSP: &[&str] = &[
+    "cNvPr", "cNvSpPr", "cNvCnPr", "spPr", "style", "extLst", "txbx", "linkedTxbx", "bodyPr",
+];
+const SPPR: &[&str] = &[
+    "xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill",
+    "grpFill", "ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst",
+];
+const LN: &[&str] = &[
+    "noFill", "solidFill", "gradFill", "pattFill", "prstDash", "custDash", "round", "bevel", "miter",
+    "headEnd", "tailEnd", "extLst",
+];
+const XFRM: &[&str] = &["off", "ext", "chOff", "chExt"];
 const ABSTRACT: &[&str] = &["nsid", "multiLevelType", "tmpl", "name", "styleLink", "numStyleLink", "lvl"];
 const TBLBORDERS: &[&str] = &["top", "left", "start", "bottom", "right", "end", "insideH", "insideV"];
 const PBDR: &[&str] = &["top", "left", "bottom", "right", "between", "bar"];
@@ -380,6 +394,10 @@ fn table_for(name: &str) -> Option<&'static [&'static str]> {
         "w:tc" => TC,
         "wp:anchor" => ANCHOR,
         "wp:inline" => INLINE,
+        "wps:wsp" => WSP,
+        "wps:spPr" => SPPR,
+        "a:ln" => LN,
+        "a:xfrm" => XFRM,
         "w:abstractNum" => ABSTRACT,
         "w:tblBorders" | "w:tcBorders" => TBLBORDERS,
         "w:pBdr" => PBDR,
