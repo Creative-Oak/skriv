@@ -365,3 +365,11 @@ No pushing or GitHub repo creation unless asked.
   disabled commands with the reason); `%dato`, `%h1`, `%fig{...}` and the like
   run from the text, one undo step; the menus are cut to the everyday commands
   and end in "Flere kommandoer…". Works in the embed. `docs/phase1/m12-commands.md`.
+
+  footnotes. A LibreOffice "Insert Caption" picture is drawn with its caption
+  and saved as it was. `docs/phase1/m11-frames.md`.
+- 2026-12-04: Text boxes and simple shapes from files (M11). ODT text boxes,
+  rectangles, ellipses, lines and custom shapes, and DOCX `wps` shapes, are laid
+  out and drawn (view and print), found by Find, read in order by a screen reader,
+  and saved as they were; what is not drawn is a dashed placeholder.
+  `docs/phase1/m11-frames.md`.

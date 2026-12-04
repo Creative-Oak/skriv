@@ -2463,12 +2463,17 @@ mod pictures;
 mod notes;
 mod pages;
 
+mod captions;
+mod chip;
 mod collab;
 mod datetime;
 mod find;
+mod floats;
 mod links;
 mod parafmt;
-mod captions;
-mod chip;
-mod floats;
+mod floats_support {
+    pub(super) use super::floats::{all_images, fake_png};
+}
+mod boxes;
+mod crop;
 mod toc;

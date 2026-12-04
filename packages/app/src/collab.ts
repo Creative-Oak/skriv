@@ -115,7 +115,15 @@ class Collab implements CollabHandle {
     void this.connect()
   }
 
+  /**
+   * The room's session id, only while this editor is really sharing in it: connected,
+   * the first sync done and compatible, allowed to write. A client that is refused
+   * (incompatible, read-only) or has not synced yet must not make the host think the
+   * room was saved.
+   */
   sessionId(): string | undefined {
+    if (this.stopped || this.state !== 'connected') return undefined
+    if (this.compatible !== true || !this.canWrite) return undefined
     return this.session
   }
 

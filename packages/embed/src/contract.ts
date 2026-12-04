@@ -28,8 +28,15 @@ export interface SkrivMountOptions {
   save(
     bytes: Uint8Array,
     format: 'odt' | 'docx',
-    /** EXTENSION: the sync session's id, when the document is being co-edited, so everyone's saves make one version */
-    info?: { session?: string },
+    /**
+     * EXTENSION. `session`: the sync session's id, present only while this editor is really
+     * sharing in a room (connected, first sync done, compatible, allowed to write), so
+     * everyone's saves make one version. A client that could not share (refused as
+     * incompatible, disconnected before the first sync, read-only) sends no `info`.
+     * `version`: with `session`, the Loro version vector of the document that was saved,
+     * base64, so a host can tell exactly what the save covered.
+     */
+    info?: { session?: string; version?: string },
   ): Promise<void>
   onStateChange?(state: { dirty: boolean; saving: boolean; error: string | null }): void
   /**

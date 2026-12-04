@@ -503,6 +503,96 @@ pub struct Img {
     /// co-editors moved it at once): drawn as nothing.
     #[serde(default)]
     pub hidden: bool,
+    /// How the picture is turned and trimmed. `w` and `h` are then the
+    /// bounding box of the turned picture (what the text goes round); the
+    /// picture's own size is in `look`.
+    #[serde(default)]
+    pub look: Look,
+}
+
+/// Rotation and crop of a picture (see [`Img::look`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    /// Degrees clockwise, 0 to 360 (0 = not turned).
+    #[serde(default)]
+    pub rot: f32,
+    /// The picture's own (unturned) size in points; 0 when `rot` is 0.
+    #[serde(default)]
+    pub pw: f32,
+    #[serde(default)]
+    pub ph: f32,
+    /// What is cut off the picture, if anything.
+    #[serde(default)]
+    pub clip: Option<Clip>,
+    /// A text box or a drawn shape instead of a picture (`href` is empty).
+    #[serde(default)]
+    pub boxed: Option<Box<Boxed>>,
+    /// Its text, laid out (filled in by the layout once the box is on a page).
+    #[serde(default)]
+    pub inner: Option<Box<Inner>>,
+}
+
+/// The look of a text box or shape: its outline, fill and text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Boxed {
+    pub kind: ShapeKind,
+    /// CSS colour of the fill, if it has one.
+    pub fill: Option<String>,
+    /// CSS colour of the outline and its width in points, if it has one.
+    pub stroke: Option<String>,
+    pub stroke_w: f32,
+    /// Space between the outline and the text: top, right, bottom, left.
+    pub pad: [f32; 4],
+    /// The box's text, laid out in the width inside the padding.
+    pub paras: Vec<Para>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShapeKind {
+    Rect,
+    RoundRect,
+    Ellipse,
+    /// From the first corner of the box to the opposite one: `true` when it
+    /// runs from the bottom left to the top right.
+    Line(bool),
+    /// Something we do not draw: a light dashed box where it is.
+    Placeholder,
+}
+
+/// The lines of a box's text, relative to the box's top left corner (points).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Inner {
+    pub lines: Vec<crate::Line>,
+    /// For each line, the text of its paragraph.
+    pub texts: Vec<String>,
+}
+
+/// What is trimmed off a picture's edges: top, right, bottom, left.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Clip {
+    /// Fractions of the picture's own width and height (skriv's `skriv:crop`,
+    /// and DOCX's `a:srcRect`).
+    Frac([f32; 4]),
+    /// Lengths in points on the picture at its natural size (ODF's
+    /// `fo:clip`): turned into fractions where the picture's size is known.
+    Len([f32; 4]),
+}
+
+impl Look {
+    /// The size of the box a `w` by `h` picture turned `rot` degrees fills.
+    pub fn bounds(rot: f32, w: f32, h: f32) -> (f32, f32) {
+        let a = rot.to_radians();
+        let (s, c) = (a.sin().abs(), a.cos().abs());
+        // A quarter turn is exact, not 6e-8 off.
+        let (s, c) = if s < 1e-6 {
+            (0.0, 1.0)
+        } else if c < 1e-6 {
+            (1.0, 0.0)
+        } else {
+            (s, c)
+        };
+        (w * c + h * s, w * s + h * c)
+    }
 }
 
 impl Img {

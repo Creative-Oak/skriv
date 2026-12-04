@@ -64,6 +64,8 @@ import { Proofing } from './proofing'
 import { languageLabel } from './proofing/language'
 import { fromHost } from './proofing/personal'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
+import { toBase64 } from './replica'
+import { rotationDialog } from './rotdialog'
 import { Scope } from './scope'
 import { fillShortcuts, matches, label as shortcutLabel } from './shortcuts'
 import { type Stored, sha256 } from './store'
@@ -74,7 +76,11 @@ export interface EmbedConfig {
   readOnly: boolean
   theme: 'light' | 'dark'
   /** Delivers the file to the host. Rejects: not saved. */
-  save(bytes: Uint8Array, format: Format, info?: { session?: string }): Promise<void>
+  save(
+    bytes: Uint8Array,
+    format: Format,
+    info?: { session?: string; version?: string },
+  ): Promise<void>
   onStateChange?(state: { dirty: boolean; saving: boolean; error: string | null }): void
   /** The host's id for the document: crash recovery is kept under it. Without one, there is none. */
   docId?: string
@@ -697,6 +703,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         announce,
         insertLink: () => links.open(),
         pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
+        rotation: (deg: number) => rotation.open(deg),
       }
     }
 
@@ -1449,8 +1456,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           // whether or not the host takes the file.
           local.rebase(odt, session.rebased())
           const id = collab?.sessionId?.()
+          // The version vector of the document these bytes are, next to the session: a host can
+          // tell exactly what a save covered.
+          const info = id ? { session: id, version: toBase64(session.sync_version()) } : undefined
           sent = true
-          await embed.save(out, fmt, id ? { session: id } : undefined)
+          await embed.save(out, fmt, info)
           savedSeq = seq
           local.delivered(await sha256(out))
         } catch (e) {
@@ -1824,6 +1834,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const links = linkDialog(
       scope,
       announce,
+      () => (current ? editing : null),
+      () => ui.fileBtn.focus(),
+    )
+    const rotation = rotationDialog(
+      scope,
       () => (current ? editing : null),
       () => ui.fileBtn.focus(),
     )

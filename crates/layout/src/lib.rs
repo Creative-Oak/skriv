@@ -177,6 +177,11 @@ pub struct PlacedImage {
     /// Drawn over the text.
     #[serde(default)]
     pub front: bool,
+    /// Turned and trimmed: `x`, `y`, `w`, `h` are the bounding box of the
+    /// turned picture; the picture itself is `look.pw` by `look.ph` at the
+    /// box's centre (the whole box if it is not turned).
+    #[serde(default)]
+    pub look: input::Look,
 }
 
 /// Where a float came out: at its paragraph, or moved to the top or the

@@ -3,8 +3,10 @@
 **Status: floats and wrap in the layout and the saved files (measured against
 LibreOffice), the placement menu, moving and nudging, the anchor chip, the
 clipboard (the picture travels, plain text has a token) and the co-editing rule
-are built (2026-12-04). Crop and rotate, shapes and text boxes with text drawn
-in them: not yet (phase 5); see the end.**
+are built (2026-12-04). Crop and rotate pictures are built (2026-12-04, see
+"Crop and rotate"). Text boxes and simple shapes in existing files are shown
+(2026-12-04, see "Text boxes and shapes in files"); inserting and editing text boxes: not
+yet.**
 
 ## What a picture can be
 
@@ -191,6 +193,84 @@ the repo's element-order checker, not in Word):**
 * A frame with `skriv:wrap` and an anchor on a character or the page is read
   back from DOCX as anchored to the paragraph.
 
+## Crop and rotate
+
+Both are options of a selected picture: the **Beskær** button on its bar and the
+entries **Beskær**, **Nulstil beskæring**, **Rotér 90° til venstre**, **Rotér 90°
+til højre** and **Rotation…** (a dialog with a free angle) in the Placering menu.
+Each is one undo step, synced, and absent in a read-only editor.
+
+**Crop mode.** The whole picture is shown dimmed with a window on the part that stays
+(`crop.ts`). A handle on each edge: drag it, or Tab to it and use the arrow keys (the
+arrow that points into the picture trims that edge, the other gives it back; 1 % of the
+picture, Shift 10 %). Enter or a click outside applies, Escape cancels. The picture keeps
+its scale: the frame shrinks by what is cut, and its untrimmed part stays where it was
+(a frame with an offset from its anchor moves with the left and top edge). "Beskær" waits
+while the picture is turned (the crop would be in the turned picture's own edges; set the
+rotation to 0° first). The handles are `role="slider"` with `aria-valuenow` in percent.
+
+**Stored.** Crop is `skriv:crop="top right bottom left"` on the frame (fractions of the
+picture) and rotation `skriv:rotate="deg"` (degrees clockwise): the layout reads these
+before anything else. A file's own forms are read too, and written when skriv saves:
+
+| | ODF (as LibreOffice writes it) | DOCX |
+|---|---|---|
+| crop | `fo:clip="rect(top, right, bottom, left)"` on the frame's graphic style: lengths on the picture at its natural size (its pixels at the resolution it states, else 96 dpi, which is what LibreOffice takes it for). Saving writes one automatic style per distinct crop (`<base>Clip<hash>`, a copy of the frame's own style plus `fo:clip`) | `a:srcRect l t r b` in thousandths of a percent, between `a:blip` and `a:stretch` (CT_BlipFillProperties) |
+| rotation | `draw:transform="translate (-cx -cy) rotate (a) translate (cx cy)"`, `a` in radians counter-clockwise from 0 to 2 pi (so 30° clockwise is 5.7596), `(cx, cy)` the frame's centre in the coordinates of `svg:x`/`svg:y` (0 when the frame has no offset) | `a:xfrm rot` in 60000ths of a degree clockwise; `wp:extent` and `a:ext` are the unturned size, `wp:effectExtent` the room the turn takes on each side |
+
+`svg:width` and `svg:height` are the cropped, unturned frame in both. A file saved
+untouched is byte for byte as it was (`fo:clip` and `draw:transform` are read, not
+rewritten), and one that skriv edits keeps the file's own crop unless it is changed.
+
+**Layout.** A turned picture is laid out as the bounding box of the turned frame
+(`Look::bounds`): that is the box the text goes round and the float rules measure, and the
+box the selection frame and the bar stand at; the picture is drawn inside it at its own size,
+turned about the box's centre (`PlacedImage::look`, `imageStyle` in `picbox.ts`, shared by the
+view and the print drawing). The centre of the box is where the unturned frame stood.
+A cropped picture is drawn whole, scaled up so the part that stays fills the frame, and
+clipped to the frame (`clip-path`), so the view, the print and the PDF are one drawing.
+A turned float is saved with its frame `(h' - h) / 2` lower (`vertical-pos=from-top`) so that
+LibreOffice, which turns the frame where the style puts it, shows the box where skriv does
+(not done for a float at the foot of a page).
+
+### What LibreOffice does (measured)
+
+Files made by skriv (`dump_crop_samples`, an ignored test), converted with
+`soffice --headless --convert-to pdf` (LibreOffice 24.2); the bounding box of the picture's
+coloured pixels (the picture is a 200 by 100 pixel PNG with a 4 pixel black frame, 150 by 75 pt,
+drawn 150 by 75 pt) from `pdftoppm -r 144`, against skriv's box less that frame (points):
+
+| Case | skriv box (centre) | LibreOffice box (centre) |
+|---|---|---|
+| crop top 10 %, right 0, bottom 20 %, left 25 % | x 426.1 to 538.6, y 164.9 to 217.4 | x 426.0 to 536.0 (the black frame stays at the right), y 164.5 to 217.5 |
+| turned 30° | centre 463.6, 194.9; box 167.4 x 140.0 | centre 463.8, 195.0; coloured 159.5 x 132.0 (skriv's 167.4 x 140.0 less the frame: 159.5 x 132.1) |
+| turned 90° | centre 463.6, 194.9; box 75.0 x 150.0 | centre 463.8, 194.8; coloured 69.5 x 144.5 |
+| turned 30°, float | centre 297.7, 227.4 | centre 297.8, 227.5 |
+| crop left and right 20 %, turned 330° | centre 463.6, 194.9; box 115.4 x 110.0 | centre 463.8, 195.0; coloured 112.5 x 105.0 (skriv: 112.5 x 105.0 less the frame) |
+
+Everything within 0.5 pt. The text goes round the same box: lines beside the turned
+picture end at the box's left edge less 0.3 cm in both (371.4 in skriv; LibreOffice's longest
+line ends at 371.14). Lines
+that differ are a few tenths of a point of font width (a word that just fits in one and not in
+the other), as before. Measured from LibreOffice's own files: the angle in `draw:transform` is
+counter-clockwise (the top right corner of a picture written as `rotate (0.5236)` is the
+highest), the rotation centre is the unturned frame's, an unturned frame's position comes from
+`svg:x`/`svg:y` or its style whether or not it is turned, and a frame with `style:wrap=none`
+at the top of its paragraph has the paragraph's text start below the **turned** box (measured on a
+hand-made file: 36.8 pt lower for a 150 by 75 pt picture turned 30°, which is (h' - h) / 2, so the
+box's bottom is centre + h' / 2). For a turned float skriv's text below it was not measured against
+LibreOffice (only the picture's place, above).
+
+### DOCX caveats
+
+Checked against ECMA-376 and the repo's element-order checker, not in Word:
+`wp:extent` is written as the unturned size and `wp:effectExtent` as the room the turn takes,
+which is how the standard describes them (assumed, not seen in a Word file); the
+crop is read from `a:srcRect` only when its values are in 0 to 95 %; negative values (a
+picture padded out, as Word allows) are ignored. A file saved from ODF to DOCX with a crop
+that only has `fo:clip` (no `skriv:crop`) loses the crop in the DOCX: the writer has no picture
+sizes. (A file edited in skriv always has `skriv:crop` beside it.)
+
 ## Tests
 
 * `crates/layout/tests/engine.rs` `floats::` (7): fits stays; does not fit goes
@@ -205,6 +285,20 @@ the repo's element-order checker, not in Word):**
 * `crates/editor/src/tests/chip.rs` (6): the chip on the clipboard, cut and paste, copy
   and paste, the token, a field is not a picture, co-edited paste.
 * `crates/editor/src/tests/captions.rs` (3): see Caption-ready.
+* `crates/editor/src/tests/crop.rs` (8): crop keeps the scale; one undo step each; the box
+  of a turned picture and the text round it; the saved `fo:clip` and `draw:transform`, reopening
+  and saving again changes nothing; a LibreOffice-form file (hand-made and the corpus file
+  `picture-cropped-rotated.odt`) is read and kept; two peers converge.
+* `crates/editor/src/tests/boxes.rs` (4): the text box's text is laid out inside its width;
+  the shapes' kind, fill and outline; showing them changes nothing in the saved file; the
+  caption of a caption frame with its number.
+* `crates/docx/tests/mapping.rs` `a_text_box_and_shapes_are_read`.
+* `packages/app/e2e/boxes.spec.ts` (7): box text drawn inside, shapes drawn, Find counts and
+  marks box text, the accessibility tree, the caption, print, axe in light and dark.
+* `crates/docx/tests/mapping.rs` `a_crop_and_a_rotation_are_read_and_written`.
+* `packages/app/e2e/crop.spec.ts` (10): drag, arrow keys, Enter, Escape, a click outside, reset,
+  quarter turns and the angle dialog (each one undo step), crop waits while turned, view and print
+  draw the same, axe in light and dark.
 * `packages/app/e2e/floats.spec.ts` (20): default float and chip; each of the eight
   choices with undo and redo; the context menu; nudge; drag; Vis ankre and print;
   delete; the token in text/plain; cut and paste two pages on; the token pasted back
@@ -229,6 +323,45 @@ the repo's element-order checker, not in Word):**
 * Neither shows the chip: it is skriv's.
 * Pictures with a caption (below) open in all of them.
 
+## Text boxes and shapes in files
+
+What the layout draws now, from `draw:frame` with `draw:text-box`, `draw:rect`,
+`draw:ellipse`, `draw:line` and `draw:custom-shape` (rectangle, round rectangle,
+ellipse), and from DOCX `wps:wsp` (a text box with `wps:txbx`, `prstGeom` rect,
+roundRect, ellipse, line, `solidFill`, `ln`). Corpus file
+`fidelity/corpus/generated/text-box-and-shapes.odt` (LibreOffice-made).
+
+* **One box, like a picture.** The frame is an `input::Img` with no `href`; its look
+  (`Look.boxed`: kind, fill, outline colour and width, padding, the box's paragraphs) rides
+  on the picture's `look`. It is placed like any frame (anchor, wrap, offsets, `reserve`), so
+  the text goes round it. Its `ord` is past any real picture (`CAPTION_ORD`): no picture
+  action reaches it, and `picturesOf` / `pictureAt` skip it.
+* **The text is laid out by the engine** when the page is built (`fill_box`): lines from
+  the box's top left corner, in the width inside the padding and the outline. Text past the
+  box's height is drawn (LibreOffice does the same with auto-grow off); nothing is clipped.
+* **Drawing.** `boxEl` (`picbox.ts`, shared by the view and print): one `span.shape-box` with
+  an SVG (fill, outline; a dashed light box for what is not drawn) and `span.br` runs. In the
+  view it sits in its paragraph's element, after the pictures, so a screen reader reads it
+  at its anchor as a group "Tekstboks"; a shape without text is `role="img"` "Tegning". A
+  box fixed to the page is in the paper layer (not read).
+* **Find.** The text of boxes is searched with the headers and footers: counted ("1 i
+  tekstbokse") and marked on the page, but Next and Previous do not step to it (it cannot
+  be edited yet).
+* **Placeholder.** A frame we cannot draw (an object, a plug-in) and a custom shape of
+  another geometry get a light dashed box at their position and size ("Indhold, der ikke
+  kan vises"); counted as omitted. The model is untouched: the file is saved as it was
+  (the fidelity harness stays at 100 % byte-preserved).
+* **Captions.** The caption paragraph of a LibreOffice caption frame ("Figur 1: ...", the
+  number is the field's text) is drawn in an unframed box under the picture. Not for the
+  as-char file (`picture-with-caption-in-line.odt`): the picture is in the line and the
+  caption has no room of its own yet.
+* **DOCX.** `wps:wsp` becomes a text box frame or a shape element in the ODT the document
+  goes through; the `mc:AlternateContent` choice is taken when it holds `wps:wsp`. DOCX
+  files are written from that ODT, which has no writer for text boxes yet, so a saved DOCX
+  still drops them (noted in the save report).
+* **Not done:** shapes' own text, gradients, shadows, rotated or grouped shapes, text box
+  columns, linked boxes.
+
 ## Caption-ready
 
 A float is placed by its frame, not by its image: the model has `draw:frame` with
@@ -242,11 +375,24 @@ anchored as a character; made from a flat ODF with `soffice --headless
 
 * **Shown:** the picture is drawn where the outer frame is placed (its anchor,
   wrap and offsets), at the inner picture's size (`caption_picture` in
-  `layout/src/from_model.rs`). The caption's text is not drawn yet (counted as an
-  omitted frame; phase 5, with text boxes).
+  `layout/src/from_model.rs`), and the caption's text under it (see "Text boxes and
+  shapes in files").
 * **Round trip:** the outer frame is saved as it was, byte for byte, also after an
   edit elsewhere in the paragraph or the document (`tests/captions.rs`, the fidelity
   harness).
 * **Not editable as a picture:** its `ord` is past any real picture
   (`CAPTION_ORD`), so resize, move, delete and the placement menu name nothing
   (tested). Selecting and editing it comes with text boxes.
+
+## Text boxes in DOCX
+
+A frame with a text box is written as Word writes one: `mc:AlternateContent` with a
+`mc:Choice Requires="wps"` holding `w:drawing` > `wp:anchor` (or `wp:inline`) > `wps:wsp`
+(`cNvSpPr txBox="1"`, `spPr` with `a:xfrm`, `prstGeom rect`, fill, `a:ln`, then `wps:txbx` with
+`w:txbxContent`, then `wps:bodyPr` with the padding as `lIns`...), and a `mc:Fallback` with
+`w:pict` > `v:rect` > `v:textbox` holding a second copy of the text. Placement and wrap are those
+of pictures. The order is that of ECMA-376 (CT_WordprocessingShape, CT_ShapeProperties), tested in
+`crates/docx/tests/mapping.rs` (`a_text_box_and_shapes_are_read`) and checked for every corpus file by
+`tests/order.rs`. LibreOffice opens the written file and shows the box and its text (measured by
+converting the DOCX of `text-box-and-shapes.odt` to PDF). Shapes without text (rect, ellipse, line) are
+still not written to DOCX.

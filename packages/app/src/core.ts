@@ -84,7 +84,27 @@ export interface PageImage {
   c?: boolean
   /** Drawn over the text ("Foran tekst"). */
   f?: boolean
+  /** Turned this many degrees clockwise: x, y, w, h are the box of the turned picture. */
+  r?: number
+  /** The picture's own size when turned (it is drawn at the centre of the box). */
+  pw?: number
+  ph?: number
+  /** What is cut off, as fractions of the picture: top, right, bottom, left. */
+  cl?: Crop
+  /** A text box or a shape: its kind, fill, outline colour and width, padding. */
+  bx?: {
+    k: 'rect' | 'round' | 'ellipse' | 'line' | 'line-up' | 'ph'
+    f: string | null
+    s: string | null
+    w: number
+    pad: [number, number, number, number]
+  }
+  /** The lines of a text box's text, from its top left corner. */
+  in?: Line[]
 }
+
+/** What is cut off a picture's edges: top, right, bottom, left, as fractions. */
+export type Crop = [number, number, number, number]
 
 /** How a picture is placed: the menu's choices (the core's names). */
 export type PictureMode = 'inline' | 'ht' | 'hb' | 'square' | 'topbottom' | 'behind' | 'front'
@@ -1233,6 +1253,35 @@ export class Doc {
     return JSON.parse(this.s.resize_picture(flat, ord, w, h, now))
   }
 
+  /** Trim a picture to these fractions of the whole picture; the frame keeps its scale. */
+  cropPicture(flat: number, ord: number, crop: Crop, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.crop_picture(flat, ord, crop[0], crop[1], crop[2], crop[3], now))
+  }
+
+  resetCrop(flat: number, ord: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.reset_crop(flat, ord, now))
+  }
+
+  /** Turn a picture to `deg` degrees clockwise. */
+  rotatePicture(flat: number, ord: number, deg: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.rotate_picture(flat, ord, deg, now))
+  }
+
+  /** Turn a picture by `delta` degrees clockwise. */
+  rotatePictureBy(flat: number, ord: number, delta: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.rotate_picture_by(flat, ord, delta, now))
+  }
+
+  /** How far a picture is turned (degrees clockwise) and what is cut off it. */
+  pictureLook(flat: number, ord: number): { rotation: number; crop: Crop } {
+    const [rotation = 0, t = 0, r = 0, b = 0, l = 0] = this.s.picture_look(flat, ord)
+    return { rotation, crop: [t, r, b, l] }
+  }
+
   setPictureAlt(flat: number, ord: number, text: string, now: number): Outcome {
     if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_picture_alt(flat, ord, text, now))
@@ -1283,7 +1332,7 @@ export class Doc {
   picturesOf(flat: number): [PageImage, number][] {
     const out: [PageImage, number][] = []
     this.images.forEach((ims, page) => {
-      for (const im of ims) if (im.p === flat) out.push([im, page])
+      for (const im of ims) if (im.p === flat && !im.bx) out.push([im, page])
     })
     return out.sort((a, b) => a[0].o - b[0].o)
   }
@@ -1293,7 +1342,8 @@ export class Doc {
     const ims = this.images[page] ?? []
     for (let i = ims.length - 1; i >= 0; i--) {
       const im = ims[i] as PageImage
-      if (im.p >= 0 && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) return im
+      if (im.p >= 0 && !im.bx && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h)
+        return im
     }
     return null
   }

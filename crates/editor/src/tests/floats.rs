@@ -13,7 +13,7 @@ use super::*;
 use crate::{Anchor, Placement};
 
 /// A PNG header for a picture `w` by `h` pixels (the core reads only that).
-fn fake_png(w: u32, h: u32) -> Vec<u8> {
+pub(super) fn fake_png(w: u32, h: u32) -> Vec<u8> {
     let mut b = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
     b.extend_from_slice(b"IHDR");
     b.extend_from_slice(&w.to_be_bytes());
@@ -23,7 +23,7 @@ fn fake_png(w: u32, h: u32) -> Vec<u8> {
     b
 }
 
-fn all_images(ed: &Editor) -> Vec<(usize, PlacedImage)> {
+pub(super) fn all_images(ed: &Editor) -> Vec<(usize, PlacedImage)> {
     ed.pages()
         .pages
         .iter()

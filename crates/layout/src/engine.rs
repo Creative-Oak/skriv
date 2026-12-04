@@ -225,6 +225,7 @@ pub struct LineImg {
     pub alt: String,
     pub ord: usize,
     pub at: usize,
+    pub look: crate::input::Look,
 }
 
 #[derive(Clone, Debug)]
@@ -791,6 +792,7 @@ impl Paginator {
                             alt: im.alt.clone(),
                             ord: im.ord,
                             at: im.at,
+                            look: im.look.clone(),
                         });
                     }
                     split = true;
@@ -1778,6 +1780,52 @@ impl Paginator {
         &self.pages
     }
 
+    /// Lay out the text of a text box: its lines, from the box's top left corner.
+    fn fill_box(&mut self, im: &mut PlacedImage) {
+        let Some(b) = im.look.boxed.as_ref() else {
+            return;
+        };
+        if b.paras.is_empty() {
+            return;
+        }
+        let paras = b.paras.clone();
+        let inset = b.stroke_w / 2.0;
+        let (pt, pr, pl) = (b.pad[0], b.pad[1], b.pad[3]);
+        let width = (im.w - pl - pr - 2.0 * inset).max(12.0);
+        let mut inner = crate::input::Inner::default();
+        let mut y = pt + inset;
+        for (n, p) in paras.iter().enumerate() {
+            let bx = self.para_box(p, width);
+            y += bx.space_before;
+            for l in &bx.lines {
+                y += l.pre;
+                let x0 = pl + inset;
+                inner.lines.push(Line {
+                    para: crate::FURNITURE,
+                    id: format!("bx:{}:{}:{n}", im.id, im.ord),
+                    y,
+                    height: l.height,
+                    baseline: y + l.baseline,
+                    range: l.range.clone(),
+                    carets: l.carets.iter().map(|c| c + x0).collect(),
+                    runs: l
+                        .runs
+                        .iter()
+                        .map(|r| Run {
+                            x: r.x + x0,
+                            ..r.clone()
+                        })
+                        .collect(),
+                    hyphen: l.hyphen,
+                });
+                inner.texts.push(p.text.clone());
+                y += l.height;
+            }
+            y += bx.space_after;
+        }
+        im.look.inner = Some(Box::new(inner));
+    }
+
     fn rebuild_pages(&mut self, doc: &Doc, first: usize, last: Option<usize>) {
         let total_pages = self
             .placed
@@ -1836,10 +1884,13 @@ impl Paginator {
         }
         // A picture can be fixed to a page other than its paragraph's, so
         // every block's pictures are looked at (there are few).
-        for imgs in &self.placed_img {
-            for (pg, i) in imgs {
+        for bi in 0..self.placed_img.len() {
+            for k in 0..self.placed_img[bi].len() {
+                let (pg, i) = &self.placed_img[bi][k];
                 if (first..=last).contains(pg) {
-                    self.pages.pages[*pg].images.push(i.clone());
+                    let (pg, mut im) = (*pg, i.clone());
+                    self.fill_box(&mut im);
+                    self.pages.pages[pg].images.push(im);
                 }
             }
         }
@@ -1906,6 +1957,7 @@ fn push_float(
             float: Some(PlacedFloat { rule, edge }),
             chip: im.chip,
             front: false,
+            look: im.look.clone(),
         },
     ));
 }
@@ -1982,6 +2034,7 @@ fn place_anchored(
                 float: None,
                 chip: false,
                 front: im.front,
+                look: im.look.clone(),
             },
         ));
     }
@@ -2014,6 +2067,7 @@ fn place_line_images(
                 float: None,
                 chip: false,
                 front: false,
+                look: im.look.clone(),
             },
         ));
     }

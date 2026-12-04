@@ -21,6 +21,7 @@ use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::OBJ;
 use skriv_layout::EditHint;
+use skriv_layout::from_model::frame_rotation;
 use skriv_layout::input::{Block, Snap};
 use skriv_layout::{FloatEdge, PlacedImage};
 use skriv_model::{
@@ -724,6 +725,40 @@ pub fn placement_of(f: &Frame) -> Option<Placement> {
 }
 
 impl Editor {
+    /// The picture `href` at its natural size in points (its pixels at the
+    /// resolution it states, else 96 dpi: what LibreOffice takes it for).
+    pub fn natural_size(&self, href: &str) -> Option<(f32, f32)> {
+        let (bytes, _) = self.image(href)?;
+        sniff(&bytes).map(|s| s.points())
+    }
+
+    /// What is cut off a picture as fractions of it (top, right, bottom,
+    /// left), or none: skriv's own are fractions already, a file's `fo:clip`
+    /// is lengths on the picture at its natural size.
+    pub fn clip_fractions(
+        &self,
+        href: &str,
+        clip: Option<skriv_layout::input::Clip>,
+    ) -> Option<[f32; 4]> {
+        use skriv_layout::input::Clip;
+        let f = match clip? {
+            Clip::Frac(f) => f,
+            Clip::Len([t, r, b, l]) => {
+                let (w, h) = self.natural_size(href)?;
+                [t / h, r / w, b / h, l / w]
+            }
+        };
+        let f = f.map(|v| {
+            if v.is_finite() {
+                v.clamp(0.0, 0.95)
+            } else {
+                0.0
+            }
+        });
+        // Something has to be left of it.
+        (f[0] + f[2] < 0.98 && f[1] + f[3] < 0.98).then_some(f)
+    }
+
     pub(crate) fn picture_object_pub(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
         self.picture_object(pid, ord)
     }
@@ -945,6 +980,117 @@ impl Editor {
         })
     }
 
+    /// What is cut off picture `ord` of paragraph `flat` now, as fractions of
+    /// the picture (top, right, bottom, left); none if nothing is.
+    pub fn picture_crop(&self, flat: usize, ord: usize) -> Option<[f32; 4]> {
+        let pid = self.pid_of(flat)?;
+        let im = self
+            .pages()
+            .pages
+            .iter()
+            .flat_map(|p| p.images.iter())
+            .find(|i| i.id == pid && i.ord == ord)?;
+        self.clip_fractions(&im.href, im.look.clip)
+    }
+
+    /// Trim picture `ord` of paragraph `flat` to `crop` (top, right, bottom,
+    /// left, as fractions of the whole picture). The picture keeps its scale:
+    /// the frame shrinks (or grows back) by what the visible part does, and a
+    /// frame with an offset from its anchor keeps the picture's untrimmed
+    /// part where it was. One undo step.
+    pub fn crop_picture(&mut self, flat: usize, ord: usize, crop: [f32; 4], now: f64) -> Outcome {
+        if crop.iter().any(|v| !v.is_finite()) {
+            return self.refuse("not a crop");
+        }
+        let c = crop.map(|v| v.clamp(0.0, 0.9));
+        if c[0] + c[2] > 0.9 || c[1] + c[3] > 0.9 {
+            return self.refuse("not a crop");
+        }
+        let cur = self.picture_crop(flat, ord).unwrap_or([0.0; 4]);
+        if cur.iter().zip(&c).all(|(a, b)| (a - b).abs() < 1e-4) {
+            return self.refuse("nothing changed");
+        }
+        self.rewrite_picture(flat, ord, now, |f| {
+            let len = |a: &str| f.attrs.get(a).and_then(skriv_layout::from_model::length);
+            let (Some(w), Some(h)) = (len("svg:width"), len("svg:height")) else {
+                return false;
+            };
+            let (ow, oh) = (1.0 - cur[1] - cur[3], 1.0 - cur[0] - cur[2]);
+            let (nw, nh) = (1.0 - c[1] - c[3], 1.0 - c[0] - c[2]);
+            let (new_w, new_h) = ((w * nw / ow).max(4.0), (h * nh / oh).max(4.0));
+            let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+            let turned = frame_rotation(f) != 0.0;
+            let mut shifted = Vec::new();
+            if !turned {
+                // The left and top edges move with what is trimmed there.
+                for (attr, now, was, size, vis) in [
+                    ("svg:x", c[3], cur[3], w, ow),
+                    ("svg:y", c[0], cur[0], h, oh),
+                ] {
+                    if let Some(v) = len(attr) {
+                        shifted.push((attr, cm(v + size * (now - was) / vis)));
+                    }
+                }
+            }
+            for (attr, v) in shifted {
+                f.attrs.set(attr, v);
+            }
+            f.attrs.set("svg:width", cm(new_w));
+            f.attrs.set("svg:height", cm(new_h));
+            f.attrs
+                .0
+                .retain(|a| !matches!(a.name.as_str(), "style:rel-width" | "style:rel-height"));
+            let v = c.map(|x| trim_float(f64::from(x)));
+            f.attrs
+                .set("skriv:crop", format!("{} {} {} {}", v[0], v[1], v[2], v[3]));
+            true
+        })
+    }
+
+    /// Take the crop off picture `ord` of paragraph `flat`: the frame grows
+    /// back to the whole picture at the scale it has. One undo step.
+    pub fn reset_crop(&mut self, flat: usize, ord: usize, now: f64) -> Outcome {
+        self.crop_picture(flat, ord, [0.0; 4], now)
+    }
+
+    /// Turn picture `ord` of paragraph `flat` to `deg` degrees clockwise (0 to
+    /// 360; any number is taken modulo that). One undo step.
+    pub fn rotate_picture(&mut self, flat: usize, ord: usize, deg: f32, now: f64) -> Outcome {
+        if !deg.is_finite() {
+            return self.refuse("not an angle");
+        }
+        let mut d = (f64::from(deg) * 1000.0).round() / 1000.0;
+        d = d.rem_euclid(360.0);
+        self.rewrite_picture(flat, ord, now, |f| {
+            if (f64::from(frame_rotation(f)) - d).abs() < 0.0005
+                || d == 0.0 && frame_rotation(f) == 0.0
+            {
+                return false;
+            }
+            if d == 0.0 && f.attrs.get("draw:transform").is_none() {
+                f.attrs.remove("skriv:rotate");
+            } else {
+                f.attrs.set("skriv:rotate", trim_float(d));
+            }
+            true
+        })
+    }
+
+    /// Turn picture `ord` of paragraph `flat` by `delta` degrees clockwise
+    /// ("Rotér 90° til højre" is 90, "til venstre" -90). One undo step.
+    pub fn rotate_picture_by(&mut self, flat: usize, ord: usize, delta: f32, now: f64) -> Outcome {
+        let Some(f) = self.clone_frame(flat, ord) else {
+            return self.refuse("no such picture");
+        };
+        self.rotate_picture(flat, ord, frame_rotation(&f) + delta, now)
+    }
+
+    /// How far picture `ord` of paragraph `flat` is turned, degrees clockwise.
+    pub fn picture_rotation(&self, flat: usize, ord: usize) -> f32 {
+        self.clone_frame(flat, ord)
+            .map_or(0.0, |f| frame_rotation(&f))
+    }
+
     fn pid_of(&self, flat: usize) -> Option<String> {
         self.body_at(flat).map(|(pid, _)| pid)
     }
@@ -1025,10 +1171,20 @@ impl Editor {
                 seen.insert((id.clone(), *ord), (pg, float.map(|f| f.edge)));
             }
         }
-        let mut wanted: Vec<StyleEntry> = Vec::new();
-        for b in &mut doc.body {
-            resolve_block(b, &seen, &mut wanted);
-        }
+        let nat = |href: &str| self.natural_size(href);
+        let wanted = {
+            let Document { body, styles, .. } = &mut *doc;
+            let mut cx = Resolve {
+                seen: &seen,
+                wanted: Vec::new(),
+                nat: &nat,
+                styles,
+            };
+            for b in body.iter_mut() {
+                resolve_block(b, &mut cx);
+            }
+            cx.wanted
+        };
         // A picture anchored twice (two co-editors moved it at once) is
         // saved once: the first anchor in document order.
         let mut keys = std::collections::HashSet::new();
@@ -1050,12 +1206,20 @@ impl Editor {
 
 type Seen = std::collections::HashMap<(String, usize), (usize, Option<FloatEdge>)>;
 
-fn resolve_block(b: &mut MBlock, seen: &Seen, wanted: &mut Vec<StyleEntry>) {
+/// What `resolve_frames` carries down the document.
+struct Resolve<'a> {
+    seen: &'a Seen,
+    wanted: Vec<StyleEntry>,
+    /// A picture's natural size in points.
+    nat: &'a dyn Fn(&str) -> Option<(f32, f32)>,
+    styles: &'a skriv_model::Styles,
+}
+
+fn resolve_block(b: &mut MBlock, cx: &mut Resolve) {
     match b {
         MBlock::Paragraph(p) => {
             let id = p.meta.id.0.clone();
             let mut ord = 0usize;
-            let mut dirty = false;
             for i in &mut p.content {
                 let Inline::Frame(f) = i else { continue };
                 if !f.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
@@ -1063,44 +1227,209 @@ fn resolve_block(b: &mut MBlock, seen: &Seen, wanted: &mut Vec<StyleEntry>) {
                 }
                 let this = ord;
                 ord += 1;
-                let Some(pl) = placement_of(f) else { continue };
-                if pl == Placement::Inline {
-                    continue;
-                }
-                let at = seen.get(&(id.clone(), this)).copied();
+                let at = cx.seen.get(&(id.clone(), this)).copied();
                 let before = f.attrs.clone();
-                let (name, anchor, page, props) = standard_form(pl, at);
-                f.attrs.set("text:anchor-type", anchor);
-                match page {
-                    Some(n) => f.attrs.set("text:anchor-page-number", n.to_string()),
-                    None => {
-                        f.attrs.remove("text:anchor-page-number");
-                    }
-                }
-                f.attrs.set("draw:style-name", name);
-                wanted.push(graphic_style(name, &props));
+                resolve_frame(f, at, cx);
                 if f.attrs != before {
                     f.meta.dirty = true;
-                    dirty = true;
                 }
             }
-            let _ = dirty;
         }
         MBlock::List(l) => {
             for c in &mut l.children {
                 if let ListChild::Item(i) = c {
                     for b in &mut i.blocks {
-                        resolve_block(b, seen, wanted);
+                        resolve_block(b, cx);
                     }
                 }
             }
         }
         MBlock::Section(s) => {
             for b in &mut s.blocks {
-                resolve_block(b, seen, wanted);
+                resolve_block(b, cx);
             }
         }
         _ => {}
+    }
+}
+
+/// The attributes `skriv:crop` holds: top, right, bottom, left, as fractions.
+pub(crate) fn crop_of(f: &Frame) -> Option<[f32; 4]> {
+    let v: Vec<f32> = f
+        .attrs
+        .get("skriv:crop")?
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    <[f32; 4]>::try_from(v).ok()
+}
+
+/// A style name without the `Clip<8 hex digits>` that crops add.
+fn without_clip(name: &str) -> &str {
+    match name.rfind("Clip") {
+        Some(i) if name.len() == i + 12 && name[i + 4..].chars().all(|c| c.is_ascii_hexdigit()) => {
+            &name[..i]
+        }
+        _ => name,
+    }
+}
+
+/// `fo:clip` for lengths in points: what LibreOffice reads and writes.
+fn clip_value(pt: [f32; 4]) -> String {
+    let cm = |v: f32| format!("{:.3}cm", f64::from(v) / 72.0 * 2.54);
+    format!(
+        "rect({}, {}, {}, {})",
+        cm(pt[0]),
+        cm(pt[1]),
+        cm(pt[2]),
+        cm(pt[3])
+    )
+}
+
+/// ODF's form of a rotation about the frame's centre, as LibreOffice writes
+/// it: `translate (-cx -cy) rotate (a) translate (cx cy)`, `a` in radians
+/// counter-clockwise, 0 to 2 pi.
+fn transform_value(deg_cw: f32, x: f32, y: f32, w: f32, h: f32) -> String {
+    let cm = |v: f32| format!("{:.4}cm", f64::from(v) / 72.0 * 2.54);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let ccw = (360.0 - deg_cw).rem_euclid(360.0);
+    format!(
+        "translate (-{} -{}) rotate ({}) translate ({} {})",
+        cm(cx),
+        cm(cy),
+        trim_float(f64::from(ccw).to_radians()),
+        cm(cx),
+        cm(cy)
+    )
+}
+
+fn trim_float(v: f64) -> String {
+    let s = format!("{v:.12}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() { "0".into() } else { s.into() }
+}
+
+fn fnv(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+fn graphic_props_mut(e: &mut StyleEntry) -> Option<&mut skriv_model::Attrs> {
+    let StyleEntry::Style(s) = e else { return None };
+    s.children.iter_mut().find_map(|c| match c {
+        StyleChild::Props(p) if p.name == "style:graphic-properties" => Some(&mut p.attrs),
+        _ => None,
+    })
+}
+
+/// The ODF form of one picture frame: its placement (anchor and automatic
+/// style), crop (`fo:clip` in the style, one per distinct crop) and rotation
+/// (`draw:transform`). Whatever skriv holds as `skriv:` attributes is
+/// written; a frame that has none and is a file's own is left as it was.
+fn resolve_frame(f: &mut Frame, at: Option<(usize, Option<FloatEdge>)>, cx: &mut Resolve) {
+    let rot = frame_rotation(f);
+    let turned = f.attrs.get("skriv:rotate").is_some();
+    let (w, h) = f.size();
+    let len = |v: Option<&str>| v.and_then(skriv_layout::from_model::length).unwrap_or(0.0);
+    let (w, h) = (len(w), len(h));
+    // The style the frame will have: the placement's, or the file's own.
+    let mut style: Option<(String, StyleEntry)> = None;
+    let mut pl = placement_of(f).filter(|p| *p != Placement::Inline);
+    if f.attrs.get("text:anchor-type") == Some("as-char") {
+        pl = None;
+    }
+    if let Some(pl) = pl {
+        let (name, anchor, page, mut props) = standard_form(pl, at);
+        f.attrs.set("text:anchor-type", anchor);
+        match page {
+            Some(n) => f.attrs.set("text:anchor-page-number", n.to_string()),
+            None => {
+                f.attrs.remove("text:anchor-page-number");
+            }
+        }
+        // A turned float: LibreOffice puts the unturned frame where the style says
+        // and turns it about its centre, so the turned box would stick out above;
+        // the frame is put (h' - h) / 2 lower so the box starts where skriv's does.
+        let turned_float = rot != 0.0
+            && matches!(pl, Placement::Ht | Placement::Hb)
+            && at.and_then(|a| a.1) != Some(FloatEdge::Bottom);
+        if turned_float {
+            let (_, bh) = skriv_layout::input::Look::bounds(rot, w, h);
+            for p in &mut props {
+                if p.0 == "style:vertical-pos" {
+                    p.1 = "from-top";
+                }
+            }
+            f.attrs.set(
+                "svg:y",
+                format!("{:.3}cm", f64::from((bh - h) / 2.0) / 72.0 * 2.54),
+            );
+        }
+        style = Some((name.to_owned(), graphic_style(name, &props)));
+    } else if let Some(n) = f.attrs.get("draw:style-name") {
+        let base = without_clip(n);
+        if let Some((s, _)) = cx.styles.find("graphic", base) {
+            style = Some((base.to_owned(), StyleEntry::Style(s.clone())));
+        }
+    }
+    // Crop.
+    if let Some(c) = crop_of(f)
+        && let Some(href) = frame_href(f).map(str::to_owned)
+        && let Some((nw, nh)) = (cx.nat)(&href)
+    {
+        let has_clip = |e: &mut StyleEntry| {
+            graphic_props_mut(e)
+                .and_then(|a| a.get("fo:clip").map(str::to_owned))
+                .is_some_and(|v| v.chars().any(|c| c.is_ascii_digit() && c != '0'))
+        };
+        let nonzero = c.iter().any(|v| *v > 1e-6);
+        let (name, mut entry) = style
+            .take()
+            .unwrap_or_else(|| (String::new(), graphic_style("", &[])));
+        if nonzero || has_clip(&mut entry) {
+            let value = clip_value([c[0] * nh, c[1] * nw, c[2] * nh, c[3] * nw]);
+            let base = if name.is_empty() {
+                "skr".to_owned()
+            } else {
+                name
+            };
+            let name = format!("{base}Clip{:08x}", fnv(&value));
+            if let StyleEntry::Style(s) = &mut entry {
+                s.attrs.set("style:name", name.as_str());
+                if graphic_props_mut(&mut StyleEntry::Style(s.clone())).is_none() {
+                    s.children.push(StyleChild::Props(PropertySet {
+                        meta: NodeMeta::new(),
+                        name: "style:graphic-properties".into(),
+                        attrs: skriv_model::Attrs::default(),
+                        children: Vec::new(),
+                    }));
+                }
+            }
+            if let Some(a) = graphic_props_mut(&mut entry) {
+                a.set("fo:clip", value);
+            }
+            style = Some((name, entry));
+        } else {
+            style = Some((name, entry)).filter(|(n, _)| !n.is_empty());
+        }
+    }
+    if let Some((name, entry)) = style {
+        f.attrs.set("draw:style-name", name.as_str());
+        cx.wanted.push(entry);
+    }
+    // Rotation.
+    if turned {
+        if rot == 0.0 {
+            f.attrs.remove("draw:transform");
+        } else {
+            let (x, y) = (len(f.attrs.get("svg:x")), len(f.attrs.get("svg:y")));
+            f.attrs
+                .set("draw:transform", transform_value(rot, x, y, w, h));
+        }
     }
 }
 

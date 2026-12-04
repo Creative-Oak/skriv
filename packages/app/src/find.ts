@@ -70,7 +70,7 @@ export class Find {
   /** Matches in the headers' and footers' own text (flat indices after the notes'): replaced, not stepped to. */
   private hfMatches: Match[] = []
   /** How many there are in each (one for a paragraph that every page shows). */
-  hfCount = { header: 0, footer: 0 }
+  hfCount = { header: 0, footer: 0, box: 0 }
   /** Index of the current match, or -1 (the selection is not on a match). */
   current = -1
   private doc: Doc | null = null
@@ -350,7 +350,7 @@ export class Find {
    */
   private searchFurniture(doc: Doc, query: Parameters<typeof findIn>[1], found: Found): void {
     this.hf = []
-    this.hfCount = { header: 0, footer: 0 }
+    this.hfCount = { header: 0, footer: 0, box: 0 }
     if (found.error || !query.text) return
     const paras = doc.furnitureTexts()
     if (paras.length === 0) return
@@ -369,7 +369,7 @@ export class Find {
       const key = `${id}|${text.replace(/\d+/g, '#')}|${ordinal}`
       if (seen.has(key)) continue
       seen.add(key)
-      this.hfCount[id.startsWith('hf:h') ? 'header' : 'footer']++
+      this.hfCount[id.startsWith('bx:') ? 'box' : id.startsWith('hf:h') ? 'header' : 'footer']++
     }
   }
 
@@ -477,10 +477,10 @@ export class Find {
 
   private showCount(say: boolean): void {
     const n = this.matches.length
-    const { header, footer } = this.hfCount
+    const { header, footer, box } = this.hfCount
     let text = ''
     if (this.q.value === '' || this.found?.error) text = ''
-    else if (header + footer === 0) {
+    else if (header + footer + box === 0) {
       if (n === 0) text = 'Ingen resultater'
       else if (this.current >= 0) text = `${num.format(this.current + 1)} af ${num.format(n)}`
       else text = plural(n, 'resultat', 'resultater')
@@ -493,6 +493,7 @@ export class Find {
       else parts.push(`${num.format(n)} i teksten`)
       if (header) parts.push(`${num.format(header)} i sidehoved`)
       if (footer) parts.push(`${num.format(footer)} i sidefod`)
+      if (box) parts.push(`${num.format(box)} i tekstbokse`)
       text = parts.join(', ')
     }
     this.count.textContent = text

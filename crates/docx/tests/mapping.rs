@@ -376,7 +376,9 @@ fn a_float_rule_survives_in_an_ignorable_attribute() {
     // skriv keeps its float rule (`skriv:float`) on the wp:anchor, in a
     // namespace the root declares ignorable, so Word reads past it.
     let anchor = "<wp:anchor skriv:float=\"ht\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"0\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"margin\"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:align>top</wp:align></wp:positionV><wp:extent cx=\"1800000\" cy=\"900000\"/><wp:wrapTopAndBottom/><wp:docPr id=\"7\" name=\"Bil\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"x.png\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdP\"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:anchor>";
-    let body = p(&format!("<w:r><w:drawing>{anchor}</w:drawing></w:r><w:r><w:t>tekst</w:t></w:r>"));
+    let body = p(&format!(
+        "<w:r><w:drawing>{anchor}</w:drawing></w:r><w:r><w:t>tekst</w:t></w:r>"
+    ));
     let bytes = docx(
         &body,
         HEADINGS,
@@ -387,7 +389,13 @@ fn a_float_rule_survives_in_an_ignorable_attribute() {
     let f = paras(&m.doc.body)
         .iter()
         .flat_map(|p| p.content.iter())
-        .find_map(|i| if let Inline::Frame(f) = i { Some(f.clone()) } else { None })
+        .find_map(|i| {
+            if let Inline::Frame(f) = i {
+                Some(f.clone())
+            } else {
+                None
+            }
+        })
         .expect("a frame");
     assert_eq!(f.attrs.get("skriv:float"), Some("ht"));
     assert_eq!(f.anchor(), Some("char"));
@@ -406,6 +414,60 @@ fn a_float_rule_survives_in_an_ignorable_attribute() {
     assert!(d.contains("skriv:float=\"ht\""), "{d}");
     assert!(d.contains("mc:Ignorable=\"skriv\""));
     assert!(d.contains("<wp:wrapTopAndBottom/>"));
+}
+
+#[test]
+fn a_crop_and_a_rotation_are_read_and_written() {
+    // a:srcRect (thousandths of a percent: l t r b) and a:xfrm rot (sixty-thousandths of a
+    // degree, clockwise), as Word writes them; the extent is the unturned size.
+    let inline = "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"1800000\" cy=\"900000\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:docPr id=\"7\" name=\"Bil\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"x.png\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdP\"/><a:srcRect l=\"25000\" t=\"10000\" b=\"5500\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot=\"1800000\"><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1800000\" cy=\"900000\"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline>";
+    let body = p(&format!(
+        "<w:r><w:drawing>{inline}</w:drawing></w:r><w:r><w:t>tekst</w:t></w:r>"
+    ));
+    let bytes = docx(
+        &body,
+        HEADINGS,
+        &[("word/media/x.png", "stand-in for picture bytes")],
+        &[("rIdP", "image", "media/x.png")],
+    );
+    let m = model(&bytes);
+    let f = paras(&m.doc.body)
+        .iter()
+        .flat_map(|p| p.content.iter())
+        .find_map(|i| {
+            if let Inline::Frame(f) = i {
+                Some(f.clone())
+            } else {
+                None
+            }
+        })
+        .expect("a frame");
+    assert_eq!(f.attrs.get("skriv:crop"), Some("0.1 0 0.055 0.25"));
+    assert_eq!(f.attrs.get("skriv:rotate"), Some("30"));
+    let saved = odt_to_docx(
+        &skriv_odf::read(docx_to_odt(&bytes).unwrap().odt)
+            .unwrap()
+            .write()
+            .unwrap()
+            .bytes,
+        Some(&bytes),
+    )
+    .unwrap();
+    assert!(validate(&saved).is_empty(), "{:?}", validate(&saved));
+    let pkg = skriv_docx::pkg::Package::open(&saved).unwrap();
+    let d = pkg.get_str("word/document.xml").unwrap();
+    // Element order of CT_BlipFillProperties: blip, srcRect, stretch.
+    assert!(d.contains("<a:blip r:embed=\"rId"), "{d}");
+    assert!(
+        d.contains("<a:srcRect l=\"25000\" t=\"10000\" b=\"5500\"/><a:stretch>"),
+        "{d}"
+    );
+    assert!(d.contains("<a:xfrm rot=\"1800000\">"), "{d}");
+    // The room the turn takes: (1800000 cos30 + 900000 sin30 - 1800000) / 2 and so on.
+    assert!(
+        d.contains("<wp:effectExtent l=\"104423\" t=\"389711\" r=\"104423\" b=\"389711\"/>"),
+        "{d}"
+    );
 }
 
 #[test]
@@ -733,4 +795,75 @@ fn things_that_are_not_word_documents_are_refused() {
     let (_, d) = fixtures().into_iter().next().unwrap();
     assert_eq!(skriv_docx::sniff(&d), Some(skriv_docx::Format::Docx));
     assert!(docx_to_odt(&odt).is_err());
+}
+
+#[test]
+fn a_text_box_and_shapes_are_read() {
+    // `wps:wsp` as Word writes it: a text box with text, a filled ellipse, a line.
+    let wsp = |geom: &str, look: &str, tx: &str| {
+        format!(
+            "<w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"1\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>360000</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx=\"1800000\" cy=\"900000\"/><wp:wrapSquare wrapText=\"bothSides\"/><wp:docPr id=\"3\" name=\"Form\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1800000\" cy=\"900000\"/></a:xfrm><a:prstGeom prst=\"{geom}\"><a:avLst/></a:prstGeom>{look}</wps:spPr>{tx}<wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent></w:r>"
+        )
+    };
+    let look = "<a:solidFill><a:srgbClr val=\"FFFFCC\"/></a:solidFill><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"003366\"/></a:solidFill></a:ln>";
+    let text = "<wps:txbx><w:txbxContent><w:p><w:r><w:t>Inde i kassen</w:t></w:r></w:p></w:txbxContent></wps:txbx>";
+    let body = p(&format!(
+        "{}{}{}<w:r><w:t>tekst</w:t></w:r>",
+        wsp("rect", look, text),
+        wsp("ellipse", look, ""),
+        wsp("line", "<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"CC0000\"/></a:solidFill></a:ln>", ""),
+    ));
+    let bytes = docx(&body, HEADINGS, &[], &[]);
+    let m = model(&bytes);
+    let content: Vec<_> = paras(&m.doc.body)
+        .iter()
+        .flat_map(|p| p.content.iter().cloned())
+        .collect();
+    let tb = content
+        .iter()
+        .find_map(|i| match i {
+            Inline::Frame(f) => f.children.iter().find_map(|c| match c {
+                FrameChild::TextBox(t) => Some((f, t)),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("a text box");
+    assert_eq!(tb.0.attrs.get("svg:width"), Some("5cm"));
+    assert!(matches!(&tb.1.blocks[0], Block::Paragraph(p) if format!("{p:?}").contains("Inde i kassen")));
+    let opaque: Vec<_> = content
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Opaque(s) => Some(s.raw.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(opaque.iter().any(|r| r.contains("draw:type=\"ellipse\"")), "{opaque:?}");
+    assert!(opaque.iter().any(|r| r.starts_with("<draw:line ")), "{opaque:?}");
+    // Saved: the text box as `wps` with a VML fallback, in the order of ECMA-376; read
+    // back, it is the same text box.
+    let saved = odt_to_docx(
+        &skriv_odf::read(docx_to_odt(&bytes).unwrap().odt)
+            .unwrap()
+            .write()
+            .unwrap()
+            .bytes,
+        Some(&bytes),
+    )
+    .unwrap();
+    let pkg = skriv_docx::pkg::Package::open(&saved).unwrap();
+    let d = pkg.get_str("word/document.xml").unwrap();
+    let at = |t: &str| d.find(t).unwrap_or_else(|| panic!("{t} in {d}"));
+    assert!(at("<mc:Choice Requires=\"wps\">") < at("<wps:cNvSpPr txBox=\"1\"/>"));
+    assert!(at("<wps:spPr>") < at("<wps:txbx>") && at("<wps:txbx>") < at("<wps:bodyPr "));
+    assert!(at("</a:prstGeom><a:solidFill>") < at("<a:ln w=\"12700\">"));
+    assert!(at("</mc:Choice>") < at("<mc:Fallback><w:pict><v:rect"));
+    assert!(d.contains("<v:textbox inset="), "{d}");
+    assert_eq!(d.matches("Inde i kassen").count(), 2, "{d}");
+    let again = model(&saved);
+    let has = paras(&again.doc.body)
+        .iter()
+        .flat_map(|p| p.content.iter())
+        .any(|i| matches!(i, Inline::Frame(f) if f.children.iter().any(|c| matches!(c, FrameChild::TextBox(_)))));
+    assert!(has);
 }

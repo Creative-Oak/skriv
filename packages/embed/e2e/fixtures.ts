@@ -18,7 +18,11 @@ export const ODT = 'files/odt/danish-municipal-letter.odt'
 export const DOCX = 'files/docx/danish-municipal-letter.docx'
 
 interface Birk {
-  saves: { bytes: Uint8Array; format: 'odt' | 'docx'; info?: { session?: string } }[]
+  saves: {
+    bytes: Uint8Array
+    format: 'odt' | 'docx'
+    info?: { session?: string; version?: string }
+  }[]
   states: { dirty: boolean; saving: boolean; error: string | null }[]
   failSaves: boolean
   base: string
