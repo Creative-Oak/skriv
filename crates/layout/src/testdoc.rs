@@ -79,6 +79,8 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
         fields: Vec::new(),
         hidden: false,
         tabs: Vec::new(),
+        xf: Vec::new(),
+        xm: Vec::new(),
         map: crate::input::ParaMap {
             segs: vec![crate::input::Seg {
                 text: n,

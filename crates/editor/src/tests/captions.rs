@@ -37,10 +37,12 @@ fn the_picture_of_a_captioned_frame_is_drawn_at_its_size() {
         assert_eq!(shown.len(), 1, "{name}: the picture is in the layout input");
         let im = shown[0];
         assert!((im.w - 6.001 / 2.54 * 72.0).abs() < 0.5, "{name}: {}", im.w);
-        assert!((im.h - 3.0 / 2.54 * 72.0).abs() < 0.5, "{name}: {}", im.h);
+        let pic = im.look.boxed.as_ref().and_then(|b| b.pic).expect("a captioned picture");
+        assert!((pic.h - 3.0 / 2.54 * 72.0).abs() < 0.5, "{name}: {}", pic.h);
+        assert!(im.h > pic.h, "{name}: the frame holds the caption's lines too");
         assert!(
-            im.ord >= skriv_layout::from_model::CAPTION_ORD,
-            "{name}: no edit can name it"
+            skriv_layout::from_model::BOX_ORD <= im.ord,
+            "{name}: the editor reaches it like a text box"
         );
         let placed: Vec<_> = ed
             .pages()
@@ -96,7 +98,7 @@ fn a_captioned_frame_is_saved_as_it_was_and_stays_so_after_edits_elsewhere() {
 }
 
 #[test]
-fn a_captioned_picture_cannot_be_resized_moved_or_deleted_as_a_picture() {
+fn a_captioned_picture_is_resized_by_its_width_and_deleted_like_a_box() {
     let mut ed = sample(FILES[0]);
     let f = ed
         .input()
@@ -104,9 +106,16 @@ fn a_captioned_picture_cannot_be_resized_moved_or_deleted_as_a_picture() {
         .iter()
         .position(|p| !p.images.is_empty())
         .unwrap();
-    let ord = ed.input().paras()[f].images[0].ord;
-    assert!(!ed.resize_picture(f, ord, 50.0, 50.0, 0.0).ok);
-    assert!(!ed.remove_picture(f, ord, 1.0).ok);
-    assert!(!ed.nudge_picture(f, ord, 5.0, 5.0, 2.0).ok);
+    let im = ed.input().paras()[f].images[0].clone();
+    assert!(skriv_layout::from_model::BOX_ORD <= im.ord);
+    let pic = im.look.boxed.as_ref().unwrap().pic.unwrap();
+    assert!(ed.resize_picture(f, im.ord, 100.0, 50.0, 0.0).ok);
+    let now = ed.input().paras()[f].images[0].clone();
+    assert!((now.w - 100.0).abs() < 0.5, "{}", now.w);
+    let was = pic.h / im.w;
+    let is = now.look.boxed.as_ref().unwrap().pic.unwrap().h / now.w;
+    assert!((was - is).abs() < 0.01, "the picture keeps its proportions");
+    assert!(ed.undo().ok);
+    assert!((ed.input().paras()[f].images[0].w - im.w).abs() < 0.5);
     assert_eq!(ed.map_mismatches(), 0);
 }

@@ -622,6 +622,65 @@ struct Builder<'a> {
 }
 
 thread_local! {
+    static REFS: RefCell<std::rc::Rc<crate::xref::Refs>> = RefCell::default();
+}
+
+/// The text caption numbers and cross-references show (see [`crate::xref`]),
+/// for the paragraphs built from now on in this thread. Without any, a field
+/// shows what its file cached.
+pub fn set_refs(r: std::rc::Rc<crate::xref::Refs>) {
+    REFS.with(|x| *x.borrow_mut() = r);
+}
+
+pub fn refs() -> std::rc::Rc<crate::xref::Refs> {
+    REFS.with(|x| x.borrow().clone())
+}
+
+/// The muted colour of a reference whose target is gone.
+pub const BROKEN_COLOR: &str = "#9a4a4a";
+
+/// How a field of the model is derived, if it is.
+fn xkind(f: &Field) -> Option<input::XKind> {
+    use input::{XKind, XWhat};
+    let at = |n: &str| f.attrs.get(n).map(str::to_owned);
+    match f.name.as_str() {
+        "text:sequence" => {
+            let name = at("text:name")?;
+            // `ooow:Figure+1` counts on; `ooow:Figure=5` sets the value.
+            let set = at("text:formula").and_then(|fm| {
+                let rest = fm.strip_prefix("ooow:")?;
+                let v = rest.rsplit_once('=')?.1;
+                v.trim().parse::<i64>().ok()
+            });
+            Some(XKind::Seq {
+                name,
+                ref_name: at("text:ref-name").unwrap_or_default(),
+                num_format: at("style:num-format").unwrap_or_else(|| "1".into()),
+                set,
+            })
+        }
+        "text:sequence-ref" | "text:bookmark-ref" | "text:reference-ref" | "text:note-ref" => {
+            let what = match f.name.as_str() {
+                "text:sequence-ref" => XWhat::Seq,
+                "text:note-ref" => XWhat::Note,
+                _ => XWhat::Bookmark,
+            };
+            let default = if what == XWhat::Seq {
+                "category-and-value"
+            } else {
+                "text"
+            };
+            Some(XKind::Ref {
+                what,
+                target: at("text:ref-name")?,
+                format: at("text:reference-format").unwrap_or_else(|| default.into()),
+            })
+        }
+        _ => None,
+    }
+}
+
+thread_local! {
     static CLOCK: std::cell::Cell<Option<skriv_model::datefmt::Clock>> = const { std::cell::Cell::new(None) };
 }
 
@@ -690,6 +749,16 @@ pub fn build_reporting(doc: &Document) -> (input::Doc, Omissions) {
 /// Notes are numbered in document order ([`note_labels`]), as LibreOffice
 /// does on opening, whatever citations the file stored.
 pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissions) {
+    build_with_pages(doc, masters, &HashMap::new())
+}
+
+/// [`build_with`], where the references to a page show `pages` (the page,
+/// from 0, of each target key: see [`crate::xref::Refs::pages`]).
+pub fn build_with_pages(
+    doc: &Document,
+    masters: &[MasterPage],
+    pages: &HashMap<String, usize>,
+) -> (input::Doc, Omissions) {
     let (mut out, mut omitted) = shell(&doc.styles, masters);
     let width = out.page.body_width();
     let (mut body, mut more) = blocks(&doc.styles, width, &doc.body, &NoteLabels::new());
@@ -698,6 +767,19 @@ pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissi
     let labels = note_labels(&body, &NoteNumbering::of(&doc.styles));
     if labels_differ(&body, &labels) {
         (body, more) = blocks(&doc.styles, width, &doc.body, &labels);
+    }
+    // Caption numbers and cross-references show what the document works
+    // out, not what the file cached.
+    let any = body
+        .iter()
+        .flat_map(input::Block::paras)
+        .any(|p| !p.xf.is_empty() || p.images.iter().any(|i| i.look.boxed.as_ref().is_some_and(|b| b.paras.iter().any(|q| !q.xf.is_empty()))));
+    if any {
+        let r = crate::xref::analyse(&body).refs(pages);
+        set_refs(std::rc::Rc::new(r));
+        let labels = note_labels(&body, &NoteNumbering::of(&doc.styles));
+        (body, more) = blocks(&doc.styles, width, &doc.body, &labels);
+        set_refs(Default::default());
     }
     out.blocks = body;
     omitted.add(&more);
@@ -1245,7 +1327,10 @@ impl Builder<'_> {
             font: base.font.clone(),
             size: base.size,
         };
-        let mut acc = Acc::default();
+        let mut acc = Acc {
+            pid: p.meta.id.0.clone(),
+            ..Acc::default()
+        };
         acc.map.label = label_for_map;
         acc.map.list_indent = list_indent;
         self.inlines(&p.content, &base, &mut acc);
@@ -1274,6 +1359,8 @@ impl Builder<'_> {
             images: acc.images,
             master,
             fields: acc.fields,
+            xf: acc.xf,
+            xm: acc.xm,
             map: acc.map,
         }
     }
@@ -1409,6 +1496,45 @@ impl Builder<'_> {
                     plain = !s.content.is_empty();
                     if plain {
                         continue;
+                    }
+                }
+                Inline::Field(f) if xkind(f).is_some() => {
+                    let at = acc.len;
+                    let idx = acc.xf.len();
+                    let mut cached = String::new();
+                    for i in &f.display {
+                        i.push_plain_text(&mut cached);
+                    }
+                    let shown = REFS.with(|r| {
+                        r.borrow()
+                            .texts
+                            .get(&acc.pid)
+                            .and_then(|v| v.get(idx))
+                            .cloned()
+                    });
+                    let (text, broken) = match shown {
+                        Some(crate::xref::Shown {
+                            text: Some(t),
+                            broken,
+                        }) => (t, broken),
+                        _ => (cached.clone(), false),
+                    };
+                    if broken {
+                        let muted = CharStyle {
+                            color: Some(BROKEN_COLOR.to_owned()),
+                            ..cs.clone()
+                        };
+                        Self::push(acc, &text, &muted);
+                    } else {
+                        Self::push(acc, &text, cs);
+                    }
+                    if let Some(kind) = xkind(f) {
+                        acc.xf.push(input::XField {
+                            at,
+                            len: acc.len - at,
+                            kind,
+                            cached,
+                        });
                     }
                 }
                 Inline::Field(f) => {
@@ -1561,6 +1687,17 @@ impl Builder<'_> {
                             Some(img) => acc.images.push(img),
                             None => self.omitted.borrow_mut().images += 1,
                         }
+                    } else if let Some(img) = self.caption_frame(f, acc.len) {
+                        // A captioned picture whose caption is held by the
+                        // store: one frame, with an `ord` of its own (the
+                        // editor reaches it like a text box).
+                        acc.text_boxes += 1;
+                        let ord = BOX_ORD + acc.text_boxes - 1;
+                        let chip = img.chip;
+                        if img.anchor == input::ImgAnchor::AsChar || chip {
+                            Self::push(acc, "\u{FFFC}", cs);
+                        }
+                        acc.images.push(input::Img { ord, chip, ..img });
                     } else {
                         // A picture with a caption (LibreOffice's "Insert
                         // Caption": an outer frame whose text box holds the
@@ -1647,7 +1784,31 @@ impl Builder<'_> {
                     }
                     None => self.omitted.borrow_mut().other(slot),
                 },
-                Inline::Bookmark(_) | Inline::ChangeMark(_) | Inline::AnnotationEnd(_) => {}
+                Inline::Bookmark(m) => {
+                    if let Some(name) = m.mark_name() {
+                        match m.kind {
+                            skriv_model::MarkKind::Start => {
+                                acc.open_marks.push((name.to_owned(), acc.len))
+                            }
+                            skriv_model::MarkKind::End => {
+                                if let Some(i) = acc.open_marks.iter().rposition(|o| o.0 == name) {
+                                    let (name, at) = acc.open_marks.remove(i);
+                                    acc.xm.push(input::XMark {
+                                        name,
+                                        at,
+                                        end: acc.len,
+                                    });
+                                }
+                            }
+                            skriv_model::MarkKind::Point => acc.xm.push(input::XMark {
+                                name: name.to_owned(),
+                                at: acc.len,
+                                end: acc.len,
+                            }),
+                        }
+                    }
+                }
+                Inline::ChangeMark(_) | Inline::AnnotationEnd(_) => {}
             }
             acc.map.segs.truncate(segs0);
             if let (Some(l), Some(s)) = (last0, acc.map.segs.last_mut()) {
@@ -1810,6 +1971,7 @@ impl Builder<'_> {
             pad: [side("top"), side("right"), side("bottom"), side("left")],
             paras: Vec::new(),
             live: false,
+            pic: None,
         }
     }
 
@@ -1833,6 +1995,51 @@ impl Builder<'_> {
             }
         }
         self.placed(f, at, "", Some(b))
+    }
+
+    /// A captioned picture whose caption the store holds (a frame with a text
+    /// box whose first paragraph holds the picture as a character): one frame
+    /// as wide as the picture and as high as the picture and its caption's
+    /// text. It is placed, floated and kept as one: the caption goes with the
+    /// picture. The text's height here is an estimate (the lines are broken
+    /// when the page is made).
+    fn caption_frame(&self, f: &Frame, at: usize) -> Option<input::Img> {
+        f.live_box()?;
+        let (_, above) = f.caption_inner()?;
+        let tb = f.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let pic = caption_picture(f)?;
+        let mut img = self.image(&pic, at)?;
+        let mut b = self.boxed(None, input::ShapeKind::Rect);
+        b.live = true;
+        b.pic = Some(input::CapPic { h: img.h, above });
+        for blk in &tb.blocks {
+            let Block::Paragraph(p) = blk else { continue };
+            if p.attrs.get("skriv:stub").is_some() {
+                continue;
+            }
+            let mut p = p.clone();
+            if let Some(i) = Frame::caption_slot(&p) {
+                p.content.remove(i);
+            }
+            let mut para = self.para(&p, None, 0.0);
+            para.notes.clear();
+            para.images.clear();
+            b.paras.push(para);
+        }
+        let mut text_h = 0.0;
+        for p in &b.paras {
+            let size = p.spans.first().map_or(p.style.size, |s| s.size);
+            let chars = p.text.chars().count().max(1) as f32;
+            let lines = (chars * size * 0.5 / img.w.max(20.0)).ceil().max(1.0);
+            text_h += lines * size * 1.2 + p.style.space_before + p.style.space_after;
+        }
+        // The frame is as high as its picture and the lines of its caption.
+        img.h += text_h;
+        img.look.boxed = Some(Box::new(b));
+        Some(img)
     }
 
     /// The caption of a LibreOffice caption frame (`outer`, whose picture is `pic`):
@@ -2167,6 +2374,12 @@ struct Acc {
     fields: Vec<input::PageField>,
     /// Where tabs stand in `text`.
     tabs: Vec<usize>,
+    /// Derived fields and bookmarks (see [`input::Para::xf`]).
+    xf: Vec<input::XField>,
+    xm: Vec<input::XMark>,
+    open_marks: Vec<(String, usize)>,
+    /// The paragraph's ID, which the texts of derived fields are found by.
+    pid: String,
     map: input::ParaMap,
 }
 
