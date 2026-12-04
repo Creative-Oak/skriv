@@ -131,6 +131,16 @@ pub fn reference_field(what: XWhat, target: &str, format: &str, shown: &str, end
     }
 }
 
+/// What a reference field points at, by its element.
+pub(crate) fn xwhat_of(f: &Field) -> Option<XWhat> {
+    match f.name.as_str() {
+        "text:sequence-ref" => Some(XWhat::Seq),
+        "text:bookmark-ref" => Some(XWhat::Bookmark),
+        "text:note-ref" => Some(XWhat::Note),
+        _ => None,
+    }
+}
+
 fn obj_run(i: &Inline) -> Run {
     let mut marks = std::collections::BTreeMap::new();
     marks.insert("obj".to_owned(), codec::object_json(i));

@@ -352,3 +352,49 @@ fn dump_caption_samples() {
     let lines: Vec<String> = ed.input().paras().iter().map(|p| p.text.clone()).collect();
     std::fs::write(format!("{dir}/captions.skriv.txt"), lines.join("\n")).unwrap();
 }
+
+#[test]
+fn a_copied_reference_is_a_reference_again_in_the_same_document() {
+    let mut ed = three();
+    let f = spots(&ed)[0];
+    assert!(ed.paste_reference_token((f, 0), "Figur 2", 80.0).is_some_and(|o| o.ok));
+    let blocks = ed.copy_blocks((f, 0), (f, 1));
+    let run = blocks[0].runs.iter().find(|r| r.xref.is_some()).expect("the reference travels");
+    assert!(run.text.starts_with("Figur 2"));
+    let g = spots(&ed)[1];
+    assert!(ed.paste_blocks((g, 0), (g, 0), &blocks, 81.0).ok);
+    assert_eq!(ed.input().paras()[g].xf.len(), 1);
+    assert!(ed.input().paras()[g].text.starts_with("Figur 2"), "{:?}", ed.input().paras()[g].text);
+    ed.check_derived().unwrap();
+}
+
+#[test]
+fn a_reference_pasted_where_its_target_is_not_is_its_text() {
+    let mut ed = three();
+    let f = spots(&ed)[0];
+    assert!(ed.paste_reference_token((f, 0), "Figur 2", 80.0).is_some_and(|o| o.ok));
+    let blocks = ed.copy_blocks((f, 0), (f, 1));
+    let mut other = open(&letter());
+    let g = spots(&other)[0];
+    assert!(other.paste_blocks((g, 0), (g, 0), &blocks, 81.0).ok);
+    assert!(other.input().paras()[g].xf.is_empty());
+    assert!(other.input().paras()[g].text.starts_with("Figur 2"));
+}
+
+#[test]
+fn a_caption_travels_with_its_picture_and_is_numbered_in_its_new_place() {
+    let mut ed = three();
+    let c = captions(&ed);
+    let (f, ord) = (c[0].0, c[0].1);
+    let _ = ord;
+    // The chip is the one character at the picture's anchor (offset 0).
+    let at = 0;
+    let blocks = ed.copy_blocks((f, at), (f, at + 1));
+    let g = spots(&ed)[3.min(spots(&ed).len() - 1)];
+    assert!(ed.paste_blocks((g, 0), (g, 0), &blocks, 82.0).ok);
+    assert_eq!(captions(&ed).len(), 4);
+    let t = texts_of(&ed);
+    let nums: Vec<&str> = t.iter().map(|s| s.split(':').next().unwrap()).collect();
+    assert_eq!(nums, ["Figur 1", "Figur 2", "Figur 3", "Figur 4"], "{t:?}");
+    ed.check_derived().unwrap();
+}
