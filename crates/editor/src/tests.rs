@@ -1485,8 +1485,8 @@ fn a_snapshot_reopens_with_the_edits_and_saving_keeps_the_rest() {
     assert!(back.has((flat, 0), (flat, 5), CharProp::Bold));
     assert_eq!(back.pages().pages.len(), ed.pages().pages.len());
     assert_eq!(back.map_mismatches(), 0);
-    // Undo history is not in the snapshot: nothing to undo.
-    assert!(!back.can_undo());
+    // The undo steps are in the snapshot (see tests/collab.rs).
+    assert!(back.can_undo());
     // A snapshot is kept for edits the file lacks.
     assert!(back.edited());
     // And it edits on: more typing, then a save where every untouched
@@ -1797,6 +1797,12 @@ impl Rng {
 /// checked against a fresh derivation inside `finish` (and its layout
 /// against a fresh layout).
 fn random_edit(ed: &mut Editor, r: &mut Rng, now: &mut f64) -> bool {
+    random_edit_with(ed, r, now, true)
+}
+
+/// [`random_edit`], optionally leaving pictures out (their bytes are not
+/// in the CRDT, so peers don't share them).
+fn random_edit_with(ed: &mut Editor, r: &mut Rng, now: &mut f64, pictures: bool) -> bool {
     *now += 3000.0;
     let n = ed.input().paras().len();
     let f = r.below(n);
@@ -1805,6 +1811,7 @@ fn random_edit(ed: &mut Editor, r: &mut Rng, now: &mut f64) -> bool {
     let to = (g, r.below(ed.para_len(g) + 1));
     let img = ed.input().paras()[f].images.first().map(|i| i.ord);
     match r.below(24) {
+        20..=23 if !pictures => false,
         20 => ed.insert_picture(at, pictures::PNG.to_vec(), *now).ok,
         21 => img.is_some_and(|o| {
             ed.resize_picture(f, o, 30.0 + r.below(200) as f32, 40.0, *now)
@@ -2457,6 +2464,7 @@ mod notes;
 mod pages;
 
 mod datetime;
+mod collab;
 mod find;
 mod links;
 mod parafmt;

@@ -9,14 +9,16 @@
 // <dialog>; the choice is a radio group, so the arrows move between formats.
 
 import type { Editing } from './editing'
+import type { Scope } from './scope'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled)'
 
 export function dateDialog(
+  scope: Scope,
   getEditing: () => Editing | null,
   fallback: () => void,
 ): { open(): void } {
-  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
   const dlg = $<HTMLDialogElement>('date-dialog')
   const form = $<HTMLFormElement>('date-form')
   const list = $('date-formats')
@@ -40,6 +42,7 @@ export function dateDialog(
     ed.dateTime(chosen.value, auto.checked, performance.now())
   })
   $('date-cancel').addEventListener('click', () => dlg.close())
+  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
   dlg.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return
     const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
@@ -48,7 +51,7 @@ export function dateDialog(
     const first = items[0]
     const last = items[items.length - 1]
     if (!first || !last) return
-    const at = document.activeElement
+    const at = scope.document.activeElement
     if (e.shiftKey && (at === first || !dlg.contains(at))) {
       e.preventDefault()
       last.focus()
@@ -73,7 +76,7 @@ export function dateDialog(
       const ed = getEditing()
       if (!ed || dlg.open) return
       if (!ed.canEditHere()) return
-      opener = document.activeElement as HTMLElement | null
+      opener = scope.document.activeElement as HTMLElement | null
       const formats = ed.doc.dateFormats()
       let saved: string | null = null
       try {
@@ -83,18 +86,18 @@ export function dateDialog(
       }
       const chosen = formats.some((f) => f.id === saved) ? saved : formats[0]?.id
       const group = (kind: 'date' | 'time', title: string) => {
-        const fs = document.createElement('fieldset')
-        const lg = document.createElement('legend')
+        const fs = scope.document.createElement('fieldset')
+        const lg = scope.document.createElement('legend')
         lg.textContent = title
         fs.append(lg)
         for (const f of formats.filter((x) => x.kind === kind)) {
-          const label = document.createElement('label')
-          const input = document.createElement('input')
+          const label = scope.document.createElement('label')
+          const input = scope.document.createElement('input')
           input.type = 'radio'
           input.name = 'date-format'
           input.value = f.id
           input.checked = f.id === chosen
-          label.append(input, document.createTextNode(f.sample))
+          label.append(input, scope.document.createTextNode(f.sample))
           fs.append(label)
         }
         return fs

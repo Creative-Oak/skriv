@@ -1,0 +1,167 @@
+# Co-editing
+
+**Status: built, tested with a stand-in service (2026-12-04).** Not yet run
+against the host's real service from the embed.
+
+Several people edit one document at once; their edits merge (Loro), each sees
+the others' carets and names, a client that was offline catches up, and two
+tabs of one browser merge without a server.
+
+## How it hangs together
+
+| Part | Where |
+|---|---|
+| Sync surface of the editor: version vector, updates since a version, import (derived like an undo), local commits, cursors | `crates/editor/src/collab.rs` (`sync_*`, `cursor_of`, `cursor_pos`), Loro side in `crates/crdt/src/loro_flow_backend/sync.rs` |
+| The same for the browser | `crates/wasm/src/collab.rs` (`Session.sync_*`) |
+| The WebSocket client, status, reconnect | `packages/app/src/collab.ts` (`startCollab(ctx, options)`) |
+| Remote carets, selections, names, the list for screen readers | `packages/app/src/presence.ts`, `collab.css` (twelve `--collab-N` colours) |
+| Versions panel (Filer › Versionshistorik…) | `packages/app/src/versions.ts` |
+| Two tabs, no server (BroadcastChannel) | `packages/app/src/tabs.ts` |
+| What the editor lends the sync | `packages/app/src/collab-api.ts` (`EditorContext`) |
+| A stand-in service for the e2e tests | `packages/app/e2e/fixtures/relay.mjs` |
+
+### One shared history
+
+Every peer that opens the same file makes **the same seed history** (the codec
+is deterministic, and the seed is made under a peer id derived from the file's
+source hash), then switches to a random peer id for its own edits. So the
+only thing peers exchange is what was typed since: a new peer needs no
+snapshot, just the VERSION exchange. This is also why two peers must open the
+**same base file**: a peer that grew from another file (or from another save of
+it) would merge its own seed in, and the text would be there twice.
+`Session.sync_compatible(version)` checks it against the other side's version
+vector (the seed peer's ops must be there, or the other side must be empty);
+`collab.ts` and `tabs.ts` refuse to merge and show "Kan ikke deles: …" (the
+person can go on editing their own copy; the changes are not shared). The embed
+host must therefore open a shared document from the room's base file, not from a
+later save.
+
+**`SEED_FORMAT`.** The seed peer id is a hash of `SEED_FORMAT` (a `u32` in
+`crates/editor/src/lib.rs`) and the file's source hash. Two builds that seed
+one file differently (a change in `from_model`, in the CRDT projection or in
+the Loro layout of the seed) would otherwise make ops with the same (peer,
+counter) IDs and different content, and Loro, which takes equal IDs for the
+same op, would let the peers diverge or corrupt without a word. With the
+format in the hash, such a build has another lineage peer and
+`sync_compatible` refuses the merge. A test pins a digest of the seed ops of a
+corpus document: if it fails you changed how documents are seeded, so bump
+`SEED_FORMAT` and update the digest. Snapshots keep the lineage they were
+seeded under (`Kept.lineage`; `SKS1` to `SKS3`, which name none, are read under
+the pre-`SEED_FORMAT` peer), so an old snapshot only matches peers on its own
+old lineage: refused against the new, never merged wrongly.
+
+**Open follow-up for Birk.** After a seeding change the service's rooms that
+hold state from the old `SEED_FORMAT` are refused by every new client, because
+their lineage peer differs, until the room is reset. The service should
+reseed or reset such a room once nobody is in it (it can tell by the seed
+peer's ops in the room's version vector not being the one a current client
+sends), rather than leave the document unshareable. Until then a deploy that
+bumps `SEED_FORMAT` needs the rooms reset by hand.
+
+### Wire protocol (the sync service)
+
+WebSocket at `{base}/docs/{itemId}?ticket=…`. Binary frames: a tag byte, then
+Loro bytes. `VERSION` (1) is the sender's encoded version vector, sent by each
+side when the connection opens; the other answers with an `UPDATE` (2) of what
+is missing. Then every local commit is an `UPDATE` (batched per animation
+frame); the service imports it and relays it. JSON text frames from the
+service: `ready {canWrite, session}`, `refused {reason}`, `here {id, user,
+name, colour, at}` (`at` is `{anchor, head}` of base64 Loro cursors, or null),
+`gone {id}`, `versions {versions: [{id, at, by}]}`, `restored {id}`; from the
+browser: `at`, `versions`, `restore {id}`. `colour` is an index below 12 into
+`--collab-0 … --collab-11`.
+
+`connect()` is called for every connect and reconnect (one-use tickets); on
+failure the next try is after 1 s, 2 s, 4 s … 30 s (with jitter). The status
+bar says "Forbundet", "Forbinder igen…" or "Offline – ændringer gemmes lokalt"
+(offline, or after three failed tries). Edits made while not connected stay in
+the document (and the browser copy); the next VERSION exchange sends them.
+`readOnly` (from `connect()` or the `ready` notice, or a `read_only` refusal)
+makes the editor refuse every edit (`Editing.readOnly`) and disables restoring.
+`CollabHandle.sessionId()` is the `session` of the last `ready`, for the
+host's `save(bytes, format, { session })`.
+
+### Remote edits in the core
+
+`Editor::sync_import` takes an update in and derives what changed the way an
+undo does: Loro's events name the top-level blocks that changed, those are read
+again and only the run that differs is converted and laid out (`Editor::sync`);
+headers, footers, notes, numbering and the `edited` flag follow as for any
+edit. The tests open two editors on one file and check, after every import (in
+`finish`), that the incremental result equals a fresh derivation, and at the
+end that both save **byte-identical files**: concurrent typing in one
+paragraph, Enter in the same paragraph (also at the same place), Enter in a
+list item, table row and column inserts with typing in the new row, overlapping
+formatting, a note edit with a header edit, a note inserted beside typing in
+its paragraph, a peer that comes back after 40 edits, and four seeded random
+runs of 12 rounds of mixed edits (live, and met in between).
+
+A cell that concurrent row and column inserts left without a cell node (the
+new row's new column) reads as an empty cell with a deterministic id. It shows
+but can't be typed in (like other locked paragraphs) until a later edit
+replaces it.
+
+**The caret** is a Loro cursor while an update goes in (`Replica.apply` in
+`replica.ts`), so a person's selection stays in the text it was in.
+
+**Not synced:** pictures put in by a peer. Their bytes live beside the CRDT
+(`Editor::added`), not in it, so another peer sees the picture's place but not
+the image (counted as an omitted element) until the bytes travel some other
+way. A host that needs this should put them in the document store.
+
+### Undo
+
+Undo is **local**: Loro's `UndoManager` only undoes the ops of the peer it was
+made for and moves its steps past other peers' edits. Tested: A types, B
+types and presses Enter, A undoes (only A's typing goes), B undoes both of
+its steps.
+
+**Undo survives a reload, for as long as nobody else has edited since.** The
+`UndoManager` can't be saved, so the snapshot (`SKS4`) carries, for each of
+the last 100 undo steps, two versions of the document (Loro frontiers): before
+the step and after it. After a reload, undoing the newest step checks that the
+document is now, in content (what the codec reads), what it was right after
+that step, and then puts it back to the version before it (`revert_to`, tagged
+so the live undo manager leaves it alone); redo is the same the other way. If
+the document is anything else (someone else edited, in this session or in
+between, even before the snapshot), nothing is changed, the persisted steps are
+dropped and the message is "Andre har ændret dokumentet, så de ældre trin kan
+ikke fortrydes." So it can never take back anyone else's work, but a document
+that others edited after the step loses that step's undo on reload. Steps made
+after the reload sit on top of the persisted ones in the live manager. A
+remote update ends the typing burst in progress, so a step never contains
+someone else's edit.
+
+### Two tabs, no server
+
+Tabs with the same document record (the key `local.ts` stores under) pass
+`hello` (version), `update`, `at` and `bye` messages over a
+`BroadcastChannel`. Updates go through the same `Replica`, so the autosave
+(IndexedDB) stores the merged state. The other tab's caret is "Anden fane".
+Once a second tab is seen, each snapshot is stored with the ODT it belongs to,
+so a tab that saved the file can't leave the others' snapshots without a
+matching base.
+
+## Versions
+
+`Filer › Versionshistorik…` (only when connected to a service): lists the
+versions (time, who edited since the one before), newest first; Gendan asks
+first (a confirmation view), and is disabled for read-only people and while
+offline. The restore is the service's `revertTo`, which arrives like any
+other update, so it is merged and drawn like one; what was there is first
+noted as a version by the service, so a restore can be taken back.
+
+## Notes for the service (Birk)
+
+No new Loro text-style key and no change to the expand rules: the style
+configuration is as `crates/crdt` `configure` has it (`obj`, `link`, `pid`,
+`embed`, `para` do not expand; the rest expands after). New: the seed peer id is
+a function of the file and `SEED_FORMAT` (`seed_peer` in
+`crates/editor/src/lib.rs`); the service need not know it, but see the open
+follow-up under "One shared history".
+
+## Dev hook
+
+In a development build, `/?doc=samples/…&collab=<ws url>&name=Anna&user=anna`
+(and `&ro=1`) joins a service from the standalone app; the e2e tests use it
+with `relay.mjs`. The embed starts the same client through `options.collab`.

@@ -1,0 +1,441 @@
+<a class="skip" href="#scroller" id="skip">Gå til dokumentet</a>
+<div class="app">
+  <header class="bar" data-region="toolbar">
+    <div class="ident">
+      <span class="logo" aria-hidden="true">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6zM9 12h6M9 16h6"></path></svg>
+      </span>
+      <h1 class="title" id="title">skriv</h1>
+    </div>
+    <span class="grow"></span>
+    <span class="state" id="state" title="" hidden>
+      <svg class="saved" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
+      <span class="dot" aria-hidden="true"></span>
+      <span id="state-text">Gemt</span>
+    </span>
+    <button type="button" class="chip" id="open">Åbn…</button>
+    <button type="button" class="primary" id="save" hidden title="Gem (Ctrl+S)">Gem</button>
+    <input type="file" id="file" accept=".odt,.docx,application/vnd.oasis.opendocument.text,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden />
+    <input type="file" id="picture-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" multiple hidden />
+  </header>
+
+  <div class="tray-wrap">
+    <div class="tray" role="toolbar" aria-label="Redigering og visning" data-region="toolbar">
+      <span class="menu-wrap">
+        <button type="button" class="labelled" id="file-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">
+          Filer
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        <div class="fmt-menu file-menu" id="file-menu" role="menu" aria-label="Filer" hidden></div>
+      </span>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" class="icon" id="undo" aria-label="Fortryd" title="Fortryd (Ctrl+Z)" disabled>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"></path></svg>
+      </button>
+      <button type="button" class="icon" id="redo" aria-label="Gentag" title="Gentag (Ctrl+Y)" disabled>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3"></path></svg>
+      </button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" class="icon" id="zoom-out" aria-label="Zoom ud">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 12h14"></path></svg>
+      </button>
+      <button type="button" class="zoom" id="zoom-fit" aria-label="Tilpas til bredden">100 %</button>
+      <button type="button" class="icon" id="zoom-in" aria-label="Zoom ind">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+      </button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" class="labelled" id="toggle-outline" aria-pressed="true">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path></svg>
+        Indhold
+      </button>
+      <span class="menu-wrap">
+        <button type="button" class="labelled" id="format-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="format-menu" disabled>
+          Formatér
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        <div class="fmt-menu" id="format-menu" role="menu" aria-label="Formatér" hidden></div>
+      </span>
+      <span class="menu-wrap">
+        <button type="button" class="labelled" id="table-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="table-menu" disabled>
+          Tabel
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        <div class="fmt-menu" id="table-menu" role="menu" aria-label="Tabel" hidden></div>
+      </span>
+      <span class="menu-wrap">
+        <button type="button" class="labelled" id="insert-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="insert-menu" disabled>
+          Indsæt
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        <div class="fmt-menu" id="insert-menu" role="menu" aria-label="Indsæt" hidden></div>
+      </span>
+      <span class="grow"></span>
+      <span class="mode" id="mode">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg>
+        Redigerer
+      </span>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="main-wrap">
+    <search class="find" id="find" aria-label="Søg og erstat" data-region="find" hidden>
+      <div class="find-row">
+        <button type="button" class="find-icon find-toggle" id="find-toggle" aria-expanded="false" aria-controls="find-replace-row" aria-label="Vis erstat" title="Erstat (Ctrl+H)">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+        </button>
+        <input type="text" class="find-input" id="find-q" aria-label="Søg" placeholder="Søg" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" />
+        <span class="find-count" id="find-count"></span>
+        <button type="button" class="find-icon" id="find-prev" aria-label="Forrige" title="Forrige (Skift+Enter, Skift+F3)">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"></path></svg>
+        </button>
+        <button type="button" class="find-icon" id="find-next" aria-label="Næste" title="Næste (Enter, F3)">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+        <label class="find-opt"><input type="checkbox" id="find-case" /> <span>Forskel på store og små bogstaver</span></label>
+        <label class="find-opt"><input type="checkbox" id="find-word" /> <span>Hele ord</span></label>
+        <label class="find-opt"><input type="checkbox" id="find-regex" /> <span>Regulære udtryk</span></label>
+        <span class="grow"></span>
+        <button type="button" class="find-icon" id="find-close" aria-label="Luk søgning" title="Luk (Esc)">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </button>
+      </div>
+      <p class="find-error" id="find-q-error" hidden></p>
+      <div class="find-row" id="find-replace-row" hidden>
+        <input type="text" class="find-input" id="find-r" aria-label="Erstat med" placeholder="Erstat med" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <button type="button" class="find-btn" id="find-replace-one">Erstat</button>
+        <button type="button" class="find-btn" id="find-replace-all">Erstat alle</button>
+      </div>
+      <p class="find-error" id="find-r-error" hidden></p>
+    </search>
+    <div class="viewport">
+    <nav class="outline" id="outline" aria-label="Indhold" data-region="outline" hidden>
+      <span class="outline-head">Indhold</span>
+      <ol id="outline-list"></ol>
+    </nav>
+    <main class="scroller" id="scroller" aria-label="Dokument" data-region="document">
+      <section class="welcome" id="welcome" aria-labelledby="welcome-h">
+        <div class="resume" id="resume" hidden>
+          <p class="resume-text" id="resume-text"></p>
+          <button type="button" class="primary" id="resume-btn">Fortsæt</button>
+        </div>
+        <h2 id="welcome-h">Åbn et dokument</h2>
+        <p>Vælg en .odt- eller .docx-fil, eller træk den herind. Den bliver på din computer og sendes ikke nogen steder hen.</p>
+        <button type="button" class="primary" id="welcome-open">Åbn fil…</button>
+        <div id="recent" hidden>
+          <h3 id="recent-h">Seneste dokumenter</h3>
+          <ul class="recent" id="recent-list" aria-labelledby="recent-h"></ul>
+        </div>
+        <h3>Eller prøv et eksempel</h3>
+        <ul class="samples" id="samples"></ul>
+      </section>
+      <div class="error" id="error" role="alert" hidden></div>
+      <div class="doc" id="doc" hidden>
+        <div class="pages"></div>
+        <div class="flow"></div>
+        <div class="overlay" aria-hidden="true"></div>
+      </div>
+    </main>
+    </div>
+    <div class="pill" id="pill" role="toolbar" aria-label="Typografi og tekst" data-region="toolbar" hidden>
+      <button type="button" class="style-btn" id="style-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="style-menu">
+        <span class="aa" aria-hidden="true">Aa</span>
+        <span id="style-name">Brødtekst</span>
+        <span class="direct" id="style-direct" hidden></span>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"></path></svg>
+      </button>
+      <span class="pill-sep" aria-hidden="true"></span>
+      <button type="button" class="pill-icon" id="bold" aria-pressed="false" aria-label="Fed" title="Fed (Ctrl+B)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z"></path></svg>
+      </button>
+      <button type="button" class="pill-icon" id="italic" aria-pressed="false" aria-label="Kursiv" title="Kursiv (Ctrl+I)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5h8M6 19h8M14 5l-4 14"></path></svg>
+      </button>
+      <button type="button" class="pill-icon" id="underline" aria-pressed="false" aria-label="Understreget" title="Understreget (Ctrl+U)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v7a5 5 0 0010 0V4M5 20h14"></path></svg>
+      </button>
+      <button type="button" class="pill-icon" id="strike" aria-pressed="false" aria-label="Gennemstreget" title="Gennemstreget">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16M16.5 7.5C16 5.6 14.2 4.5 12 4.5c-2.6 0-4.5 1.4-4.5 3.4 0 1.5 1 2.5 3 3.1M8 16.5c.5 1.9 2.2 3 4.3 3 2.7 0 4.7-1.4 4.7-3.6 0-.9-.3-1.6-.9-2.2"></path></svg>
+      </button>
+      <button type="button" class="pill-icon" id="bullets" aria-pressed="false" aria-label="Punktliste" title="Punktliste">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"></path></svg>
+      </button>
+      <button type="button" class="pill-icon" id="numbers" aria-pressed="false" aria-label="Nummereret liste" title="Nummereret liste">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h10M10 12h10M10 18h10M4 5h1.5v4M4 13.5c.5-1 2.5-1 2.5.3 0 1-2.5 1.7-2.5 3.2h2.6"></path></svg>
+      </button>
+      <div class="style-menu" id="style-menu" role="menu" aria-label="Typografier" hidden></div>
+    </div>
+    </div>
+  </div>
+
+  <section class="status" id="status" aria-label="Statuslinje" tabindex="-1" data-region="status">
+    <span id="st-page"></span>
+    <span id="st-words"></span>
+    <span class="local" id="st-local"></span>
+    <span class="collab-state" id="st-collab" hidden></span>
+    <span class="note" id="st-note"></span>
+    <span class="save" id="st-save" hidden></span>
+    <!-- The one live region: what a screen reader is told (see src/a11y.ts). The visible status text above is not live, so nothing is read twice. -->
+    <span class="sr-only" id="announce" role="status" aria-live="polite" aria-atomic="true"></span>
+    <span class="grow"></span>
+    <button type="button" class="omitted" id="st-omitted" hidden aria-expanded="false" aria-controls="omitted-panel"></button>
+    <span id="st-lang" title="Sprog ved markøren" hidden></span>
+    <button type="button" class="st-proofing" id="st-proofing" aria-pressed="true" title="Stavekontrol til eller fra" hidden></button>
+    <span class="mode-ro" id="st-mode" hidden>Skrivebeskyttet</span>
+    <span id="st-format"></span>
+  </section>
+  <section class="omitted-panel" id="omitted-panel" aria-label="Ikke vist" hidden></section>
+  <section class="note-editor" id="alt-editor" role="dialog" aria-labelledby="alt-title" hidden>
+    <label id="alt-title" for="alt-text">Alternativ tekst</label>
+    <textarea id="alt-text" rows="3" spellcheck="true"></textarea>
+    <fieldset class="pic-size">
+      <legend>Størrelse</legend>
+      <label for="pic-w">Bredde</label>
+      <input id="pic-w" type="number" min="0.1" max="100" step="0.1" inputmode="decimal" aria-describedby="pic-unit">
+      <label for="pic-h">Højde</label>
+      <input id="pic-h" type="number" min="0.1" max="100" step="0.1" inputmode="decimal" aria-describedby="pic-unit">
+      <span id="pic-unit">cm</span>
+      <label class="keep"><input id="pic-keep" type="checkbox" checked> Bevar forholdet</label>
+    </fieldset>
+    <div class="row">
+      <button type="button" id="alt-cancel">Annullér</button>
+      <button type="button" id="alt-save">Gem</button>
+      <span class="hint">Beskriv billedet for dem, der ikke kan se det. Ctrl+Enter gemmer.</span>
+    </div>
+  </section>
+  <div class="drop" id="drop" aria-hidden="true" hidden><span>Slip filen for at åbne den</span></div>
+  <dialog class="keys" id="keys-dialog" aria-labelledby="keys-h">
+    <div class="keys-head">
+      <h2 id="keys-h">Tastaturgenveje</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+    </div>
+    <p class="keys-note">På en Mac bruges Cmd i stedet for Ctrl. Genvejene virker i dokumentet, medmindre andet er nævnt.</p>
+    <table>
+        <caption class="sr-only">Tastaturgenveje</caption>
+        <thead><tr><th scope="col">Genvej</th><th scope="col">Hvad den gør</th></tr></thead>
+        <tbody>
+          <tr><th scope="row" colspan="2" class="keys-group">Rundt i programmet</th></tr>
+          <tr><td><kbd>F6</kbd> eller <kbd>Ctrl</kbd>+<kbd>F6</kbd></td><td>Til næste område: værktøjslinjen, indhold, søgning (når den er åben), dokumentet, statuslinjen</td></tr>
+          <tr><td><kbd>Skift</kbd>+<kbd>F6</kbd></td><td>Til forrige område</td></tr>
+          <tr><td><kbd>Tab</kbd></td><td>I teksten: et tabulatortegn (i en liste: ét niveau ind; i en tabel: næste celle). Andre steder: til næste knap eller felt</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Luk en menu eller et vindue (dette eller Afsnit), og gå tilbage til dokumentet</td></tr>
+          <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Rundt i en åben menu</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>Vis denne oversigt (på dansk tastatur: <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>7</kbd>)</td></tr>
+          <tr><th scope="row" colspan="2" class="keys-group">Skrive og flytte</th></tr>
+          <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Flyt markøren; med <kbd>Skift</kbd> markeres</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Et ord ad gangen</td></tr>
+          <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Linjens start og slutning (med <kbd>Ctrl</kbd>: dokumentets)</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Markér alt</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Fortryd</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd> eller <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>Z</kbd></td><td>Gentag</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Gem</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Udskriv</td></tr>
+          <tr><th scope="row" colspan="2" class="keys-group">Billeder</th></tr>
+          <tr><td>Klik på et billede</td><td>Markér det: en ramme med håndtag i hjørnerne (træk i et hjørne for at ændre størrelsen; med <kbd>Skift</kbd> uden at bevare højde og bredde)</td></tr>
+          <tr><td>Markøren lige efter et billede, <kbd>Skift</kbd>+<kbd>←</kbd></td><td>Markér billedet</td></tr>
+          <tr><td><kbd>Delete</kbd> eller <kbd>Backspace</kbd></td><td>Slet det markerede billede</td></tr>
+          <tr><td><kbd>Esc</kbd>, <kbd>←</kbd> eller <kbd>→</kbd></td><td>Fravælg billedet; markøren står før eller efter det</td></tr>
+          <tr><td>Indsæt › Alternativ tekst</td><td>Skriv, hvad billedet viser, til dem der ikke kan se det</td></tr>
+          <tr><th scope="row" colspan="2" class="keys-group">Formatering</th></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Fed, kursiv, understreget</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>=</kbd></td><td>Hævet skrift, sænket skrift</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Sideskift</td></tr>
+          <tr><td><kbd data-shortcut="link">Ctrl+K</kbd></td><td>Indsæt link, eller rediger linket ved markøren (Indsæt › Link…)</td></tr>
+          <tr><td>Ctrl+klik (Cmd+klik) på et link</td><td>Åbn linket i en ny fane; et almindeligt klik sætter bare markøren</td></tr>
+          <tr><th scope="row" colspan="2" class="keys-group">Søg og erstat</th></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Søg i dokumentet (en markeret tekst bliver til søgeordet)</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Søg og erstat</td></tr>
+          <tr><td><kbd>Enter</kbd>, <kbd>F3</kbd> eller <kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Næste resultat</td></tr>
+          <tr><td><kbd>Skift</kbd>+<kbd>Enter</kbd>, <kbd>Skift</kbd>+<kbd>F3</kbd> eller <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>G</kbd></td><td>Forrige resultat</td></tr>
+          <tr><td><kbd>Enter</kbd> i feltet "Erstat med"</td><td>Erstat det valgte resultat og gå til næste</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Luk søgningen; det valgte resultat forbliver markeret i dokumentet</td></tr>
+          <tr><th scope="row" colspan="2" class="keys-group">Stavekontrol</th></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>.</kbd>, <kbd>Alt</kbd>+<kbd>F7</kbd>, <kbd>Skift</kbd>+<kbd>F10</kbd> eller menutasten</td><td>Forslag til det ord med stavefejl (eller den grammatikfejl), som markøren står i eller lige før</td></tr>
+        </tbody>
+    </table>
+  </dialog>
+  <dialog class="keys para" id="para-dialog" aria-labelledby="para-h">
+    <form id="para-form" novalidate>
+      <div class="keys-head">
+        <h2 id="para-h">Afsnit</h2>
+        <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <p class="para-error" id="para-error" hidden></p>
+      <fieldset>
+        <legend>Indrykning</legend>
+        <label for="pf-left">Før tekst</label>
+        <input id="pf-left" type="number" step="0.05" min="-50" max="100" inputmode="decimal" aria-describedby="pf-unit">
+        <label for="pf-right">Efter tekst</label>
+        <input id="pf-right" type="number" step="0.05" min="-50" max="100" inputmode="decimal" aria-describedby="pf-unit">
+        <label for="pf-special">Første linje</label>
+        <select id="pf-special">
+          <option value="none">Ingen</option>
+          <option value="first">Indrykket</option>
+          <option value="hanging">Hængende</option>
+        </select>
+        <label for="pf-by">Med</label>
+        <input id="pf-by" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+        <span id="pf-unit" class="unit">Alle mål er i cm.</span>
+      </fieldset>
+      <fieldset>
+        <legend>Afstand og linjeafstand</legend>
+        <label for="pf-before">Før afsnit</label>
+        <input id="pf-before" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+        <label for="pf-after">Efter afsnit</label>
+        <input id="pf-after" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+        <label for="pf-line">Linjeafstand</label>
+        <select id="pf-line">
+          <option value="100">Enkelt</option>
+          <option value="115">1,15</option>
+          <option value="150">1,5</option>
+          <option value="200">Dobbelt</option>
+          <option value="exact">Præcis</option>
+          <option value="atleast">Mindst</option>
+          <option value="style">Som typografien</option>
+        </select>
+        <label for="pf-line-pt">Med (punkt)</label>
+        <input id="pf-line-pt" type="number" step="0.5" min="1" max="1000" inputmode="decimal">
+      </fieldset>
+      <fieldset class="checks">
+        <legend>Sideinddeling</legend>
+        <label><input id="pf-break" type="checkbox"> Sideskift før afsnittet</label>
+        <label><input id="pf-keep-next" type="checkbox"> Hold sammen med næste afsnit</label>
+        <label><input id="pf-keep-together" type="checkbox"> Hold linjerne sammen</label>
+      </fieldset>
+      <fieldset class="tabs">
+        <legend>Tabulatorer</legend>
+        <label for="pf-tab-pos">Position</label>
+        <input id="pf-tab-pos" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+        <label for="pf-tab-kind">Type</label>
+        <select id="pf-tab-kind">
+          <option value="left">Venstre</option>
+          <option value="center">Centreret</option>
+          <option value="right">Højre</option>
+          <option value="decimal">Decimal</option>
+        </select>
+        <button type="button" id="pf-tab-set">Indstil</button>
+        <ul id="pf-tabs" aria-label="Tabulatorer i afsnittet"></ul>
+        <button type="button" id="pf-tab-clear">Fjern alle</button>
+      </fieldset>
+      <div class="row">
+        <button type="button" id="pf-cancel">Annullér</button>
+        <button type="submit" class="primary" id="pf-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para" id="page-dialog" aria-labelledby="page-h" aria-describedby="ps-scope">
+    <form id="page-form" novalidate>
+      <div class="keys-head">
+        <h2 id="page-h">Sideopsætning</h2>
+        <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <p id="ps-scope"></p>
+      <p class="para-error" id="ps-error" hidden></p>
+      <fieldset>
+        <legend>Papir</legend>
+        <label for="ps-paper">Størrelse</label>
+        <select id="ps-paper">
+          <option value="a4">A4</option>
+          <option value="a5">A5</option>
+          <option value="a3">A3</option>
+          <option value="letter">Letter</option>
+          <option value="legal">Legal</option>
+          <option value="custom">Tilpasset</option>
+        </select>
+        <label for="ps-width">Bredde</label>
+        <input id="ps-width" type="number" step="0.1" min="2" max="200" inputmode="decimal" aria-describedby="ps-unit">
+        <label for="ps-height">Højde</label>
+        <input id="ps-height" type="number" step="0.1" min="2" max="200" inputmode="decimal" aria-describedby="ps-unit">
+        <label for="ps-orient">Retning</label>
+        <select id="ps-orient">
+          <option value="portrait">Stående</option>
+          <option value="landscape">Liggende</option>
+        </select>
+        <span id="ps-unit" class="unit">Alle mål er i cm.</span>
+      </fieldset>
+      <fieldset>
+        <legend>Margener</legend>
+        <label for="ps-top">Top</label>
+        <input id="ps-top" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+        <label for="ps-bottom">Bund</label>
+        <input id="ps-bottom" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+        <label for="ps-left">Venstre</label>
+        <input id="ps-left" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+        <label for="ps-right">Højre</label>
+        <input id="ps-right" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+      </fieldset>
+      <fieldset class="checks">
+        <legend>Sidehoved og sidefod</legend>
+        <label><input id="ps-header" type="checkbox"> Sidehoved</label>
+        <label><input id="ps-footer" type="checkbox"> Sidefod</label>
+        <label><input id="ps-first" type="checkbox"> Anden første side</label>
+      </fieldset>
+      <div class="row">
+        <button type="button" id="ps-cancel">Annullér</button>
+        <button type="submit" class="primary" id="ps-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para insert" id="link-dialog" aria-labelledby="link-h">
+    <form id="link-form" novalidate>
+      <div class="keys-head">
+        <h2 id="link-h">Indsæt link</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <p class="para-error" id="link-error" role="alert" hidden></p>
+      <div class="field">
+        <label for="link-text">Tekst</label>
+        <input id="link-text" type="text" autocomplete="off" aria-describedby="link-text-hint">
+        <p class="field-hint" id="link-text-hint" hidden>Flere afsnit er markeret: teksten ændres ikke.</p>
+      </div>
+      <div class="field">
+        <label for="link-href">Adresse</label>
+        <input id="link-href" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="link-href-hint">
+        <p class="field-hint" id="link-href-hint">En webadresse (http eller https), en mailadresse eller et bogmærke i dokumentet (#navn).</p>
+      </div>
+      <div class="row">
+        <button type="button" id="link-remove" hidden>Fjern link</button>
+        <span class="grow"></span>
+        <button type="button" id="link-cancel">Annullér</button>
+        <button type="submit" class="primary" id="link-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para insert" id="date-dialog" aria-labelledby="date-h">
+    <form id="date-form" novalidate>
+      <div class="keys-head">
+        <h2 id="date-h">Dato og klokkeslæt</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <div id="date-formats" class="date-formats"></div>
+      <div class="checks">
+        <label><input id="date-auto" type="checkbox" checked aria-describedby="date-auto-hint"> Opdater automatisk</label>
+        <p class="field-hint" id="date-auto-hint">Feltet viser datoen eller klokkeslættet, når dokumentet vises eller udskrives. Uden afkrydsning indsættes teksten, som den lyder nu.</p>
+      </div>
+      <div class="row">
+        <span class="grow"></span>
+        <button type="button" id="date-cancel">Annullér</button>
+        <button type="submit" class="primary" id="date-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para insert chars" id="char-dialog" aria-labelledby="char-h">
+    <div class="keys-head">
+      <h2 id="char-h">Specialtegn</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+    </div>
+    <div class="field">
+      <label for="char-search">Søg</label>
+      <input id="char-search" type="search" autocomplete="off" spellcheck="false" placeholder="fx pil, §, nbsp, alpha" aria-controls="char-grid">
+    </div>
+    <p class="sr-only" id="char-status" role="status" aria-live="polite"></p>
+    <div id="char-grid" class="ch-grid"></div>
+    <p class="ch-name" id="char-name" aria-hidden="true"></p>
+    <div class="row">
+      <span class="grow"></span>
+      <button type="button" id="char-cancel">Luk</button>
+    </div>
+  </dialog>
+</div>

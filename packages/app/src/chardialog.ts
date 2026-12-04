@@ -9,17 +9,20 @@
 // screen readers ("hårdt mellemrum, U+00A0"), Enter or a click inserts the
 // character as typed text (one undo step) and closes the dialog.
 
-import { announce } from './a11y'
+import type { Announce } from './a11y'
 import { CHARS, type Char, codePoint, glyph, recents, remember, search } from './chars'
 import type { Editing } from './editing'
+import type { Scope } from './scope'
 
 const COLS = 10
 
 export function charDialog(
+  scope: Scope,
+  announce: Announce,
   getEditing: () => Editing | null,
   fallback: () => void,
 ): { open(): void } {
-  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
   const dlg = $<HTMLDialogElement>('char-dialog')
   const query = $<HTMLInputElement>('char-search')
   const grid = $('char-grid')
@@ -31,7 +34,7 @@ export function charDialog(
   const label = (ch: Char) => `${ch.da}, ${codePoint(ch.c)}`
 
   const cell = (ch: Char): HTMLButtonElement => {
-    const b = document.createElement('button')
+    const b = scope.document.createElement('button')
     b.type = 'button'
     b.className = 'ch'
     b.tabIndex = -1
@@ -43,14 +46,14 @@ export function charDialog(
   }
 
   const section = (title: string, list: Char[]): HTMLElement => {
-    const s = document.createElement('div')
+    const s = scope.document.createElement('div')
     s.setAttribute('role', 'group')
     s.className = 'ch-set'
-    const h = document.createElement('h3')
+    const h = scope.document.createElement('h3')
     h.textContent = title
     h.id = `ch-h-${Math.random().toString(36).slice(2, 8)}`
     s.setAttribute('aria-labelledby', h.id)
-    const g = document.createElement('div')
+    const g = scope.document.createElement('div')
     g.className = 'ch-cells'
     for (const ch of list) g.append(cell(ch))
     s.append(h, g)
@@ -154,7 +157,7 @@ export function charDialog(
   const e0 = (n: number) => n
 
   grid.addEventListener('keydown', (e) => {
-    const i = cells.indexOf(document.activeElement as HTMLButtonElement)
+    const i = cells.indexOf(scope.document.activeElement as HTMLButtonElement)
     if (i < 0) return
     if (e.key === 'ArrowUp' && i < COLS && !cells[i]?.closest('.ch-set')?.previousElementSibling) {
       e.preventDefault()
@@ -186,7 +189,7 @@ export function charDialog(
     const first = items[0]
     const last = items[items.length - 1]
     if (!first || !last) return
-    const at = document.activeElement
+    const at = scope.document.activeElement
     if (e.shiftKey && (at === first || !dlg.contains(at))) {
       e.preventDefault()
       last.focus()
@@ -196,6 +199,7 @@ export function charDialog(
     }
   })
   $('char-cancel').addEventListener('click', () => dlg.close())
+  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
   dlg.addEventListener('close', () => {
     const ed = getEditing()
     if (ed) ed.focus()
@@ -215,7 +219,7 @@ export function charDialog(
         announce('Her kan der ikke indsættes tegn')
         return
       }
-      opener = document.activeElement as HTMLElement | null
+      opener = scope.document.activeElement as HTMLElement | null
       query.value = ''
       render()
       dlg.showModal()

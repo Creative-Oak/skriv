@@ -1,0 +1,37 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* What the editor needs of the element it is mounted in (`.skriv-root`), and
+   of the page around it, that style.css (written for a page of its own) does
+   not say. Loaded after style.css; rules here that start with `.skriv-root`
+   are left alone by the scoping (scripts/css-scope.mjs). */
+
+.skriv-root {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  /* The editor's menus and dialogs stack among themselves, not against the host's. */
+  isolation: isolate;
+  overflow: hidden;
+  text-align: left;
+  line-height: normal;
+  letter-spacing: normal;
+  text-transform: none;
+  background: var(--ground);
+}
+/* It fills its element (style.css sizes it to the window: 100dvh). */
+.skriv-root .app {
+  height: 100%;
+}
+/* The host has its own title bar and its own state: the editor's first row is not shown. */
+.skriv-root[data-mode="embed"] .bar {
+  display: none;
+}
+/* A picture's frame without handles: a read-only document, where the picture can be selected, not resized. */
+.skriv-root .pic-frame.fixed .pic-handle {
+  display: none;
+}

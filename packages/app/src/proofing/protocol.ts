@@ -14,7 +14,7 @@ export interface GrammarIssue {
 }
 
 export type ToWorker =
-  | { t: 'init'; base: string }
+  | { t: 'init'; base: string; wasm?: string }
   /**
    * Check paragraphs: each item is a request number, the paragraph's text and
    * its language runs (`[start, end, code, …]` in characters: 1 Danish, 2

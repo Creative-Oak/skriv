@@ -81,3 +81,37 @@ export class LocalDictionary implements PersonalDictionary {
     this.write()
   }
 }
+
+/**
+ * A host's own storage as a `PersonalDictionary` (the embed's `dictionary`
+ * option: `list`, `add` and `remove`; `get` is `list` with the case ignored).
+ */
+export function fromHost(host: {
+  list(): Promise<string[]>
+  add(word: string): Promise<void>
+  remove(word: string): Promise<void>
+}): PersonalDictionary {
+  const read = async (): Promise<string[]> => {
+    try {
+      return await host.list()
+    } catch {
+      return []
+    }
+  }
+  const self: PersonalDictionary = {
+    list: async () => sorted(new Set((await read()).map(cleanWord).filter((w) => w !== null))),
+    get: async (word) => {
+      const w = word.toLowerCase()
+      return (await read()).some((x) => x.toLowerCase() === w)
+    },
+    add: async (word) => {
+      const w = cleanWord(word)
+      if (w && !(await self.get(w))) await host.add(w)
+    },
+    remove: async (word) => {
+      const w = word.toLowerCase()
+      for (const x of await read()) if (x.toLowerCase() === w) await host.remove(x)
+    },
+  }
+  return self
+}

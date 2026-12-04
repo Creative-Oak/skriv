@@ -1,0 +1,23 @@
+[package]
+name = "skriv-docx-wasm"
+version = "0.0.0"
+description = "Word documents in the browser: DOCX to ODT and back, a bytes-to-bytes module the editor loads when a DOCX is opened or saved (published as @skriv/docx)."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+skriv-docx = { path = "../docx" }
+wasm-bindgen = "=0.2.130"
+
+# Model IDs are UUID v7: in the browser they need the clock and randomness
+# from JavaScript.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { workspace = true, features = ["js", "rng-getrandom"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[lints]
+workspace = true

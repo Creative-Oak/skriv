@@ -32,6 +32,150 @@
     U+A720-A7FF;
 }
 
+/* Birk's other three families, self-hosted the same way (SIL OFL 1.1;
+   docs/licences.md): Familjen Grotesk (display), Source Serif 4 (serif) and
+   IBM Plex Mono (mono), plus Instrument Sans italic. Latin and Latin Extended
+   only, so Danish æøå and the rest of Western and Central Europe draw in the
+   face. font-display: swap, and unicode-range per file: a browser fetches a
+   face only when text on the page uses it. */
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: italic;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./fonts/instrument-sans-latin-italic.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: italic;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./fonts/instrument-sans-latin-ext-italic.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Familjen Grotesk";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./fonts/familjen-grotesk-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Familjen Grotesk";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./fonts/familjen-grotesk-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url("./fonts/source-serif-4-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url("./fonts/source-serif-4-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  font-style: italic;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url("./fonts/source-serif-4-latin-italic.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  font-style: italic;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url("./fonts/source-serif-4-latin-ext-italic.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-mono-latin-400.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-mono-latin-ext-400.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-mono-latin-500.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-mono-latin-ext-500.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
 /* ------------------------------------------------------------------ tokens
    skriv's own properties, --sk-*, are the only colours the chrome uses. Each
    is Birk's token when the page defines it (embedded in Birk: live, light and
@@ -259,16 +403,16 @@
   --sk-radius-overlay: var(--birk-radius-overlay, 14px);
   --sk-radius-pill: var(--birk-radius-pill, 999px);
   /* Type: Instrument Sans for the interface, Familjen Grotesk for dialog
-     titles where the page has it, IBM Plex Mono for keys. */
-  --sk-font: var(--birk-font-sans, "Instrument Sans", system-ui, -apple-system, sans-serif);
-  --sk-font-display: var(
-    --birk-font-display,
-    "Familjen Grotesk",
-    "Instrument Sans",
-    system-ui,
-    sans-serif
-  );
-  --sk-font-mono: var(--birk-font-mono, "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace);
+     and start-screen titles, IBM Plex Mono for keys, Source Serif 4 as the
+     serif token (nothing in the chrome uses it yet). */
+  --sk-d-font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
+  --sk-d-font-display: "Familjen Grotesk", "Instrument Sans", system-ui, sans-serif;
+  --sk-d-font-serif: "Source Serif 4", Georgia, serif;
+  --sk-d-font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
+  --sk-font: var(--birk-font-sans, var(--sk-d-font-sans));
+  --sk-font-display: var(--birk-font-display, var(--sk-d-font-display));
+  --sk-font-serif: var(--birk-font-serif, var(--sk-d-font-serif));
+  --sk-font-mono: var(--birk-font-mono, var(--sk-d-font-mono));
   /* Motion: 120 ms for state, 180 ms for surfaces, no bounce. */
   --sk-ease: var(--birk-ease, cubic-bezier(0.2, 0, 0.2, 1));
   --sk-state: var(--birk-duration-state, 120ms);
@@ -353,6 +497,7 @@ button.chip,
 .find-btn,
 .keys.para button,
 .dict button,
+.versions button,
 .note-editor .row button {
   display: inline-flex;
   align-items: center;
@@ -378,32 +523,46 @@ button.chip:hover,
 .find-btn:hover,
 .keys.para button:hover:not(:disabled),
 .dict button:hover:not(:disabled),
+.versions button:not(.primary):hover:not(:disabled),
 .note-editor .row button:hover {
   background: var(--sk-sunken);
 }
 button.primary,
 .keys.para .row .primary,
-.note-editor .row #alt-save {
+.note-editor .row [id$="alt-save"] {
   border-color: transparent;
   background: var(--sk-ink);
   color: var(--sk-ink-inverse);
 }
 button.primary:hover,
 .keys.para .row .primary:hover,
-.note-editor .row #alt-save:hover {
+.note-editor .row [id$="alt-save"]:hover {
   background: var(--sk-ink);
   opacity: 0.9;
 }
-/* A dialog's own "Luk" is a plain button; the one action there is the dialog. */
-.keys-head button.primary {
-  border-color: var(--sk-line-strong);
-  background: var(--sk-surface);
-  color: var(--sk-ink);
-  opacity: 1;
+/* A dialog's close: Birk's Dialog header button (32 px, radius 8, a 16 px x,
+   nudged into the corner so the glyph lines up with the content edge). */
+.keys .keys-head .dialog-x {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -8px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--sk-radius-control);
+  background: transparent;
+  color: var(--sk-ink-2);
+  cursor: pointer;
+  transition:
+    background-color var(--sk-state) var(--sk-ease),
+    color var(--sk-state) var(--sk-ease);
 }
-.keys-head button.primary:hover {
+.keys .keys-head .dialog-x:hover:not(:disabled) {
   background: var(--sk-sunken);
-  opacity: 1;
+  color: var(--sk-ink);
 }
 button:disabled {
   cursor: not-allowed;
@@ -477,7 +636,8 @@ button:disabled {
    Sheets editor's: text menus and icon buttons on one row. */
 .tray-wrap {
   position: relative;
-  z-index: 5;
+  /* Above the typography pill (z-index 5), whose spot a long menu reaches. */
+  z-index: 6;
   background: var(--sk-surface);
   border-top: 1px solid var(--sk-line);
   border-bottom: 1px solid var(--sk-line);
@@ -564,46 +724,73 @@ button:disabled {
   min-height: 0;
   display: flex;
 }
-/* "Indhold": a strip of places, as Birk's AppSidebar. */
+/* "Indhold": the document outline, as Google Docs draws it. No fill, no
+   border, no card: the list sits on the grey canvas at the left edge of the
+   editor viewport, below the toolbar, and stays there while the document
+   scrolls. It is out of the layout (absolute inside .viewport, which wraps
+   the scroller), so opening or closing it never moves or resizes the page.
+   When the window is too narrow to leave room beside the page, main.ts adds
+   .over: the list then floats over the page's left edge as a card. */
+.viewport {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .outline {
-  flex: 0 0 240px;
-  padding: 12px 8px;
-  border-right: 1px solid var(--sk-line);
-  background: var(--sk-surface);
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  left: 12px;
+  width: 200px;
+  max-height: calc(100% - 24px);
+  padding: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  background: none;
+  border: 0;
+}
+.outline.over {
+  padding: 8px 8px 8px 4px;
+  background: var(--sk-surface);
+  border: 1px solid var(--sk-line);
+  border-radius: var(--sk-radius-card);
+  box-shadow: var(--sk-shadow-overlay);
 }
 .outline-head {
   display: block;
   font-size: 12px;
   font-weight: 600;
   color: var(--sk-ink-2);
-  padding: 4px 10px 8px;
+  padding: 4px 12px 8px;
 }
 .outline ol {
   list-style: none;
-  margin: 0;
+  margin: 0 0 0 8px;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  border-left: 1px solid var(--sk-line-strong);
 }
 .outline a {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: var(--sk-control);
-  padding: 0 10px;
-  border-radius: var(--sk-radius-control);
-  color: var(--sk-ink);
+  gap: 6px;
+  min-height: 28px;
+  margin-left: -1px;
+  padding: 2px 8px 2px 12px;
+  border-left: 2px solid transparent;
+  color: var(--sk-ink-2);
+  font-size: 13px;
+  line-height: 18px;
   text-decoration: none;
-  transition: background-color var(--sk-state) var(--sk-ease);
+  transition: color var(--sk-state) var(--sk-ease);
 }
 .outline a:hover {
-  background: var(--sk-sunken);
+  color: var(--sk-ink);
 }
 .outline a[aria-current="true"] {
-  background: var(--sk-accent-tint);
-  color: var(--sk-accent-ink);
+  border-left-color: var(--sk-accent);
+  color: var(--sk-ink);
   font-weight: 500;
 }
 .outline .num {
@@ -613,9 +800,6 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   color: var(--sk-ink-2);
 }
-.outline a[aria-current="true"] .num {
-  color: var(--sk-accent-ink);
-}
 .outline .label {
   min-width: 0;
   overflow: hidden;
@@ -623,7 +807,7 @@ button:disabled {
   white-space: nowrap;
 }
 .outline .empty {
-  padding: 4px 10px 8px;
+  padding: 4px 12px 8px;
   color: var(--sk-ink-2);
 }
 
@@ -1334,7 +1518,7 @@ button:disabled {
   margin: 0;
   accent-color: var(--sk-accent);
 }
-.find #find-replace-row {
+.find [id$="find-replace-row"] {
   padding-left: 40px;
 }
 .find-error,
@@ -1425,7 +1609,7 @@ button:disabled {
 .note-editor .pic-size input[type="number"] {
   width: 76px;
 }
-.note-editor .pic-size #pic-unit,
+.note-editor .pic-size [id$="pic-unit"],
 .note-editor .pic-size span {
   color: var(--sk-ink-2);
 }
@@ -1809,7 +1993,7 @@ button:disabled {
 }
 .keys-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
 }
@@ -2056,65 +2240,5 @@ button:disabled {
   .spell-menu,
   .keys[open] {
     animation: none;
-  }
-}
-
-/* Print and save as PDF: the pages are drawn again into #print-root (print.ts),
-   one box per page at its own size; nothing of the app is printed. */
-#print-root {
-  display: none;
-}
-.print-page {
-  position: relative;
-  overflow: hidden;
-  margin: 0;
-  background: #fff;
-  color: var(--sk-doc-ink);
-  break-after: page;
-  break-inside: avoid;
-  -webkit-print-color-adjust: exact;
-  print-color-adjust: exact;
-}
-.print-page:last-child {
-  break-after: auto;
-}
-#print-root .r,
-#print-root .lbl {
-  position: absolute;
-  white-space: pre;
-  line-height: 1;
-}
-#print-root .lbl {
-  text-align: right;
-}
-#print-root .note-rule {
-  position: absolute;
-  background: var(--sk-doc-ink);
-}
-#print-root img {
-  position: absolute;
-  max-width: none;
-}
-#print-root > .print-page > svg.cells {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-@media print {
-  html,
-  body {
-    height: auto;
-    overflow: visible;
-    background: #fff;
-  }
-  .app,
-  .drop,
-  .skip {
-    display: none;
-  }
-  #print-root {
-    display: block;
   }
 }

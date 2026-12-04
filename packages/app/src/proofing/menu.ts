@@ -8,6 +8,8 @@
 // replacements, "Ignorer". The same pattern as the style menu:
 // role="menu", arrow keys, Escape, focus back in the document.
 
+import type { Scope } from '../scope'
+
 const SUGGESTIONS = 5
 
 export interface SpellMenuOptions {
@@ -29,24 +31,28 @@ export interface SpellMenuOptions {
 }
 
 export class SpellMenu {
+  private readonly scope: Scope
+
   readonly el = document.createElement('div')
   private onClose: (() => void) | null = null
 
-  constructor() {
+  constructor(scope: Scope) {
+    this.scope = scope
     const el = this.el
     el.className = 'spell-menu'
-    el.id = 'spell-menu'
+    el.id = scope.id('spell-menu')
     el.setAttribute('role', 'menu')
     el.setAttribute('aria-label', 'Stavekontrol')
     el.hidden = true
-    document.body.append(el)
+    scope.root.append(el)
+    scope.onDispose(() => el.remove())
     el.addEventListener('keydown', (e) => this.onKey(e))
-    addEventListener('pointerdown', (e) => {
+    scope.on(scope.window, 'pointerdown', (e) => {
       if (!el.hidden && !el.contains(e.target as Node)) this.close(false)
     })
-    addEventListener('blur', () => this.close(false))
-    addEventListener('scroll', () => this.close(false), { capture: true, passive: true })
-    addEventListener('resize', () => this.close(false))
+    scope.on(scope.window, 'blur', () => this.close(false))
+    scope.on(scope.window, 'scroll', () => this.close(false), { capture: true, passive: true })
+    scope.on(scope.window, 'resize', () => this.close(false))
   }
 
   get isOpen(): boolean {
@@ -107,7 +113,7 @@ export class SpellMenu {
     this.buttons()[0]?.focus()
     void o.suggest(SUGGESTIONS).then((words) => {
       if (this.el.hidden || !list.isConnected) return
-      const focusedAtTop = document.activeElement === this.buttons()[0]
+      const focusedAtTop = this.scope.document.activeElement === this.buttons()[0]
       if (words.length === 0) {
         note.textContent = 'Ingen forslag'
         return
@@ -132,7 +138,7 @@ export class SpellMenu {
 
   private onKey(e: KeyboardEvent): void {
     const bs = this.buttons()
-    const i = bs.indexOf(document.activeElement as HTMLButtonElement)
+    const i = bs.indexOf(this.scope.document.activeElement as HTMLButtonElement)
     const n = bs.length
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()

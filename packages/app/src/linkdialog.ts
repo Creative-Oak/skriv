@@ -10,8 +10,9 @@
 // (`check_href`: http, https, mailto and #bookmark; `javascript:` and other
 // schemes are refused); the dialog only says why in Danish.
 
-import { announce } from './a11y'
+import type { Announce } from './a11y'
 import type { Editing } from './editing'
+import type { Scope } from './scope'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled)'
 
@@ -23,10 +24,12 @@ const WHY = {
 } as const
 
 export function linkDialog(
+  scope: Scope,
+  announce: Announce,
   getEditing: () => Editing | null,
   fallback: () => void,
 ): { open(): void } {
-  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
   const dlg = $<HTMLDialogElement>('link-dialog')
   const form = $<HTMLFormElement>('link-form')
   const error = $('link-error')
@@ -66,6 +69,7 @@ export function linkDialog(
   })
 
   $('link-cancel').addEventListener('click', () => dlg.close())
+  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
   remove.addEventListener('click', () => {
     const ed = getEditing()
     const t = start
@@ -84,7 +88,7 @@ export function linkDialog(
     const first = items[0]
     const last = items[items.length - 1]
     if (!first || !last) return
-    const at = document.activeElement
+    const at = scope.document.activeElement
     if (e.shiftKey && (at === first || !dlg.contains(at))) {
       e.preventDefault()
       last.focus()
@@ -113,7 +117,7 @@ export function linkDialog(
         announce('Her kan der ikke indsættes et link')
         return
       }
-      opener = document.activeElement as HTMLElement | null
+      opener = scope.document.activeElement as HTMLElement | null
       start = ed.linkTarget()
       error.hidden = true
       error.textContent = ''
@@ -128,7 +132,7 @@ export function linkDialog(
       dlg.showModal()
       // Text first where there is none to prefill from the selection; else the address.
       ;(start.text && !start.several ? href : text.disabled ? href : text).focus()
-      if (document.activeElement === href) href.select()
+      if (scope.document.activeElement === href) href.select()
     },
   }
 }

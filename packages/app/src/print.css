@@ -1,0 +1,70 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* Print and save as PDF: the pages are drawn again into [data-skriv-print]
+   (print.ts), one box per page at its own size; nothing of the app is
+   printed. The container is a child of <body>, outside the editor's root,
+   and is put in the page only while printing, together with this sheet:
+   so these rules are not scoped to the root like style.css, and every one
+   of them starts with the container's attribute. While it is there, everything
+   else in <body> is not printed. */
+[data-skriv-print] {
+  display: none;
+}
+[data-skriv-print] .print-page {
+  position: relative;
+  overflow: hidden;
+  margin: 0;
+  background: #fff;
+  color: #111;
+  break-after: page;
+  break-inside: avoid;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+[data-skriv-print] .print-page:last-child {
+  break-after: auto;
+}
+[data-skriv-print] .r,
+[data-skriv-print] .lbl {
+  position: absolute;
+  white-space: pre;
+  line-height: 1;
+}
+[data-skriv-print] .lbl {
+  text-align: right;
+}
+[data-skriv-print] .note-rule {
+  position: absolute;
+  background: #111;
+}
+[data-skriv-print] img {
+  position: absolute;
+  max-width: none;
+}
+[data-skriv-print] > .print-page > svg.cells {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+@media print {
+  html,
+  body {
+    /* biome-ignore lint/complexity/noImportantStyles: the host page's own sizing must not cut the pages off. */
+    height: auto !important;
+    /* biome-ignore lint/complexity/noImportantStyles: as above. */
+    overflow: visible !important;
+    /* biome-ignore lint/complexity/noImportantStyles: as above. */
+    background: #fff !important;
+  }
+  body > :not([data-skriv-print]) {
+    /* biome-ignore lint/complexity/noImportantStyles: the host's own display rules must not bring it back. */
+    display: none !important;
+  }
+  [data-skriv-print] {
+    display: block;
+  }
+}

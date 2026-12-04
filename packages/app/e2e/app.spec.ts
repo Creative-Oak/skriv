@@ -568,6 +568,32 @@ test.describe('view', () => {
     await expect(page.locator('#toggle-outline')).toHaveAttribute('aria-pressed', 'false')
     expect(await app.outline.count()).toBe(1)
   })
+
+  test('the outline floats: toggling it never moves or resizes the page', async ({ app, page }) => {
+    await app.open(LETTER)
+    const box = () => page.locator('#doc').boundingBox()
+    const open = await box()
+    await page.locator('#toggle-outline').click()
+    expect(await box()).toEqual(open)
+    await page.locator('#toggle-outline').click()
+    expect(await box()).toEqual(open)
+    // Bare on the canvas where there is room, a card over the page when not.
+    await expect(page.locator('#outline')).not.toHaveClass(/over/)
+    await page.setViewportSize({ width: 900, height: 800 })
+    await expect(page.locator('#outline')).toHaveClass(/over/)
+  })
+
+  test('every dialog closes with its X ("Luk") and with Escape', async ({ app, page }) => {
+    await app.open(LETTER)
+    const keys = page.locator('#keys-dialog')
+    await page.keyboard.press(`${MOD}+/`)
+    await expect(keys).toBeVisible()
+    await keys.getByRole('button', { name: 'Luk', exact: true }).click()
+    await expect(keys).toBeHidden()
+    await page.keyboard.press(`${MOD}+/`)
+    await page.keyboard.press('Escape')
+    await expect(keys).toBeHidden()
+  })
 })
 
 test.describe('page styles, headers and footers', () => {
