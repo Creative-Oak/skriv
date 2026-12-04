@@ -1,0 +1,112 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+   License, v. 2.0. If a copy of the MPL was not distributed with this
+   file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* Other people in the document. The sync service gives each person an index
+   into these twelve; every one holds white text at 4.5:1 or better, so the
+   name flag reads. Restyle by overriding the variables. */
+:root {
+  --collab-0: #b3261e;
+  --collab-1: #1565c0;
+  --collab-2: #2e7d32;
+  --collab-3: #8e24aa;
+  --collab-4: #bf360c;
+  --collab-5: #00695c;
+  --collab-6: #ad1457;
+  --collab-7: #4527a0;
+  --collab-8: #6d5d00;
+  --collab-9: #5d4037;
+  --collab-10: #0b6a8f;
+  --collab-11: #37474f;
+  --collab-flag-text: #fff;
+  --collab-selection-alpha: 22%;
+}
+
+.overlay .remote-caret {
+  position: absolute;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--who);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.overlay .remote-flag {
+  position: absolute;
+  left: -1px;
+  bottom: 100%;
+  padding: 0 4px;
+  border-radius: 3px 3px 3px 0;
+  background: var(--who);
+  color: var(--collab-flag-text);
+  font: 600 11px / 16px var(--font-ui, system-ui, sans-serif);
+  white-space: nowrap;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.overlay .remote-sel {
+  position: absolute;
+  background: color-mix(in srgb, var(--who) var(--collab-selection-alpha), transparent);
+  pointer-events: none;
+}
+
+/* Who else is here, for a screen reader (the overlay itself is hidden from it). */
+.collab-people {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The version history. */
+dialog.versions {
+  min-width: min(28rem, 92vw);
+  max-width: 92vw;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--line, #8888);
+  border-radius: 8px;
+  background: var(--paper, Canvas);
+  color: var(--ink, CanvasText);
+  font: inherit;
+}
+dialog.versions::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+dialog.versions h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.1rem;
+}
+dialog.versions ul {
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+  max-height: 50vh;
+  overflow: auto;
+}
+dialog.versions li {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line, #8883);
+}
+dialog.versions li:first-child {
+  border-top: 0;
+}
+dialog.versions .who {
+  display: block;
+  font-size: 0.85em;
+  opacity: 0.85;
+}
+dialog.versions .row-buttons,
+dialog.versions .confirm {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+}
