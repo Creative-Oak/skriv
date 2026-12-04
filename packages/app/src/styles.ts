@@ -7,10 +7,5 @@
 // `skriv.css`. All of them are scoped to `.skriv-root` when built
 // (`scripts/css-scope.mjs`).
 
-// The chrome's typeface (IBM Plex Sans, SIL OFL 1.1), Latin only, in the
-// three weights the chrome uses.
-import '@fontsource/ibm-plex-sans/latin-400.css'
-import '@fontsource/ibm-plex-sans/latin-500.css'
-import '@fontsource/ibm-plex-sans/latin-600.css'
 import './style.css'
 import './root.css'

@@ -106,7 +106,7 @@ from the npm registry metadata.
 Tooling: `@biomejs/biome` (MIT OR Apache-2.0), `typescript`
 (Apache-2.0), `vitest` (MIT). `packages/app` adds `vite` 8.3.8 (MIT) for its
 dev server and build; its runtime dependencies are `@skriv/core`,
-`@skriv/proofing` and `@fontsource/ibm-plex-sans` (below).
+`@skriv/proofing` and the interface font (below).
 
 ## Core size (verified 2026-11-18)
 
@@ -125,9 +125,14 @@ only gets shorter. The app's build compresses with Node's built-in `zlib`
 
 ## The app's UI font (verified 2026-12-04)
 
-| Dependency | Licence | Used by |
+| Font | Licence | Used by |
 |---|---|---|
-| `@fontsource/ibm-plex-sans` 5.3.0 (IBM Plex Sans, Latin, 400/500/600) | SIL OFL 1.1 | `packages/app`: the interface font, bundled by Vite (the document is still drawn in Liberation) |
+| Instrument Sans, Latin and Latin Extended subsets, variable weight 400 to 700 (`packages/app/src/fonts/instrument-sans-latin*.woff2`, the files Birk serves; © The Instrument Sans Project Authors, https://github.com/Instrument/instrument-sans) | SIL OFL 1.1 | `packages/app`: the interface font, bundled by Vite, so the chrome matches Birk's Daylight (the document is still drawn in Liberation) |
+
+It replaces `@fontsource/ibm-plex-sans` 5.3.0 (also OFL), which is no longer a
+dependency. Familjen Grotesk (dialog titles) and IBM Plex Mono (keys) are named
+in the CSS through Birk's tokens but not shipped: where the page lacks them the
+fallbacks apply.
 
 ## Phase 1, milestone 2: editing (verified 2026-11-18)
 
