@@ -15,6 +15,7 @@ import '@fontsource/ibm-plex-sans/latin-600.css'
 import './style.css'
 import { announce, keysDialog, regions } from './a11y'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
+import type { CollabHandle, ConnectionState, EditorContext } from './collab-api'
 import {
   type Align,
   Doc,
@@ -48,6 +49,7 @@ import { Proofing } from './proofing'
 import { LANGUAGE_CHOICES, languageLabel, ticked } from './proofing/language'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
 import type { Stored } from './store'
+import { startTabs, type Tabs } from './tabs'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -76,6 +78,7 @@ const ui = {
   recent: $('recent'),
   recentList: $('recent-list'),
   stLocal: $('st-local'),
+  stCollab: $('st-collab'),
   error: $('error'),
   doc: $('doc'),
   stPage: $('st-page'),
@@ -316,12 +319,92 @@ async function open(
     })
   editing.focus()
   local.begin({ name, title, odt: bytes, handle: h, restored })
+  startTabSync()
   setSaved(!session.edited())
   updateUndo()
   onScroll()
   // The page is up: now the faces it did not need, then the dictionaries.
   core.fonts.startBackground()
   return true
+}
+
+// -------------------------------------------------------- co-editing
+
+/** Listeners for `EditorContext.onLocalUpdate` and `onSelectionChange` (see `collab-api.ts`). */
+const editListeners = new Set<() => void>()
+const selectionListeners = new Set<() => void>()
+const disposers: (() => void)[] = []
+let tabs: Tabs | null = null
+let collab: CollabHandle | null = null
+
+/** What the sync may use of the editor (the one `collab.ts` and `tabs.ts` are written against). */
+function collabContext(): EditorContext {
+  return {
+    session,
+    doc: () => current,
+    overlay,
+    applyRemote: (out) => editing?.applyRemote(out),
+    selection: () => ({
+      anchor: editing?.anchor ?? [0, 0],
+      head: editing?.head ?? [0, 0],
+    }),
+    select: (anchor, head = anchor, scroll = true) => editing?.select(anchor, head, false, scroll),
+    onSelectionChange(fn) {
+      selectionListeners.add(fn)
+      return () => selectionListeners.delete(fn)
+    },
+    onLocalUpdate(fn) {
+      editListeners.add(fn)
+      return () => editListeners.delete(fn)
+    },
+    setReadOnly(on) {
+      if (editing) editing.readOnly = on
+    },
+    get readOnly() {
+      return editing?.readOnly ?? false
+    },
+    onDispose: (fn) => disposers.push(fn),
+    announce,
+    setConnectionState: showConnection,
+  }
+}
+
+function showConnection(state: ConnectionState, text: string): void {
+  ui.stCollab.hidden = false
+  ui.stCollab.textContent = text
+  ui.stCollab.dataset.state = state
+}
+
+/** Tabs of this browser with the same document open merge their edits (`tabs.ts`). */
+function startTabSync(): void {
+  for (const f of disposers.splice(0)) f()
+  tabs?.stop()
+  tabs = null
+  collab = null
+  if (!editing) return
+  // Development and tests: `?collab=ws://…` joins a sync service (the embed
+  // does this through `options.collab`; see `collab.ts`).
+  const url = import.meta.env.DEV ? new URLSearchParams(location.search).get('collab') : null
+  if (url) {
+    const q = new URLSearchParams(location.search)
+    void import('./collab').then(({ startCollab }) => {
+      collab = startCollab(collabContext(), {
+        connect: async () => ({ url, readOnly: q.get('ro') === '1' }),
+        user: { id: q.get('user') ?? 'u', name: q.get('name') ?? 'Jeg', color: '#1565c0' },
+      })
+      if (import.meta.env.DEV) Object.assign(window, { skrivCollab: collab })
+    })
+    return
+  }
+  // The key is known once the record is settled (see `Local.docKey`).
+  const opened = current
+  void local.docKey().then((key) => {
+    if (!key || current !== opened || tabs) return
+    tabs = startTabs(collabContext(), key, {
+      onSaved: () => local.baseChanged(),
+      onShared: () => local.shared(),
+    })
+  })
 }
 
 /** The start screen's "Fortsæt med …" and "Seneste dokumenter", from the browser copy. */
@@ -421,6 +504,9 @@ function showError(msg: string): void {
 // ------------------------------------------------------------- editing
 
 const REFUSALS: Record<string, string> = {
+  'read-only': 'Du kan kun læse dette dokument.',
+  "the document changed since; the earlier steps can't be undone":
+    'Andre har ændret dokumentet, så de ældre trin kan ikke fortrydes.',
   "lists in tables can't be made here yet": 'Lister i tabeller kan ikke laves endnu.',
   "the first item can't go a level in": 'Det første punkt i en liste kan ikke rykkes ind.',
   "this part of the document can't be edited yet":
@@ -513,6 +599,7 @@ function host() {
       setSaved(false)
       local.edited()
       updateUndo()
+      for (const f of editListeners) f()
       const doc = current
       if (!doc) return
       proofing.onEdit(touched, out.caret)
@@ -536,7 +623,10 @@ function host() {
       if (msg) note(msg)
     },
     save: () => void save(),
-    selection: () => schedulePill(),
+    selection: () => {
+      schedulePill()
+      for (const f of selectionListeners) f()
+    },
     announce,
     pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
   }
@@ -1133,6 +1223,7 @@ const FILE_ITEMS: [id: string, label: string, needsDoc: boolean][] = [
   ['save', 'Gem', true],
   ['docx', 'Gem som Word-dokument (.docx)', true],
   ['odt', 'Gem som ODT', true],
+  ['versions', 'Versionshistorik…', true],
   ['print', 'Udskriv…', true],
   ['pdf', 'Gem som PDF…', true],
   ['keys', 'Tastaturgenveje', false],
@@ -1153,27 +1244,30 @@ function openFileMenu(): void {
   closeFormat(false)
   closeTable(false)
   ui.fileMenu.replaceChildren(
-    ...FILE_ITEMS.map(([id, label, needsDoc]) => {
-      const b = document.createElement('button')
-      b.type = 'button'
-      b.setAttribute('role', 'menuitem')
-      b.dataset.op = id
-      b.textContent = label
-      b.disabled = needsDoc && !current
-      b.addEventListener('click', () => {
-        closeFile(false)
-        if (id === 'keys') {
-          keys.open()
-          return
-        }
-        if (id === 'open') void pick()
-        else if (id === 'save') void save()
-        else if (id === 'docx' || id === 'odt') saveAs(id)
-        else void printDocument(id === 'pdf')
-        if (id !== 'open') editing?.focus()
-      })
-      return b
-    }),
+    ...FILE_ITEMS.filter(([id]) => id !== 'versions' || collab?.openVersions).map(
+      ([id, label, needsDoc]) => {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.setAttribute('role', 'menuitem')
+        b.dataset.op = id
+        b.textContent = label
+        b.disabled = needsDoc && !current
+        b.addEventListener('click', () => {
+          closeFile(false)
+          if (id === 'keys') {
+            keys.open()
+            return
+          }
+          if (id === 'versions') collab?.openVersions?.()
+          else if (id === 'open') void pick()
+          else if (id === 'save') void save()
+          else if (id === 'docx' || id === 'odt') saveAs(id)
+          else void printDocument(id === 'pdf')
+          if (id !== 'open') editing?.focus()
+        })
+        return b
+      },
+    ),
   )
   ui.fileMenu.hidden = false
   ui.fileBtn.setAttribute('aria-expanded', 'true')
@@ -1612,6 +1706,7 @@ async function save(): Promise<void> {
       setSaved(true)
       announce('Gemt')
       local.saved(odt, handle, session.rebased())
+      tabs?.saved()
       return
     } catch {
       // Fall through to a download.
@@ -1621,6 +1716,7 @@ async function save(): Promise<void> {
   setSaved(true, 'Gemt som download')
   announce('Gemt som download')
   local.saved(odt, null, session.rebased())
+  tabs?.saved()
 }
 
 function download(blob: Blob, name: string): void {
