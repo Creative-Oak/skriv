@@ -1603,6 +1603,71 @@ impl Builder<'_> {
     }
 }
 
+/// A frame's rotation in degrees clockwise, 0 to 360 (0 for none): skriv's
+/// `skriv:rotate`, or the angle of the `rotate` in ODF's `draw:transform`
+/// (radians, counter-clockwise: LibreOffice writes `translate (-cx -cy) rotate
+/// (a) translate (cx cy)`, turning the frame about its centre).
+pub fn frame_rotation(f: &Frame) -> f32 {
+    let deg = if let Some(v) = f.attrs.get("skriv:rotate") {
+        v.trim().parse::<f32>().unwrap_or(0.0)
+    } else if let Some(t) = f.attrs.get("draw:transform") {
+        t.find("rotate")
+            .and_then(|i| {
+                let rest = t[i + 6..].trim_start().strip_prefix('(')?;
+                let num = rest.split(')').next()?.trim();
+                num.parse::<f32>().ok()
+            })
+            .map_or(0.0, |rad| -rad.to_degrees())
+    } else {
+        0.0
+    };
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let d = deg.rem_euclid(360.0);
+    // Within a thousandth of a degree of none is none.
+    if d < 0.001 || d > 359.999 { 0.0 } else { d }
+}
+
+/// What a frame trims off its picture: `skriv:crop` (four fractions, top right
+/// bottom left) wins over the graphic style's `fo:clip="rect(top, right,
+/// bottom, left)"` (lengths on the picture at its natural size).
+pub fn frame_clip<'a>(f: &Frame, gp: impl Fn(&str) -> Option<&'a str>) -> Option<input::Clip> {
+    let nonzero = |v: [f32; 4]| v.iter().any(|x| x.abs() > 1e-6);
+    if let Some(c) = f.attrs.get("skriv:crop") {
+        let v: Vec<f32> = c
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        return match v[..] {
+            [t, r, b, l] if nonzero([t, r, b, l]) => Some(input::Clip::Frac([t, r, b, l])),
+            _ => None,
+        };
+    }
+    let c = gp("fo:clip")?;
+    let inner = c
+        .trim()
+        .strip_prefix("rect")?
+        .trim()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let v: Vec<f32> = inner
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|x| !x.is_empty())
+        .map(|x| {
+            if x == "auto" {
+                0.0
+            } else {
+                length(x).unwrap_or(0.0)
+            }
+        })
+        .collect();
+    match v[..] {
+        [t, r, b, l] if nonzero([t, r, b, l]) => Some(input::Clip::Len([t, r, b, l])),
+        _ => None,
+    }
+}
+
 /// The `ord` of the first captioned picture of a paragraph: past any real one,
 /// so it names no picture the editor can change.
 pub const CAPTION_ORD: usize = 1 << 20;
@@ -1717,18 +1782,49 @@ impl Builder<'_> {
         {
             anchor = ImgAnchor::Page;
         }
-        let x = if float.is_some() { XPos::Center } else { match hpos {
-            Some("center") => XPos::Center,
-            Some("right" | "outside") => XPos::End,
-            Some("left" | "inside") => XPos::From(0.0),
-            _ => XPos::From(off("svg:x")),
-        } };
-        let y = if float.is_some() { YPos::From(0.0) } else { match vpos {
-            Some("middle") => YPos::Middle,
-            Some("bottom") => YPos::End,
-            Some("top") => YPos::From(0.0),
-            _ => YPos::From(off("svg:y")),
-        } };
+        let x = if float.is_some() {
+            XPos::Center
+        } else {
+            match hpos {
+                Some("center") => XPos::Center,
+                Some("right" | "outside") => XPos::End,
+                Some("left" | "inside") => XPos::From(0.0),
+                _ => XPos::From(off("svg:x")),
+            }
+        };
+        let y = if float.is_some() {
+            YPos::From(0.0)
+        } else {
+            match vpos {
+                Some("middle") => YPos::Middle,
+                Some("bottom") => YPos::End,
+                Some("top") => YPos::From(0.0),
+                _ => YPos::From(off("svg:y")),
+            }
+        };
+        // Turned: the layout works with the bounding box of the turned picture, the
+        // way LibreOffice does (measured: the frame's centre stays where the unturned
+        // frame stood, and the text goes round the box).
+        let rot = frame_rotation(f);
+        let mut look = input::Look {
+            clip: frame_clip(f, |a| gp(a)),
+            ..input::Look::default()
+        };
+        let (mut w, mut h) = (w, h);
+        let (mut x, mut y) = (x, y);
+        if rot != 0.0 {
+            let (bw, bh) = input::Look::bounds(rot, w, h);
+            look.rot = rot;
+            look.pw = w;
+            look.ph = h;
+            if let XPos::From(v) = x {
+                x = XPos::From(v + (w - bw) / 2.0);
+            }
+            if let YPos::From(v) = y {
+                y = YPos::From(v + (h - bh) / 2.0);
+            }
+            (w, h) = (bw, bh);
+        }
         let x_page = float.is_none()
             && (matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
                 || anchor == ImgAnchor::Page && hrel != Some("page-content"));
@@ -1746,15 +1842,19 @@ impl Builder<'_> {
             y,
             y_page,
             reserve: anchor == ImgAnchor::Para && (float.is_some() || wrap != Some("run-through")),
-            wrap: if float.is_some() { input::Wrap::None } else { match wrap {
-                Some("left") => input::Wrap::Left,
-                Some("right") => input::Wrap::Right,
-                Some("parallel") => input::Wrap::Parallel,
-                Some("dynamic") => input::Wrap::Dynamic,
-                Some("biggest") => input::Wrap::Biggest,
-                Some("run-through") => input::Wrap::RunThrough,
-                _ => input::Wrap::None,
-            } },
+            wrap: if float.is_some() {
+                input::Wrap::None
+            } else {
+                match wrap {
+                    Some("left") => input::Wrap::Left,
+                    Some("right") => input::Wrap::Right,
+                    Some("parallel") => input::Wrap::Parallel,
+                    Some("dynamic") => input::Wrap::Dynamic,
+                    Some("biggest") => input::Wrap::Biggest,
+                    Some("run-through") => input::Wrap::RunThrough,
+                    _ => input::Wrap::None,
+                }
+            },
             margin: if skriv_wrap == Some("square") {
                 [0.0, input::WRAP_MARGIN, 0.0, input::WRAP_MARGIN]
             } else if skriv_wrap.is_some() || float.is_some() {
@@ -1780,6 +1880,7 @@ impl Builder<'_> {
                 None => format!("{href}|{}", f.attrs.get("draw:name").unwrap_or("")),
             },
             hidden: false,
+            look,
             href: href.to_owned(),
             alt: f.alt_text().unwrap_or("").to_owned(),
             ord: 0,

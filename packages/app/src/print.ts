@@ -13,6 +13,7 @@
 
 import type { Doc, Line, PageImage, Run } from './core'
 import { cellsSvg, PX, PX_100, runLook, setScale } from './geometry'
+import { imageStyle } from './picbox'
 import printCss from './print.css?inline'
 import type { Scope } from './scope'
 
@@ -66,7 +67,7 @@ function imageEl(doc: Doc, im: PageImage): HTMLImageElement | null {
   el.src = src
   el.alt = ''
   if (im.f) el.classList.add('front')
-  el.style.cssText = `left:${px(im.x)};top:${px(im.y)};width:${px(im.w)};height:${px(im.h)}`
+  el.style.cssText = imageStyle(im, PX_100)
   return el
 }
 

@@ -961,6 +961,14 @@ impl Ctx {
         let name = doc_pr
             .and_then(|p| p.attr("name"))
             .map_or_else(|| format!("Image{id}"), str::to_owned);
+        // A turned picture: `wp:extent` and the shape's `a:ext` are its own (unturned)
+        // size; the room the turn takes is `wp:effectExtent`.
+        let xfrm = holder.find("a:xfrm");
+        let (cx, cy) = xfrm
+            .and_then(|x| x.child("a:ext"))
+            .and_then(|e| Some((e.int("cx")?, e.int("cy")?)))
+            .filter(|(x, y)| *x > 0 && *y > 0)
+            .unwrap_or((cx, cy));
         let (w, h) = (emu_to_len(cx), emu_to_len(cy));
         let mut at: Vec<(String, String)> = Vec::new();
         let mut gprops: Vec<(String, String)> = Vec::new();
@@ -1073,6 +1081,23 @@ impl Ctx {
                 {
                     a.1 = "char".into();
                 }
+            }
+        }
+        // Trimmed (`a:srcRect`, thousandths of a percent of the picture: left, top,
+        // right, bottom) and turned (`a:xfrm rot`, sixty-thousandths of a degree,
+        // clockwise): skriv's own attributes, which the layout reads before any ODF
+        // form (the picture's natural size isn't known here).
+        if let Some(r) = holder.find("a:srcRect") {
+            let f = |a: &str| (r.int(a).unwrap_or(0).clamp(0, 95_000) as f64) / 100_000.0;
+            let (l, t, rr, b) = (f("l"), f("t"), f("r"), f("b"));
+            if l + t + rr + b > 0.0 && l + rr < 0.98 && t + b < 0.98 {
+                attrs.push(("skriv:crop".into(), format!("{t} {rr} {b} {l}")));
+            }
+        }
+        if let Some(rot) = xfrm.and_then(|x| x.int("rot")) {
+            let deg = (rot as f64 / 60_000.0).rem_euclid(360.0);
+            if deg != 0.0 {
+                attrs.push(("skriv:rotate".into(), format!("{deg}")));
             }
         }
         attrs.extend(at);

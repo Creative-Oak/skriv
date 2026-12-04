@@ -444,6 +444,7 @@ mod images {
             chip: false,
             key: String::new(),
             hidden: false,
+            look: Default::default(),
             front: false,
         }
     }
@@ -1437,6 +1438,7 @@ mod split_and_wrap {
             chip: false,
             key: String::new(),
             hidden: false,
+            look: Default::default(),
             front: false,
         });
         doc
@@ -1806,6 +1808,7 @@ mod floats {
             chip: false,
             key: String::new(),
             hidden: false,
+            look: Default::default(),
             front: false,
         }
     }

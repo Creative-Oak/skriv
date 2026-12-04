@@ -3,8 +3,9 @@
 **Status: floats and wrap in the layout and the saved files (measured against
 LibreOffice), the placement menu, moving and nudging, the anchor chip, the
 clipboard (the picture travels, plain text has a token) and the co-editing rule
-are built (2026-12-04). Crop and rotate, shapes and text boxes with text drawn
-in them: not yet (phase 5); see the end.**
+are built (2026-12-04). Crop and rotate pictures are built (2026-12-04, see
+"Crop and rotate"). Shapes and text boxes with text drawn in them: not yet; see
+the end.**
 
 ## What a picture can be
 
@@ -191,6 +192,84 @@ the repo's element-order checker, not in Word):**
 * A frame with `skriv:wrap` and an anchor on a character or the page is read
   back from DOCX as anchored to the paragraph.
 
+## Crop and rotate
+
+Both are options of a selected picture: the **Beskær** button on its bar and the
+entries **Beskær**, **Nulstil beskæring**, **Rotér 90° til venstre**, **Rotér 90°
+til højre** and **Rotation…** (a dialog with a free angle) in the Placering menu.
+Each is one undo step, synced, and absent in a read-only editor.
+
+**Crop mode.** The whole picture is shown dimmed with a window on the part that stays
+(`crop.ts`). A handle on each edge: drag it, or Tab to it and use the arrow keys (the
+arrow that points into the picture trims that edge, the other gives it back; 1 % of the
+picture, Shift 10 %). Enter or a click outside applies, Escape cancels. The picture keeps
+its scale: the frame shrinks by what is cut, and its untrimmed part stays where it was
+(a frame with an offset from its anchor moves with the left and top edge). "Beskær" waits
+while the picture is turned (the crop would be in the turned picture's own edges; set the
+rotation to 0° first). The handles are `role="slider"` with `aria-valuenow` in percent.
+
+**Stored.** Crop is `skriv:crop="top right bottom left"` on the frame (fractions of the
+picture) and rotation `skriv:rotate="deg"` (degrees clockwise): the layout reads these
+before anything else. A file's own forms are read too, and written when skriv saves:
+
+| | ODF (as LibreOffice writes it) | DOCX |
+|---|---|---|
+| crop | `fo:clip="rect(top, right, bottom, left)"` on the frame's graphic style: lengths on the picture at its natural size (its pixels at the resolution it states, else 96 dpi, which is what LibreOffice takes it for). Saving writes one automatic style per distinct crop (`<base>Clip<hash>`, a copy of the frame's own style plus `fo:clip`) | `a:srcRect l t r b` in thousandths of a percent, between `a:blip` and `a:stretch` (CT_BlipFillProperties) |
+| rotation | `draw:transform="translate (-cx -cy) rotate (a) translate (cx cy)"`, `a` in radians counter-clockwise from 0 to 2 pi (so 30° clockwise is 5.7596), `(cx, cy)` the frame's centre in the coordinates of `svg:x`/`svg:y` (0 when the frame has no offset) | `a:xfrm rot` in 60000ths of a degree clockwise; `wp:extent` and `a:ext` are the unturned size, `wp:effectExtent` the room the turn takes on each side |
+
+`svg:width` and `svg:height` are the cropped, unturned frame in both. A file saved
+untouched is byte for byte as it was (`fo:clip` and `draw:transform` are read, not
+rewritten), and one that skriv edits keeps the file's own crop unless it is changed.
+
+**Layout.** A turned picture is laid out as the bounding box of the turned frame
+(`Look::bounds`): that is the box the text goes round and the float rules measure, and the
+box the selection frame and the bar stand at; the picture is drawn inside it at its own size,
+turned about the box's centre (`PlacedImage::look`, `imageStyle` in `picbox.ts`, shared by the
+view and the print drawing). The centre of the box is where the unturned frame stood.
+A cropped picture is drawn whole, scaled up so the part that stays fills the frame, and
+clipped to the frame (`clip-path`), so the view, the print and the PDF are one drawing.
+A turned float is saved with its frame `(h' - h) / 2` lower (`vertical-pos=from-top`) so that
+LibreOffice, which turns the frame where the style puts it, shows the box where skriv does
+(not done for a float at the foot of a page).
+
+### What LibreOffice does (measured)
+
+Files made by skriv (`dump_crop_samples`, an ignored test), converted with
+`soffice --headless --convert-to pdf` (LibreOffice 24.2); the bounding box of the picture's
+coloured pixels (the picture is a 200 by 100 pixel PNG with a 4 pixel black frame, 150 by 75 pt,
+drawn 150 by 75 pt) from `pdftoppm -r 144`, against skriv's box less that frame (points):
+
+| Case | skriv box (centre) | LibreOffice box (centre) |
+|---|---|---|
+| crop top 10 %, right 0, bottom 20 %, left 25 % | x 426.1 to 538.6, y 164.9 to 217.4 | x 426.0 to 536.0 (the black frame stays at the right), y 164.5 to 217.5 |
+| turned 30° | centre 463.6, 194.9; box 167.4 x 140.0 | centre 463.8, 195.0; coloured 159.5 x 132.0 (skriv's 167.4 x 140.0 less the frame: 159.5 x 132.1) |
+| turned 90° | centre 463.6, 194.9; box 75.0 x 150.0 | centre 463.8, 194.8; coloured 69.5 x 144.5 |
+| turned 30°, float | centre 297.7, 227.4 | centre 297.8, 227.5 |
+| crop left and right 20 %, turned 330° | centre 463.6, 194.9; box 115.4 x 110.0 | centre 463.8, 195.0; coloured 112.5 x 105.0 (skriv: 112.5 x 105.0 less the frame) |
+
+Everything within 0.5 pt. The text goes round the same box: lines beside the turned
+picture end at the box's left edge less 0.3 cm in both (371.4 in skriv; LibreOffice's longest
+line ends at 371.14). Lines
+that differ are a few tenths of a point of font width (a word that just fits in one and not in
+the other), as before. Measured from LibreOffice's own files: the angle in `draw:transform` is
+counter-clockwise (the top right corner of a picture written as `rotate (0.5236)` is the
+highest), the rotation centre is the unturned frame's, an unturned frame's position comes from
+`svg:x`/`svg:y` or its style whether or not it is turned, and a frame with `style:wrap=none`
+at the top of its paragraph has the paragraph's text start below the **turned** box (measured on a
+hand-made file: 36.8 pt lower for a 150 by 75 pt picture turned 30°, which is (h' - h) / 2, so the
+box's bottom is centre + h' / 2). For a turned float skriv's text below it was not measured against
+LibreOffice (only the picture's place, above).
+
+### DOCX caveats
+
+Checked against ECMA-376 and the repo's element-order checker, not in Word:
+`wp:extent` is written as the unturned size and `wp:effectExtent` as the room the turn takes,
+which is how the standard describes them (assumed, not seen in a Word file); the
+crop is read from `a:srcRect` only when its values are in 0 to 95 %; negative values (a
+picture padded out, as Word allows) are ignored. A file saved from ODF to DOCX with a crop
+that only has `fo:clip` (no `skriv:crop`) loses the crop in the DOCX: the writer has no picture
+sizes. (A file edited in skriv always has `skriv:crop` beside it.)
+
 ## Tests
 
 * `crates/layout/tests/engine.rs` `floats::` (7): fits stays; does not fit goes
@@ -205,6 +284,14 @@ the repo's element-order checker, not in Word):**
 * `crates/editor/src/tests/chip.rs` (6): the chip on the clipboard, cut and paste, copy
   and paste, the token, a field is not a picture, co-edited paste.
 * `crates/editor/src/tests/captions.rs` (3): see Caption-ready.
+* `crates/editor/src/tests/crop.rs` (8): crop keeps the scale; one undo step each; the box
+  of a turned picture and the text round it; the saved `fo:clip` and `draw:transform`, reopening
+  and saving again changes nothing; a LibreOffice-form file (hand-made and the corpus file
+  `picture-cropped-rotated.odt`) is read and kept; two peers converge.
+* `crates/docx/tests/mapping.rs` `a_crop_and_a_rotation_are_read_and_written`.
+* `packages/app/e2e/crop.spec.ts` (10): drag, arrow keys, Enter, Escape, a click outside, reset,
+  quarter turns and the angle dialog (each one undo step), crop waits while turned, view and print
+  draw the same, axe in light and dark.
 * `packages/app/e2e/floats.spec.ts` (20): default float and chip; each of the eight
   choices with undo and redo; the context menu; nudge; drag; Vis ankre and print;
   delete; the token in text/plain; cut and paste two pages on; the token pasted back

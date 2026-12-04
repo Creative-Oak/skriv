@@ -391,9 +391,9 @@ impl Session {
                 f.texts.extend(page.repeated.texts.iter().cloned());
                 f.images.extend(page.repeated.images.iter().cloned());
                 f.cells.extend(page.repeated.cells.iter().cloned());
-                furniture_json(&f)
+                furniture_json(&f, self.ed.as_ref())
             }
-            _ => furniture_json(&Default::default()),
+            _ => furniture_json(&Default::default(), None),
         }
     }
 
@@ -403,8 +403,8 @@ impl Session {
     /// of its own), or, on the pages after the body, the endnotes.
     pub fn page_notes(&self, index: usize) -> String {
         match (&self.ed, self.pages().pages.get(index)) {
-            (Some(_), Some(page)) => furniture_json(&page.notes),
-            _ => furniture_json(&Default::default()),
+            (Some(_), Some(page)) => furniture_json(&page.notes, self.ed.as_ref()),
+            _ => furniture_json(&Default::default(), None),
         }
     }
 
@@ -417,7 +417,11 @@ impl Session {
         let Some(page) = self.pages().pages.get(index) else {
             return "[]".into();
         };
-        let images: Vec<_> = page.images.iter().map(image_json).collect();
+        let images: Vec<_> = page
+            .images
+            .iter()
+            .map(|i| image_json(i, self.ed.as_ref()))
+            .collect();
         serde_json::Value::from(images).to_string()
     }
 
@@ -1192,6 +1196,48 @@ impl Session {
         self.edit(|e| e.set_picture_alt(flat, ord, text, now))
     }
 
+    /// Trim picture `ord` of paragraph `flat` to the fractions `top`, `right`,
+    /// `bottom`, `left` of the whole picture (one undo step; the frame keeps the
+    /// picture's scale).
+    #[allow(clippy::too_many_arguments)]
+    pub fn crop_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        left: f32,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.crop_picture(flat, ord, [top, right, bottom, left], now))
+    }
+
+    /// Take the crop off a picture (one undo step).
+    pub fn reset_crop(&mut self, flat: usize, ord: usize, now: f64) -> String {
+        self.edit(|e| e.reset_crop(flat, ord, now))
+    }
+
+    /// Turn a picture to `deg` degrees clockwise (one undo step).
+    pub fn rotate_picture(&mut self, flat: usize, ord: usize, deg: f32, now: f64) -> String {
+        self.edit(|e| e.rotate_picture(flat, ord, deg, now))
+    }
+
+    /// Turn a picture by `delta` degrees clockwise (one undo step).
+    pub fn rotate_picture_by(&mut self, flat: usize, ord: usize, delta: f32, now: f64) -> String {
+        self.edit(|e| e.rotate_picture_by(flat, ord, delta, now))
+    }
+
+    /// How far a picture is turned (degrees clockwise) and what is cut off it
+    /// (top, right, bottom, left, fractions): `[deg, t, r, b, l]`.
+    pub fn picture_look(&self, flat: usize, ord: usize) -> Vec<f32> {
+        let Some(e) = self.ed.as_ref() else {
+            return vec![0.0; 5];
+        };
+        let c = e.picture_crop(flat, ord).unwrap_or([0.0; 4]);
+        vec![e.picture_rotation(flat, ord), c[0], c[1], c[2], c[3]]
+    }
+
     /// Insert a picture placed as `mode` (`inline`, `ht`, `hb`, `square`,
     /// `topbottom`, `behind`, `front`; for the last four `anchor` is `char`,
     /// `para` or `page`).
@@ -1239,7 +1285,11 @@ impl Session {
     /// `{mode, anchor}` (see `insert_picture_as`), or `{}` for one placed by
     /// its file's own style.
     pub fn picture_placement(&self, flat: usize, ord: usize) -> String {
-        match self.ed.as_ref().and_then(|e| e.picture_placement(flat, ord)) {
+        match self
+            .ed
+            .as_ref()
+            .and_then(|e| e.picture_placement(flat, ord))
+        {
             Some(p) => {
                 let (mode, anchor) = p.names();
                 json(&serde_json::json!({ "mode": mode, "anchor": anchor }))
@@ -1498,7 +1548,7 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
     })
 }
 
-fn furniture_json(f: &skriv_layout::Furniture) -> String {
+fn furniture_json(f: &skriv_layout::Furniture, ed: Option<&skriv_editor::Editor>) -> String {
     let lines: Vec<_> = f
         .lines
         .iter()
@@ -1524,15 +1574,23 @@ fn furniture_json(f: &skriv_layout::Furniture) -> String {
         })
         .collect();
     // A second anchor of a picture anchored twice has no size: not drawn.
-    let images: Vec<_> = f.images.iter().filter(|i| i.w > 0.0 || i.h > 0.0).map(image_json).collect();
+    let images: Vec<_> = f
+        .images
+        .iter()
+        .filter(|i| i.w > 0.0 || i.h > 0.0)
+        .map(|i| image_json(i, ed))
+        .collect();
     serde_json::json!({
         "lines": lines, "images": images, "cells": f.cells, "rule": f.rule,
     })
     .to_string()
 }
 
-fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {
-    serde_json::json!({
+fn image_json(
+    i: &skriv_layout::PlacedImage,
+    ed: Option<&skriv_editor::Editor>,
+) -> serde_json::Value {
+    let mut v = serde_json::json!({
         "id": i.id, "o": i.ord, "t": i.at, "p": if i.para == skriv_layout::FURNITURE { -1 } else { i.para as i64 },
         "a": match i.anchor {
             skriv_layout::input::ImgAnchor::AsChar => "char",
@@ -1542,7 +1600,19 @@ fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {
         "x": i.x, "y": i.y, "w": i.w, "h": i.h, "href": i.href, "alt": i.alt,
         // The anchor is a character (a chip on screen); drawn over the text.
         "c": i.chip, "f": i.front,
-    })
+    });
+    // Turned and trimmed. `r`: degrees clockwise; `pw`, `ph`: the picture's own size
+    // (it is drawn at the centre of the box `x, y, w, h`); `cl`: what is cut off,
+    // as fractions of the picture (top, right, bottom, left).
+    if i.look.rot != 0.0 {
+        v["r"] = i.look.rot.into();
+        v["pw"] = i.look.pw.into();
+        v["ph"] = i.look.ph.into();
+    }
+    if let Some(cl) = ed.and_then(|e| e.clip_fractions(&i.href, i.look.clip)) {
+        v["cl"] = serde_json::json!(cl);
+    }
+    v
 }
 
 #[cfg(test)]

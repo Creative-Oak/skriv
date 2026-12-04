@@ -241,6 +241,8 @@
           <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> med et markeret billede</td><td>Skub et billede med Firkant, Over og under, Bag tekst, Foran tekst eller Fast på siden 1 punkt; med <kbd>Skift</kbd> 10 punkter. Andre billeder: markøren flytter væk fra billedet</td></tr>
           <tr><td>Højreklik, <kbd>Skift</kbd>+<kbd>F10</kbd> eller menutasten på et billede</td><td>Placering: flydende (her, ellers øverst eller nederst), i tekst, firkant, over og under, bag eller foran teksten, fast på siden</td></tr>
           <tr><td>Ankeret (en lille "Figur 1" i teksten)</td><td>Står, hvor et flydende billede er forankret; vises ikke på print og i PDF. Markeres og slettes som et tegn: <kbd>Delete</kbd> eller <kbd>Backspace</kbd> fjerner billedet. Klip og indsæt flytter billedet med; kopiér og indsæt giver en kopi (også til et andet dokument). I ren tekst står det som "%fig{navn}". "Vis ankre" slår chipsene til og fra</td></tr>
+          <tr><td>Beskær (knappen over billedet, eller i menuen)</td><td>Træk i en kant, eller vælg en kant med <kbd>Tab</kbd> og brug piletasterne (1 procent; med <kbd>Skift</kbd> 10 procent). <kbd>Enter</kbd> eller et klik udenfor anvender, <kbd>Esc</kbd> fortryder. "Nulstil beskæring" i menuen tager beskæringen af igen</td></tr>
+          <tr><td>Rotér 90° til venstre eller højre, Rotation…</td><td>Drej billedet 90 grader eller en vinkel, du skriver. Teksten ombrydes om det drejede billedes ramme</td></tr>
           <tr><td><kbd>Delete</kbd> eller <kbd>Backspace</kbd></td><td>Slet det markerede billede</td></tr>
           <tr><td><kbd>Esc</kbd>, <kbd>←</kbd> eller <kbd>→</kbd></td><td>Fravælg billedet; markøren står før eller efter det</td></tr>
           <tr><td>Indsæt › Alternativ tekst</td><td>Skriv, hvad billedet viser, til dem der ikke kan se det</td></tr>
@@ -408,6 +410,24 @@
         <span class="grow"></span>
         <button type="button" id="link-cancel">Annullér</button>
         <button type="submit" class="primary" id="link-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para insert" id="rot-dialog" aria-labelledby="rot-h">
+    <form id="rot-form" novalidate>
+      <div class="keys-head">
+        <h2 id="rot-h">Rotation</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <div class="field">
+        <label for="rot-angle">Vinkel (grader)</label>
+        <input id="rot-angle" type="number" min="-360" max="360" step="1" inputmode="decimal" aria-describedby="rot-hint">
+        <p class="field-hint" id="rot-hint">Grader med uret. 90 er en kvart omgang til højre, -90 til venstre</p>
+      </div>
+      <div class="row">
+        <span class="grow"></span>
+        <button type="button" id="rot-cancel">Annullér</button>
+        <button type="submit" class="primary" id="rot-ok">OK</button>
       </div>
     </form>
   </dialog>

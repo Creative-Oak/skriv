@@ -28,7 +28,7 @@ fn entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-fn entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+pub(super) fn entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
     entries(bytes)
         .into_iter()
         .find(|(n, _)| n == name)

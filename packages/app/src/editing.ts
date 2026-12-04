@@ -35,6 +35,7 @@ import {
 import type {
   Align,
   CharValues,
+  Crop,
   Doc,
   LangChoice,
   LangValue,
@@ -51,9 +52,16 @@ import type {
   ReplaceOutcome,
   TabKind,
 } from './core'
+import { CropMode } from './crop'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
-import { PictureBar, type PictureChoice, WRAP_MODES } from './picbar'
+import {
+  type PictureAction,
+  PictureBar,
+  type PictureChoice,
+  type PictureState,
+  WRAP_MODES,
+} from './picbar'
 import { isPictureFile, PictureFrame } from './pictures'
 import type { Scope } from './scope'
 import { isMenuKey, matches, pictureNudge } from './shortcuts'
@@ -77,6 +85,8 @@ export interface Host {
   insertLink(): void
   /** Image files pasted (or dropped, at `at`): to go in at the caret. */
   pictures(files: File[], at: Pos | null): void
+  /** Billede › Rotation…: ask for an angle (degrees clockwise, now `deg`). */
+  rotation(deg: number): void
   /** The caret or selection moved, or its formatting changed. */
   selection(): void
   /** The layout fonts: bold, italic and styles may need a face that is still coming. */
@@ -140,6 +150,8 @@ export class Editing {
   private picFrame: PictureFrame
   /** The bar and the menu of the ways a picture can be placed. */
   private picBar: PictureBar
+  /** Crop mode ("Beskær") for the selected picture. */
+  private cropMode: CropMode
   /** A picture being dragged to another place (see `mouse`). */
   private picDrag: {
     im: PageImage
@@ -175,6 +187,17 @@ export class Editing {
       host.overlay.parentElement ?? host.overlay,
       (c) => this.placePicture(c, performance.now()),
       () => this.focus(),
+      (a) => this.pictureAction(a),
+    )
+    this.cropMode = new CropMode(
+      host.scope,
+      host.overlay.parentElement ?? host.overlay,
+      (im, crop) => this.applyCrop(im, crop, performance.now()),
+      () => {
+        this.draw(false)
+        this.focus()
+      },
+      (t) => host.announce(t),
     )
     view.onChip = (im) => this.selectPicture(im)
     this.useEC = 'EditContext' in window && host.input !== 'textarea'
@@ -259,11 +282,10 @@ export class Editing {
       this.addRects(this.doc.selectionRects(comp, this.head), 'comp')
     // A selected picture: the frame with its handles; no caret beside it.
     const pic = this.selectedPicture()
-    this.picFrame.show(pic)
-    this.picBar.show(
-      pic && !this.readOnly ? pic : null,
-      pic ? this.doc.picturePlacement(pic.im.p, pic.im.o) : null,
-    )
+    const cropping = this.cropMode.active
+    this.picFrame.show(cropping ? null : pic)
+    this.picFrame.setHandles(!this.readOnly && !pic?.im.r)
+    this.picBar.show(pic && !this.readOnly && !cropping ? pic : null, this.pictureState(pic))
     this.caretEl.style.visibility = pic ? 'hidden' : ''
     const picKey = pic ? `${pic.im.p}.${pic.im.o}` : ''
     if (picKey && picKey !== this.shownPic)
@@ -475,11 +497,81 @@ export class Editing {
     this.host.announce('Billedet er flyttet')
   }
 
+  /** What the menu and the bar need to know of a picture: its placement, and whether it is cropped or turned. */
+  private pictureState(pic: { im: PageImage } | null): PictureState {
+    if (!pic) return { placement: null, cropped: false, turned: false }
+    const look = this.doc.pictureLook(pic.im.p, pic.im.o)
+    return {
+      placement: this.doc.picturePlacement(pic.im.p, pic.im.o),
+      cropped: look.crop.some((v) => v > 0.0001),
+      turned: look.rotation !== 0,
+    }
+  }
+
+  /** Crop, reset the crop, turn: the picture menu's other entries. One undo step each. */
+  pictureAction(a: PictureAction): void {
+    const pic = this.selectedPicture()
+    if (!pic || this.readOnly) return
+    const { im } = pic
+    const keep = (name: string, say: string, f: () => Outcome) => {
+      this.named(name)
+      if (!this.keepPicture2(f)) return
+      this.host.announce(say)
+    }
+    if (a === 'crop') return this.beginCrop()
+    if (a === 'rotation') return this.host.rotation(this.doc.pictureLook(im.p, im.o).rotation)
+    if (a === 'reset-crop')
+      return keep('Nulstil beskæring', 'Beskæringen er nulstillet', () =>
+        this.doc.resetCrop(im.p, im.o, performance.now()),
+      )
+    const by = a === 'rotate-left' ? -90 : 90
+    keep('Rotation', `Billedet er drejet 90° til ${by < 0 ? 'venstre' : 'højre'}`, () =>
+      this.doc.rotatePictureBy(im.p, im.o, by, performance.now()),
+    )
+  }
+
+  /** Turn the selected picture to `deg` degrees clockwise (the "Rotation…" dialog): one undo step. */
+  rotatePictureTo(deg: number): void {
+    const pic = this.selectedPicture()
+    if (!pic || this.readOnly) return
+    const { im } = pic
+    this.named('Rotation')
+    if (this.keepPicture2(() => this.doc.rotatePicture(im.p, im.o, deg, performance.now())))
+      this.host.announce(`Billedet er drejet til ${Math.round(deg * 10) / 10}°`)
+  }
+
+  /** Start crop mode on the selected picture. */
+  beginCrop(): void {
+    const pic = this.selectedPicture()
+    if (!pic || this.readOnly) return
+    const { im, page } = pic
+    const look = this.doc.pictureLook(im.p, im.o)
+    if (look.rotation !== 0) {
+      this.host.announce('Sæt rotationen til 0° for at beskære billedet')
+      return
+    }
+    const src = this.doc.imageUrl(im.href)
+    if (!src) return
+    this.cropMode.begin(im, page, src, look.crop)
+    this.draw(false)
+  }
+
+  private applyCrop(im: PageImage, crop: Crop, now: number): void {
+    this.named('Beskæring')
+    if (this.keepPicture2(() => this.doc.cropPicture(im.p, im.o, crop, now)))
+      this.host.announce('Billedet er beskåret')
+  }
+
+  /** Like `keepPicture`, and says whether the edit was done. */
+  private keepPicture2(f: () => Outcome): boolean {
+    return this.keep(f, this.anchor, this.head)
+  }
+
   /** Open the placement menu for the selected picture at a point of the window. */
   openPictureMenu(x: number, y: number): void {
     const pic = this.selectedPicture()
     if (!pic || this.readOnly) return
-    this.picBar.openMenu(x, y, this.doc.picturePlacement(pic.im.p, pic.im.o))
+    this.picBar.openMenu(x, y, this.pictureState(pic))
   }
 
   /** An edit of a picture that leaves the selection where it was. */
@@ -1309,6 +1401,8 @@ export class Editing {
       e.preventDefault()
       this.select(e.shiftKey ? this.anchor : to, to, keepGoal)
     }
+    // Crop mode takes Enter, Escape and the arrow keys.
+    if (this.cropMode.active && this.cropMode.key(e)) return
     // A selected picture: Delete and Backspace take it out, Escape leaves it,
     // Enter goes on below it (the arrow keys move off it as over any selection).
     const pic = this.selectedPicture()

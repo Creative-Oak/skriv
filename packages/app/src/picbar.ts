@@ -19,6 +19,26 @@ export interface PictureChoice {
   anchor: PictureAnchor | ''
 }
 
+/** What else the menu does with a picture: trim it and turn it. */
+export type PictureAction = 'crop' | 'reset-crop' | 'rotate-left' | 'rotate-right' | 'rotation'
+
+export const ACTIONS: { label: string; action: PictureAction }[] = [
+  { label: 'Beskær', action: 'crop' },
+  { label: 'Nulstil beskæring', action: 'reset-crop' },
+  { label: 'Rotér 90° til venstre', action: 'rotate-left' },
+  { label: 'Rotér 90° til højre', action: 'rotate-right' },
+  { label: 'Rotation…', action: 'rotation' },
+]
+
+/** What the menu needs to know of the picture to switch entries off. */
+export interface PictureState {
+  placement: PicturePlacement | null
+  /** Something is cut off it ("Nulstil beskæring" has something to do). */
+  cropped: boolean
+  /** It is turned ("Beskær" waits until it is not). */
+  turned: boolean
+}
+
 /** What the menu offers, in order. */
 export const PLACEMENTS: PictureChoice[] = [
   { label: 'Flydende: her, ellers øverst', mode: 'ht', anchor: '' },
@@ -51,17 +71,20 @@ export class PictureBar {
   private readonly button = document.createElement('button')
   private readonly menu = document.createElement('div')
   private onClose: (() => void) | null = null
-  private current: PicturePlacement | null = null
+  private readonly cropButton = document.createElement('button')
+  private current: PictureState = { placement: null, cropped: false, turned: false }
 
   /**
-   * `pick` gets the choice made; `closed` is called when the menu closes
-   * with Escape or after a choice, to put focus back in the document.
+   * `pick` gets the placement chosen, `act` the other thing done (crop, turn);
+   * `closed` is called when the menu closes with Escape or after a choice, to
+   * put focus back in the document.
    */
   constructor(
     private readonly scope: Scope,
     overlay: HTMLElement,
     private readonly pick: (c: PictureChoice) => void,
     private readonly closed: () => void,
+    private readonly act: (a: PictureAction) => void = () => undefined,
   ) {
     const el = this.el
     el.className = 'pic-bar'
@@ -79,7 +102,14 @@ export class PictureBar {
       if (this.menu.hidden) this.openMenu(r.left, r.bottom, this.current)
       else this.closeMenu(true)
     })
-    el.append(this.button)
+    this.cropButton.type = 'button'
+    this.cropButton.className = 'pic-place pic-crop'
+    this.cropButton.textContent = 'Beskær'
+    this.cropButton.addEventListener('pointerdown', (e) => e.stopPropagation())
+    this.cropButton.addEventListener('click', () => {
+      if (!this.cropButton.disabled) this.act('crop')
+    })
+    el.append(this.button, this.cropButton)
     overlay.append(el)
     scope.onDispose(() => el.remove())
 
@@ -104,8 +134,11 @@ export class PictureBar {
   }
 
   /** Stand over `sel`'s frame, or go away. */
-  show(sel: { im: PageImage; page: number } | null, current: PicturePlacement | null): void {
+  show(sel: { im: PageImage; page: number } | null, current: PictureState): void {
     this.current = current
+    const turned = current.turned
+    this.cropButton.disabled = turned
+    this.cropButton.title = turned ? 'Sæt rotationen til 0° for at beskære' : ''
     if (!sel) {
       this.el.hidden = true
       if (!this.menu.hidden) this.closeMenu(false)
@@ -119,13 +152,32 @@ export class PictureBar {
   }
 
   private buttons(): HTMLButtonElement[] {
-    return [...this.menu.querySelectorAll<HTMLButtonElement>('button')]
+    return [...this.menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
   }
 
   /** Open the menu at a point of the window; `current` is checked. */
-  openMenu(x: number, y: number, current: PicturePlacement | null): void {
+  openMenu(x: number, y: number, current: PictureState): void {
     this.current = current
-    const at = choiceOf(current)
+    const at = choiceOf(current.placement)
+    const actions = ACTIONS.map((a) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.setAttribute('role', 'menuitem')
+      b.textContent = a.label
+      const off =
+        (a.action === 'crop' && current.turned) || (a.action === 'reset-crop' && !current.cropped)
+      if (off) {
+        b.disabled = true
+        b.setAttribute('aria-disabled', 'true')
+      }
+      b.addEventListener('click', () => {
+        this.closeMenu(true)
+        this.act(a.action)
+      })
+      return b
+    })
+    const rule = document.createElement('div')
+    rule.setAttribute('role', 'separator')
     this.menu.replaceChildren(
       ...PLACEMENTS.map((c, i) => {
         const b = document.createElement('button')
@@ -139,6 +191,8 @@ export class PictureBar {
         })
         return b
       }),
+      rule,
+      ...actions,
     )
     this.onClose = this.closed
     this.menu.hidden = false

@@ -225,6 +225,7 @@ pub struct LineImg {
     pub alt: String,
     pub ord: usize,
     pub at: usize,
+    pub look: crate::input::Look,
 }
 
 #[derive(Clone, Debug)]
@@ -791,6 +792,7 @@ impl Paginator {
                             alt: im.alt.clone(),
                             ord: im.ord,
                             at: im.at,
+                            look: im.look.clone(),
                         });
                     }
                     split = true;
@@ -1906,6 +1908,7 @@ fn push_float(
             float: Some(PlacedFloat { rule, edge }),
             chip: im.chip,
             front: false,
+            look: im.look.clone(),
         },
     ));
 }
@@ -1982,6 +1985,7 @@ fn place_anchored(
                 float: None,
                 chip: false,
                 front: im.front,
+                look: im.look.clone(),
             },
         ));
     }
@@ -2014,6 +2018,7 @@ fn place_line_images(
                 float: None,
                 chip: false,
                 front: false,
+                look: im.look.clone(),
             },
         ));
     }

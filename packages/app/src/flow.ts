@@ -17,6 +17,7 @@
 
 import type { BlockInfo, Doc, NotePara, PageImage, ParaInfo, Run } from './core'
 import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runLook, runPos } from './geometry'
+import { imageStyle } from './picbox'
 
 /** What a picture without alternative text is announced as. */
 export const NO_ALT = 'Billede uden alternativ tekst'
@@ -76,7 +77,7 @@ export class Flow {
     el.alt = im.alt || (im.p >= 0 ? NO_ALT : '')
     el.draggable = false
     if (im.f) el.classList.add('front')
-    el.style.cssText = `left:${im.x * PX}px;top:${pageTop(page) + im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
+    el.style.cssText = imageStyle(im, PX, 0, pageTop(page))
     return el
   }
 
@@ -162,7 +163,7 @@ export class Flow {
       el.src = src
       el.alt = ''
       el.draggable = false
-      el.style.cssText = `left:${im.x * PX}px;top:${im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
+      el.style.cssText = imageStyle(im, PX)
       host.append(el)
     }
     for (const l of f?.lines ?? []) {

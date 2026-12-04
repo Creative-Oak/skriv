@@ -740,15 +740,52 @@ impl W<'_> {
             doc_pr.push_str(&format!(" title=\"{}\"", dom::attr(t)));
         }
         doc_pr.push_str("/>");
+        // Trimmed: `a:srcRect` between the picture and `a:stretch` (ECMA-376 20.1.8.55,
+        // CT_BlipFillProperties: blip, srcRect, then tile or stretch), thousandths of a
+        // percent of the picture. Turned: `rot` on `a:xfrm`, sixty-thousandths of a degree.
+        let src_rect = match f.attrs.get("skriv:crop").map(parse_crop) {
+            Some(Some([t, r, b, l])) => {
+                let p = |v: f64| (v * 100_000.0).round() as i64;
+                let mut a = String::new();
+                for (k, v) in [("l", l), ("t", t), ("r", r), ("b", b)] {
+                    if p(v) != 0 {
+                        a.push_str(&format!(" {k}=\"{}\"", p(v)));
+                    }
+                }
+                if a.is_empty() {
+                    String::new()
+                } else {
+                    format!("<a:srcRect{a}/>")
+                }
+            }
+            _ => String::new(),
+        };
+        let rot = frame_rotation(f);
+        let rot_attr = if rot == 0.0 {
+            String::new()
+        } else {
+            format!(" rot=\"{}\"", (rot * 60_000.0).round() as i64 % 21_600_000)
+        };
+        // The room the turn takes round the picture (`wp:effectExtent`: left, top, right, bottom).
+        let effect = if rot == 0.0 {
+            "l=\"0\" t=\"0\" r=\"0\" b=\"0\"".to_owned()
+        } else {
+            let a = f64::from(rot).to_radians();
+            let (s, c) = (a.sin().abs(), a.cos().abs());
+            let (cxf, cyf) = (cx as f64, cy as f64);
+            let ex = (((cxf * c + cyf * s) - cxf) / 2.0).max(0.0).round() as i64;
+            let ey = (((cxf * s + cyf * c) - cyf) / 2.0).max(0.0).round() as i64;
+            format!("l=\"{ex}\" t=\"{ey}\" r=\"{ex}\" b=\"{ey}\"")
+        };
         let graphic = format!(
-            "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"{}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>",
+            "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"{}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/>{src_rect}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm{rot_attr}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>",
             dom::attr(name)
         );
         let frame_pr = "<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>";
         let anchor = f.anchor().unwrap_or("as-char");
         if anchor == "as-char" {
             return Some(format!(
-                "<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/>{doc_pr}{frame_pr}{graphic}</wp:inline></w:drawing>"
+                "<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent {effect}/>{doc_pr}{frame_pr}{graphic}</wp:inline></w:drawing>"
             ));
         }
         // Anchored: where it sits and how text goes round it.
@@ -818,7 +855,7 @@ impl W<'_> {
             }
         }
         Some(format!(
-            "<w:drawing><wp:anchor{intent} distT=\"{}\" distB=\"{}\" distL=\"{}\" distR=\"{}\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"{hrel}\">{ph}</wp:positionH><wp:positionV relativeFrom=\"{vrel}\">{pv}</wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{doc_pr}{frame_pr}{graphic}</wp:anchor></w:drawing>",
+            "<w:drawing><wp:anchor{intent} distT=\"{}\" distB=\"{}\" distL=\"{}\" distR=\"{}\" simplePos=\"0\" relativeHeight=\"251658240\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"{hrel}\">{ph}</wp:positionH><wp:positionV relativeFrom=\"{vrel}\">{pv}</wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent {effect}/>{wrap}{doc_pr}{frame_pr}{graphic}</wp:anchor></w:drawing>",
             dist("top"),
             dist("bottom"),
             dist("left"),
@@ -1115,5 +1152,40 @@ pub(crate) fn run_props(s: &Style) -> RunProps {
     match attrs_of(s, "style:text-properties") {
         Some(a) => RunProps::from_odf(&|k| a.get(k)),
         None => RunProps::default(),
+    }
+}
+
+/// `skriv:crop`: top, right, bottom, left as fractions of the picture.
+fn parse_crop(v: &str) -> Option<[f64; 4]> {
+    let v: Vec<f64> = v
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    <[f64; 4]>::try_from(v).ok()
+}
+
+/// A frame's rotation, degrees clockwise: `skriv:rotate`, or the angle of the
+/// `rotate` in ODF's `draw:transform` (radians, counter-clockwise).
+fn frame_rotation(f: &Frame) -> f32 {
+    let deg = if let Some(v) = f.attrs.get("skriv:rotate") {
+        v.trim().parse::<f32>().unwrap_or(0.0)
+    } else if let Some(t) = f.attrs.get("draw:transform") {
+        t.find("rotate")
+            .and_then(|i| {
+                let rest = t[i + 6..].trim_start().strip_prefix('(')?;
+                rest.split(')').next()?.trim().parse::<f32>().ok()
+            })
+            .map_or(0.0, |rad| -rad.to_degrees())
+    } else {
+        0.0
+    };
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let d = deg.rem_euclid(360.0);
+    if !(0.001..=359.999).contains(&d) {
+        0.0
+    } else {
+        d
     }
 }

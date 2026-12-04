@@ -61,6 +61,7 @@ import { LANGUAGE_CHOICES, languageLabel, ticked } from './proofing/language'
 import { fromHost } from './proofing/personal'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
 import { toBase64 } from './replica'
+import { rotationDialog } from './rotdialog'
 import { Scope } from './scope'
 import { fillShortcuts, label as shortcutLabel } from './shortcuts'
 import { type Stored, sha256 } from './store'
@@ -705,6 +706,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         announce,
         insertLink: () => links.open(),
         pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
+        rotation: (deg: number) => rotation.open(deg),
       }
     }
 
@@ -2343,6 +2345,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const links = linkDialog(
       scope,
       announce,
+      () => (current ? editing : null),
+      () => ui.fileBtn.focus(),
+    )
+    const rotation = rotationDialog(
+      scope,
       () => (current ? editing : null),
       () => ui.fileBtn.focus(),
     )
