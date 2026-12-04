@@ -302,7 +302,7 @@ fn a_table_of_contents_is_an_sdt_with_a_toc_field_and_comes_back_as_one() {
         "Vurdering\t1".to_owned(),
         "Konklusion\t1".to_owned(),
     ];
-    assert_eq!(toc_sections(&back.doc), [want.clone()]);
+    assert_eq!(toc_sections(&back.doc), std::slice::from_ref(&want));
     // A second trip doesn't grow it (the paragraph that ends the field is not an entry).
     let c = docx_to_odt(&d).unwrap();
     let d2 = odt_to_docx(&c.odt, Some(&d)).unwrap();

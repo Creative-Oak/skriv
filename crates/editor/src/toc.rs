@@ -158,8 +158,8 @@ fn style_of(name: &str, display: &str, family: &str, parent: Option<&str>) -> St
 
 fn props(name: &str, pairs: &[(&str, &str)], children: Vec<Slot>) -> StyleChild {
     let mut attrs = Attrs::default();
-    for (k, v) in pairs {
-        attrs.set(*k, *v);
+    for &(k, v) in pairs {
+        attrs.set(k, v);
     }
     StyleChild::Props(PropertySet {
         meta: NodeMeta::new(),

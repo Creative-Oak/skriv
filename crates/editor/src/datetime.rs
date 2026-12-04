@@ -227,11 +227,11 @@ impl Editor {
         attrs.set("style:data-style-name", &name);
         let (tag, kind) = match f.kind {
             DKind::Date => {
-                attrs.set("text:date-value", &c.date_value());
+                attrs.set("text:date-value", c.date_value());
                 ("text:date", FieldKind::Date)
             }
             DKind::Time => {
-                attrs.set("text:time-value", &c.time_value());
+                attrs.set("text:time-value", c.time_value());
                 ("text:time", FieldKind::Time)
             }
         };

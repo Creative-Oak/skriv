@@ -54,6 +54,9 @@ pages with a count, next and previous, case and whole-word options that know
 the Danish letters, every match highlighted, and "Erstat alle" as one undo
 step in one call to the core; see
 [docs/phase1/m9-find.md](docs/phase1/m9-find.md).
+Indsæt: links, a table of contents, date and time fields and special
+characters, each one undo step; see
+[docs/phase1/m11-insert.md](docs/phase1/m11-insert.md).
 Pictures can be inserted (Indsæt › Billede…, a dropped image file, a pasted
 image), selected, resized with the corner handles, deleted and given
 alternative text, and they come back after a reload and in LibreOffice; their

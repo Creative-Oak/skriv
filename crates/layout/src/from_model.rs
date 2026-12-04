@@ -8,7 +8,7 @@
 //!
 //! Spike scope: what the Danish municipal letter and the generated corpus
 //! use. Not handled: text frames (skipped; pictures are placed, see
-//! `Builder::image`), leaders on tab stops, multi-column sections.
+//! `Builder::image`), multi-column sections (tab leaders are drawn).
 //! Footnote and endnote bodies are built as paragraphs (`input::Note`).
 
 use std::cell::RefCell;

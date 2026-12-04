@@ -436,7 +436,7 @@ test.describe('Indholdsfortegnelse', () => {
     const toc = (await inToc(page)).flatMap((t, i) => (t ? [texts[i]] : []))
     expect(toc[0]).toBe('Indholdsfortegnelse')
     const wanted = heads.filter((h): h is string => !!h && !toc.includes(h))
-    for (const h of wanted) expect(toc.some((t) => t.startsWith(h))).toBe(true)
+    for (const h of wanted) expect(toc.some((t) => t?.startsWith(h))).toBe(true)
     // One undo step takes it all away; redo puts it back.
     await page.keyboard.press(`${MOD}+z`)
     expect((await inToc(page)).some(Boolean)).toBe(false)
@@ -467,7 +467,8 @@ test.describe('Indholdsfortegnelse', () => {
     await page.keyboard.type(' Nyt')
     expect((await app.texts()).some((t) => t.startsWith('Indledning Nyt\t'))).toBe(false)
     const edited = await app.texts()
-    const title = edited[heading]
+    const title = edited[heading] ?? ''
+    expect(title).not.toBe('')
     await openMenu(page)
     await item(page, 'Opdater indholdsfortegnelse').click()
     const after = await app.texts()

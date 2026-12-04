@@ -1673,7 +1673,7 @@ mod tests {
             for l in page.as_array().unwrap() {
                 if l["p"] == flat && l["s"] == 0 {
                     let r = &l["runs"][0];
-                    assert_eq!(r.as_array().unwrap().len(), 14);
+                    assert_eq!(r.as_array().unwrap().len(), 15);
                     assert_eq!((&r[9], &r[10]), (&true.into(), &"#c9211e".into()));
                     assert_eq!(r[4], "Liberation Sans");
                     assert_eq!((&r[11], &r[12]), (&true.into(), &"#ffff00".into()));
@@ -1797,7 +1797,7 @@ mod tests {
             .unwrap();
         let up = &runs[0];
         let down = runs.iter().find(|r| r[3] == 5).unwrap();
-        assert_eq!(up.as_array().unwrap().len(), 14);
+        assert_eq!(up.as_array().unwrap().len(), 15);
         assert!(up[5].as_f64().unwrap() < size, "smaller");
         assert!(up[13].as_f64().unwrap() > 0.0, "raised");
         assert!(down[5].as_f64().unwrap() < size);

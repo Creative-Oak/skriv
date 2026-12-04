@@ -2265,6 +2265,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skriv-crdt",
+ "skriv-docx",
  "skriv-fidelity",
  "skriv-layout",
  "skriv-model",
