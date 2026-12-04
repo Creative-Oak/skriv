@@ -21,6 +21,7 @@ import {
   type Pos,
   start,
 } from './core'
+import { dateDialog } from './datedialog'
 import { Editing, type TableOp } from './editing'
 import { Find } from './find'
 import { Flow } from './flow'
@@ -1212,6 +1213,8 @@ document.addEventListener('mousedown', (e) => {
 
 /** Build the print container and keep what it cost. */
 function preparePrint(doc: Doc): print.Prepared {
+  // Date and time fields show the time of printing.
+  doc.refreshFields()
   const p = print.prepare(doc)
   Object.assign(printStats, { pages: p.pages, sizes: p.sizes, ms: p.ms })
   return p
@@ -1255,6 +1258,7 @@ addEventListener(
 type InsertOp =
   | 'link'
   | 'chars'
+  | 'date'
   | 'footnote'
   | 'page-break'
   | 'page-number'
@@ -1272,6 +1276,7 @@ type InsertOp =
  */
 const INSERT_ITEMS: [op: InsertOp, label: string][] = [
   ['link', 'Link…'],
+  ['date', 'Dato og klokkeslæt…'],
   ['chars', 'Specialtegn…'],
   ['footnote', 'Fodnote'],
   ['endnote', 'Slutnote'],
@@ -1314,7 +1319,7 @@ function openInsert(): void {
         b.append(k)
       }
       b.disabled =
-        ((op === 'link' || op === 'chars') && !ed.canEditHere()) ||
+        ((op === 'link' || op === 'chars' || op === 'date') && !ed.canEditHere()) ||
         (op === 'go-note' && !inNote && !cited) ||
         ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
         // A note can't hold a note.
@@ -1333,6 +1338,10 @@ function openInsert(): void {
         }
         if (op === 'chars') {
           chars.open()
+          return
+        }
+        if (op === 'date') {
+          dates.open()
           return
         }
         if (op === 'page-break') {
@@ -1891,6 +1900,10 @@ const pageSetup = pageSetupDialog(
   () => ui.fileBtn.focus(),
 )
 const links = linkDialog(
+  () => (current ? editing : null),
+  () => ui.fileBtn.focus(),
+)
+const dates = dateDialog(
   () => (current ? editing : null),
   () => ui.fileBtn.focus(),
 )

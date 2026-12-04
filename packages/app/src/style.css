@@ -1985,6 +1985,18 @@ button:disabled {
   accent-color: var(--sk-accent);
 }
 
+.keys.insert .date-formats {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.keys.insert .date-formats label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
 /* Specialtegn: a search box over a scrolling grid of characters. */
 .keys.insert.chars[open] {
   display: flex;

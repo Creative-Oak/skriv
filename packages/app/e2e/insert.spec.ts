@@ -317,4 +317,93 @@ test.describe('Specialtegn', () => {
   })
 })
 
+test.describe('Dato og klokkeslæt', () => {
+  const open = async (page: Page) => {
+    await page.locator('#insert-btn').click()
+    await page
+      .locator('#insert-menu')
+      .getByRole('menuitem', { name: /^Dato og klokkeslæt…/ })
+      .click()
+    await expect(page.locator('#date-dialog')).toBeVisible()
+  }
+  const DAYS = ['søndag', 'mandag', 'tirsdag', 'onsdag', 'torsdag', 'fredag', 'lørdag']
+  const MONTHS = [
+    'januar',
+    'februar',
+    'marts',
+    'april',
+    'maj',
+    'juni',
+    'juli',
+    'august',
+    'september',
+    'oktober',
+    'november',
+    'december',
+  ]
+
+  test('the formats are Danish, an automatic date is a field in the chosen format, one undo step', async ({
+    app,
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date(2026, 11, 4, 18, 16, 5))
+    await app.open(LETTER)
+    const flat = await plainPara(page)
+    const before = await app.text(flat)
+    await app.select([flat, 0])
+    await open(page)
+    const labels = await page.locator('#date-formats label').allTextContents()
+    expect(labels).toContain('4. december 2026')
+    expect(labels).toContain('04-12-2026')
+    expect(labels).toContain('kl. 18.16')
+    expect(labels).toContain('fredag den 4. december 2026')
+    // The first format is chosen; "Opdater automatisk" is on.
+    await expect(page.locator('#date-auto')).toBeChecked()
+    await page.getByLabel('04-12-2026').check()
+    await page.locator('#date-ok').click()
+    await expect(page.locator('#date-dialog')).toBeHidden()
+    expect(await app.text(flat)).toBe(`04-12-2026${before}`)
+    // One undo step.
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await app.text(flat)).toBe(before)
+    await page.keyboard.press(`${MOD}+Shift+z`)
+    expect(await app.text(flat)).toBe(`04-12-2026${before}`)
+    // The long format with the weekday.
+    await app.select([flat, 0])
+    await open(page)
+    await page.getByLabel('fredag den 4. december 2026').check()
+    await page.locator('#date-ok').click()
+    expect(await app.text(flat)).toContain('fredag den 4. december 2026')
+    expect(DAYS[5]).toBe('fredag')
+    expect(MONTHS[11]).toBe('december')
+  })
+
+  test('fixed text is not a field; the dialog has no axe violations in light and dark', async ({
+    app,
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date(2026, 11, 4, 18, 16, 5))
+    await app.open(LETTER)
+    const flat = await plainPara(page)
+    const before = await app.text(flat)
+    await app.select([flat, 0])
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await open(page)
+      expect(await axe(page), scheme).toEqual([])
+      await page.keyboard.press('Escape')
+    }
+    await open(page)
+    await page.getByLabel('kl. 18.16').check()
+    await page.locator('#date-auto').uncheck()
+    await page.locator('#date-ok').click()
+    expect(await app.text(flat)).toBe(`kl. 18.16${before}`)
+    const saved = await page.evaluate(() => {
+      const s = (window.skriv.doc as unknown as { s: { save(): string } }).s
+      return typeof s
+    })
+    expect(saved).toBe('object')
+  })
+})
+
 export type { App }

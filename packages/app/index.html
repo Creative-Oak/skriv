@@ -403,6 +403,23 @@
           </div>
         </form>
       </dialog>
+      <dialog class="keys para insert" id="date-dialog" aria-labelledby="date-h">
+        <form id="date-form" novalidate>
+          <div class="keys-head">
+            <h2 id="date-h">Dato og klokkeslæt</h2>
+          </div>
+          <div id="date-formats" class="date-formats"></div>
+          <div class="checks">
+            <label><input id="date-auto" type="checkbox" checked aria-describedby="date-auto-hint"> Opdater automatisk</label>
+            <p class="field-hint" id="date-auto-hint">Feltet viser datoen eller klokkeslættet, når dokumentet vises eller udskrives. Uden afkrydsning indsættes teksten, som den lyder nu.</p>
+          </div>
+          <div class="row">
+            <span class="grow"></span>
+            <button type="button" id="date-cancel">Annullér</button>
+            <button type="submit" class="primary" id="date-ok">OK</button>
+          </div>
+        </form>
+      </dialog>
       <dialog class="keys para insert chars" id="char-dialog" aria-labelledby="char-h">
         <div class="keys-head">
           <h2 id="char-h">Specialtegn</h2>

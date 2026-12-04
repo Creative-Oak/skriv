@@ -706,6 +706,14 @@ export class Editing {
       this.host.announce(count ? 'Antal sider indsat' : 'Sidetal indsat')
   }
 
+  /** The date or time in format `id` at the caret (replacing a selection): an automatic field, or its text. */
+  dateTime(id: string, auto: boolean, now: number): void {
+    this.deleteSelection(now)
+    this.named(auto ? 'Dato og klokkeslæt' : 'Dato')
+    if (this.edit(() => this.doc.insertDateTime(this.head, id, auto, now)))
+      this.host.announce(auto ? 'Dato indsat som felt, der opdateres' : 'Dato indsat')
+  }
+
   /** The page setup of the page style under the caret's page (or the first page). */
   pageSetup(): PageSetup | null {
     const w = this.doc.hfPage >= 0 ? { page: this.doc.hfPage } : this.doc.where(this.head[0])

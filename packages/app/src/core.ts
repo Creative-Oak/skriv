@@ -7,7 +7,7 @@
 // Edits go to the core; their outcome says which pages to read again.
 // From Spike 2's view B (`prototypes/view/web/src/shared/engine.ts`).
 
-import init, { Session } from '@skriv/core'
+import init, { Session, set_clock } from '@skriv/core'
 import type { Block } from './clipboard'
 import { setPages } from './geometry'
 
@@ -349,6 +349,28 @@ export interface LinkInfo {
 }
 
 /** What the core says about an address someone typed: the one to store, or why not. */
+/** One of the date and time formats of Indsæt › Dato og klokkeslæt, shown as the clock has it. */
+export interface DateFormat {
+  id: string
+  kind: 'date' | 'time'
+  sample: string
+}
+
+/**
+ * Tell the core the time automatic date and time fields show (the local
+ * time). Called before a document is opened and before it is printed.
+ */
+export function setClock(d: Date = new Date()): void {
+  set_clock(
+    d.getFullYear(),
+    d.getMonth() + 1,
+    d.getDate(),
+    d.getHours(),
+    d.getMinutes(),
+    d.getSeconds(),
+  )
+}
+
 export type LinkCheck = { href: string } | { error: 'empty' | 'space' | 'scheme' }
 
 /** What replacing many ranges did: the outcome, and how many were replaced and left alone. */
@@ -511,6 +533,7 @@ export class Doc {
    * for this same file: edits made since.
    */
   static async open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
+    setClock()
     const files: string[] = JSON.parse(core.session.begin(bytes, snapshot ?? new Uint8Array()))
     await core.fonts.load(files)
     return new Doc(core.session)
@@ -879,6 +902,30 @@ export class Doc {
   /** Change a page style's setup: one undo step. */
   setPageSetup(style: string, setup: PageSetup, now: number): Outcome {
     return JSON.parse(this.s.set_page_setup(style, JSON.stringify(setup), now))
+  }
+
+  /** The date and time formats, as the clock has them now. */
+  dateFormats(): DateFormat[] {
+    setClock()
+    return JSON.parse(this.s.date_time_formats())
+  }
+
+  /** The date or time in format `id` at `at`: an automatic field, or (not `auto`) its text. One undo step. */
+  insertDateTime(at: Pos, id: string, auto: boolean, now: number): Outcome {
+    setClock()
+    return JSON.parse(this.s.insert_date_time(at[0], at[1], id, auto, now))
+  }
+
+  /**
+   * Show the clock in the automatic date and time fields again (before
+   * printing), and read the pages. Not an edit.
+   */
+  refreshFields(): void {
+    setClock()
+    JSON.parse(this.s.refresh_fields())
+    this.readStructure()
+    const n = this.s.page_count()
+    for (let i = 0; i < n; i++) this.readPage(i)
   }
 
   /** A page number (or, `count`, the page count) at the caret. */
