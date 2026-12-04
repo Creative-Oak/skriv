@@ -37,6 +37,8 @@ export interface PictureState {
   cropped: boolean
   /** It is turned ("Beskær" waits until it is not). */
   turned: boolean
+  /** A text box: no crop or turning (its text is not a picture). */
+  box?: boolean
 }
 
 /** What the menu offers, in order. */
@@ -138,6 +140,7 @@ export class PictureBar {
     this.current = current
     const turned = current.turned
     this.cropButton.disabled = turned
+    this.cropButton.hidden = !!current.box
     this.cropButton.title = turned ? 'Sæt rotationen til 0° for at beskære' : ''
     if (!sel) {
       this.el.hidden = true
@@ -159,7 +162,7 @@ export class PictureBar {
   openMenu(x: number, y: number, current: PictureState): void {
     this.current = current
     const at = choiceOf(current.placement)
-    const actions = ACTIONS.map((a) => {
+    const actions = (current.box ? [] : ACTIONS).map((a) => {
       const b = document.createElement('button')
       b.type = 'button'
       b.setAttribute('role', 'menuitem')
@@ -191,7 +194,7 @@ export class PictureBar {
         })
         return b
       }),
-      rule,
+      ...(actions.length ? [rule] : []),
       ...actions,
     )
     this.onClose = this.closed

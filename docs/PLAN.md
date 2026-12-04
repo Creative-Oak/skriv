@@ -373,3 +373,7 @@ No pushing or GitHub repo creation unless asked.
   out and drawn (view and print), found by Find, read in order by a screen reader,
   and saved as they were; what is not drawn is a dashed placeholder.
   `docs/phase1/m11-frames.md`.
+- 2026-12-04: Text boxes you put in yourself (M11). Indsæt › Tekstboks puts a floating box at
+  the caret; its text is in the CRDT (SEED_FORMAT 2), so two people can type in it at once.
+  Click in or Enter to edit, Escape to select the box; the chip cuts and pastes
+  (`%tekstboks{...}`). Lists in a box are not built. `docs/phase1/m11-frames.md`.

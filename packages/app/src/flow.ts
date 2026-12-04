@@ -73,9 +73,10 @@ export class Flow {
       if (!el) return null
       // A box with text is a group a screen reader reads in turn, in reading
       // order; a shape without text is a picture; what is not drawn says so.
-      if (im.in?.length) {
+      if (im.bx.l || im.in?.length) {
         el.setAttribute('role', 'group')
-        el.setAttribute('aria-label', 'Tekstboks')
+        const n = this.doc.boxNumber(im)
+        el.setAttribute('aria-label', n ? `Tekstboks ${n}` : 'Tekstboks')
       } else {
         el.setAttribute('role', 'img')
         el.setAttribute('aria-label', im.bx.k === 'ph' ? 'Indhold, der ikke kan vises' : 'Tegning')
@@ -110,14 +111,19 @@ export class Flow {
       const key = `${im.p}.${im.o}`
       if (seen.has(key)) continue
       seen.add(key)
-      n++
+      const box = !!im.bx?.l
+      if (!box) n++
       const c = this.doc.locate(im.p, im.t)
       if (c.length < 5) continue
       const [page, , x, y] = c as unknown as number[]
       const el = document.createElement('span')
       el.className = 'anchor-chip'
-      el.textContent = `Figur ${n}`
-      el.title = im.alt ? `Anker: ${im.alt}` : 'Ankeret til et billede'
+      el.textContent = box ? `Tekstboks ${this.doc.boxNumber(im)}` : `Figur ${n}`
+      el.title = box
+        ? 'Ankeret til en tekstboks'
+        : im.alt
+          ? `Anker: ${im.alt}`
+          : 'Ankeret til et billede'
       el.style.left = `${(x as number) * PX}px`
       el.style.top = `${pageTop(page as number) + (y as number) * PX}px`
       el.addEventListener('pointerdown', (e) => {

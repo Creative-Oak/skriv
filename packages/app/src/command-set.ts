@@ -800,6 +800,33 @@ export const COMMANDS: CommandDef[] = [
 
   // ----------------------------------------------------------------- Indsæt
   {
+    id: 'insert-textbox',
+    da: 'Tekstboks',
+    en: 'Text box',
+    synonyms: ['boks', 'tekstfelt', 'ramme', 'text frame', 'textbox'],
+    group: 'insert',
+    percent: 'tekstboks',
+    edits: true,
+    param: {
+      kind: 'text',
+      prompt: 'Navnet på en tekstboks i dokumentet, eller tomt for en ny',
+      optional: 'En ny tekstboks',
+    },
+    run: (ctx, arg) => {
+      const ed = ctx.ed
+      if (!ed) return null
+      ed.lastOutcome = null
+      if (arg === undefined || arg === '') {
+        ed.insertTextBox(null, {}, now())
+        return ed.lastOutcome
+      }
+      // `%tekstboks{label}`: the clipboard's token brings a box of this document back.
+      if (!ed.insertBoxToken(arg, now()))
+        ctx.say(`Der er ingen tekstboks med navnet «${arg}» i dokumentet`)
+      return ed.lastOutcome
+    },
+  },
+  {
     id: 'picture',
     da: 'Billede…',
     en: 'Picture',
@@ -1242,6 +1269,7 @@ export const MENUS: Record<MenuId, MenuSpec> = {
     group: 'insert',
     entries: [
       'picture',
+      'insert-textbox',
       'link',
       { command: 'table-insert', label: 'Tabel' },
       'footnote',

@@ -274,7 +274,7 @@ fn copying_a_text_box_duplicates_it_with_a_text_of_its_own() {
 
 #[test]
 fn pasting_a_text_box_into_another_document_brings_the_text_and_the_token_finds_it() {
-    let (mut a, f) = with_box("Til dig");
+    let (a, f) = with_box("Til dig");
     let blocks = a.copy_blocks((f, 3), (f, 4));
     let blocks: Vec<crate::paste::PasteBlock> =
         serde_json::from_str(&serde_json::to_string(&blocks).unwrap()).unwrap();

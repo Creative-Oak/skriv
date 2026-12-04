@@ -2419,7 +2419,7 @@ mod tests {
         assert!(down[1] > 4);
         assert!(s.vertical(first, 0, c[2], -1).is_empty());
         let r = s.selection_rects(first, 2, first, 6);
-        assert!(r.len() >= 5 && r.len() % 5 == 0);
+        assert!(r.len() >= 5 && r.len().is_multiple_of(5));
         assert_eq!(s.region_bounds(first)[0] as usize, first);
         // A body paragraph's selection leaves the box alone.
         assert_eq!(s.locate(0, 0)[5], 0.0);

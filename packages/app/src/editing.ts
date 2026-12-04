@@ -49,6 +49,8 @@ import type {
   ParaChange,
   ParaValues,
   Pending,
+  PictureAnchor,
+  PictureMode,
   Pos,
   ReplaceOutcome,
   TabKind,
@@ -126,6 +128,18 @@ const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
 /** UTF-16 offset in `text` → character offset, and back. */
 const toChars = (text: string, u: number) => [...text.slice(0, u)].length
 const toUnits = (text: string, c: number) => [...text].slice(0, c).join('').length
+
+/** What `insertTextBox` takes: all optional (a size of 0 is the core's default). */
+export interface TextBoxOptions {
+  /** Width and height in points. */
+  width?: number
+  height?: number
+  /** The placement (the picture menu's names): `ht` (float at the top) by default. */
+  mode?: PictureMode
+  anchor?: PictureAnchor
+  /** The text it starts with: line breaks make paragraphs. */
+  text?: string
+}
 
 export class Editing {
   doc: Doc
@@ -299,7 +313,11 @@ export class Editing {
     const picKey = pic ? `${pic.im.p}.${pic.im.o}` : ''
     if (picKey && picKey !== this.shownPic)
       this.host.announce(
-        pic?.im.alt ? `Billede markeret: ${pic.im.alt}` : 'Billede markeret, uden alternativ tekst',
+        pic?.im.bx?.l
+          ? `Tekstboks ${this.doc.boxNumber(pic.im)} markeret. Enter går ind i den, Escape forlader den`
+          : pic?.im.alt
+            ? `Billede markeret: ${pic.im.alt}`
+            : 'Billede markeret, uden alternativ tekst',
       )
     this.shownPic = picKey
     const c = this.doc.locate(this.head[0], this.head[1])
@@ -384,6 +402,32 @@ export class Editing {
       this.draw(false)
     }
     this.focus()
+  }
+
+  /** Whether `im` is the selected picture or text box. */
+  private isSelected(im: PageImage): boolean {
+    const sel = this.selectedPicture()
+    return !!sel && sel.im.p === im.p && sel.im.o === im.o
+  }
+
+  /** Put the caret in the text of text box `im` (Enter on the selected box). */
+  enterBox(im: PageImage): void {
+    const first = this.doc.boxFirst(im.p, im.o)
+    if (first < 0) return
+    this.select([first, 0], [first, 0])
+    this.host.announce('I tekstboksen')
+    this.focus()
+  }
+
+  /** Leave the text box the caret is in, selecting it (Escape): false when the caret is not in one. */
+  leaveBox(): boolean {
+    const b = this.doc.boxOf(this.head[0])
+    if (!b) return false
+    const f = this.doc.picturesOf(b[0]).find(([im]) => im.o === b[1])
+    if (!f) return false
+    this.selectPicture(f[0])
+    this.host.announce('Tekstboksen er valgt')
+    return true
   }
 
   /** The picture (in the line or at its paragraph) under the pointer. */
@@ -510,6 +554,13 @@ export class Editing {
   /** What the menu and the bar need to know of a picture: its placement, and whether it is cropped or turned. */
   private pictureState(pic: { im: PageImage } | null): PictureState {
     if (!pic) return { placement: null, cropped: false, turned: false }
+    if (pic.im.bx?.l)
+      return {
+        placement: this.doc.picturePlacement(pic.im.p, pic.im.o),
+        cropped: false,
+        turned: false,
+        box: true,
+      }
     const look = this.doc.pictureLook(pic.im.p, pic.im.o)
     return {
       placement: this.doc.picturePlacement(pic.im.p, pic.im.o),
@@ -621,6 +672,33 @@ export class Editing {
       .find(([im]) => (im.a === 'char' || im.c) && im.t === off - 1)
     if (!f) return null
     this.selectPicture(f[0])
+    return f[0]
+  }
+
+  /**
+   * Put a text box in at `at` (the caret when none): its size in points, its
+   * placement (a float at the top of its paragraph's column by default) and its
+   * first text. The caret ends inside it, ready to type. Returns the box, or
+   * null when the core refused.
+   */
+  insertTextBox(at: Pos | null, opts: TextBoxOptions, now: number): PageImage | null {
+    if (at) this.select(at, at, false, false)
+    else this.deleteSelection(now)
+    const o = {
+      w: opts.width ?? 0,
+      h: opts.height ?? 0,
+      mode: opts.mode ?? 'ht',
+      anchor: opts.anchor ?? 'para',
+      text: opts.text ?? '',
+    }
+    const flat = this.head[0]
+    const before = new Set(this.doc.picturesOf(flat).map(([im]) => im.o))
+    this.named('Tekstboks')
+    if (!this.edit(() => this.doc.insertTextBox(this.head, o, now))) return null
+    const f = this.doc.picturesOf(flat).find(([im]) => im.bx?.l && !before.has(im.o))
+    if (!f) return null
+    this.selectPicture(f[0])
+    this.enterBox(f[0])
     return f[0]
   }
 
@@ -786,6 +864,17 @@ export class Editing {
     const figs = figBlocks(figToken(label), (l) => this.doc.pictureForLabel(l))
     if (!figs) return false
     this.pasteBlocks(figs, now, figToken(label))
+    return true
+  }
+
+  /** `%tekstboks{label}`: the text box of the document with that label, again, at the caret. */
+  insertBoxToken(label: string, now: number): boolean {
+    const token = `%tekstboks{${label.replace(/[{}\n\r]/g, ' ').trim()}}`
+    const blocks = figBlocks(token, (l, box) =>
+      box ? this.doc.boxForLabel(l) : this.doc.pictureForLabel(l),
+    )
+    if (!blocks) return false
+    this.pasteBlocks(blocks, now, token)
     return true
   }
 
@@ -1501,6 +1590,10 @@ export class Editing {
         e.preventDefault()
         return this.select(this.ordered()[1])
       }
+      if (e.key === 'Enter' && pic.im.bx?.l) {
+        e.preventDefault()
+        return this.enterBox(pic.im)
+      }
       if (e.key === 'Enter') this.select(this.ordered()[1])
       // Arrow keys nudge a floating picture (Shift: further); a picture in the
       // line or a float by rule has no offset, and they move the caret off it.
@@ -1517,6 +1610,10 @@ export class Editing {
         r.left + pic.im.x * PX,
         r.top + pageTop(pic.page) + (pic.im.y + pic.im.h) * PX,
       )
+    }
+    if (e.key === 'Escape' && !mod && !e.altKey && !pic && this.leaveBox()) {
+      e.preventDefault()
+      return
     }
     if (e.key === 'Escape' && !mod && !e.altKey && this.inHeaderFooter()) {
       e.preventDefault()
@@ -1706,6 +1803,9 @@ export class Editing {
     const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
     // In a header or footer the pointer picks places there, on that page.
     if (this.inHeaderFooter()) return page === this.doc.hfPage ? this.doc.hitHf(page, x, y) : null
+    // A point inside a text box is a place in its text.
+    const inBox = this.doc.hitBox(page, x, y)
+    if (inBox) return inBox
     const h = this.doc.s.hit(page, x, y)
     return h.length === 2 ? [h[0] as number, h[1] as number] : null
   }
@@ -1769,7 +1869,10 @@ export class Editing {
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
       // A picture is selected, not a place in the text.
-      const pic = this.pictureUnder(e)
+      let pic = this.pictureUnder(e)
+      // A text box that is not selected is typed in: a click is a place in its
+      // text. Once selected (its chip, Escape), it is dragged like a picture.
+      if (pic?.bx?.l && !this.isSelected(pic) && this.posAt(e)) pic = null
       if (pic) {
         e.preventDefault()
         this.selectPicture(pic)
@@ -1941,7 +2044,9 @@ export class Editing {
       // `%fig{...}` brings the picture back if its bytes are known (this
       // document, or the copy just made here); otherwise it stays text.
       if (text && !plain) {
-        const figs = figBlocks(text, (label) => this.doc.pictureForLabel(label))
+        const figs = figBlocks(text, (label, box) =>
+          box ? this.doc.boxForLabel(label) : this.doc.pictureForLabel(label),
+        )
         if (figs) {
           this.pasteBlocks(figs, e.timeStamp, text)
           return
@@ -2347,4 +2452,14 @@ class TextareaSurface implements Surface {
   }
 
   mirror(): void {}
+}
+
+/** Put a text box in at `at` (the caret when null): what the command palette and the Indsæt menu call. */
+export function insertTextBox(
+  ed: Editing,
+  at: Pos | null,
+  opts: TextBoxOptions = {},
+  now = performance.now(),
+): PageImage | null {
+  return ed.insertTextBox(at, opts, now)
 }

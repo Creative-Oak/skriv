@@ -638,6 +638,8 @@ export class Find {
       }
       // Footnotes and endnotes are drawn on their pages with the flat index of their paragraph.
       for (const l of doc.notes[p]?.lines ?? []) if (l.p >= 0) paras.add(l.p)
+      // So are the paragraphs of text boxes.
+      for (const l of doc.boxes[p]?.lines ?? []) if (l.p >= 0) paras.add(l.p)
     }
     return { paras, first, last }
   }

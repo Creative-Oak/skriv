@@ -1927,8 +1927,7 @@ impl Paginator {
         // The lines of the text boxes the store holds, in page coordinates,
         // for the caret (after the floats at a page's foot have moved).
         let firsts = doc.box_firsts();
-        for i in first..=last {
-            let page = &mut self.pages.pages[i];
+        for page in self.pages.pages.iter_mut().take(last + 1).skip(first) {
             let mut out = Furniture::default();
             for im in &page.images {
                 let (Some(b), Some(inner)) = (&im.look.boxed, &im.look.inner) else {

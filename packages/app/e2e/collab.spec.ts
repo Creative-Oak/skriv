@@ -103,6 +103,38 @@ test.describe('co-editing', () => {
     expect((await ben.app.head())[0]).toBeGreaterThanOrEqual(SIGN - 1)
   })
 
+  test('two people typing in the same text box converge', async ({ browser, input }) => {
+    const r = newRoom()
+    const anna = await join(browser, input, LETTER, r, 'Anna')
+    const ben = await join(browser, input, LETTER, r, 'Ben')
+    await anna.app.select([3, 5])
+    await anna.page.locator('#insert-btn').click()
+    await anna.page.locator('#insert-menu').getByRole('menuitem', { name: 'Tekstboks' }).click()
+    await anna.page.keyboard.type('midten')
+    const boxOf = (p: Person) => p.page.locator('#doc .flow .shape-box[role="group"]')
+    await expect(boxOf(ben)).toContainText('midten', { timeout: 15_000 })
+    // Ben puts his caret in the box (a click), at its start; Anna goes to its end.
+    const rect = await boxOf(ben).boundingBox()
+    if (!rect) throw new Error('no box')
+    await ben.page.mouse.click(rect.x + 4, rect.y + 12)
+    await anna.page.keyboard.press('End')
+    await Promise.all([ben.page.keyboard.type('Ben '), anna.page.keyboard.type(' Anna')])
+    await expect
+      .poll(async () => [await boxOf(anna).textContent(), await boxOf(ben).textContent()], {
+        timeout: 15_000,
+      })
+      .toEqual(['Ben midten Anna', 'Ben midten Anna'])
+    // Undo takes back only one's own typing: Ben's stays.
+    await anna.page.keyboard.press('Control+z')
+    await expect
+      .poll(async () => [await boxOf(anna).textContent(), await boxOf(ben).textContent()], {
+        timeout: 15_000,
+      })
+      .toEqual([expect.stringMatching(/^Ben midten/), expect.stringMatching(/^Ben midten/)])
+    expect(await boxOf(ben).textContent()).toBe(await boxOf(anna).textContent())
+    expect(await boxOf(ben).textContent()).not.toBe('Ben midten Anna')
+  })
+
   test('a picture put in by one arrives at the other, bytes and all', async ({
     browser,
     input,

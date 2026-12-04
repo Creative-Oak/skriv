@@ -67,11 +67,13 @@ M = a menu, T = the toolbar, P = the palette (all of them are), % = the keyword.
 | Vis | Zoom ind, Zoom ud, Tilpas til bredden (T), Zoom…, Vis eller skjul indhold (T), Vis eller skjul ankre (T), Stavekontrol til eller fra (T) |
 | Formatér | Fed (M, T, ⌘B), Kursiv (M, T, ⌘I), Understreget (M, T, ⌘U), Gennemstreget (M, T), Hævet skrift, Sænket skrift, Skrifttype, Skriftstørrelse, Farve, Baggrund, Justering venstre, centreret, højre, lige margener (M), Typografi (T, the style pill), Overskrift 1 til 3 (% h1 h2 h3, ⌘⌥1 to 3), Overskrift 4 til 6, Brødtekst (% brødtekst), Punktliste (T), Nummereret liste (T), Linjeafstand, Forøg og Formindsk indrykning, Tilføj afstand før og efter afsnit, Afsnit… (M), Sideopsætning… (M), Sprog, Personlig ordbog… |
 | Tabel | Indsæt tabel (% tabel; also under Indsæt, as "Tabel"), Indsæt række over og under, Slet række, Indsæt kolonne til venstre og højre, Slet kolonne (M) |
-| Indsæt | Billede… (M, % fig), Link… (M, % link, ⌘K), Fodnote (M, % fodnote), Slutnote, Gå til noten (a note: "Tilbage til teksten"), Sideskift (M, % sideskift, ⌘Enter), Sidetal, Antal sider, Indholdsfortegnelse (M, % toc), Opdater indholdsfortegnelse, Dato og klokkeslæt… (M), Indsæt dato (% dato), Indsæt klokkeslæt (% tid), Specialtegn… (M, % tegn), Alternativ tekst…, Billedstørrelse…, Billedplacering (also the picture bar), Beskær, Nulstil beskæring, Rotér 90° til venstre, Rotér 90° til højre, Rotation… (also the picture bar's menu; off with no picture selected, Beskær off while the picture is turned, Nulstil beskæring off until it is cropped), Henvisning (% ref, off: "Kommer med billedtekster") |
+| Indsæt | Billede… (M, % fig), Tekstboks (M, % tekstboks), Link… (M, % link, ⌘K), Fodnote (M, % fodnote), Slutnote, Gå til noten (a note: "Tilbage til teksten"), Sideskift (M, % sideskift, ⌘Enter), Sidetal, Antal sider, Indholdsfortegnelse (M, % toc), Opdater indholdsfortegnelse, Dato og klokkeslæt… (M), Indsæt dato (% dato), Indsæt klokkeslæt (% tid), Specialtegn… (M, % tegn), Alternativ tekst…, Billedstørrelse…, Billedplacering (also the picture bar), Beskær, Nulstil beskæring, Rotér 90° til venstre, Rotér 90° til højre, Rotation… (also the picture bar's menu; off with no picture selected, Beskær off while the picture is turned, Nulstil beskæring off until it is cropped), Henvisning (% ref, off: "Kommer med billedtekster") |
 
 The picture bar's own menu and the toolbar buttons call the same editor
-functions. A text box insert (Tekstboks, `%tekstboks`) is not built yet; it is
-one `register` call when it is.
+functions. The text box insert (Tekstboks, `%tekstboks`) is one `register` call
+(`insert-textbox`, in the Indsæt entry of `MENUS`): without an argument it puts
+a new box at the caret; with `%tekstboks{name}` it puts back a box of this
+document (see m11-frames.md, "Text boxes you put in yourself").
 
 ## Moved out of the menus (palette only)
 

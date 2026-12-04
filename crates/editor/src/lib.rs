@@ -3122,6 +3122,23 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
     }
     for i in &p.images {
         (&i.id, &i.href, &i.alt, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        // A text box's lines are drawn with it: what is typed in it changes the page.
+        if let Some(inner) = &i.look.inner {
+            inner.texts.hash(&mut h);
+            for l in &inner.lines {
+                (&l.id, l.range.start, l.range.end, q(l.y), q(l.height)).hash(&mut h);
+                for r in &l.runs {
+                    (q(r.x), r.bold, r.italic, q(r.size), &r.color).hash(&mut h);
+                }
+            }
+        }
+    }
+    p.boxes.texts.hash(&mut h);
+    for l in &p.boxes.lines {
+        (&l.id, l.range.start, l.range.end, q(l.y), q(l.height)).hash(&mut h);
+        for c in &l.carets {
+            q(*c).hash(&mut h);
+        }
     }
     (p.width.to_bits(), p.height.to_bits()).hash(&mut h);
     for l in &p.furniture.lines {

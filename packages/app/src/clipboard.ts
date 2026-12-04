@@ -94,10 +94,21 @@ export function safeHref(href: string | null | undefined): string | undefined {
 /** The token the plain-text flavour has in place of a picture's chip. */
 export const figToken = (label: string): string => `%fig{${label.replace(/[{}\n\r]/g, ' ').trim()}}`
 
+/** A text box on the clipboard rides as a `pic` with its paragraphs' text (`texts`) or the box it was copied from (`src`). */
+export const isBoxClip = (p: ClipPicture): boolean => !!p.src || !!p.texts?.length
+
+/** The token that stands for a picture or a text box (`%tekstboks{...}`) in the plain-text flavour. */
+export const picToken = (p: ClipPicture): string =>
+  isBoxClip(p) ? `%tekstboks{${tokenLabel(p.label)}}` : figToken(p.label)
+
+const tokenLabel = (label: string): string => label.replace(/[{}\n\r]/g, ' ').trim()
+
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'])
 
 function runHtml(r: Run): string {
   // A picture is a real <img> (a data: URL: nothing is fetched, in or out).
+  if (r.pic && isBoxClip(r.pic))
+    return `<span>${esc((r.pic.texts ?? []).join(' ') || r.pic.label)}</span>`
   if (r.pic) {
     const mime = IMAGE_MIMES.has(r.pic.mime) ? r.pic.mime : 'image/png'
     if (!/^[A-Za-z0-9+/=]*$/.test(r.pic.bytes)) return ''
@@ -195,7 +206,7 @@ export function blocksToText(blocks: Block[]): string {
 }
 
 const blockText = (b: Block): string =>
-  (b.runs ?? []).map((r) => (r.pic ? figToken(r.pic.label) : r.text)).join('')
+  (b.runs ?? []).map((r) => (r.pic ? picToken(r.pic) : r.text)).join('')
 
 // ------------------------------------------------------------------- in
 
@@ -684,7 +695,7 @@ export function rememberCopy(blocks: Block[], text: string): void {
   const pics = new Map<string, ClipPicture>()
   const walk = (bs: Block[]) => {
     for (const b of bs) {
-      for (const r of b.runs ?? []) if (r.pic) pics.set(figToken(r.pic.label), r.pic)
+      for (const r of b.runs ?? []) if (r.pic) pics.set(picToken(r.pic), r.pic)
       for (const row of b.table ?? []) for (const cell of row) walk(cell)
     }
   }
@@ -700,16 +711,16 @@ export function rememberCopy(blocks: Block[], text: string): void {
  */
 export function figBlocks(
   text: string,
-  find: (label: string) => ClipPicture | null,
+  find: (label: string, box: boolean) => ClipPicture | null,
 ): Block[] | null {
-  if (!text.includes('%fig{')) return null
+  if (!text.includes('%fig{') && !text.includes('%tekstboks{')) return null
   const same = lastCopy && lastCopy.text === text ? lastCopy.pics : null
   let any = false
   const blocks = text.split('\n').map((line): Block => {
     const runs: Run[] = []
     let at = 0
-    for (const m of line.matchAll(/%fig\{([^{}\n]*)\}/g)) {
-      const pic = same?.get(m[0]) ?? find(m[1] ?? '')
+    for (const m of line.matchAll(/%(fig|tekstboks)\{([^{}\n]*)\}/g)) {
+      const pic = same?.get(m[0]) ?? find(m[2] ?? '', m[1] === 'tekstboks')
       if (!pic) continue
       any = true
       if (m.index > at) runs.push({ text: line.slice(at, m.index) })

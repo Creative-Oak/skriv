@@ -21,8 +21,8 @@ use skriv_layout::EditHint;
 use skriv_layout::from_model::BOX_ORD;
 use skriv_layout::input::Snap;
 use skriv_model::{
-    Block as MBlock, Frame, FrameChild, Inline, NodeId, NodeMeta, Paragraph, PropertySet, Style,
-    StyleChild, StyleEntry, TextBox,
+    Frame, FrameChild, Inline, NodeId, NodeMeta, PropertySet, Style, StyleChild, StyleEntry,
+    TextBox,
 };
 
 use super::pictures::Placement;
@@ -213,7 +213,7 @@ impl Editor {
 
     /// Whether `ord` names a text box (see `BOX_ORD`).
     pub fn is_box_ord(ord: usize) -> bool {
-        ord >= BOX_ORD && ord < BOX_ORD * 2
+        (BOX_ORD..BOX_ORD * 2).contains(&ord)
     }
 
     /// The layout `para` of flat paragraph `flat`: its flat index, or for a
@@ -271,6 +271,3 @@ impl Editor {
         )
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: &MBlock, _: &Paragraph) {}

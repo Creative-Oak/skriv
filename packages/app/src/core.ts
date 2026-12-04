@@ -98,6 +98,8 @@ export interface PageImage {
     s: string | null
     w: number
     pad: [number, number, number, number]
+    /** A live text box: its text is edited in place (its paragraphs are in the flat index). */
+    l?: boolean
   }
   /** The lines of a text box's text, from its top left corner. */
   in?: Line[]
@@ -120,6 +122,9 @@ export interface ClipPicture {
   bytes: string
   label: string
   mime: string
+  /** A text box: its paragraphs' text, and the box it was copied from. */
+  texts?: string[]
+  src?: string
 }
 
 /** A border of a table cell: width in points, `#rrggbb`, ODF's line style. */
@@ -585,6 +590,9 @@ export class Doc {
   sizesVersion = 0
   /** Header and footer per page. */
   furniture: Furniture[] = []
+  /** The caret lines of live text boxes, per page (absolute coordinates). */
+  boxes: Furniture[] = []
+  private boxSigs: string[] = []
   private furnitureSigs: string[] = []
   /** Footnotes at the foot of each page, and the endnote pages: drawn like
    * the furniture, not part of the text. */
@@ -739,6 +747,11 @@ export class Doc {
       this.furniture[i] = JSON.parse(furnitureJson)
       this.cellsDirty.add(i)
     }
+    const boxesJson = this.s.page_boxes(i)
+    if (boxesJson !== this.boxSigs[i]) {
+      this.boxSigs[i] = boxesJson
+      this.boxes[i] = JSON.parse(boxesJson)
+    }
     const notesJson = this.s.page_notes(i)
     if (notesJson !== this.noteSigs[i]) {
       this.noteSigs[i] = notesJson
@@ -866,6 +879,8 @@ export class Doc {
     this.cellSigs.length = this.pages.length
     this.furniture.length = this.pages.length
     this.furnitureSigs.length = this.pages.length
+    this.boxSigs.length = this.pages.length
+    this.boxes.length = this.pages.length
     for (let i = out.pages; i < this.noteIds.length; i++) {
       for (const id of this.noteIds[i] ?? []) {
         touched.add(id)
@@ -937,6 +952,7 @@ export class Doc {
     const page = c[0] as number
     const line = c[1] as number
     if (c[5] === 2) return this.furniture[page]?.lines[line]
+    if (c[5] === 3) return this.boxes[page]?.lines[line]
     return c[5] ? this.notes[page]?.lines[line] : this.pages[page]?.[line]
   }
 
@@ -1332,7 +1348,7 @@ export class Doc {
   picturesOf(flat: number): [PageImage, number][] {
     const out: [PageImage, number][] = []
     this.images.forEach((ims, page) => {
-      for (const im of ims) if (im.p === flat && !im.bx) out.push([im, page])
+      for (const im of ims) if (im.p === flat && (!im.bx || im.bx.l)) out.push([im, page])
     })
     return out.sort((a, b) => a[0].o - b[0].o)
   }
@@ -1342,10 +1358,66 @@ export class Doc {
     const ims = this.images[page] ?? []
     for (let i = ims.length - 1; i >= 0; i--) {
       const im = ims[i] as PageImage
-      if (im.p >= 0 && !im.bx && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h)
+      if (
+        im.p >= 0 &&
+        (!im.bx || im.bx.l) &&
+        x >= im.x &&
+        x <= im.x + im.w &&
+        y >= im.y &&
+        y <= im.y + im.h
+      )
         return im
     }
     return null
+  }
+
+  /** The number N of "Tekstboks N" for a live text box: its place among the text boxes in document order (0 for none). */
+  boxNumber(im: PageImage): number {
+    const seen = new Set<string>()
+    const all: PageImage[] = []
+    for (const ims of this.images)
+      for (const b of ims) {
+        const k = `${b.p}.${b.o}`
+        if (b.bx?.l && b.p >= 0 && !seen.has(k)) {
+          seen.add(k)
+          all.push(b)
+        }
+      }
+    all.sort((a, b) => a.p - b.p || a.t - b.t)
+    return all.findIndex((b) => b.p === im.p && b.o === im.o) + 1
+  }
+
+  /** The caret place in a live text box at a point of a page (points), or null when none is there. */
+  hitBox(page: number, x: number, y: number): Pos | null {
+    const h = this.s.hit_box(page, x, y)
+    return h.length === 2 ? [h[0] as number, h[1] as number] : null
+  }
+
+  /** Insert a text box at `at`: a size (points), a placement and its first text; one undo step. */
+  insertTextBox(
+    at: Pos,
+    o: { w: number; h: number; mode: string; anchor: string; text: string },
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_text_box(at[0], at[1], o.w, o.h, o.mode, o.anchor, o.text, now))
+  }
+
+  /** The flat index of the first paragraph of text box `ord` of paragraph `flat`, or -1. */
+  boxFirst(flat: number, ord: number): number {
+    return this.s.box_first(flat, ord)
+  }
+
+  /** The text box paragraph `flat` is in, as [anchoring paragraph, ord, index in the box], or null. */
+  boxOf(flat: number): [number, number, number] | null {
+    const r = this.s.box_of(flat)
+    return r.length === 3 ? [r[0] as number, r[1] as number, r[2] as number] : null
+  }
+
+  /** `%tekstboks{label}`: the text box of this document with that label, if there is one. */
+  boxForLabel(label: string): ClipPicture | null {
+    const p = JSON.parse(this.s.box_for_label(label))
+    return p.frame ? p : null
   }
 
   /** A new, empty footnote (or endnote) at `at`; the caret ends after its citation. */

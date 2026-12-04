@@ -5,8 +5,9 @@ LibreOffice), the placement menu, moving and nudging, the anchor chip, the
 clipboard (the picture travels, plain text has a token) and the co-editing rule
 are built (2026-12-04). Crop and rotate pictures are built (2026-12-04, see
 "Crop and rotate"). Text boxes and simple shapes in existing files are shown
-(2026-12-04, see "Text boxes and shapes in files"); inserting and editing text boxes: not
-yet.**
+(2026-12-04, see "Text boxes and shapes in files"). Inserting and editing text boxes
+are built (2026-12-04, see "Text boxes you put in yourself"), and plain shapes are written to
+DOCX (see "Text boxes in DOCX").**
 
 ## What a picture can be
 
@@ -357,10 +358,37 @@ roundRect, ellipse, line, `solidFill`, `ln`). Corpus file
   caption has no room of its own yet.
 * **DOCX.** `wps:wsp` becomes a text box frame or a shape element in the ODT the document
   goes through; the `mc:AlternateContent` choice is taken when it holds `wps:wsp`. DOCX
-  files are written from that ODT, which has no writer for text boxes yet, so a saved DOCX
-  still drops them (noted in the save report).
+  files are written from that ODT; text boxes and plain shapes are written back (see "Text boxes in DOCX").
 * **Not done:** shapes' own text, gradients, shadows, rotated or grouped shapes, text box
   columns, linked boxes.
+
+## Text boxes you put in yourself
+
+*Built 2026-12-04.*
+
+* **Insert.** Indsæt › Tekstboks, `%tekstboks` in the palette, or the exported
+  `insertTextBox(ed, at, opts)` (`packages/app/src/editing.ts`; the registry entry is
+  `insert-textbox` in `command-set.ts`). The box is a floating [ht] frame (placement as for
+  pictures, size 6 by 3 cm unless `opts` say otherwise) at the caret's paragraph, with an
+  anchor chip "Tekstboks N", a 0.5 pt black outline, 0.2 cm padding and no fill. The caret
+  ends inside it.
+* **Where the text lives.** A plain text box (paragraphs only, no picture, no frame in it) holds its
+  paragraphs in the CRDT as a note-kind container keyed by the box's `skriv:id`, so two
+  people typing in the box merge like any text (SEED_FORMAT 2, see collab.md). The frame's own
+  JSON stays in the body with an empty text. Caption frames, shapes and boxes with other
+  content stay as JSON, are drawn as before and are locked (`Frame::live_box`).
+* **Editing.** Click in the box, or Enter with the box selected, puts the caret in it (at the start);
+  Escape leaves and selects the box. Typing, formatting, Find (Next and Previous step into boxes)
+  and undo work there. Move, resize and Placering are the picture's. Crop, rotate and the
+  picture's alternative text do not apply to a box.
+* **Clipboard.** The chip is cut and pasted like a picture's; in plain text it is
+  `%tekstboks{first line}` (same rules as `%fig`). A cut and paste keeps the box (same id); a copy within the document
+  makes a new one with the formatting; a paste in another document brings the text.
+* **Screen readers.** The box is a group named "Tekstboks N", with its text inside it in reading order.
+* **Read-only** refuses all of it.
+* **Not done:** lists, tables and pictures inside a box (such a box stays a locked, drawn frame);
+  formatting of a box pasted into another document (the text comes, not the look); a box
+  inside a box; text flowing between boxes.
 
 ## Caption-ready
 
@@ -394,5 +422,19 @@ A frame with a text box is written as Word writes one: `mc:AlternateContent` wit
 of pictures. The order is that of ECMA-376 (CT_WordprocessingShape, CT_ShapeProperties), tested in
 `crates/docx/tests/mapping.rs` (`a_text_box_and_shapes_are_read`) and checked for every corpus file by
 `tests/order.rs`. LibreOffice opens the written file and shows the box and its text (measured by
-converting the DOCX of `text-box-and-shapes.odt` to PDF). Shapes without text (rect, ellipse, line) are
-still not written to DOCX.
+converting the DOCX of `text-box-and-shapes.odt` to PDF).
+
+Plain shapes (`draw:rect`, a rounded rectangle, `draw:ellipse`, `draw:line`, and custom shapes of the
+rectangle, round-rectangle and ellipse types) are written the same way (`shape` in
+`crates/docx/src/write/body.rs`): `mc:AlternateContent`, `mc:Choice Requires="wps"` with the `w:drawing`
+placement of pictures and `wps:wsp` (`cNvSpPr`, or `cNvCnPr` for a line; `spPr` with `a:xfrm` (`flipV` for a
+line that runs up), `prstGeom` `rect`, `roundRect` (adj 16667), `ellipse` or `line`, `solidFill` or `noFill`, `a:ln`;
+`bodyPr`), and a `mc:Fallback` with VML: `v:rect`, `v:roundrect` (`arcsize`), `v:oval`, `v:line`
+(`from`, `to`), with `fillcolor` and `strokecolor`. The order is checked by `check_order` (`wps:wsp`,
+`wps:spPr`, `a:ln`, `a:xfrm`). `tests/mapping.rs` (`plain_shapes_survive_docx_to_skriv_to_docx`) takes five
+shapes through DOCX, ODT, the ODT writer and DOCX again, twice, and finds each of them. Measured with LibreOffice
+24.2: converting the written file to ODT gives three custom shapes (`ooxml-rect`, `ooxml-roundRect`,
+`ooxml-ellipse`) and two lines, and a copy with the `wps` choice made unknown (so only the VML is read) gives two
+`draw:rect`, an ellipse and two lines. A PDF of it shows every shape. Caveats: a shape's own text is not written
+(shapes have none in the model); other geometries (diamond, arrows, paths, groups) are dropped, with a note in the
+save report; a shape the file gave a style name only keeps the fill and outline the style resolves to.
