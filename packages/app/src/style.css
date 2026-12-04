@@ -2421,3 +2421,22 @@ button:disabled {
   opacity: 0.55;
   cursor: default;
 }
+
+/* Text boxes and shapes: placed by the core like pictures; their text is
+   positioned inside them like the text of the page. */
+.shape-box {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+}
+.shape-box > svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+}
+.shape-box .br {
+  position: absolute;
+  white-space: pre;
+  line-height: 1;
+}

@@ -357,5 +357,10 @@ No pushing or GitHub repo creation unless asked.
   ankre); copy, cut and paste carry the picture with its bytes and rule, and
   plain text has `%fig{...}`. Two peers moving one picture at once leave one
   anchor (first in document order wins). `[hb]` stands above the page's
-  footnotes. A LibreOffice "Insert Caption" picture is drawn (its caption text
-  not yet) and saved as it was. `docs/phase1/m11-frames.md`.
+  footnotes. A LibreOffice "Insert Caption" picture is drawn with its caption
+  and saved as it was. `docs/phase1/m11-frames.md`.
+- 2026-12-04: Text boxes and simple shapes from files (M11). ODT text boxes,
+  rectangles, ellipses, lines and custom shapes, and DOCX `wps` shapes, are laid
+  out and drawn (view and print), found by Find, read in order by a screen reader,
+  and saved as they were; what is not drawn is a dashed placeholder.
+  `docs/phase1/m11-frames.md`.

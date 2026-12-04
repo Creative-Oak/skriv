@@ -32,3 +32,5 @@ These two were added with `generate_corpus.py --only letterhead_letter,landscape
 The two caption files were made from a flat ODF written by hand and converted by `soffice --headless --convert-to odt:writer8`, so the package is LibreOffice's.
 
 `picture-cropped-rotated.odt` was made from a flat ODF written by hand and converted by `soffice --headless --convert-to odt:writer8`.
+
+`text-box-and-shapes.odt` was made from a flat ODF written by hand (a text box, a rectangle, an ellipse, a line and a custom shape) and converted by `soffice --headless --convert-to odt:writer8`.

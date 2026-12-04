@@ -1548,18 +1548,19 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
     })
 }
 
-fn furniture_json(f: &skriv_layout::Furniture, ed: Option<&skriv_editor::Editor>) -> String {
-    let lines: Vec<_> = f
-        .lines
+/// Lines of a header, a footer, a note or a text box, as drawn: `texts[i]` is
+/// the text of line `i`'s paragraph.
+fn lines_json(lines: &[skriv_layout::Line], texts: &[String]) -> Vec<serde_json::Value> {
+    lines
         .iter()
-        .zip(&f.texts)
+        .zip(texts)
         .enumerate()
         .map(|(i, (l, t))| {
             let text: Vec<char> = t.chars().collect();
             // Where the next line of the same paragraph starts (lines of one
             // paragraph share an ID): a line's last run ends there, not at
             // the paragraph's end.
-            let next = f.lines[i + 1..]
+            let next = lines[i + 1..]
                 .iter()
                 .find(|m| m.id == l.id && m.para == l.para && m.range.start >= l.range.end)
                 .map_or(text.len(), |m| m.range.start);
@@ -1572,7 +1573,11 @@ fn furniture_json(f: &skriv_layout::Furniture, ed: Option<&skriv_editor::Editor>
             };
             v
         })
-        .collect();
+        .collect()
+}
+
+fn furniture_json(f: &skriv_layout::Furniture, ed: Option<&skriv_editor::Editor>) -> String {
+    let lines = lines_json(&f.lines, &f.texts);
     // A second anchor of a picture anchored twice has no size: not drawn.
     let images: Vec<_> = f
         .images
@@ -1611,6 +1616,21 @@ fn image_json(
     }
     if let Some(cl) = ed.and_then(|e| e.clip_fractions(&i.href, i.look.clip)) {
         v["cl"] = serde_json::json!(cl);
+    }
+    // A text box or a shape: `bx` is its look (kind, fill, outline colour and
+    // width, padding), `in` the lines of its text from its top left corner.
+    if let Some(b) = &i.look.boxed {
+        use skriv_layout::input::ShapeKind as K;
+        v["bx"] = serde_json::json!({
+            "k": match b.kind {
+                K::Rect => "rect", K::RoundRect => "round", K::Ellipse => "ellipse",
+                K::Line(false) => "line", K::Line(true) => "line-up", K::Placeholder => "ph",
+            },
+            "f": b.fill, "s": b.stroke, "w": b.stroke_w, "pad": b.pad,
+        });
+        if let Some(inner) = &i.look.inner {
+            v["in"] = serde_json::Value::Array(lines_json(&inner.lines, &inner.texts));
+        }
     }
     v
 }

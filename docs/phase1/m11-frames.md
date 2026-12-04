@@ -4,8 +4,9 @@
 LibreOffice), the placement menu, moving and nudging, the anchor chip, the
 clipboard (the picture travels, plain text has a token) and the co-editing rule
 are built (2026-12-04). Crop and rotate pictures are built (2026-12-04, see
-"Crop and rotate"). Shapes and text boxes with text drawn in them: not yet; see
-the end.**
+"Crop and rotate"). Text boxes and simple shapes in existing files are shown
+(2026-12-04, see "Text boxes and shapes in files"); inserting and editing text boxes: not
+yet.**
 
 ## What a picture can be
 
@@ -288,6 +289,12 @@ sizes. (A file edited in skriv always has `skriv:crop` beside it.)
   of a turned picture and the text round it; the saved `fo:clip` and `draw:transform`, reopening
   and saving again changes nothing; a LibreOffice-form file (hand-made and the corpus file
   `picture-cropped-rotated.odt`) is read and kept; two peers converge.
+* `crates/editor/src/tests/boxes.rs` (4): the text box's text is laid out inside its width;
+  the shapes' kind, fill and outline; showing them changes nothing in the saved file; the
+  caption of a caption frame with its number.
+* `crates/docx/tests/mapping.rs` `a_text_box_and_shapes_are_read`.
+* `packages/app/e2e/boxes.spec.ts` (7): box text drawn inside, shapes drawn, Find counts and
+  marks box text, the accessibility tree, the caption, print, axe in light and dark.
 * `crates/docx/tests/mapping.rs` `a_crop_and_a_rotation_are_read_and_written`.
 * `packages/app/e2e/crop.spec.ts` (10): drag, arrow keys, Enter, Escape, a click outside, reset,
   quarter turns and the angle dialog (each one undo step), crop waits while turned, view and print
@@ -316,6 +323,45 @@ sizes. (A file edited in skriv always has `skriv:crop` beside it.)
 * Neither shows the chip: it is skriv's.
 * Pictures with a caption (below) open in all of them.
 
+## Text boxes and shapes in files
+
+What the layout draws now, from `draw:frame` with `draw:text-box`, `draw:rect`,
+`draw:ellipse`, `draw:line` and `draw:custom-shape` (rectangle, round rectangle,
+ellipse), and from DOCX `wps:wsp` (a text box with `wps:txbx`, `prstGeom` rect,
+roundRect, ellipse, line, `solidFill`, `ln`). Corpus file
+`fidelity/corpus/generated/text-box-and-shapes.odt` (LibreOffice-made).
+
+* **One box, like a picture.** The frame is an `input::Img` with no `href`; its look
+  (`Look.boxed`: kind, fill, outline colour and width, padding, the box's paragraphs) rides
+  on the picture's `look`. It is placed like any frame (anchor, wrap, offsets, `reserve`), so
+  the text goes round it. Its `ord` is past any real picture (`CAPTION_ORD`): no picture
+  action reaches it, and `picturesOf` / `pictureAt` skip it.
+* **The text is laid out by the engine** when the page is built (`fill_box`): lines from
+  the box's top left corner, in the width inside the padding and the outline. Text past the
+  box's height is drawn (LibreOffice does the same with auto-grow off); nothing is clipped.
+* **Drawing.** `boxEl` (`picbox.ts`, shared by the view and print): one `span.shape-box` with
+  an SVG (fill, outline; a dashed light box for what is not drawn) and `span.br` runs. In the
+  view it sits in its paragraph's element, after the pictures, so a screen reader reads it
+  at its anchor as a group "Tekstboks"; a shape without text is `role="img"` "Tegning". A
+  box fixed to the page is in the paper layer (not read).
+* **Find.** The text of boxes is searched with the headers and footers: counted ("1 i
+  tekstbokse") and marked on the page, but Next and Previous do not step to it (it cannot
+  be edited yet).
+* **Placeholder.** A frame we cannot draw (an object, a plug-in) and a custom shape of
+  another geometry get a light dashed box at their position and size ("Indhold, der ikke
+  kan vises"); counted as omitted. The model is untouched: the file is saved as it was
+  (the fidelity harness stays at 100 % byte-preserved).
+* **Captions.** The caption paragraph of a LibreOffice caption frame ("Figur 1: ...", the
+  number is the field's text) is drawn in an unframed box under the picture. Not for the
+  as-char file (`picture-with-caption-in-line.odt`): the picture is in the line and the
+  caption has no room of its own yet.
+* **DOCX.** `wps:wsp` becomes a text box frame or a shape element in the ODT the document
+  goes through; the `mc:AlternateContent` choice is taken when it holds `wps:wsp`. DOCX
+  files are written from that ODT, which has no writer for text boxes yet, so a saved DOCX
+  still drops them (noted in the save report).
+* **Not done:** shapes' own text, gradients, shadows, rotated or grouped shapes, text box
+  columns, linked boxes.
+
 ## Caption-ready
 
 A float is placed by its frame, not by its image: the model has `draw:frame` with
@@ -329,8 +375,8 @@ anchored as a character; made from a flat ODF with `soffice --headless
 
 * **Shown:** the picture is drawn where the outer frame is placed (its anchor,
   wrap and offsets), at the inner picture's size (`caption_picture` in
-  `layout/src/from_model.rs`). The caption's text is not drawn yet (counted as an
-  omitted frame; phase 5, with text boxes).
+  `layout/src/from_model.rs`), and the caption's text under it (see "Text boxes and
+  shapes in files").
 * **Round trip:** the outer frame is saved as it was, byte for byte, also after an
   edit elsewhere in the paragraph or the document (`tests/captions.rs`, the fidelity
   harness).

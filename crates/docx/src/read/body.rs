@@ -807,7 +807,7 @@ impl Ctx {
                 "mc:AlternateContent" => {
                     let pick = c
                         .child("mc:Choice")
-                        .filter(|ch| ch.find("a:blip").is_some())
+                        .filter(|ch| ch.find("a:blip").is_some() || ch.find("wps:wsp").is_some())
                         .or_else(|| c.child("mc:Fallback"));
                     if let Some(p) = pick {
                         for d in p.children.iter() {
@@ -950,11 +950,19 @@ impl Ctx {
         let anchored = holder.name == "wp:anchor";
         let ext = holder.child("wp:extent")?;
         let (cx, cy) = (ext.int("cx")?, ext.int("cy")?);
-        let blip = holder.find("a:blip")?;
-        let rid = blip.attr("r:embed").or_else(|| blip.attr("r:link"))?;
-        let Some(href) = self.media_for(rid) else {
-            self.note("pictures: linked or missing pictures are dropped");
-            return None;
+        // A shape or a text box (`wps:wsp`) instead of a picture.
+        let wsp = holder.find("wps:wsp");
+        let href = match (holder.find("a:blip"), wsp) {
+            (Some(blip), _) => {
+                let rid = blip.attr("r:embed").or_else(|| blip.attr("r:link"))?;
+                let Some(href) = self.media_for(rid) else {
+                    self.note("pictures: linked or missing pictures are dropped");
+                    return None;
+                };
+                Some(href)
+            }
+            (None, Some(_)) => None,
+            _ => return None,
         };
         let doc_pr = holder.child("wp:docPr");
         let id = doc_pr.and_then(|p| p.int("id")).unwrap_or(0);
@@ -1059,7 +1067,10 @@ impl Ctx {
         }
         let mut o = Out::new();
         let mut attrs: Vec<(String, String)> = Vec::new();
-        if anchored {
+        if let Some(w) = wsp {
+            gprops.extend(shape_look(w));
+        }
+        if anchored || wsp.is_some() {
             let refs: Vec<(&str, &str)> =
                 gprops.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let mut b = Out::new();
@@ -1104,6 +1115,10 @@ impl Ctx {
         attrs.push(("svg:width".into(), w));
         attrs.push(("svg:height".into(), h));
         attrs.push(("draw:z-index".into(), "0".into()));
+        if let Some(w) = wsp {
+            return Some(self.shape(w, attrs, doc_pr));
+        }
+        let href = href?;
         let refs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         o.start("draw:frame", &refs);
         o.empty(
@@ -1127,6 +1142,73 @@ impl Ctx {
         }
         o.end("draw:frame");
         Some(o.s)
+    }
+
+    /// A shape or text box (`wps:wsp`) as ODF: a frame with a text box when it has
+    /// text, else a line or a custom shape of the preset geometry. `attrs` are the
+    /// placement the picture code worked out (name, anchor, offsets, size).
+    fn shape(&mut self, w: &Node, mut attrs: Vec<(String, String)>, doc_pr: Option<&Node>) -> String {
+        let mut o = Out::new();
+        let prst = w
+            .find("a:prstGeom")
+            .and_then(|g| g.attr("prst"))
+            .unwrap_or("rect");
+        if let Some(tb) = w.child("wps:txbx").and_then(|t| t.child("w:txbxContent")) {
+            let mut st = St::default();
+            let mut inner = String::new();
+            self.blocks(&mut st, tb, &mut inner);
+            self.close_lists(&mut st, &mut inner);
+            let refs: Vec<(&str, &str)> =
+                attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            o.start("draw:frame", &refs);
+            o.start("draw:text-box", &[]);
+            o.s.push_str(&inner);
+            o.end("draw:text-box");
+            o.end("draw:frame");
+            return o.s;
+        }
+        let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let anchor = if get("text:anchor-type").as_deref() == Some("as-char") {
+            "as-char"
+        } else {
+            "paragraph"
+        };
+        let _ = doc_pr;
+        if matches!(prst, "line" | "straightConnector1") {
+            let flip = w.find("a:xfrm").is_some_and(|x| x.attr("flipV") == Some("1"));
+            let width = get("svg:width").unwrap_or_default();
+            let height = get("svg:height").unwrap_or_default();
+            let (y1, y2) = if flip { (height.as_str(), "0cm") } else { ("0cm", height.as_str()) };
+            let mut keep: Vec<(String, String)> = Vec::new();
+            for (k, v) in attrs.drain(..) {
+                if k == "draw:style-name" || k == "draw:name" {
+                    keep.push((k, v));
+                }
+            }
+            keep.push(("text:anchor-type".into(), anchor.into()));
+            keep.push(("svg:x1".into(), "0cm".into()));
+            keep.push(("svg:y1".into(), y1.to_owned()));
+            keep.push(("svg:x2".into(), width));
+            keep.push(("svg:y2".into(), y2.to_owned()));
+            let refs: Vec<(&str, &str)> =
+                keep.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            o.empty("draw:line", &refs);
+            return o.s;
+        }
+        let ty = match prst {
+            "ellipse" => "ellipse",
+            "roundRect" => "round-rectangle",
+            "rect" => "rectangle",
+            _ => {
+                self.note("shapes: only rectangles, rounded rectangles, ellipses and lines are drawn");
+                "non-primitive"
+            }
+        };
+        let refs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        o.start("draw:custom-shape", &refs);
+        o.empty("draw:enhanced-geometry", &[("draw:type", ty)]);
+        o.end("draw:custom-shape");
+        o.s
     }
 
     /// Legacy VML pictures (`w:pict/v:shape/v:imagedata`).
@@ -1315,4 +1397,50 @@ fn coalesce(items: Vec<Item>) -> String {
         }
     }
     s
+}
+
+/// Fill, outline and text padding of a `wps:wsp`, as ODF graphic properties.
+fn shape_look(w: &Node) -> Vec<(String, String)> {
+    let mut g: Vec<(String, String)> = Vec::new();
+    let sp = w.child("wps:spPr");
+    let colour = |n: &Node| {
+        n.child("a:solidFill")
+            .and_then(|f| f.child("a:srgbClr"))
+            .and_then(|c| c.attr("val"))
+            .filter(|v| v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(|v| format!("#{v}"))
+    };
+    if let Some(sp) = sp {
+        if let Some(c) = colour(sp) {
+            g.push(("draw:fill".into(), "solid".into()));
+            g.push(("draw:fill-color".into(), c));
+        } else if sp.child("a:noFill").is_some() {
+            g.push(("draw:fill".into(), "none".into()));
+        }
+        if let Some(ln) = sp.child("a:ln") {
+            if ln.child("a:noFill").is_some() {
+                g.push(("draw:stroke".into(), "none".into()));
+            } else if let Some(c) = colour(ln) {
+                g.push(("draw:stroke".into(), "solid".into()));
+                g.push(("svg:stroke-color".into(), c));
+                g.push((
+                    "svg:stroke-width".into(),
+                    emu_to_len(ln.int("w").unwrap_or(9525)),
+                ));
+            }
+        }
+    }
+    // Word's defaults: 0.1 in at the sides, 0.05 in above and below.
+    let ins = |k: &str, d: i64| {
+        emu_to_len(
+            w.child("wps:bodyPr")
+                .and_then(|b| b.int(k))
+                .unwrap_or(d),
+        )
+    };
+    g.push(("fo:padding-left".into(), ins("lIns", 91_440)));
+    g.push(("fo:padding-right".into(), ins("rIns", 91_440)));
+    g.push(("fo:padding-top".into(), ins("tIns", 45_720)));
+    g.push(("fo:padding-bottom".into(), ins("bIns", 45_720)));
+    g
 }

@@ -524,6 +524,47 @@ pub struct Look {
     /// What is cut off the picture, if anything.
     #[serde(default)]
     pub clip: Option<Clip>,
+    /// A text box or a drawn shape instead of a picture (`href` is empty).
+    #[serde(default)]
+    pub boxed: Option<Box<Boxed>>,
+    /// Its text, laid out (filled in by the layout once the box is on a page).
+    #[serde(default)]
+    pub inner: Option<Box<Inner>>,
+}
+
+/// The look of a text box or shape: its outline, fill and text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Boxed {
+    pub kind: ShapeKind,
+    /// CSS colour of the fill, if it has one.
+    pub fill: Option<String>,
+    /// CSS colour of the outline and its width in points, if it has one.
+    pub stroke: Option<String>,
+    pub stroke_w: f32,
+    /// Space between the outline and the text: top, right, bottom, left.
+    pub pad: [f32; 4],
+    /// The box's text, laid out in the width inside the padding.
+    pub paras: Vec<Para>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShapeKind {
+    Rect,
+    RoundRect,
+    Ellipse,
+    /// From the first corner of the box to the opposite one: `true` when it
+    /// runs from the bottom left to the top right.
+    Line(bool),
+    /// Something we do not draw: a light dashed box where it is.
+    Placeholder,
+}
+
+/// The lines of a box's text, relative to the box's top left corner (points).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Inner {
+    pub lines: Vec<crate::Line>,
+    /// For each line, the text of its paragraph.
+    pub texts: Vec<String>,
 }
 
 /// What is trimmed off a picture's edges: top, right, bottom, left.

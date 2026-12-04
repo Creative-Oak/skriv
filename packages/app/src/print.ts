@@ -13,7 +13,7 @@
 
 import type { Doc, Line, PageImage, Run } from './core'
 import { cellsSvg, PX, PX_100, runLook, setScale } from './geometry'
-import { imageStyle } from './picbox'
+import { boxEl, imageStyle } from './picbox'
 import printCss from './print.css?inline'
 import type { Scope } from './scope'
 
@@ -60,7 +60,8 @@ export function dispose(scope: Scope): void {
   scope.document.getElementById(styleId(scope))?.remove()
 }
 
-function imageEl(doc: Doc, im: PageImage): HTMLImageElement | null {
+function imageEl(doc: Doc, im: PageImage): HTMLElement | null {
+  if (im.bx) return boxEl(im, PX_100)
   const src = doc.imageUrl(im.href)
   if (!src) return null
   const el = document.createElement('img')

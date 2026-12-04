@@ -796,3 +796,48 @@ fn things_that_are_not_word_documents_are_refused() {
     assert_eq!(skriv_docx::sniff(&d), Some(skriv_docx::Format::Docx));
     assert!(docx_to_odt(&odt).is_err());
 }
+
+#[test]
+fn a_text_box_and_shapes_are_read() {
+    // `wps:wsp` as Word writes it: a text box with text, a filled ellipse, a line.
+    let wsp = |geom: &str, look: &str, tx: &str| {
+        format!(
+            "<w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"1\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>360000</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx=\"1800000\" cy=\"900000\"/><wp:wrapSquare wrapText=\"bothSides\"/><wp:docPr id=\"3\" name=\"Form\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1800000\" cy=\"900000\"/></a:xfrm><a:prstGeom prst=\"{geom}\"><a:avLst/></a:prstGeom>{look}</wps:spPr>{tx}<wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent></w:r>"
+        )
+    };
+    let look = "<a:solidFill><a:srgbClr val=\"FFFFCC\"/></a:solidFill><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"003366\"/></a:solidFill></a:ln>";
+    let text = "<wps:txbx><w:txbxContent><w:p><w:r><w:t>Inde i kassen</w:t></w:r></w:p></w:txbxContent></wps:txbx>";
+    let body = p(&format!(
+        "{}{}{}<w:r><w:t>tekst</w:t></w:r>",
+        wsp("rect", look, text),
+        wsp("ellipse", look, ""),
+        wsp("line", "<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"CC0000\"/></a:solidFill></a:ln>", ""),
+    ));
+    let bytes = docx(&body, HEADINGS, &[], &[]);
+    let m = model(&bytes);
+    let content: Vec<_> = paras(&m.doc.body)
+        .iter()
+        .flat_map(|p| p.content.iter().cloned())
+        .collect();
+    let tb = content
+        .iter()
+        .find_map(|i| match i {
+            Inline::Frame(f) => f.children.iter().find_map(|c| match c {
+                FrameChild::TextBox(t) => Some((f, t)),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("a text box");
+    assert_eq!(tb.0.attrs.get("svg:width"), Some("5cm"));
+    assert!(matches!(&tb.1.blocks[0], Block::Paragraph(p) if format!("{p:?}").contains("Inde i kassen")));
+    let opaque: Vec<_> = content
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Opaque(s) => Some(s.raw.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(opaque.iter().any(|r| r.contains("draw:type=\"ellipse\"")), "{opaque:?}");
+    assert!(opaque.iter().any(|r| r.starts_with("<draw:line ")), "{opaque:?}");
+}

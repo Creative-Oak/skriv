@@ -6,8 +6,8 @@
 //! writes it (an outer `draw:frame` with a `draw:text-box` holding the picture
 //! frame and a caption paragraph with `text:sequence`). The files are
 //! LibreOffice's own output (`fidelity/corpus/generated/picture-with-caption*.odt`).
-//! The picture is drawn where the outer frame is placed; the caption's text
-//! is not drawn yet; the frame is saved back as it was.
+//! The picture is drawn where the outer frame is placed and the caption's text
+//! under it (`boxes.rs`); the frame is saved back as it was.
 
 use super::*;
 
@@ -32,6 +32,7 @@ fn the_picture_of_a_captioned_frame_is_drawn_at_its_size() {
             .paras()
             .iter()
             .flat_map(|p| p.images.iter())
+            .filter(|i| !i.href.is_empty())
             .collect();
         assert_eq!(shown.len(), 1, "{name}: the picture is in the layout input");
         let im = shown[0];
@@ -46,7 +47,7 @@ fn the_picture_of_a_captioned_frame_is_drawn_at_its_size() {
             .pages
             .iter()
             .flat_map(|p| p.images.iter())
-            .filter(|i| i.w > 0.0)
+            .filter(|i| i.w > 0.0 && !i.href.is_empty())
             .collect();
         assert_eq!(placed.len(), 1, "{name}: and it is on a page");
         assert_eq!(ed.map_mismatches(), 0, "{name}");
@@ -86,7 +87,7 @@ fn a_captioned_frame_is_saved_as_it_was_and_stays_so_after_edits_elsewhere() {
             back.input()
                 .paras()
                 .iter()
-                .map(|p| p.images.len())
+                .map(|p| p.images.iter().filter(|i| !i.href.is_empty()).count())
                 .sum::<usize>(),
             1,
             "{name}"

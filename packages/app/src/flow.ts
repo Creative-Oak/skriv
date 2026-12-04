@@ -17,7 +17,7 @@
 
 import type { BlockInfo, Doc, NotePara, PageImage, ParaInfo, Run } from './core'
 import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runLook, runPos } from './geometry'
-import { imageStyle } from './picbox'
+import { boxEl, imageStyle } from './picbox'
 
 /** What a picture without alternative text is announced as. */
 export const NO_ALT = 'Billede uden alternativ tekst'
@@ -67,7 +67,21 @@ export class Flow {
   }
 
   /** A picture, placed on its page. */
-  private imageEl(im: PageImage, page: number): HTMLImageElement | null {
+  private imageEl(im: PageImage, page: number): HTMLElement | null {
+    if (im.bx) {
+      const el = boxEl(im, PX, 0, pageTop(page))
+      if (!el) return null
+      // A box with text is a group a screen reader reads in turn, in reading
+      // order; a shape without text is a picture; what is not drawn says so.
+      if (im.in?.length) {
+        el.setAttribute('role', 'group')
+        el.setAttribute('aria-label', 'Tekstboks')
+      } else {
+        el.setAttribute('role', 'img')
+        el.setAttribute('aria-label', im.bx.k === 'ph' ? 'Indhold, der ikke kan vises' : 'Tegning')
+      }
+      return el
+    }
     const src = this.doc.imageUrl(im.href)
     if (!src) return null
     const el = document.createElement('img')

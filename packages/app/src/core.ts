@@ -91,6 +91,16 @@ export interface PageImage {
   ph?: number
   /** What is cut off, as fractions of the picture: top, right, bottom, left. */
   cl?: Crop
+  /** A text box or a shape: its kind, fill, outline colour and width, padding. */
+  bx?: {
+    k: 'rect' | 'round' | 'ellipse' | 'line' | 'line-up' | 'ph'
+    f: string | null
+    s: string | null
+    w: number
+    pad: [number, number, number, number]
+  }
+  /** The lines of a text box's text, from its top left corner. */
+  in?: Line[]
 }
 
 /** What is cut off a picture's edges: top, right, bottom, left, as fractions. */
@@ -1322,7 +1332,7 @@ export class Doc {
   picturesOf(flat: number): [PageImage, number][] {
     const out: [PageImage, number][] = []
     this.images.forEach((ims, page) => {
-      for (const im of ims) if (im.p === flat) out.push([im, page])
+      for (const im of ims) if (im.p === flat && !im.bx) out.push([im, page])
     })
     return out.sort((a, b) => a[0].o - b[0].o)
   }
@@ -1332,7 +1342,7 @@ export class Doc {
     const ims = this.images[page] ?? []
     for (let i = ims.length - 1; i >= 0; i--) {
       const im = ims[i] as PageImage
-      if (im.p >= 0 && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) return im
+      if (im.p >= 0 && !im.bx && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) return im
     }
     return null
   }

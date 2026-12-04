@@ -1570,6 +1570,34 @@ impl Builder<'_> {
                         // omitted). The picture has no `ord` of an editable
                         // picture, so no edit reaches it.
                         let shown = caption_picture(f).and_then(|c| self.image(&c, acc.len));
+                        if shown.is_none() {
+                            // A text box of its own, or something we only mark.
+                            let boxed = self.text_box(f, acc.len).or_else(|| {
+                                let mut img = self.placed(
+                                    f,
+                                    acc.len,
+                                    "",
+                                    Some(self.boxed(None, input::ShapeKind::Placeholder)),
+                                )?;
+                                img.look.boxed.as_mut()?.kind = input::ShapeKind::Placeholder;
+                                self.omitted.borrow_mut().frames += 1;
+                                Some(img)
+                            });
+                            if let Some(img) = boxed {
+                                let ord = CAPTION_ORD + acc.captions;
+                                acc.captions += 1;
+                                if img.anchor == input::ImgAnchor::AsChar {
+                                    Self::push(acc, "\u{FFFC}", cs);
+                                }
+                                acc.images.push(input::Img {
+                                    ord,
+                                    chip: false,
+                                    ..img
+                                });
+                            } else {
+                                self.omitted.borrow_mut().frames += 1;
+                            }
+                        } else {
                         self.omitted.borrow_mut().frames += 1;
                         if let Some(img) = shown {
                             let ord = CAPTION_ORD + acc.captions;
@@ -1582,12 +1610,37 @@ impl Builder<'_> {
                             if img.anchor == input::ImgAnchor::AsChar {
                                 Self::push(acc, "\u{FFFC}", cs);
                             }
+                            // The caption: the paragraphs of the text box that
+                            // are not the picture, in a box under it (not for a
+                            // picture in the line, which has no room of its own).
+                            let cap = (img.anchor != input::ImgAnchor::AsChar)
+                                .then(|| self.caption_text(f, &img))
+                                .flatten();
                             acc.images.push(img);
+                            if let Some(c) = cap {
+                                let ord = CAPTION_ORD + acc.captions;
+                                acc.captions += 1;
+                                acc.images.push(input::Img { ord, ..c });
+                            }
+                        }
                         }
                     }
                 }
                 Inline::Annotation(_) => self.omitted.borrow_mut().comments += 1,
-                Inline::Opaque(slot) => self.omitted.borrow_mut().other(slot),
+                Inline::Opaque(slot) => match self.shape(slot, acc.len) {
+                    Some(img) => {
+                        if img.look.boxed.as_ref().is_some_and(|b| b.kind == input::ShapeKind::Placeholder) {
+                            self.omitted.borrow_mut().other(slot);
+                        }
+                        let ord = CAPTION_ORD + acc.captions;
+                        acc.captions += 1;
+                        if img.anchor == input::ImgAnchor::AsChar {
+                            Self::push(acc, "\u{FFFC}", cs);
+                        }
+                        acc.images.push(input::Img { ord, chip: false, ..img });
+                    }
+                    None => self.omitted.borrow_mut().other(slot),
+                },
                 Inline::Bookmark(_) | Inline::ChangeMark(_) | Inline::AnnotationEnd(_) => {}
             }
             acc.map.segs.truncate(segs0);
@@ -1703,6 +1756,187 @@ fn caption_picture(outer: &Frame) -> Option<Frame> {
 }
 
 impl Builder<'_> {
+    /// A graphic property of the style `name`.
+    fn gfx(&self, name: Option<&str>, attr: &str) -> Option<String> {
+        self.styles
+            .resolve("graphic", name?, "style:graphic-properties", attr)
+            .map(|r| r.value.to_owned())
+    }
+
+    /// Fill, outline and padding of a box or shape, from its graphic style.
+    fn boxed(&self, style: Option<&str>, kind: input::ShapeKind) -> input::Boxed {
+        let g = |a: &str| self.gfx(style, a);
+        let fill = (g("draw:fill").as_deref() == Some("solid"))
+            .then(|| g("draw:fill-color"))
+            .flatten();
+        let mut stroke = (g("draw:stroke").as_deref().is_some_and(|v| v != "none"))
+            .then(|| g("svg:stroke-color").unwrap_or_else(|| "#000000".into()));
+        let mut stroke_w = g("svg:stroke-width").and_then(|v| length(&v)).unwrap_or(0.0);
+        // A text box's border is a `fo:border` ("0.5pt solid #000000").
+        if stroke.is_none() {
+            let b = g("fo:border")
+                .or_else(|| g("fo:border-top"))
+                .filter(|b| !b.starts_with("none") && !b.starts_with("0 "));
+            if let Some(b) = b {
+                let mut it = b.split_whitespace();
+                stroke_w = it.next().and_then(length).unwrap_or(0.5);
+                stroke = Some(it.nth(1).unwrap_or("#000000").to_owned());
+            }
+        }
+        let all = g("fo:padding").and_then(|v| length(&v));
+        let side = |n: &str| {
+            g(&format!("fo:padding-{n}"))
+                .and_then(|v| length(&v))
+                .or(all)
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        input::Boxed {
+            kind,
+            fill,
+            stroke,
+            stroke_w: if kind == input::ShapeKind::Placeholder { 0.0 } else { stroke_w.max(0.0) },
+            pad: [side("top"), side("right"), side("bottom"), side("left")],
+            paras: Vec::new(),
+        }
+    }
+
+    /// A frame with a text box (not a picture with a caption): the box and its
+    /// paragraphs.
+    fn text_box(&self, f: &Frame, at: usize) -> Option<input::Img> {
+        let tb = f.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let mut b = self.boxed(f.attrs.get("draw:style-name"), input::ShapeKind::Rect);
+        for blk in &tb.blocks {
+            if let Block::Paragraph(p) = blk {
+                let mut para = self.para(p, None, 0.0);
+                para.notes.clear();
+                para.images.clear();
+                b.paras.push(para);
+            } else {
+                self.omitted.borrow_mut().frames += 1;
+            }
+        }
+        self.placed(f, at, "", Some(b))
+    }
+
+    /// The caption of a LibreOffice caption frame (`outer`, whose picture is `pic`):
+    /// the text box's other paragraphs, in an unframed box that starts where the
+    /// picture ends and is as wide as the outer frame.
+    fn caption_text(&self, outer: &Frame, pic: &input::Img) -> Option<input::Img> {
+        let tb = outer.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let mut b = self.boxed(None, input::ShapeKind::Rect);
+        for blk in &tb.blocks {
+            let Block::Paragraph(p) = blk else { continue };
+            // The picture sits in the first paragraph, as a character: what is left
+            // of the paragraph is the caption ("Figur 1: ...").
+            let mut p = p.clone();
+            p.content.retain(|i| !matches!(i, Inline::Frame(_)));
+            if p.content.is_empty() {
+                continue;
+            }
+            let mut para = self.para(&p, None, 0.0);
+            para.notes.clear();
+            para.images.clear();
+            b.paras.push(para);
+        }
+        if b.paras.is_empty() {
+            return None;
+        }
+        let mut f = outer.clone();
+        f.children.clear();
+        let total = outer
+            .attrs
+            .get("svg:height")
+            .or_else(|| outer.attrs.get("fo:min-height"))
+            .and_then(length)
+            .unwrap_or(0.0);
+        let rest = (total - pic.h).max(14.0);
+        f.attrs.set("svg:height", format!("{rest}pt"));
+        let mut img = self.placed(&f, pic.at, "", Some(b))?;
+        img.float = None;
+        img.chip = false;
+        match img.y {
+            input::YPos::From(v) => img.y = input::YPos::From(v + pic.h),
+            _ => return None,
+        }
+        // The picture's own box is the one that keeps the text out of the way.
+        img.reserve = pic.reserve;
+        Some(img)
+    }
+
+    /// A drawing element of a paragraph (`draw:rect`, `draw:ellipse`,
+    /// `draw:line`, `draw:custom-shape`) as a box; one we do not draw
+    /// (`draw:g`, `draw:path`, a connector, ...) as a placeholder.
+    fn shape(&self, slot: &Slot, at: usize) -> Option<input::Img> {
+        let name = slot.name.as_deref()?;
+        if !name.starts_with("draw:") {
+            return None;
+        }
+        let tag = &slot.raw[..slot.raw.find('>').unwrap_or(slot.raw.len())];
+        let at_ = |n: &str| raw_attr(tag, n);
+        let mut attrs = Attrs::default();
+        for k in [
+            "draw:style-name",
+            "draw:name",
+            "text:anchor-type",
+            "text:anchor-page-number",
+            "svg:width",
+            "svg:height",
+            "svg:x",
+            "svg:y",
+        ] {
+            if let Some(v) = at_(k) {
+                attrs.set(k, v);
+            }
+        }
+        let kind = match name {
+            "draw:rect" if at_("draw:corner-radius").is_some() || at_("svg:rx").is_some() => {
+                input::ShapeKind::RoundRect
+            }
+            "draw:rect" => input::ShapeKind::Rect,
+            "draw:ellipse" | "draw:circle" => input::ShapeKind::Ellipse,
+            "draw:custom-shape" => {
+                let ty = slot.raw.find("draw:type=\"").map(|i| {
+                    let r = &slot.raw[i + 11..];
+                    &r[..r.find('"').unwrap_or(0)]
+                });
+                match ty {
+                    Some("rectangle" | "diamond-rect") => input::ShapeKind::Rect,
+                    Some("round-rectangle") => input::ShapeKind::RoundRect,
+                    Some("ellipse") => input::ShapeKind::Ellipse,
+                    _ => input::ShapeKind::Placeholder,
+                }
+            }
+            "draw:line" => {
+                let n = |k: &str| at_(k).and_then(|v| length(&v)).unwrap_or(0.0);
+                let (x1, y1, x2, y2) = (n("svg:x1"), n("svg:y1"), n("svg:x2"), n("svg:y2"));
+                attrs.set("svg:x", format!("{}pt", x1.min(x2)));
+                attrs.set("svg:y", format!("{}pt", y1.min(y2)));
+                attrs.set("svg:width", format!("{}pt", (x2 - x1).abs()));
+                attrs.set("svg:height", format!("{}pt", (y2 - y1).abs()));
+                input::ShapeKind::Line((x1 < x2) != (y1 < y2))
+            }
+            _ => input::ShapeKind::Placeholder,
+        };
+        // Sizeless shapes (groups, paths, connectors) have nothing to place by.
+        if attrs.get("svg:width").is_none() || attrs.get("svg:height").is_none() {
+            return None;
+        }
+        let f = Frame {
+            meta: NodeMeta::new(),
+            attrs,
+            children: Vec::new(),
+        };
+        let b = self.boxed(f.attrs.get("draw:style-name"), kind);
+        self.placed(&f, at, "", Some(b))
+    }
+
     /// A frame around a picture, placed as the file anchors it; none if we
     /// can't draw it (a linked file, no size, anchored to another frame).
     ///
@@ -1714,7 +1948,6 @@ impl Builder<'_> {
     /// (`run-through`) or fixed to the page takes no room. Contour wrap
     /// (`style:wrap-contour`) is not followed.
     fn image(&self, f: &Frame, at: usize) -> Option<input::Img> {
-        use input::{ImgAnchor, XPos, YPos};
         let href = f.children.iter().find_map(|c| match c {
             FrameChild::Image(i) => i.href(),
             _ => None,
@@ -1725,12 +1958,26 @@ impl Builder<'_> {
             return None;
         }
         let href = href.strip_prefix("./").unwrap_or(href);
+        self.placed(f, at, href, None)
+    }
+
+    /// A frame placed on the page: a picture (`href`), or a text box or shape
+    /// (`boxed`, with no `href`).
+    fn placed(
+        &self,
+        f: &Frame,
+        at: usize,
+        href: &str,
+        boxed: Option<input::Boxed>,
+    ) -> Option<input::Img> {
+        use input::{ImgAnchor, XPos, YPos};
         let w = f.attrs.get("svg:width").and_then(length)?;
         let h = f
             .attrs
             .get("svg:height")
             .or_else(|| f.attrs.get("fo:min-height"))
-            .and_then(length)?;
+            .and_then(length)
+            .or(boxed.as_ref().map(|_| 18.0))?;
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
@@ -1805,9 +2052,10 @@ impl Builder<'_> {
         // Turned: the layout works with the bounding box of the turned picture, the
         // way LibreOffice does (measured: the frame's centre stays where the unturned
         // frame stood, and the text goes round the box).
-        let rot = frame_rotation(f);
+        let rot = if boxed.is_some() { 0.0 } else { frame_rotation(f) };
         let mut look = input::Look {
-            clip: frame_clip(f, |a| gp(a)),
+            clip: if boxed.is_some() { None } else { frame_clip(f, |a| gp(a)) },
+            boxed: boxed.map(Box::new),
             ..input::Look::default()
         };
         let (mut w, mut h) = (w, h);
@@ -1905,4 +2153,19 @@ struct Acc {
     /// Where tabs stand in `text`.
     tabs: Vec<usize>,
     map: input::ParaMap,
+}
+
+/// The value of attribute `name` in the start tag `tag` (text of `<...`).
+fn raw_attr(tag: &str, name: &str) -> Option<String> {
+    let key = format!(" {name}=\"");
+    let i = tag.find(&key)? + key.len();
+    let v = &tag[i..];
+    let v = &v[..v.find('"')?];
+    Some(
+        v.replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }

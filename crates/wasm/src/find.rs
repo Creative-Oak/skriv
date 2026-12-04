@@ -49,6 +49,19 @@ impl Session {
                 last = Some(l.id.as_str());
                 out.push(json!([pi, l.id, t]));
             }
+            // The text of text boxes: `id` starts `bx:`.
+            for im in &page.images {
+                let Some(inner) = &im.look.inner else {
+                    continue;
+                };
+                let mut last: Option<&str> = None;
+                for (l, t) in inner.lines.iter().zip(&inner.texts) {
+                    if last != Some(l.id.as_str()) {
+                        last = Some(l.id.as_str());
+                        out.push(json!([pi, l.id, t]));
+                    }
+                }
+            }
         }
         serde_json::Value::from(out).to_string()
     }
@@ -70,6 +83,22 @@ impl Session {
             let x0 = l.carets[a - l.range.start];
             let x1 = l.carets[b - l.range.start];
             out.extend([x0, l.y, (x1 - x0).max(0.0), l.height]);
+        }
+        // A text box's lines are from the box's top left corner.
+        for im in &p.images {
+            let Some(inner) = &im.look.inner else {
+                continue;
+            };
+            for l in inner.lines.iter().filter(|l| l.id == id) {
+                let a = from.max(l.range.start);
+                let b = to.min(l.range.end);
+                if a >= b {
+                    continue;
+                }
+                let x0 = l.carets[a - l.range.start];
+                let x1 = l.carets[b - l.range.start];
+                out.extend([im.x + x0, im.y + l.y, (x1 - x0).max(0.0), l.height]);
+            }
         }
         out
     }
