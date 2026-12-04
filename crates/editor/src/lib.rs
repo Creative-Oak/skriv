@@ -31,6 +31,7 @@
 //! of formatting is one.
 
 mod format;
+mod lang;
 mod lists;
 mod notes;
 mod paste;
@@ -54,6 +55,7 @@ use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
+pub use lang::{LangChoice, LangValue, proof_code};
 pub use lists::ListKind;
 pub use loro::UndoManager;
 pub use paste::{PasteBlock, PasteList, PasteRun};
