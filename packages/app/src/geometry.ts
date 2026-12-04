@@ -107,13 +107,13 @@ export function runLook(r: Run): string {
 /** Absolute position of a run (relative to the document's top-left). */
 export function runBox(page: number, l: Line, r: Run): { x: number; y: number } {
   const k = BASELINE[r[4]] ?? 0.84
-  return { x: r[0] * PX, y: pageTop(page) + (l.b - k * r[5]) * PX }
+  return { x: r[0] * PX, y: pageTop(page) + (l.b - r[13] - k * r[5]) * PX }
 }
 
 /** The same relative to its page (for a page's header and footer). */
 export function runPos(l: Line, r: Run): { x: number; y: number } {
   const k = BASELINE[r[4]] ?? 0.84
-  return { x: r[0] * PX, y: (l.b - k * r[5]) * PX }
+  return { x: r[0] * PX, y: (l.b - r[13] - k * r[5]) * PX }
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/

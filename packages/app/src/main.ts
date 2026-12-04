@@ -29,6 +29,7 @@ import { Find } from './find'
 import { Flow } from './flow'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { Local, type LocalState } from './local'
+import { paragraphDialog } from './paragraph'
 import { isPictureFile, MAX_PICTURE_BYTES, PICTURE_TYPES } from './pictures'
 import * as print from './print'
 import { Proofing } from './proofing'
@@ -765,6 +766,15 @@ const ALIGNS: [Align, string][] = [
   ['end', 'Højre'],
   ['justify', 'Lige margener'],
 ]
+/** Line spacing in the Formatér menu: more (exact, at least) is in the Afsnit dialog. */
+const LINE_SPACINGS: [string, number][] = [
+  ['Enkelt', 100],
+  ['1,15', 115],
+  ['1,5', 150],
+  ['Dobbelt', 200],
+]
+const CHEVRON =
+  '<svg class="chev" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>'
 const TICK =
   '<svg class="tick" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>'
 
@@ -879,12 +889,87 @@ function openFormat(): void {
     return b
   })
 
+  // Raised and lowered text: on and off, each its own choice.
+  const check = (label: string, on: boolean, click: () => void) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.setAttribute('role', 'menuitemcheckbox')
+    b.setAttribute('aria-checked', `${on}`)
+    b.addEventListener('click', apply(click))
+    b.append(label)
+    b.insertAdjacentHTML('beforeend', TICK)
+    return b
+  }
+  const scripts = [
+    check('Hævet skrift', s.superscript, () => ed.toggle('superscript', performance.now())),
+    check('Sænket skrift', s.subscript, () => ed.toggle('subscript', performance.now())),
+  ]
+
+  // Paragraph layout: a line spacing submenu, indents, space before and after.
+  const pv = ed.paraValues()
+  const action = (label: string, click: () => void) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.setAttribute('role', 'menuitem')
+    b.textContent = label
+    b.addEventListener('click', apply(click))
+    return b
+  }
+  const lineBtn = document.createElement('button')
+  lineBtn.type = 'button'
+  lineBtn.id = 'fmt-line-btn'
+  lineBtn.setAttribute('role', 'menuitem')
+  lineBtn.setAttribute('aria-haspopup', 'menu')
+  lineBtn.setAttribute('aria-expanded', 'false')
+  lineBtn.setAttribute('aria-controls', 'fmt-line-menu')
+  lineBtn.append('Linjeafstand')
+  lineBtn.insertAdjacentHTML('beforeend', CHEVRON)
+  const lineMenu = document.createElement('div')
+  lineMenu.id = 'fmt-line-menu'
+  lineMenu.className = 'sub'
+  lineMenu.setAttribute('role', 'menu')
+  lineMenu.setAttribute('aria-label', 'Linjeafstand')
+  lineMenu.hidden = true
+  for (const [name, value] of LINE_SPACINGS) {
+    const on = pv?.line_kind === 'percent' && Math.abs(pv.line_value - value) < 0.5
+    const b = item(on, '', () => ed.lineSpacing({ kind: 'percent', value }, performance.now()))
+    b.setAttribute('role', 'menuitemradio')
+    b.append(name)
+    b.insertAdjacentHTML('beforeend', TICK)
+    lineMenu.append(b)
+  }
+  lineBtn.addEventListener('click', () => {
+    const open = lineMenu.hidden
+    lineMenu.hidden = !open
+    lineBtn.setAttribute('aria-expanded', `${open}`)
+    if (open)
+      (
+        lineMenu.querySelector<HTMLElement>('[aria-checked="true"]') ??
+        lineMenu.querySelector<HTMLElement>('button')
+      )?.focus()
+  })
+  const layout = [
+    lineBtn,
+    lineMenu,
+    action('Forøg indrykning', () => ed.indentBy(true, performance.now())),
+    action('Formindsk indrykning', () => ed.indentBy(false, performance.now())),
+    action(`${pv && pv.before > 0 ? 'Fjern' : 'Tilføj'} afstand før afsnit`, () =>
+      ed.spaceAround(true, performance.now()),
+    ),
+    action(`${pv && pv.after > 0 ? 'Fjern' : 'Tilføj'} afstand efter afsnit`, () =>
+      ed.spaceAround(false, performance.now()),
+    ),
+    action('Afsnit…', () => para.open()),
+  ]
+
   ui.formatMenu.replaceChildren(
     group('Skrifttype', 'fmt-font', [fontAsStyle, ...fonts]),
     group('Skriftstørrelse', 'fmt-size', [...sizes, asStyle], true),
     group('Farve', 'fmt-color', colours),
     group('Baggrund', 'fmt-background', backgrounds, true),
+    group('Skrift', 'fmt-script', scripts),
     group('Justering', 'fmt-align', aligns),
+    group('Afsnit', 'fmt-para', layout),
   )
   ui.formatMenu.hidden = false
   ui.formatBtn.setAttribute('aria-expanded', 'true')
@@ -901,9 +986,28 @@ function closeFormat(refocus: boolean): void {
 }
 
 ui.formatMenu.addEventListener('keydown', (e) => {
-  const buttons = [...ui.formatMenu.querySelectorAll<HTMLElement>('button')]
-  const i = buttons.indexOf(document.activeElement as HTMLElement)
+  // What is shown: the line spacing submenu is out of reach while it is closed.
+  const buttons = [...ui.formatMenu.querySelectorAll<HTMLElement>('button')].filter(
+    (b) => !b.closest('[hidden]'),
+  )
+  const here = document.activeElement as HTMLElement | null
+  const i = buttons.indexOf(here as HTMLElement)
   const n = buttons.length
+  // The submenu: Right opens it, Left goes back to its button.
+  if (e.key === 'ArrowRight' && here?.getAttribute('aria-haspopup') === 'menu') {
+    e.preventDefault()
+    if (here.getAttribute('aria-expanded') === 'false') here.click()
+    return
+  }
+  const sub = here?.closest<HTMLElement>('.sub')
+  if (e.key === 'ArrowLeft' && sub) {
+    e.preventDefault()
+    sub.hidden = true
+    const owner = ui.formatMenu.querySelector<HTMLElement>(`[aria-controls="${sub.id}"]`)
+    owner?.setAttribute('aria-expanded', 'false')
+    owner?.focus()
+    return
+  }
   const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
   if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
     e.preventDefault()
@@ -1117,7 +1221,14 @@ addEventListener(
 
 // ------------------------------------------------------------- Indsæt menu
 
-type InsertOp = 'footnote' | 'endnote' | 'go-note' | 'picture' | 'alt-text' | 'pic-size'
+type InsertOp =
+  | 'footnote'
+  | 'page-break'
+  | 'endnote'
+  | 'go-note'
+  | 'picture'
+  | 'alt-text'
+  | 'pic-size'
 
 /**
  * The menu's items. "Gå til noten" goes from a citation to its note's text;
@@ -1127,6 +1238,7 @@ type InsertOp = 'footnote' | 'endnote' | 'go-note' | 'picture' | 'alt-text' | 'p
 const INSERT_ITEMS: [op: InsertOp, label: string][] = [
   ['footnote', 'Fodnote'],
   ['endnote', 'Slutnote'],
+  ['page-break', 'Sideskift'],
   ['go-note', 'Gå til noten'],
   ['picture', 'Billede…'],
   ['alt-text', 'Alternativ tekst…'],
@@ -1159,9 +1271,16 @@ function openInsert(): void {
         (op === 'go-note' && !inNote && !cited) ||
         ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
         // A note can't hold a note.
-        ((op === 'footnote' || op === 'endnote') && !!inNote)
+        ((op === 'footnote' || op === 'endnote') && !!inNote) ||
+        // A page break goes between paragraphs of the body, not in a table or a note.
+        (op === 'page-break' && (!!inNote || doc.inTable(ed.head[0])))
       b.addEventListener('click', () => {
         closeInsert(false)
+        if (op === 'page-break') {
+          ed.pageBreak(performance.now())
+          ed.focus()
+          return
+        }
         if (op === 'go-note') {
           if (inNote) ed.backToCitation()
           else if (cited) ed.goToNote(cited)
@@ -1678,6 +1797,10 @@ const keys = keysDialog(() => {
   if (current && editing) editing.focus()
   else ui.fileBtn.focus()
 })
+const para = paragraphDialog(
+  () => (current ? editing : null),
+  () => ui.fileBtn.focus(),
+)
 const focusRegion = regions({
   focusDocument() {
     if (!current || !editing) return false

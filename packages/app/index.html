@@ -217,8 +217,8 @@
             <tr><th scope="row" colspan="2" class="keys-group">Rundt i programmet</th></tr>
             <tr><td><kbd>F6</kbd> eller <kbd>Ctrl</kbd>+<kbd>F6</kbd></td><td>Til næste område: værktøjslinjen, indhold, søgning (når den er åben), dokumentet, statuslinjen</td></tr>
             <tr><td><kbd>Skift</kbd>+<kbd>F6</kbd></td><td>Til forrige område</td></tr>
-            <tr><td><kbd>Tab</kbd></td><td>Til næste knap eller felt (i en liste: ét niveau ind; i en tabel: næste celle)</td></tr>
-            <tr><td><kbd>Esc</kbd></td><td>Luk en menu eller dette vindue, og gå tilbage til dokumentet</td></tr>
+            <tr><td><kbd>Tab</kbd></td><td>I teksten: et tabulatortegn (i en liste: ét niveau ind; i en tabel: næste celle). Andre steder: til næste knap eller felt</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Luk en menu eller et vindue (dette eller Afsnit), og gå tilbage til dokumentet</td></tr>
             <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Rundt i en åben menu</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>Vis denne oversigt (på dansk tastatur: <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>7</kbd>)</td></tr>
             <tr><th scope="row" colspan="2" class="keys-group">Skrive og flytte</th></tr>
@@ -240,6 +240,8 @@
             <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Fed, kursiv, understreget</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>=</kbd></td><td>Hævet skrift, sænket skrift</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Sideskift</td></tr>
             <tr><th scope="row" colspan="2" class="keys-group">Søg og erstat</th></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Søg i dokumentet (en markeret tekst bliver til søgeordet)</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Søg og erstat</td></tr>
@@ -251,6 +253,74 @@
             <tr><td><kbd>Ctrl</kbd>+<kbd>.</kbd>, <kbd>Alt</kbd>+<kbd>F7</kbd>, <kbd>Skift</kbd>+<kbd>F10</kbd> eller menutasten</td><td>Forslag til det ord med stavefejl, som markøren står i eller lige før</td></tr>
           </tbody>
       </table>
+    </dialog>
+    <dialog class="keys para" id="para-dialog" aria-labelledby="para-h">
+      <form id="para-form" novalidate>
+        <div class="keys-head">
+          <h2 id="para-h">Afsnit</h2>
+        </div>
+        <p class="para-error" id="para-error" hidden></p>
+        <fieldset>
+          <legend>Indrykning</legend>
+          <label for="pf-left">Før tekst</label>
+          <input id="pf-left" type="number" step="0.05" min="-50" max="100" inputmode="decimal" aria-describedby="pf-unit">
+          <label for="pf-right">Efter tekst</label>
+          <input id="pf-right" type="number" step="0.05" min="-50" max="100" inputmode="decimal" aria-describedby="pf-unit">
+          <label for="pf-special">Første linje</label>
+          <select id="pf-special">
+            <option value="none">Ingen</option>
+            <option value="first">Indrykket</option>
+            <option value="hanging">Hængende</option>
+          </select>
+          <label for="pf-by">Med</label>
+          <input id="pf-by" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+          <span id="pf-unit" class="unit">Alle mål er i cm.</span>
+        </fieldset>
+        <fieldset>
+          <legend>Afstand og linjeafstand</legend>
+          <label for="pf-before">Før afsnit</label>
+          <input id="pf-before" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+          <label for="pf-after">Efter afsnit</label>
+          <input id="pf-after" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+          <label for="pf-line">Linjeafstand</label>
+          <select id="pf-line">
+            <option value="100">Enkelt</option>
+            <option value="115">1,15</option>
+            <option value="150">1,5</option>
+            <option value="200">Dobbelt</option>
+            <option value="exact">Præcis</option>
+            <option value="atleast">Mindst</option>
+            <option value="style">Som typografien</option>
+          </select>
+          <label for="pf-line-pt">Med (punkt)</label>
+          <input id="pf-line-pt" type="number" step="0.5" min="1" max="1000" inputmode="decimal">
+        </fieldset>
+        <fieldset class="checks">
+          <legend>Sideinddeling</legend>
+          <label><input id="pf-break" type="checkbox"> Sideskift før afsnittet</label>
+          <label><input id="pf-keep-next" type="checkbox"> Hold sammen med næste afsnit</label>
+          <label><input id="pf-keep-together" type="checkbox"> Hold linjerne sammen</label>
+        </fieldset>
+        <fieldset class="tabs">
+          <legend>Tabulatorer</legend>
+          <label for="pf-tab-pos">Position</label>
+          <input id="pf-tab-pos" type="number" step="0.05" min="0" max="100" inputmode="decimal" aria-describedby="pf-unit">
+          <label for="pf-tab-kind">Type</label>
+          <select id="pf-tab-kind">
+            <option value="left">Venstre</option>
+            <option value="center">Centreret</option>
+            <option value="right">Højre</option>
+            <option value="decimal">Decimal</option>
+          </select>
+          <button type="button" id="pf-tab-set">Indstil</button>
+          <ul id="pf-tabs" aria-label="Tabulatorer i afsnittet"></ul>
+          <button type="button" id="pf-tab-clear">Fjern alle</button>
+        </fieldset>
+        <div class="row">
+          <button type="submit" class="primary" id="pf-ok">OK</button>
+          <button type="button" id="pf-cancel">Annullér</button>
+        </div>
+      </form>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

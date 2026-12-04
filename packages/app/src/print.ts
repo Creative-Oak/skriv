@@ -31,7 +31,7 @@ function fontCss(r: Run): string {
 }
 
 function runStyle(l: Line, r: Run): string {
-  const top = l.b - (BASELINE[r[4]] ?? 0.84) * r[5]
+  const top = l.b - r[13] - (BASELINE[r[4]] ?? 0.84) * r[5]
   const ws = r[8] ? `;word-spacing:${px(r[8])}` : ''
   return `left:${px(r[0])};top:${px(top)};font:${fontCss(r)}${ws}${runLook(r)}`
 }
@@ -144,12 +144,14 @@ export function prepare(doc: Doc): Prepared {
             null,
             false,
             null,
+            0,
           ]
           // The label in the first run's font, without its lines or highlight (as on screen).
           const plain: Run = [...r0]
           plain[9] = false
           plain[11] = false
           plain[12] = null
+          plain[13] = 0
           const lab = span('lbl', l, plain, `${label} `)
           lab.style.left = px(r0[0] - 28)
           lab.style.width = px(22)

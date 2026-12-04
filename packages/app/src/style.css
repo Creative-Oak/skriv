@@ -1477,6 +1477,127 @@ button.chip:hover {
   gap: 12px;
 }
 
+/* The "Afsnit" dialog: the keys dialog's frame, a form inside. */
+.keys.para form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.keys.para fieldset {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--sep);
+  border-radius: 8px;
+}
+.keys.para legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+.keys.para label {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.keys.para input[type="number"],
+.keys.para select {
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: 6px;
+}
+.keys.para input:disabled {
+  opacity: 0.5;
+}
+.keys.para input:focus-visible,
+.keys.para select:focus-visible,
+.keys.para button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.keys.para .unit {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--muted);
+}
+.keys.para .checks {
+  grid-template-columns: 1fr;
+}
+.keys.para .checks label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.keys.para .tabs ul {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.keys.para .tabs ul:empty {
+  display: none;
+}
+.keys.para .tabs li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.keys.para button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: var(--chip);
+  color: var(--ink);
+}
+.keys.para button:disabled {
+  opacity: 0.5;
+}
+.keys.para .tabs li button {
+  height: 24px;
+  padding: 0 8px;
+}
+.keys.para .row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.keys.para .row .primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.para-error {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--chip);
+  color: var(--ink);
+  border-left: 3px solid var(--accent);
+}
+.fmt-menu .sub {
+  padding-left: 12px;
+}
+.fmt-menu .chev {
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  flex: none;
+}
+.fmt-menu [aria-expanded="true"] .chev {
+  transform: rotate(90deg);
+}
+
 /* Reduced motion: nothing here moves except the caret's blink; that stops too. */
 @media (prefers-reduced-motion: reduce) {
   .caret.blink {

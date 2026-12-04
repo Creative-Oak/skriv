@@ -361,8 +361,9 @@ export class Flow {
           null,
           false,
           null,
+          0,
         ]
-        const box = runBox(page, l, r0)
+        const box = runBox(page, l, [...r0.slice(0, 13), 0] as Run)
         Object.assign(lab.style, {
           left: `${box.x - 28 * PX}px`,
           top: `${box.y}px`,

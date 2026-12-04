@@ -34,12 +34,16 @@ import type {
   Align,
   CharValues,
   Doc,
+  LineSpec,
   NotePara,
   Outcome,
   PageImage,
+  ParaChange,
+  ParaValues,
   Pending,
   Pos,
   ReplaceOutcome,
+  TabKind,
 } from './core'
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
@@ -453,21 +457,34 @@ export class Editing {
    * all of it has it already. At a caret inside a word: the word.
    * Elsewhere: what is typed next.
    */
-  toggle(prop: 'bold' | 'italic' | 'underline' | 'strike', now: number): void {
-    // Lines need no face of their own.
-    const lines = prop === 'underline' || prop === 'strike'
+  toggle(
+    prop: 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript',
+    now: number,
+  ): void {
+    // Lines need no face of their own (nor do the smaller, raised characters).
+    const lines = prop !== 'bold' && prop !== 'italic'
     if (!lines && this.waitForFaces(() => this.toggle(prop, performance.now()))) return
-    const idx = ({ bold: 0, italic: 1, underline: 2, strike: 3 } as const)[prop]
+    const idx = (
+      { bold: 0, italic: 1, underline: 2, strike: 3, superscript: 4, subscript: 5 } as const
+    )[prop]
     const name = {
       bold: 'Fed',
       italic: 'Kursiv',
       underline: 'Understreget',
       strike: 'Gennemstreget',
+      superscript: 'Hævet skrift',
+      subscript: 'Sænket skrift',
     }[prop]
     const at = this.wordAtCaret()
     if (this.collapsed() && !at) {
-      const current = this.pending[prop] ?? this.doc.charValues(this.head, this.head)[prop]
-      this.pending = { ...this.pending, [prop]: !current }
+      const s = this.state()
+      const current = s[prop]
+      // Raised and lowered exclude each other: what is typed next is one or the other.
+      const other =
+        prop === 'superscript' ? 'subscript' : prop === 'subscript' ? 'superscript' : null
+      const pending = { ...this.pending, [prop]: !current }
+      if (other && !current) delete pending[other]
+      this.pending = pending
       this.host.selection()
       this.host.announce(`${name} ${current ? 'fra' : 'til'}`)
       return
@@ -545,6 +562,96 @@ export class Editing {
     this.named('Justering')
     if (this.keep(() => this.doc.setAlign(a[0], b[0], align, now), this.anchor, this.head))
       this.host.announce(`Justering: ${ALIGN_NAMES[align]}`)
+  }
+
+  /** A change to the selected paragraphs' layout (the Afsnit dialog and the menu). */
+  paragraph(change: ParaChange, what: string, now: number): boolean {
+    const [a, b] = this.ordered()
+    this.named(what)
+    const ok = this.keep(
+      () => this.doc.setParagraph(a[0], b[0], change, now),
+      this.anchor,
+      this.head,
+    )
+    if (ok) this.host.announce(what)
+    return ok
+  }
+
+  /** Line spacing on the selected paragraphs. */
+  lineSpacing(spec: LineSpec | null, now: number): void {
+    const text = !spec
+      ? 'Linjeafstand som typografien'
+      : spec.kind === 'percent'
+        ? `Linjeafstand ${spec.value === 100 ? 'enkelt' : spec.value / 100}`.replace('.', ',')
+        : `Linjeafstand ${spec.kind === 'exact' ? 'præcis' : 'mindst'} ${spec.value} punkt`
+    this.paragraph({ line: spec }, text, now)
+  }
+
+  /**
+   * Increase or decrease the indent by 1.25 cm. A list item changes level
+   * instead (as Tab does).
+   */
+  indentBy(increase: boolean, now: number): void {
+    const [a, b] = this.ordered()
+    if (this.doc.listKind(a[0]) !== 'none') {
+      this.named('Indrykning')
+      this.edit(() => this.doc.indent(a[0], increase, now))
+      return
+    }
+    this.named('Indrykning')
+    const ok = this.keep(
+      () => this.doc.changeIndent(a[0], b[0], increase ? 1.25 : -1.25, now),
+      this.anchor,
+      this.head,
+    )
+    if (ok) this.host.announce(increase ? 'Indrykning forøget' : 'Indrykning formindsket')
+    else if (!increase) this.host.announce('Ingen indrykning at fjerne')
+  }
+
+  /** Space before (or after) the selected paragraphs: added, or taken away if there is some. */
+  spaceAround(before: boolean, now: number): void {
+    const [a, b] = this.ordered()
+    const had = this.paraValues()?.[before ? 'before' : 'after'] ?? 0
+    const what = `${had > 0 ? 'Fjernet' : 'Tilføjet'} afstand ${before ? 'før' : 'efter'} afsnit`
+    this.named('Afstand')
+    if (this.keep(() => this.doc.toggleSpace(a[0], b[0], before, now), this.anchor, this.head))
+      this.host.announce(what)
+  }
+
+  /** The layout of the paragraph the selection starts in. */
+  paraValues(): ParaValues | null {
+    return this.doc.paraValues(this.ordered()[0][0])
+  }
+
+  /** Tab stops on the selected paragraphs (the Afsnit dialog). */
+  tabStop(op: 'set' | 'clear' | 'clear-all', pos: number, kind: TabKind, now: number): boolean {
+    const [a, b] = this.ordered()
+    this.named('Tabulator')
+    return this.keep(
+      () =>
+        op === 'set'
+          ? this.doc.setTabStop(a[0], b[0], pos, kind, now)
+          : op === 'clear'
+            ? this.doc.clearTabStop(a[0], b[0], pos, now)
+            : this.doc.clearTabStops(a[0], b[0], now),
+      this.anchor,
+      this.head,
+    )
+  }
+
+  /** A page break at the caret: what follows starts a new page. */
+  pageBreak(now: number): void {
+    this.deleteSelection(now)
+    this.named('Sideskift')
+    if (this.edit(() => this.doc.insertPageBreak(this.head, now)))
+      this.host.announce('Sideskift indsat')
+  }
+
+  /** A tab character at the caret (over a selection: replacing it). */
+  tab(now: number): void {
+    this.deleteSelection(now)
+    this.named('Tabulator')
+    this.edit(() => this.doc.insertTab(this.head, now))
   }
 
   /** Bulleted or numbered list on the selected paragraphs. */
@@ -653,6 +760,8 @@ export class Editing {
       italic: p.italic ?? s.italic,
       underline: p.underline ?? s.underline,
       strike: p.strike ?? s.strike,
+      superscript: p.superscript ?? (p.subscript ? false : s.superscript),
+      subscript: p.subscript ?? (p.superscript ? false : s.subscript),
       ...(p.size === undefined
         ? {}
         : { size: p.size, mixed_size: false, direct_size: p.size !== null }),
@@ -861,6 +970,8 @@ export class Editing {
       }
       case 'Enter':
         e.preventDefault()
+        // Ctrl/Cmd+Enter: a page break, as in LibreOffice and Word.
+        if (mod && !e.altKey && !e.shiftKey) return this.pageBreak(now)
         return this.enter(now)
       // Deletions the surface can't make: across a paragraph boundary, or
       // over a selection spanning paragraphs (each surface holds one
@@ -879,14 +990,18 @@ export class Editing {
         return
       }
       case 'Tab': {
-        // In a list item: a level in or out. Elsewhere: leave the document
-        // by keyboard (tabs in text come later).
+        // In a list item: a level in or out. In a table cell: the next
+        // (Shift+Tab: previous) cell. Elsewhere in the text: a tab character
+        // (F6 leaves the document by keyboard; Shift+Tab does too).
         if (mod || e.altKey) return
         const at = this.head
         if (this.doc.listKind(at[0]) === 'none') {
-          // In a table cell: the next (Shift+Tab: previous) cell, and Tab
-          // in the last cell adds a row.
-          if (!this.doc.inTable(at[0])) return
+          if (!this.doc.inTable(at[0])) {
+            if (e.shiftKey) return
+            e.preventDefault()
+            return this.tab(now)
+          }
+          // Tab in the last cell adds a row.
           e.preventDefault()
           const out = this.doc.tableTab(at[0], e.shiftKey, now)
           if (out.structural) this.edit(() => out)
@@ -928,6 +1043,15 @@ export class Editing {
     if (mod && (k === 'b' || k === 'i' || k === 'u') && !e.altKey) {
       e.preventDefault()
       return this.toggle(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline', now)
+    }
+    // Hævet skrift: Ctrl/Cmd+Skift+= ; sænket skrift: Ctrl/Cmd+= (as in Word).
+    if (mod && !e.altKey && (e.code === 'Equal' || k === '=' || k === '+')) {
+      if (e.shiftKey || k === '+') {
+        e.preventDefault()
+        return this.toggle('superscript', now)
+      }
+      e.preventDefault()
+      return this.toggle('subscript', now)
     }
     const aligns: Record<string, Align> = { l: 'start', e: 'center', r: 'end', j: 'justify' }
     if (mod && !e.altKey && !e.shiftKey && aligns[k]) {

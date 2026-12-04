@@ -25,7 +25,8 @@ const IMAGE_TYPES = new Set([
  * A run on a line: x, width, text, start offset, font, size, bold, italic,
  * the width added to each space (justified lines), all in points, then
  * underline, the colour (`#rrggbb`, null: automatic), strikethrough and the
- * background colour (`#rrggbb`, null: none).
+ * background colour (`#rrggbb`, null: none), and how far the run is raised
+ * (negative: lowered, in points; its size is already the smaller one).
  */
 export type Run = [
   number,
@@ -41,6 +42,7 @@ export type Run = [
   string | null,
   boolean,
   string | null,
+  number,
 ]
 
 export interface Line {
@@ -212,6 +214,8 @@ export interface Pending {
   /** `#rrggbb`; null: automatic. */
   color?: string | null
   strike?: boolean
+  superscript?: boolean
+  subscript?: boolean
   /** `#rrggbb`; null: no background. */
   background?: string | null
   /** A font's name; null: the style's font. */
@@ -233,6 +237,8 @@ export interface CharValues {
   mixed_color: boolean
   direct_color: boolean
   strike: boolean
+  superscript: boolean
+  subscript: boolean
   /** `#rrggbb`; null is none (or several: see `mixed_background`). */
   background: string | null
   mixed_background: boolean
@@ -245,6 +251,48 @@ export interface CharValues {
 }
 
 export type Align = 'start' | 'center' | 'end' | 'justify'
+
+/** Line spacing: `percent` (100 is single), or `exact` / `atleast` in points. */
+export interface LineSpec {
+  kind: 'percent' | 'exact' | 'atleast'
+  value: number
+}
+
+export type TabKind = 'left' | 'center' | 'right' | 'decimal'
+
+/** A paragraph's layout as the paragraph dialog shows it (lengths in cm). */
+export interface ParaValues {
+  line_kind: LineSpec['kind']
+  line_value: number
+  left: number
+  right: number
+  first: number
+  before: number
+  after: number
+  tabs: { pos: number; kind: TabKind }[]
+  keep_next: boolean
+  keep_together: boolean
+  page_break: boolean
+  list: boolean
+}
+
+/**
+ * A change to paragraph layout: what is left out stays, `null` goes back to
+ * the style's value. Lengths in cm.
+ */
+export interface ParaChange {
+  left?: number | null
+  right?: number | null
+  first?: number | null
+  before?: number | null
+  after?: number | null
+  line?: LineSpec | null
+  keep_next?: boolean | null
+  keep_together?: boolean | null
+  page_break?: boolean | null
+  /** Every tab stop the paragraphs get (none: no tab stops). */
+  tabs?: { pos: number; kind: TabKind }[] | null
+}
 
 export interface Outcome {
   ok: boolean
@@ -757,8 +805,11 @@ export class Doc {
     return JSON.parse(this.s.paste_blocks(a[0], a[1], b[0], b[1], JSON.stringify(blocks), now))
   }
 
-  /** Bold (0), italic (1), underline (2) or strikethrough (3) on or off over a range. */
-  format(a: Pos, b: Pos, prop: 0 | 1 | 2 | 3, on: boolean, now: number): Outcome {
+  /**
+   * Bold (0), italic (1), underline (2), strikethrough (3), superscript (4) or
+   * subscript (5) on or off over a range.
+   */
+  format(a: Pos, b: Pos, prop: 0 | 1 | 2 | 3 | 4 | 5, on: boolean, now: number): Outcome {
     return JSON.parse(this.s.format(a[0], a[1], b[0], b[1], prop, on, now))
   }
 
@@ -780,6 +831,48 @@ export class Doc {
   /** Align paragraphs `a` to `b`. */
   setAlign(a: number, b: number, align: Align, now: number): Outcome {
     return JSON.parse(this.s.set_align(a, b, align, now))
+  }
+
+  /** Paragraph `flat`'s layout, for the paragraph dialog. */
+  paraValues(flat: number): ParaValues {
+    return JSON.parse(this.s.para_values(flat))
+  }
+
+  /** Change the layout of paragraphs `a` to `b`: one undo step. */
+  setParagraph(a: number, b: number, change: ParaChange, now: number): Outcome {
+    return JSON.parse(this.s.set_paragraph(a, b, JSON.stringify(change), now))
+  }
+
+  /** Move paragraphs by `delta` cm (Increase and Decrease indent). */
+  changeIndent(a: number, b: number, delta: number, now: number): Outcome {
+    return JSON.parse(this.s.change_indent(a, b, delta, now))
+  }
+
+  /** 12 pt of space before (or after) the paragraphs, or none where there is some. */
+  toggleSpace(a: number, b: number, before: boolean, now: number): Outcome {
+    return JSON.parse(this.s.toggle_space(a, b, before, now))
+  }
+
+  setTabStop(a: number, b: number, pos: number, kind: TabKind, now: number): Outcome {
+    return JSON.parse(this.s.set_tab_stop(a, b, pos, kind, now))
+  }
+
+  clearTabStop(a: number, b: number, pos: number, now: number): Outcome {
+    return JSON.parse(this.s.clear_tab_stop(a, b, pos, now))
+  }
+
+  clearTabStops(a: number, b: number, now: number): Outcome {
+    return JSON.parse(this.s.clear_tab_stops(a, b, now))
+  }
+
+  /** A page break at the caret: the text after it starts a new page. */
+  insertPageBreak(at: Pos, now: number): Outcome {
+    return JSON.parse(this.s.insert_page_break(at[0], at[1], now))
+  }
+
+  /** A tab at the caret. */
+  insertTab(at: Pos, now: number): Outcome {
+    return JSON.parse(this.s.insert_tab(at[0], at[1], now))
   }
 
   /** Character formatting over a range (all of it) or at a caret. */
