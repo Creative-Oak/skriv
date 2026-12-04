@@ -398,3 +398,96 @@ fn a_caption_travels_with_its_picture_and_is_numbered_in_its_new_place() {
     assert_eq!(nums, ["Figur 1", "Figur 2", "Figur 3", "Figur 4"], "{t:?}");
     ed.check_derived().unwrap();
 }
+
+#[test]
+fn two_peers_adding_captions_at_once_converge_with_consistent_numbers() {
+    let bytes = letter();
+    let (mut a, mut b) = (open(&bytes), open(&bytes));
+    a.sync_start();
+    b.sync_start();
+    let at = spots(&a);
+    // Two pictures, made by one peer and seen by the other.
+    for (i, f) in [at[2], at[0]].into_iter().enumerate() {
+        assert!(a.insert_picture_as((f, 0), PNG.to_vec(), Placement::Ht, i as f64).ok);
+    }
+    for u in a.sync_take() {
+        assert!(b.sync_import(&u).unwrap().ok);
+    }
+    // At once: each captions one of them; a also refers to the first.
+    let pa = a.input().paras()[at[0]].images[0].ord;
+    let pb = b.input().paras()[at[2]].images[0].ord;
+    let mut o = CaptionOptions::figure();
+    o.text = "fra a".into();
+    assert!(a.add_caption(at[0], Some(pa), &o, 10.0).ok);
+    o.text = "fra b".into();
+    assert!(b.add_caption(at[2], Some(pb), &o, 10.0).ok);
+    let (ua, ub) = (a.sync_take(), b.sync_take());
+    for u in ub {
+        assert!(a.sync_import(&u).unwrap().ok);
+    }
+    for u in ua {
+        assert!(b.sync_import(&u).unwrap().ok);
+    }
+    assert_eq!(texts_of(&a), ["Figur 1: fra a", "Figur 2: fra b"]);
+    assert_eq!(texts_of(&a), texts_of(&b));
+    assert_eq!(a.pages(), b.pages());
+    assert_eq!(a.save().unwrap().bytes, b.save().unwrap().bytes);
+    a.check_derived().unwrap();
+    b.check_derived().unwrap();
+    // A reference one makes follows when the other moves the target.
+    let f = spots(&a)[1];
+    assert!(a.paste_reference_token((f, 0), "Figur 2", 20.0).is_some_and(|o| o.ok));
+    for u in a.sync_take() {
+        assert!(b.sync_import(&u).unwrap().ok);
+    }
+    let c = captions(&b);
+    let first = spots(&b)[0];
+    assert!(b.move_picture(c[1].0, c[1].1, (first, 0), 21.0).ok);
+    for u in b.sync_take() {
+        assert!(a.sync_import(&u).unwrap().ok);
+    }
+    assert_eq!(texts_of(&a), texts_of(&b));
+    assert_eq!(a.save().unwrap().bytes, b.save().unwrap().bytes);
+    a.check_derived().unwrap();
+    b.check_derived().unwrap();
+}
+
+fn corpus_file(name: &str) -> Editor {
+    open(&std::fs::read(corpus_dir().join(name)).unwrap())
+}
+
+fn all_text(ed: &Editor) -> String {
+    let mut s = String::new();
+    for p in ed.input().all_paras() {
+        s.push_str(&p.text);
+        s.push('\n');
+    }
+    s
+}
+
+#[test]
+fn libreoffice_captions_and_references_are_shown_and_survive_saving() {
+    for name in [
+        "figures-captions-fields.odt",
+        "picture-with-caption.odt",
+        "picture-with-caption-in-line.odt",
+    ] {
+        let mut ed = corpus_file(name);
+        let before = all_text(&ed);
+        assert!(!before.contains(BROKEN), "{name}: a broken reference\n{before}");
+        ed.check_derived().unwrap();
+        let saved = ed.save().unwrap();
+        let mut again = open(&saved.bytes);
+        assert_eq!(all_text(&again), before, "{name}: text differs after a save");
+        // And a second save changes nothing.
+        assert_eq!(again.save().unwrap().content_xml, saved.content_xml, "{name}");
+    }
+}
+
+#[test]
+fn the_sample_with_fields_shows_its_numbers() {
+    let ed = corpus_file("figures-captions-fields.odt");
+    let t = all_text(&ed);
+    eprintln!("{t}");
+    assert!(t.contains("Figur 1"), "{t}");
+}
