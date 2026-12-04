@@ -1562,7 +1562,28 @@ impl Builder<'_> {
                             None => self.omitted.borrow_mut().images += 1,
                         }
                     } else {
+                        // A picture with a caption (LibreOffice's "Insert
+                        // Caption": an outer frame whose text box holds the
+                        // picture frame and the caption's paragraph): the
+                        // picture is drawn where the outer frame is placed;
+                        // the caption's text is not drawn yet (it counts as
+                        // omitted). The picture has no `ord` of an editable
+                        // picture, so no edit reaches it.
+                        let shown = caption_picture(f).and_then(|c| self.image(&c, acc.len));
                         self.omitted.borrow_mut().frames += 1;
+                        if let Some(img) = shown {
+                            let ord = CAPTION_ORD + acc.captions;
+                            acc.captions += 1;
+                            let img = input::Img {
+                                ord,
+                                chip: false,
+                                ..img
+                            };
+                            if img.anchor == input::ImgAnchor::AsChar {
+                                Self::push(acc, "\u{FFFC}", cs);
+                            }
+                            acc.images.push(img);
+                        }
                     }
                 }
                 Inline::Annotation(_) => self.omitted.borrow_mut().comments += 1,
@@ -1580,6 +1601,40 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// The `ord` of the first captioned picture of a paragraph: past any real one,
+/// so it names no picture the editor can change.
+pub const CAPTION_ORD: usize = 1 << 20;
+
+/// The picture inside an outer frame with a text box, as a frame of its own
+/// placed like the outer one (its anchor, wrap and offsets) and as big as the
+/// picture: what LibreOffice's "Insert Caption" writes.
+fn caption_picture(outer: &Frame) -> Option<Frame> {
+    let tb = outer.children.iter().find_map(|c| match c {
+        FrameChild::TextBox(tb) => Some(tb),
+        _ => None,
+    })?;
+    let inner = tb.blocks.iter().find_map(|b| match b {
+        Block::Paragraph(p) => p.content.iter().find_map(|i| match i {
+            Inline::Frame(f) if f.children.iter().any(|c| matches!(c, FrameChild::Image(_))) => {
+                Some(f)
+            }
+            _ => None,
+        }),
+        _ => None,
+    })?;
+    let mut f = outer.clone();
+    f.children = inner
+        .children
+        .iter()
+        .filter(|c| matches!(c, FrameChild::Image(_)))
+        .cloned()
+        .collect();
+    for a in ["svg:width", "svg:height"] {
+        f.attrs.set(a, inner.attrs.get(a)?);
+    }
+    Some(f)
 }
 
 impl Builder<'_> {
@@ -1743,6 +1798,8 @@ struct Acc {
     images: Vec<input::Img>,
     /// Frames holding a picture seen so far (see `input::Img::ord`).
     frames: usize,
+    /// Captioned pictures seen so far (see [`CAPTION_ORD`]).
+    captions: usize,
     fields: Vec<input::PageField>,
     /// Where tabs stand in `text`.
     tabs: Vec<usize>,

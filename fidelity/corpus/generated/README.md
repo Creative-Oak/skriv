@@ -23,5 +23,9 @@ Content is our own. Licence: CC0-1.0.
 | `landscape-page-in-the-middle.odt` | a landscape page style in the middle of portrait pages (set on a table), a page number in each footer |
 | `table-rows-split-across-pages.odt` | a repeating header row, a tall row that splits between pages, a row kept whole |
 | `wrapped-images-text-beside.odt` | pictures with text on both sides, text to the right of a picture at the left edge, and a picture with no text beside it |
+| `picture-with-caption.odt` | a picture with a caption as LibreOffice's "Insert Caption" writes it: an outer frame (anchored to the paragraph) with a text box holding the picture frame and the caption paragraph with a `text:sequence` |
+| `picture-with-caption-in-line.odt` | the same, the outer frame anchored as a character |
 
 These two were added with `generate_corpus.py --only letterhead_letter,landscape_section`, which leaves the other files as they were.
+
+The two caption files were made from a flat ODF written by hand and converted by `soffice --headless --convert-to odt:writer8`, so the package is LibreOffice's.

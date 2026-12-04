@@ -350,3 +350,12 @@ No pushing or GitHub repo creation unless asked.
   contents (insert and update, tab leaders), date and time fields, special
   characters; one undo step each, in the CRDT, ODT and DOCX round trips.
   `docs/phase1/m11-insert.md`.
+- 2026-12-04: Pictures as floats (M11). A new picture is a `[ht]` float; the
+  Placering bar and context menu (eight choices), drag, arrow and Shift+arrow
+  nudge, front and behind drawing, one undo step each, off in read-only and
+  scoped in the embed. The anchor is a "Figur N" chip on screen only (Vis
+  ankre); copy, cut and paste carry the picture with its bytes and rule, and
+  plain text has `%fig{...}`. Two peers moving one picture at once leave one
+  anchor (first in document order wins). `[hb]` stands above the page's
+  footnotes. A LibreOffice "Insert Caption" picture is drawn (its caption text
+  not yet) and saved as it was. `docs/phase1/m11-frames.md`.

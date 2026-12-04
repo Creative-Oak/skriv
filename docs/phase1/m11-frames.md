@@ -1,8 +1,10 @@
 # Milestone 11: floating pictures, wrap, text boxes
 
-**Status: phase 2 (floats and wrap in the layout and the saved files) built and
-measured against LibreOffice (2026-12-04). The picture menu, moving, crop and
-rotate, shapes and text boxes: see the status list at the end.**
+**Status: floats and wrap in the layout and the saved files (measured against
+LibreOffice), the placement menu, moving and nudging, the anchor chip, the
+clipboard (the picture travels, plain text has a token) and the co-editing rule
+are built (2026-12-04). Crop and rotate, shapes and text boxes with text drawn
+in them: not yet (phase 5); see the end.**
 
 ## What a picture can be
 
@@ -33,9 +35,10 @@ filling the page it left. Rules, in `layout/src/engine.rs` (`place_float`,
   may take 70 % of the body (`FLOAT_SHARE`); the rest wait for the page after.
   The first float of a page is always placed, however tall.
 * **`hb`** reserves its height at the foot of the page (`Flow::bottom`); the text
-  ends above it. *Not handled: footnotes on that page.* Notes are laid out at
-  the foot as before, so a bottom float on a page with footnotes can overlap
-  them.
+  ends above it. The footnotes of that page stand at the foot of the page, and
+  the bottom float stands **above** them (`notes_extent` in `engine.rs`: the
+  float is moved up by the height of the notes area, which is known once the
+  page's notes are laid out). Tested: `floats::hb_stands_above_the_footnotes_of_its_page`.
 * A float waiting when the text ends gets a page of its own.
 * The placement is **derived by the layout every time**; nothing about it is in
   the document but the rule (`skriv:float`) and the anchor character. Floats
@@ -45,13 +48,81 @@ filling the page it left. Rules, in `layout/src/engine.rs` (`place_float`,
   `skriv:` attributes, and the layout reads their graphic style as before).
   Nothing converts them.
 
-### The anchor is a character
+### The anchor is a character, and the chip
 
-A float or wrapped picture is one `obj` character in its paragraph (as a note
-reference is), with no width in the layout, so the arrow keys step over it,
-a selection can contain it, Backspace removes it and cut and paste move it. In
-the view it is drawn as a quiet chip (see below). Pictures that come from files
-and are anchored to a paragraph have no such character in the layout, as before.
+A float or wrapped picture is one `obj` character (U+FFFC) in its paragraph (as a
+note reference is), with no width in the layout, so the arrow keys step over it
+as one character, a selection can contain it, Backspace or Delete removes the
+picture as one undo step, and cut and paste move it. (A date or page-number
+field is also an `obj` character; the two are told apart by the `obj` mark's
+frame, so a field is never taken for a picture on the clipboard or in a paste.)
+Pictures that come from files and are anchored to a paragraph have no such
+character in the layout, as before.
+
+On screen the anchor is drawn as a small inline pill, "Figur N" (N in the order
+of the text), in a layer over the pages (`.anchor-layer`, hidden from assistive
+technology: the picture's alternative text is what is read). Clicking it selects
+the picture; a selection that covers it selects the picture with the text.
+**Vis ankre** (in the toolbar, on by default, `aria-pressed`) shows or hides
+the layer. The chips are never in print or in the PDF: the print drawing is made
+from the pages, not from the view.
+
+## Placing a picture in the app
+
+A selected picture has a bar over it (**Placering**) and a context menu (right
+click, or Shift+F10 / the menu key); both offer the same eight choices, each one
+undo step and synced as one edit:
+
+* Flydende: her, ellers øverst (`[ht]`, the default for a new picture)
+* Flydende: her, ellers nederst (`[hb]`)
+* I tekst
+* Firkant, Over og under, Bag tekst, Foran tekst (anchored to the character)
+* Fast på siden (anchored to the page, at the picture's current place)
+
+| Gesture | What it does |
+|---|---|
+| Drag a wrapped picture | moves it; the anchor moves to the paragraph under the pointer; one undo step |
+| Arrow keys | nudge a wrapped picture by 1 pt (a float has no offset: they move the caret) |
+| Shift+arrow | nudge by 10 pt |
+| Delete / Backspace | remove the picture (and its chip) |
+
+A picture behind the text is drawn under it and is not hit by a click (its chip
+selects it); one in front is drawn over the text in its own layer (`.page-images.front`,
+also in print). In a read-only editor none of this is offered: no bar, no menu,
+no drag, no nudge, no delete. In the embed all ids are scoped, the menu and bar
+live inside the mount root and every listener is removed on `destroy()`.
+
+## Clipboard
+
+* **Copy and cut** of a range that holds the chip put the picture on the
+  clipboard: the internal flavour (`application/x-skriv`) carries the frame and
+  the bytes (base64) and the placement rule; `text/html` has a real `<img>`
+  (a `data:` URL); `text/plain` has the token `%fig{<caption or alt or file name>}`.
+* **Paste** within a document, between two skriv editors or tabs, or from a
+  copy made in the same session re-places the picture by its rule at the new
+  anchor: cut then paste moves it (also two pages later; the float rule picks
+  the page), copy then paste duplicates it (the copy gets a new id). Pasted
+  bytes are stored again under their hash, so the receiving document is
+  complete in itself. In a table cell or a list item the picture is put in the
+  line (floats are for the body).
+* **The token** pasted as plain text re-creates the picture only when the bytes
+  are known: from the internal clipboard of the same copy, or a picture of the
+  document with that label. Otherwise it stays literal text. Nothing is ever
+  fetched.
+
+## Co-editing: one picture, one anchor
+
+Two people can move the same picture at once: each peer deletes the anchor
+character and inserts a new one. Merged, the paragraph holds two anchors of one
+picture. The rule, which every peer derives the same way: a picture is
+identified by its key (`skriv:id`, minted when it is inserted; for files without
+one, the file name and `draw:name`). **A key anchored more than once counts
+once: the first anchor in document order wins; the others are hidden** (no size,
+still a character, so offsets agree on every peer). The next local edit prunes
+the hidden anchors inside the open undo step, and a save drops them (so a saved
+file has one). `check_derived` (debug builds) compares the incremental and the
+fresh derivation. Tested: `tests/floats.rs` (two peers move one picture; both
+converge on one anchor, and the surviving one is the same on both).
 
 ## The saved form
 
@@ -130,15 +201,52 @@ the repo's element-order checker, not in Word):**
   saved ODF forms, reopening, saving again changes nothing; `hb`; each wrap mode laid
   out, saved, read back, undone one step each; two peers changing one picture's
   placement converge.
+* `crates/layout/tests/engine.rs` `floats::hb_stands_above_the_footnotes_of_its_page`.
+* `crates/editor/src/tests/chip.rs` (6): the chip on the clipboard, cut and paste, copy
+  and paste, the token, a field is not a picture, co-edited paste.
+* `crates/editor/src/tests/captions.rs` (3): see Caption-ready.
+* `packages/app/e2e/floats.spec.ts` (20): default float and chip; each of the eight
+  choices with undo and redo; the context menu; nudge; drag; Vis ankre and print;
+  delete; the token in text/plain; cut and paste two pages on; the token pasted back
+  and an unknown token; a second tab; axe in light and dark with chip, bar and menu.
+  `packages/embed/e2e/embed.spec.ts` `pictures` (3): copy between two editors, read-only,
+  destroy leaves nothing.
 * `crates/docx/tests/mapping.rs`: the float rule survives in the ignorable attribute.
 * `fidelity`: `cargo run --release -p skriv-fidelity -- run fidelity/corpus/generated
-  --canary --enforce`: 13 files, untouched elements preserved 100 %, LibreOffice loop
-  100 %, no visible loss.
+  --canary --enforce`: 15 files (two with captions), untouched elements preserved
+  100 %, LibreOffice loop 100 %, no visible loss.
+
+## LibreOffice and Word: what to know
+
+* **LibreOffice** reads the saved placement (anchor, wrap, offsets) and keeps
+  `skriv:` attributes when it only reads; when it saves, it drops them, so the
+  float rule is lost and the picture is then a plain anchored picture at the
+  place the last save resolved. A float deferred to another page is a frame on
+  that page.
+* **Word** keeps the placement but drops the rule (attributes of its own
+  namespace); a deferred float shows on the page of its paragraph (see DOCX).
+  Not tested in Word.
+* Neither shows the chip: it is skriv's.
+* Pictures with a caption (below) open in all of them.
 
 ## Caption-ready
 
 A float is placed by its frame, not by its image: the model has `draw:frame` with
-`draw:text-box` (LibreOffice's "Insert Caption" makes an outer frame holding the
-inner picture frame and a caption paragraph with `text:sequence`), and nothing in
-the float rule assumes one frame is one image. Such files are not drawn yet (phase 5),
-and are preserved byte for byte.
+`draw:text-box`, and nothing in the float rule assumes one frame is one image.
+LibreOffice's "Insert Caption" makes an outer frame holding the inner picture
+frame and a caption paragraph with `text:sequence`. Two files written by
+LibreOffice 24.2 show it (`fidelity/corpus/generated/picture-with-caption.odt`,
+outer frame anchored to the paragraph, and `picture-with-caption-in-line.odt`,
+anchored as a character; made from a flat ODF with `soffice --headless
+--convert-to odt`).
+
+* **Shown:** the picture is drawn where the outer frame is placed (its anchor,
+  wrap and offsets), at the inner picture's size (`caption_picture` in
+  `layout/src/from_model.rs`). The caption's text is not drawn yet (counted as an
+  omitted frame; phase 5, with text boxes).
+* **Round trip:** the outer frame is saved as it was, byte for byte, also after an
+  edit elsewhere in the paragraph or the document (`tests/captions.rs`, the fidelity
+  harness).
+* **Not editable as a picture:** its `ord` is past any real picture
+  (`CAPTION_ORD`), so resize, move, delete and the placement menu name nothing
+  (tested). Selecting and editing it comes with text boxes.

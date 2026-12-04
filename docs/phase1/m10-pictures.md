@@ -195,10 +195,10 @@ in `META-INF/manifest.xml` and the bytes as the part `Pictures/…`.
   0.1–100 cm is refused and said aloud.)
 - **Cropping, rotation, captions, borders;** EXIF orientation of a JPEG (a rotated
   photo comes in at the pixel size of its file, and the browser may draw it rotated).
-- **Copy and cut of a picture:** the clipboard carries text and blocks; a selected picture
-  is deleted by a cut and not copied. Pasting a picture *within* skriv (from the clipboard
-  as skriv's own blocks) isn't there. Pictures of another skriv user don't travel through
-  sync: the bytes are not in the CRDT (they will need a blob store next to it).
+- **Copy and cut of a picture:** done, see `m11-frames.md` (Clipboard): the picture travels
+  with its bytes between documents, editors and tabs, and plain text has the token
+  `%fig{...}`. Pictures of another skriv user travel through sync with their bytes in the
+  document (the `pictures` map).
 - **Linked pictures** (`xlink:href` to a file) are not drawn, as before; pictures fixed to
   the page are not selected by clicking.
 - **A frame LibreOffice wrote with both `svg:title` and `svg:desc`** shows its title as the
