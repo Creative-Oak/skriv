@@ -339,7 +339,7 @@ impl Session {
 
     /// One page's lines (JSON): `[{id, p, y, h, b, s, e, hy, x0, runs:[[x,
     /// w, text, start, font, size, bold, italic, word_spacing, underline,
-    /// color, strike, background, raise]]}]`. A
+    /// color, strike, background, raise, leader]]}]`. A
     /// line's last run carries the whitespace collapsed at its end, so the
     /// DOM text reads continuously.
     pub fn page(&self, index: usize) -> String {
@@ -1000,6 +1000,28 @@ impl Session {
         self.edit(|e| e.insert_date_time((flat, offset), id, auto, &c, now))
     }
 
+    /// Whether the document has a table of contents.
+    pub fn has_toc(&self) -> bool {
+        self.ed.as_ref().is_some_and(Editor::has_toc)
+    }
+
+    /// Whether paragraph `flat` is in a table of contents.
+    pub fn toc_at(&self, flat: usize) -> bool {
+        self.ed.as_ref().is_some_and(|e| e.toc_at(flat))
+    }
+
+    /// A new table of contents at (flat, offset): the headings 1 to 3 with
+    /// their pages. One undo step.
+    pub fn insert_toc(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_toc((flat, offset), now))
+    }
+
+    /// Make the entries of every table of contents again from the headings
+    /// and the pages. One undo step; an up-to-date table is left as it is.
+    pub fn update_toc(&mut self, now: f64) -> String {
+        self.edit(|e| e.update_toc(now))
+    }
+
     /// Show the clock in the automatic date and time fields (not an edit).
     pub fn refresh_fields(&mut self) -> String {
         self.edit(Editor::refresh_fields)
@@ -1381,7 +1403,8 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
                 r.color,
                 r.strike,
                 r.background,
-                r.raise
+                r.raise,
+                r.leader.map(String::from)
             ])
         })
         .collect();

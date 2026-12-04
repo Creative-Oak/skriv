@@ -2463,8 +2463,9 @@ mod pictures;
 mod notes;
 mod pages;
 
-mod datetime;
 mod collab;
+mod datetime;
 mod find;
 mod links;
 mod parafmt;
+mod toc;

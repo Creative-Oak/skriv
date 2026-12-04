@@ -70,7 +70,7 @@ pub(crate) fn first_para(c: &LCell) -> Option<&str> {
 }
 
 /// The top-level block of the body holding paragraph `pid`, at any depth.
-fn top_level_of(l: &LDoc, pid: &str) -> Option<String> {
+pub(crate) fn top_level_of(l: &LDoc, pid: &str) -> Option<String> {
     fn holds(n: &LNode, pid: &str) -> bool {
         match n {
             LNode::Para(p) => p.id == pid,

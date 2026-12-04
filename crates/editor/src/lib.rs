@@ -30,8 +30,8 @@
 //! typing (or of deleting) is one step; Enter, a join, a paste or a change
 //! of formatting is one.
 
-mod datetime;
 mod collab;
+mod datetime;
 mod format;
 mod lang;
 mod links;
@@ -43,6 +43,7 @@ mod paste;
 mod pictures;
 mod places;
 mod tables;
+mod toc;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
