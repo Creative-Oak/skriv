@@ -403,6 +403,22 @@
           </div>
         </form>
       </dialog>
+      <dialog class="keys para insert chars" id="char-dialog" aria-labelledby="char-h">
+        <div class="keys-head">
+          <h2 id="char-h">Specialtegn</h2>
+        </div>
+        <div class="field">
+          <label for="char-search">Søg</label>
+          <input id="char-search" type="search" autocomplete="off" spellcheck="false" placeholder="fx pil, §, nbsp, alpha" aria-controls="char-grid">
+        </div>
+        <p class="sr-only" id="char-status" role="status" aria-live="polite"></p>
+        <div id="char-grid" class="ch-grid"></div>
+        <p class="ch-name" id="char-name" aria-hidden="true"></p>
+        <div class="row">
+          <span class="grow"></span>
+          <button type="button" id="char-cancel">Luk</button>
+        </div>
+      </dialog>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

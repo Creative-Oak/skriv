@@ -246,4 +246,75 @@ test.describe('Link', () => {
   })
 })
 
+test.describe('Specialtegn', () => {
+  const open = async (page: Page) => {
+    await page.locator('#insert-btn').click()
+    await page
+      .locator('#insert-menu')
+      .getByRole('menuitem', { name: /^Specialtegn…/ })
+      .click()
+    await expect(page.locator('#char-dialog')).toBeVisible()
+    await expect(page.locator('#char-search')).toBeFocused()
+  }
+
+  test('search by Danish and English name, pick with the keyboard, one undo step, recents first', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const flat = await plainPara(page)
+    const before = await app.text(flat)
+    await app.select([flat, 0])
+    await open(page)
+    // Danish name.
+    await page.keyboard.type('paragraf')
+    const cell = page.locator('#char-grid button.ch')
+    await expect(cell).toHaveCount(1)
+    await expect(cell.first()).toHaveAttribute('aria-label', 'paragraftegn, U+00A7')
+    // English name finds the same.
+    await page.locator('#char-search').fill('section sign')
+    await expect(cell.first()).toHaveAttribute('aria-label', 'paragraftegn, U+00A7')
+    // The arrows move through the grid, Enter inserts.
+    await page.locator('#char-search').fill('pil')
+    await page.keyboard.press('ArrowDown')
+    await expect(cell.first()).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(cell.nth(1)).toBeFocused()
+    const picked = await cell.nth(1).getAttribute('data-char')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#char-dialog')).toBeHidden()
+    expect(await app.text(flat)).toBe(`${picked}${before}`)
+    // One undo step.
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await app.text(flat)).toBe(before)
+    // Remembered, and shown first the next time.
+    await open(page)
+    await expect(page.locator('#char-grid h3').first()).toHaveText('Senest brugte')
+    await expect(page.locator('#char-grid button.ch').first()).toHaveAttribute(
+      'data-char',
+      picked ?? '',
+    )
+    expect(await page.evaluate(() => localStorage.getItem('skriv.recentChars'))).toContain(picked)
+    await page.keyboard.press('Escape')
+  })
+
+  test('the common sets are there, and the dialog has no axe violations in light and dark', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await open(page)
+    for (const q of ['nbsp', 'narrow no-break', 'euro', 'alpha', 'tre fjerdedele', 'æ', 'u+00b1']) {
+      await page.locator('#char-search').fill(q)
+      expect(await page.locator('#char-grid button.ch').count(), q).toBeGreaterThan(0)
+    }
+    await page.locator('#char-search').fill('')
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      expect(await axe(page), scheme).toEqual([])
+    }
+    await page.keyboard.press('Escape')
+  })
+})
+
 export type { App }

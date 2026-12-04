@@ -10,6 +10,7 @@
 // The chrome's look: Birk's Daylight tokens and Instrument Sans (style.css).
 import './style.css'
 import { announce, keysDialog, regions } from './a11y'
+import { charDialog } from './chardialog'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
 import {
   type Align,
@@ -1253,6 +1254,7 @@ addEventListener(
 
 type InsertOp =
   | 'link'
+  | 'chars'
   | 'footnote'
   | 'page-break'
   | 'page-number'
@@ -1270,6 +1272,7 @@ type InsertOp =
  */
 const INSERT_ITEMS: [op: InsertOp, label: string][] = [
   ['link', 'Link…'],
+  ['chars', 'Specialtegn…'],
   ['footnote', 'Fodnote'],
   ['endnote', 'Slutnote'],
   ['page-break', 'Sideskift'],
@@ -1311,7 +1314,7 @@ function openInsert(): void {
         b.append(k)
       }
       b.disabled =
-        (op === 'link' && !ed.canEditHere()) ||
+        ((op === 'link' || op === 'chars') && !ed.canEditHere()) ||
         (op === 'go-note' && !inNote && !cited) ||
         ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
         // A note can't hold a note.
@@ -1326,6 +1329,10 @@ function openInsert(): void {
         closeInsert(false)
         if (op === 'link') {
           links.open()
+          return
+        }
+        if (op === 'chars') {
+          chars.open()
           return
         }
         if (op === 'page-break') {
@@ -1884,6 +1891,10 @@ const pageSetup = pageSetupDialog(
   () => ui.fileBtn.focus(),
 )
 const links = linkDialog(
+  () => (current ? editing : null),
+  () => ui.fileBtn.focus(),
+)
+const chars = charDialog(
   () => (current ? editing : null),
   () => ui.fileBtn.focus(),
 )
