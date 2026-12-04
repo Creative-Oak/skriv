@@ -336,6 +336,21 @@ export interface Outcome {
   caret: Pos
 }
 
+/** The link at a caret: its address and text, and where it sits in the paragraph (characters). */
+export interface LinkInfo {
+  href: string
+  text: string
+  from: number
+  to: number
+  /** A `#bookmark` of the document. */
+  internal: boolean
+  /** May be opened in a new tab: http, https or mailto. */
+  safe: boolean
+}
+
+/** What the core says about an address someone typed: the one to store, or why not. */
+export type LinkCheck = { href: string } | { error: 'empty' | 'space' | 'scheme' }
+
 /** What replacing many ranges did: the outcome, and how many were replaced and left alone. */
 export interface ReplaceOutcome extends Outcome {
   replaced: number
@@ -1064,6 +1079,35 @@ export class Doc {
   /** A new, empty footnote (or endnote) at `at`; the caret ends after its citation. */
   insertNote(at: Pos, endnote: boolean, now: number): Outcome {
     return JSON.parse(this.s.insert_note(at[0], at[1], endnote, now))
+  }
+
+  /** The link the caret is in or touches, with its extent; null if none. */
+  linkAt(at: Pos): LinkInfo | null {
+    return JSON.parse(this.s.link_at(at[0], at[1]))
+  }
+
+  /**
+   * Link `a` to `b` to `href`, showing `text` (empty: the selected text). The
+   * caret in a link and nothing selected: pass the link's extent. One undo step.
+   */
+  setLink(a: Pos, b: Pos, text: string, href: string, now: number): Outcome {
+    return JSON.parse(this.s.set_link(a[0], a[1], b[0], b[1], text, href, now))
+  }
+
+  /** Take the link off `a` to `b`, or, if they are the same place, off the link there. */
+  removeLink(a: Pos, b: Pos, now: number): Outcome {
+    return JSON.parse(this.s.remove_link(a[0], a[1], b[0], b[1], now))
+  }
+
+  /** The address to store for what was typed (`https://` added where it is missing), or why not. */
+  checkLink(raw: string): LinkCheck {
+    return JSON.parse(this.s.check_link(raw))
+  }
+
+  /** Where the document's bookmark `name` is; null if it has none. */
+  bookmark(name: string): Pos | null {
+    const p: number[] = JSON.parse(this.s.bookmark(name))
+    return p.length === 2 ? [p[0] as number, p[1] as number] : null
   }
 
   /** Which of paragraph `flat`'s notes is cited at `offset` (or right after it); -1 if none. */

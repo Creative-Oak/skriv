@@ -32,6 +32,7 @@
 
 mod format;
 mod lang;
+mod links;
 mod lists;
 mod notes;
 mod pagesetup;
@@ -58,6 +59,7 @@ use skriv_model::{NodeId, Origin, Styles};
 
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lang::{LangChoice, LangValue, proof_code};
+pub use links::{LinkError, LinkInfo, check_href, openable};
 pub use lists::ListKind;
 pub use loro::UndoManager;
 pub use pagesetup::PageSetup;
@@ -250,6 +252,9 @@ pub struct Editor {
     moved: HashMap<String, String>,
     /// Styles were added to the document (a list style) since opening.
     styles_added: bool,
+    /// Named styles were added to the document since opening (the link
+    /// styles): `styles.xml` changes.
+    named_added: bool,
     /// Pictures put into the document since it was opened, by part name:
     /// bytes and media type. A save writes the ones the document uses; a
     /// snapshot carries them (see `pictures.rs`).
@@ -680,6 +685,7 @@ impl Editor {
             locked: HashSet::new(),
             moved: HashMap::new(),
             styles_added: false,
+            named_added: false,
             added,
             source_hash,
             renames,
@@ -1581,6 +1587,18 @@ impl Editor {
                 start_tag_end: start + 1,
             });
         }
+        // Named styles added (the link styles) change `office:styles`.
+        if self.named_added
+            && let Some(src) = self.odt.source(skriv_model::PartKind::Styles)
+            && let Some(start) = src.find("<office:styles")
+        {
+            touched.push(Origin {
+                part: skriv_model::PartKind::Styles,
+                start,
+                end: start + 1,
+                start_tag_end: start + 1,
+            });
+        }
         // A block added to the body (Enter in a top-level paragraph that
         // leaves the original as it was) changes `office:text` without
         // touching any node: report the body itself, as the codec reports
@@ -1701,6 +1719,7 @@ impl Editor {
         self.base = base;
         self.renames = renames;
         self.styles_added = false;
+        self.named_added = false;
         // The styles an earlier save minted are the file's own now.
         self.rebuild();
         true

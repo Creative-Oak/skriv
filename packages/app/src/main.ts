@@ -35,6 +35,7 @@ import {
   withExtension,
 } from './formats'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
+import { linkDialog } from './linkdialog'
 import { Local, type LocalState } from './local'
 import { pageSetupDialog } from './pagesetup'
 import { paragraphDialog } from './paragraph'
@@ -43,6 +44,7 @@ import * as print from './print'
 import { Proofing } from './proofing'
 import { LANGUAGE_CHOICES, languageLabel, ticked } from './proofing/language'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
+import { fillShortcuts, label as shortcutLabel } from './shortcuts'
 import type { Stored } from './store'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -534,6 +536,7 @@ function host() {
     save: () => void save(),
     selection: () => schedulePill(),
     announce,
+    insertLink: () => links.open(),
     pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
   }
 }
@@ -1249,6 +1252,7 @@ addEventListener(
 // ------------------------------------------------------------- Indsæt menu
 
 type InsertOp =
+  | 'link'
   | 'footnote'
   | 'page-break'
   | 'page-number'
@@ -1265,6 +1269,7 @@ type InsertOp =
  * just after the citation.
  */
 const INSERT_ITEMS: [op: InsertOp, label: string][] = [
+  ['link', 'Link…'],
   ['footnote', 'Fodnote'],
   ['endnote', 'Slutnote'],
   ['page-break', 'Sideskift'],
@@ -1299,7 +1304,14 @@ function openInsert(): void {
       b.setAttribute('role', 'menuitem')
       b.dataset.op = op
       b.textContent = op === 'go-note' && inNote ? 'Tilbage til teksten' : label
+      if (op === 'link') {
+        const k = document.createElement('span')
+        k.className = 'shortcut'
+        k.textContent = shortcutLabel('link')
+        b.append(k)
+      }
       b.disabled =
+        (op === 'link' && !ed.canEditHere()) ||
         (op === 'go-note' && !inNote && !cited) ||
         ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
         // A note can't hold a note.
@@ -1312,6 +1324,10 @@ function openInsert(): void {
         b.title = 'Kun i sidehoved eller sidefod: i selve teksten kan sidetallet ikke vises rigtigt'
       b.addEventListener('click', () => {
         closeInsert(false)
+        if (op === 'link') {
+          links.open()
+          return
+        }
         if (op === 'page-break') {
           ed.pageBreak(performance.now())
           ed.focus()
@@ -1867,6 +1883,11 @@ const pageSetup = pageSetupDialog(
   () => (current ? editing : null),
   () => ui.fileBtn.focus(),
 )
+const links = linkDialog(
+  () => (current ? editing : null),
+  () => ui.fileBtn.focus(),
+)
+fillShortcuts()
 const focusRegion = regions({
   focusDocument() {
     if (!current || !editing) return false

@@ -68,6 +68,10 @@ pub struct PasteRun {
     /// between skriv documents; only `Δstyle:text-properties|…` keys count).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub marks: BTreeMap<String, String>,
+    /// The address the text links to (`http`, `https`, `mailto` or a
+    /// `#bookmark`; anything else is dropped when it is pasted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// A list item's place: kind and nesting level (0 is the outermost list).
@@ -140,6 +144,11 @@ fn known_keys() -> Vec<String> {
 /// The CRDT marks a run stands for.
 fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
+    if let Some(href) = r.link.as_deref().map(str::trim)
+        && crate::links::storable(href)
+    {
+        m.insert("link".to_owned(), crate::links::link_json(None, href));
+    }
     for (k, v) in &r.marks {
         if k.starts_with(TEXT_PROPS) && !k.contains("font-name") && !k.contains("rsid") {
             m.insert(k.clone(), v.clone());
@@ -197,6 +206,11 @@ fn paste_run(r: &Run, known: &[String]) -> PasteRun {
             .filter(|c| c.starts_with('#'))
             .cloned(),
         font: g("style:font-name").cloned(),
+        link: r
+            .marks
+            .get("link")
+            .map(|j| crate::links::href_of(j))
+            .filter(|h| !h.is_empty()),
         marks: r
             .marks
             .iter()

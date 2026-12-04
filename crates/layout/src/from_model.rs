@@ -247,6 +247,23 @@ fn colour(v: &str) -> Option<String> {
         .then(|| format!("#{}", h.to_ascii_lowercase()))
 }
 
+/// A link looks like one even where its character style says nothing
+/// about it (a file without the "Internet link" style, a link made by
+/// another program): the link colour and an underline, unless the style
+/// sets its own.
+fn link_look(ch: &[&Style], cs: &mut CharStyle) {
+    let says = |attr| get(ch, "style:text-properties", attr).is_some();
+    if !says("fo:color") {
+        cs.color = Some(LINK_COLOR.to_owned());
+    }
+    if !says("style:text-underline-style") {
+        cs.underline = true;
+    }
+}
+
+/// LibreOffice's colour for "Internet link".
+pub const LINK_COLOR: &str = "#000080";
+
 fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
     let font = get(chain, "style:text-properties", "style:font-name")
         .map(|f| family_for(f).to_owned())
@@ -1336,7 +1353,14 @@ impl Builder<'_> {
                 },
                 Inline::Span(s) | Inline::Link(s) => {
                     let ch = chain(self.styles, "text", s.style_name());
-                    let inner = char_style(&ch, cs);
+                    let mut inner = char_style(&ch, cs);
+                    // A link with another character style of its own (the
+                    // entries of a table of contents) looks as that says.
+                    if matches!(i, Inline::Link(_))
+                        && matches!(s.style_name(), None | Some("Internet_20_link"))
+                    {
+                        link_look(&ch, &mut inner);
+                    }
                     self.inlines(&s.content, &inner, acc);
                     // Its content carries its own map; an empty span is an object.
                     plain = !s.content.is_empty();

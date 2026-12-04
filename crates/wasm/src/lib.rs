@@ -943,6 +943,53 @@ impl Session {
         self.edit(|e| e.insert_note((flat, offset), endnote, now))
     }
 
+    /// The link the caret at (flat, offset) is in or touches (JSON:
+    /// `{href, text, from, to, internal, safe}`, `from` and `to` offsets in
+    /// the paragraph), or `null`.
+    pub fn link_at(&self, flat: usize, offset: usize) -> String {
+        json(&self.ed.as_ref().and_then(|e| e.link_at((flat, offset))))
+    }
+
+    /// Link (fa, oa) to (fb, ob) to `href`, showing `text` (empty: the
+    /// selected text). See `skriv_editor::Editor::set_link`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_link(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        text: &str,
+        href: &str,
+        now: f64,
+    ) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.set_link((fa, oa), (fb, ob), text, href, now))
+    }
+
+    /// Take the link off (fa, oa) to (fb, ob), or off the link at the caret.
+    pub fn remove_link(&mut self, fa: usize, oa: usize, fb: usize, ob: usize, now: f64) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.remove_link((fa, oa), (fb, ob), now))
+    }
+
+    /// The address to store for what was typed, or why not (JSON:
+    /// `{href}` or `{error}`, with `empty`, `space` or `scheme`).
+    pub fn check_link(&self, raw: &str) -> String {
+        match skriv_editor::check_href(raw) {
+            Ok(href) => json(&serde_json::json!({ "href": href })),
+            Err(e) => json(&serde_json::json!({ "error": e.code() })),
+        }
+    }
+
+    /// Where the bookmark `name` is (JSON `[flat, offset]`, or `[]`).
+    pub fn bookmark(&self, name: &str) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.bookmark(name))
+            .map_or_else(|| "[]".into(), |p| json(&p))
+    }
+
     /// The text of the `k`-th note cited in paragraph `flat`, one note
     /// paragraph per line.
     pub fn note_text(&self, flat: usize, k: usize) -> String {

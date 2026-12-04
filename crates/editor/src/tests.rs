@@ -2458,3 +2458,4 @@ mod pages;
 
 mod find;
 mod parafmt;
+mod links;

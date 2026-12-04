@@ -37,6 +37,7 @@ import type {
   LangChoice,
   LangValue,
   LineSpec,
+  LinkInfo,
   NotePara,
   Outcome,
   PageImage,
@@ -51,6 +52,7 @@ import type {
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
 import { isPictureFile, PictureFrame } from './pictures'
+import { matches } from './shortcuts'
 
 export interface Host {
   docEl: HTMLElement
@@ -62,6 +64,8 @@ export interface Host {
   /** An edit the core refused (a locked part of the document, say). */
   refused(why: string): void
   save(): void
+  /** Indsæt › Link… (its shortcut is in `shortcuts.ts`). */
+  insertLink(): void
   /** Image files pasted (or dropped, at `at`): to go in at the caret. */
   pictures(files: File[], at: Pos | null): void
   /** The caret or selection moved, or its formatting changed. */
@@ -793,6 +797,132 @@ export class Editing {
     this.focus()
   }
 
+  // ------------------------------------------------------------- links
+
+  /**
+   * What the link dialog starts from: the selection (several paragraphs: the
+   * text is left as it is), or the link the caret is in (all of it), or
+   * nothing. `link` is set when the range is, or lies inside, an existing link.
+   */
+  linkTarget(): {
+    a: Pos
+    b: Pos
+    text: string
+    href: string
+    link: boolean
+    several: boolean
+  } {
+    const [a, b] = this.ordered()
+    if (cmp(a, b) !== 0) {
+      const several = a[0] !== b[0]
+      const l = several ? null : this.doc.linkAt([a[0], a[1] + 1])
+      const inside = !!l && l.from <= a[1] && l.to >= b[1]
+      return {
+        a,
+        b,
+        text: several ? '' : this.selectedText(),
+        href: inside && l ? l.href : '',
+        link: inside,
+        several,
+      }
+    }
+    const l = this.doc.linkAt(a)
+    if (l)
+      return {
+        a: [a[0], l.from],
+        b: [a[0], l.to],
+        text: l.text,
+        href: l.href,
+        link: true,
+        several: false,
+      }
+    return { a, b, text: '', href: '', link: false, several: false }
+  }
+
+  /** The caret is in a paragraph that can be edited (not a locked part of the document). */
+  canEditHere(): boolean {
+    return this.doc.s.editable(this.head[0])
+  }
+
+  /** Make or change a link (the dialog's OK): one undo step. */
+  setLink(a: Pos, b: Pos, text: string, href: string, now: number): boolean {
+    this.named('Link')
+    const ok = this.edit(() => this.doc.setLink(a, b, text, href, now))
+    if (!ok) return false
+    const l = this.doc.linkAt(this.head)
+    this.host.announce(l ? `Link til ${l.href}` : 'Link indsat')
+    return true
+  }
+
+  /** Take the link at the caret (or on the selection) away: "Fjern link". */
+  removeLink(now: number): boolean {
+    const [a, b] = this.ordered()
+    this.named('Fjern link')
+    const ok = this.keep(() => this.doc.removeLink(a, b, now), this.anchor, this.head)
+    if (ok) this.host.announce('Link fjernet')
+    return ok
+  }
+
+  /** The link the caret is in (or touches), if any. */
+  linkAtCaret(): LinkInfo | null {
+    return this.collapsed() ? this.doc.linkAt(this.head) : null
+  }
+
+  /**
+   * The link under a point, if there is one: the point must be on the link's
+   * text (a click beside the end of a line is not on it).
+   */
+  linkUnder(e: { clientX: number; clientY: number }): LinkInfo | null {
+    const p = this.posAt(e)
+    if (!p) return null
+    const link = this.doc.linkAt(p)
+    if (!link) return null
+    const r = this.host.docEl.getBoundingClientRect()
+    const w = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
+    const rs = this.doc.s.selection_rects(p[0], link.from, p[0], link.to)
+    for (let i = 0; i + 4 < rs.length; i += 5) {
+      const [pg, x, y, wd, h] = [rs[i], rs[i + 1], rs[i + 2], rs[i + 3], rs[i + 4]] as number[]
+      if (
+        pg === w.page &&
+        w.x >= (x as number) &&
+        w.x <= (x as number) + (wd as number) &&
+        w.y >= (y as number) &&
+        w.y <= (y as number) + (h as number)
+      )
+        return link
+    }
+    return null
+  }
+
+  /**
+   * Follow a link: http, https and mailto in a new tab, with `noopener`; a
+   * `#bookmark` by moving the caret to it. Anything else is not opened (a
+   * file can hold any address).
+   */
+  openLink(link: LinkInfo): boolean {
+    if (link.internal) {
+      const at = this.doc.bookmark(link.href.slice(1))
+      if (!at) {
+        this.host.announce('Bogmærket findes ikke')
+        return false
+      }
+      this.select(at)
+      this.focus()
+      this.host.announce('Gik til bogmærket')
+      return true
+    }
+    if (!link.safe) {
+      this.host.announce('Linket kan ikke åbnes: kun http, https og mailto')
+      return false
+    }
+    const a = document.createElement('a')
+    a.href = link.href
+    a.rel = 'noopener noreferrer'
+    if (!link.href.toLowerCase().startsWith('mailto:')) a.target = '_blank'
+    a.click()
+    return true
+  }
+
   /** Give the selected paragraphs a style. */
   setStyle(name: string, now: number): void {
     if (this.waitForFaces(() => this.setStyle(name, performance.now()))) return
@@ -1092,6 +1222,10 @@ export class Editing {
       const last = this.lastShown()
       return this.select([this.firstShown(), 0], [last, this.doc.length(last)], false, false)
     }
+    if (matches(e, 'link')) {
+      e.preventDefault()
+      return this.host.insertLink()
+    }
     if (mod && k === 'z') {
       e.preventDefault()
       return e.shiftKey ? this.redo() : this.undo()
@@ -1238,6 +1372,15 @@ export class Editing {
         e.preventDefault()
         this.selectPicture(pic)
         return
+      }
+      // Ctrl/Cmd+click follows a link; a plain click only places the caret.
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.pointerType !== 'touch') {
+        const link = this.linkUnder(e)
+        if (link) {
+          e.preventDefault()
+          this.openLink(link)
+          return
+        }
       }
       downAt = { x: e.clientX, y: e.clientY, type: e.pointerType }
       if (e.pointerType === 'touch') return // a tap places the caret on pointerup
