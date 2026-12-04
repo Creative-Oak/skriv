@@ -127,6 +127,20 @@ impl Ctx {
         name
     }
 
+    /// A date or time format as an automatic data style, shared by every
+    /// field that asks for the same one.
+    pub fn data_style(&mut self, ds: &skriv_model::datefmt::DataStyle) -> String {
+        let key = ds.xml("@@");
+        let scope = self.scope;
+        if let Some(n) = self.auto_keys[scope].get(&key) {
+            return n.clone();
+        }
+        let name = format!("NDS{}", self.next("NDS"));
+        self.auto[scope].push((name.clone(), key.replacen("@@", &name, 1)));
+        self.auto_keys[scope].insert(key, name.clone());
+        name
+    }
+
     /// The ODT href of a picture part (copying it into the package on first use).
     pub fn picture(&mut self, target_part: &str) -> Option<String> {
         if let Some(n) = self.media_map.get(target_part) {

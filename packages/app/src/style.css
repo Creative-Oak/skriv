@@ -2087,6 +2087,148 @@ button:disabled {
   color: var(--sk-ink);
 }
 
+/* The Indsæt dialogs (Link, Dato og klokkeslæt, Specialtegn): the same frame,
+   one field to a row. */
+.keys.insert {
+  width: min(520px, calc(100vw - 32px));
+}
+.keys.insert form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.keys.insert .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.keys.insert .field label,
+.keys.insert legend {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sk-ink);
+}
+.keys.insert input[type="text"],
+.keys.insert input[type="search"] {
+  width: 100%;
+  min-width: 0;
+  height: var(--sk-control);
+  padding: 0 10px;
+  border: 1px solid var(--sk-line-strong);
+  border-radius: var(--sk-radius-control);
+  background: var(--sk-surface);
+  color: var(--sk-ink);
+  font: inherit;
+  transition:
+    border-color var(--sk-state) var(--sk-ease),
+    box-shadow var(--sk-state) var(--sk-ease);
+}
+.keys.insert input::placeholder {
+  color: var(--sk-ink-2);
+}
+.keys.insert input:focus-visible {
+  border-color: var(--sk-accent);
+}
+.keys.insert input:disabled {
+  opacity: 0.5;
+}
+.keys.insert input[aria-invalid="true"] {
+  border-color: var(--sk-warning);
+}
+.keys.insert .field-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--sk-ink-2);
+}
+.keys.insert .row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 4px;
+}
+.keys.insert fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.keys.insert .checks label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+.keys.insert input[type="radio"],
+.keys.insert input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--sk-accent);
+}
+
+.keys.insert .date-formats {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.keys.insert .date-formats label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+/* Specialtegn: a search box over a scrolling grid of characters. */
+.keys.insert.chars[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(560px, calc(100vw - 32px));
+}
+.keys.insert.chars .ch-grid {
+  max-height: min(46vh, 380px);
+  overflow-y: auto;
+  padding: 2px;
+}
+.keys.insert.chars .ch-set h3 {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sk-ink-2);
+}
+.keys.insert.chars .ch-cells {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+}
+.keys.insert.chars button.ch {
+  height: 36px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--sk-radius-control);
+  background: transparent;
+  color: var(--sk-ink);
+  font-size: 18px;
+  line-height: 1;
+}
+.keys.insert.chars button.ch:hover {
+  background: var(--sk-accent-tint);
+}
+.keys.insert.chars button.ch:focus-visible {
+  outline: 2px solid var(--sk-accent);
+  outline-offset: -2px;
+  background: var(--sk-accent-tint);
+}
+.keys.insert.chars .ch-name {
+  min-height: 1.4em;
+  margin: 0;
+  font-size: 12px;
+  color: var(--sk-ink-2);
+}
+
 /* Grammar's blue dashed line is in proofing.css; the personal dictionary
    dialog's own parts are there too. */
 
@@ -2099,4 +2241,25 @@ button:disabled {
   .keys[open] {
     animation: none;
   }
+}
+
+/* A tab with a leader (the dots of a table of contents): the run is as wide as
+   the tab, drawn as a row of dots, dashes or a rule on the baseline. */
+.r.leader {
+  overflow: hidden;
+  color: transparent;
+  background-repeat: repeat-x;
+  background-position: 0 84%;
+}
+.r.leader[data-leader="."] {
+  background-image: radial-gradient(circle at 50% 50%, var(--dot) 0 38%, transparent 44%);
+  background-size: 0.34em 0.12em;
+}
+.r.leader[data-leader="-"] {
+  background-image: linear-gradient(to right, var(--dot) 0 60%, transparent 60%);
+  background-size: 0.5em 0.06em;
+}
+.r.leader[data-leader="_"] {
+  background-image: linear-gradient(var(--dot), var(--dot));
+  background-size: 100% 0.06em;
 }

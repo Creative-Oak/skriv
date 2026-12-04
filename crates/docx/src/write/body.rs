@@ -201,11 +201,63 @@ impl W<'_> {
             Block::Paragraph(p) => self.paragraph(p, None, None, false, "", out),
             Block::List(l) => self.list(l, 0, None, None, out)?,
             Block::Table(t) => self.table(t, out)?,
+            Block::Section(s) if s.is_toc() => self.toc(s, out)?,
             Block::Section(s) => self.blocks(&s.blocks, out)?,
             // The records are written where their marks stand.
             Block::TrackedChanges(_) => {}
             Block::Opaque(_) => self.note("unknown block elements are not written"),
         }
+        Ok(())
+    }
+
+    /// A table of contents: a `w:sdt` of the "Table of Contents" gallery
+    /// holding the title's paragraphs and the entries, with the `TOC` field
+    /// that Word updates (F9) begun in the first entry's paragraph and ended
+    /// in a paragraph of its own after the last.
+    fn toc(&mut self, s: &Section, out: &mut String) -> Result<(), Error> {
+        let source = s.attrs.get(TOC_SOURCE).unwrap_or("");
+        let head = &source[..source.find('>').unwrap_or(source.len())];
+        let levels = head
+            .split("text:outline-level=\"")
+            .nth(1)
+            .and_then(|v| v.split('"').next())
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(3)
+            .clamp(1, 9);
+        let mut field = String::from(
+            "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o &quot;1-",
+        );
+        field.push_str(&format!(
+            "{levels}&quot; \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+        ));
+        out.push_str("<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>");
+        let is_title = |b: &Block| matches!(b, Block::Paragraph(p) if p.attrs.get(TOC_TITLE).is_some());
+        let n = s.blocks.iter().take_while(|b| is_title(b)).count();
+        self.blocks(&s.blocks[..n], out)?;
+        let mut first = true;
+        for b in &s.blocks[n..] {
+            if first && let Block::Paragraph(_) = b {
+                let mut x = String::new();
+                self.block(b, &mut x)?;
+                // The field starts in the paragraph's first run, after its properties.
+                let at = x
+                    .find("</w:pPr>")
+                    .map(|i| i + "</w:pPr>".len())
+                    .or_else(|| x.find('>').map(|i| i + 1))
+                    .unwrap_or(0);
+                x.insert_str(at, &field);
+                out.push_str(&x);
+                first = false;
+            } else {
+                self.block(b, out)?;
+            }
+        }
+        if first {
+            out.push_str(&format!("<w:p>{field}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"));
+        } else {
+            out.push_str("<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
+        }
+        out.push_str("</w:sdtContent></w:sdt>");
         Ok(())
     }
 
@@ -497,6 +549,26 @@ impl W<'_> {
                             let mut x = String::new();
                             x.push_str("<w:t>");
                             dom::esc_text(&shown, &mut x);
+                            x.push_str("</w:t>");
+                            self.run(rs, &x, out);
+                            out.push_str("</w:fldSimple>");
+                        }
+                        // Automatic dates and times: `DATE` and `TIME` with
+                        // the format as a picture. A fixed one is its text.
+                        FieldKind::Date | FieldKind::Time
+                            if f.attrs.get("text:fixed") != Some("true")
+                                && let Some(ds) = f
+                                    .attrs
+                                    .get("style:data-style-name")
+                                    .and_then(|n| skriv_model::datefmt::find(&self.doc.styles, n)) =>
+                        {
+                            let word = if f.kind == FieldKind::Date { "DATE" } else { "TIME" };
+                            out.push_str(&format!(
+                                "<w:fldSimple w:instr=\" {word} \\@ &quot;{}&quot; \">",
+                                dom::attr(&ds.picture())
+                            ));
+                            let mut x = String::from("<w:t xml:space=\"preserve\">");
+                            dom::esc_text(&disp, &mut x);
                             x.push_str("</w:t>");
                             self.run(rs, &x, out);
                             out.push_str("</w:fldSimple>");

@@ -8,7 +8,7 @@
 //!
 //! Spike scope: what the Danish municipal letter and the generated corpus
 //! use. Not handled: text frames (skipped; pictures are placed, see
-//! `Builder::image`), leaders on tab stops, multi-column sections.
+//! `Builder::image`), multi-column sections (tab leaders are drawn).
 //! Footnote and endnote bodies are built as paragraphs (`input::Note`).
 
 use std::cell::RefCell;
@@ -214,7 +214,22 @@ pub fn parse_tab_stops(raw: &str) -> Vec<TabStop> {
         let decimal = attr(tag, "style:char")
             .and_then(|c| c.chars().next())
             .unwrap_or('.');
-        out.push(TabStop { pos, kind, decimal });
+        // `style:leader-text` is the character; otherwise the style names a
+        // line: dots, dashes or a solid rule.
+        let leader = attr(tag, "style:leader-text")
+            .and_then(|t| t.chars().next())
+            .or_else(|| match attr(tag, "style:leader-style").as_deref() {
+                Some("dotted") => Some('.'),
+                Some("dash" | "long-dash" | "dot-dash" | "dot-dot-dash") => Some('-'),
+                Some("solid") => Some('_'),
+                _ => None,
+            });
+        out.push(TabStop {
+            pos,
+            kind,
+            decimal,
+            leader,
+        });
     }
     out
 }
@@ -246,6 +261,23 @@ fn colour(v: &str) -> Option<String> {
     (h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()))
         .then(|| format!("#{}", h.to_ascii_lowercase()))
 }
+
+/// A link looks like one even where its character style says nothing
+/// about it (a file without the "Internet link" style, a link made by
+/// another program): the link colour and an underline, unless the style
+/// sets its own.
+fn link_look(ch: &[&Style], cs: &mut CharStyle) {
+    let says = |attr| get(ch, "style:text-properties", attr).is_some();
+    if !says("fo:color") {
+        cs.color = Some(LINK_COLOR.to_owned());
+    }
+    if !says("style:text-underline-style") {
+        cs.underline = true;
+    }
+}
+
+/// LibreOffice's colour for "Internet link".
+pub const LINK_COLOR: &str = "#000080";
 
 fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
     let font = get(chain, "style:text-properties", "style:font-name")
@@ -587,6 +619,34 @@ struct Builder<'a> {
     end_section: std::cell::Cell<usize>,
     /// Inside a section with `text:display="none"`: nothing in it is shown.
     hidden_section: std::cell::Cell<usize>,
+}
+
+thread_local! {
+    static CLOCK: std::cell::Cell<Option<skriv_model::datefmt::Clock>> = const { std::cell::Cell::new(None) };
+}
+
+/// The date and time automatic date and time fields show (the host's local
+/// time). Without one they show what the file stored, which is what the
+/// fidelity harness and the tests that don't care about the clock see.
+pub fn set_clock(c: Option<skriv_model::datefmt::Clock>) {
+    CLOCK.with(|x| x.set(c));
+}
+
+pub fn clock() -> Option<skriv_model::datefmt::Clock> {
+    CLOCK.with(std::cell::Cell::get)
+}
+
+/// What an automatic date or time field shows now: its format applied to
+/// the clock. None for a fixed field, a field without a known format, or
+/// no clock.
+fn live_text(styles: &Styles, f: &Field) -> Option<String> {
+    if f.attrs.get("text:fixed") == Some("true") {
+        return None;
+    }
+    let c = clock()?;
+    let name = f.attrs.get("style:data-style-name")?;
+    let ds = skriv_model::datefmt::find(styles, name)?;
+    Some(ds.format(&c))
 }
 
 /// One paragraph's layout input (with its [`input::ParaMap`]), resolved
@@ -1336,7 +1396,14 @@ impl Builder<'_> {
                 },
                 Inline::Span(s) | Inline::Link(s) => {
                     let ch = chain(self.styles, "text", s.style_name());
-                    let inner = char_style(&ch, cs);
+                    let mut inner = char_style(&ch, cs);
+                    // A link with another character style of its own (the
+                    // entries of a table of contents) looks as that says.
+                    if matches!(i, Inline::Link(_))
+                        && matches!(s.style_name(), None | Some("Internet_20_link"))
+                    {
+                        link_look(&ch, &mut inner);
+                    }
                     self.inlines(&s.content, &inner, acc);
                     // Its content carries its own map; an empty span is an object.
                     plain = !s.content.is_empty();
@@ -1346,7 +1413,13 @@ impl Builder<'_> {
                 }
                 Inline::Field(f) => {
                     let at = acc.len;
-                    self.inlines(&f.display, cs, acc);
+                    match matches!(f.kind, FieldKind::Date | FieldKind::Time)
+                        .then(|| live_text(self.styles, f))
+                        .flatten()
+                    {
+                        Some(now) => Self::push(acc, &now, cs),
+                        None => self.inlines(&f.display, cs, acc),
+                    }
                     let kind = match f.kind {
                         FieldKind::PageNumber => Some(input::PageFieldKind::Number),
                         FieldKind::PageCount => Some(input::PageFieldKind::Count),

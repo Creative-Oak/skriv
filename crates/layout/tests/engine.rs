@@ -99,6 +99,7 @@ fn tabbed(text: &str, stops: &[(f32, skriv_layout::input::TabKind)]) -> skriv_la
             pos,
             kind,
             decimal: '.',
+            leader: None,
         })
         .collect();
     p.map = skriv_layout::input::ParaMap {

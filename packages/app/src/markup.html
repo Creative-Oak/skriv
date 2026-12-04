@@ -242,6 +242,8 @@
           <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>=</kbd></td><td>Hævet skrift, sænket skrift</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Sideskift</td></tr>
+          <tr><td><kbd data-shortcut="link">Ctrl+K</kbd></td><td>Indsæt link, eller rediger linket ved markøren (Indsæt › Link…)</td></tr>
+          <tr><td>Ctrl+klik (Cmd+klik) på et link</td><td>Åbn linket i en ny fane; et almindeligt klik sætter bare markøren</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Søg og erstat</th></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Søg i dokumentet (en markeret tekst bliver til søgeordet)</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Søg og erstat</td></tr>
@@ -375,5 +377,65 @@
         <button type="submit" class="primary" id="ps-ok">OK</button>
       </div>
     </form>
+  </dialog>
+  <dialog class="keys para insert" id="link-dialog" aria-labelledby="link-h">
+    <form id="link-form" novalidate>
+      <div class="keys-head">
+        <h2 id="link-h">Indsæt link</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <p class="para-error" id="link-error" hidden></p>
+      <div class="field">
+        <label for="link-text">Tekst</label>
+        <input id="link-text" type="text" autocomplete="off" aria-describedby="link-text-hint">
+        <p class="field-hint" id="link-text-hint" hidden>Flere afsnit er markeret: teksten ændres ikke.</p>
+      </div>
+      <div class="field">
+        <label for="link-href">Adresse</label>
+        <input id="link-href" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="link-href-hint">
+        <p class="field-hint" id="link-href-hint">En webadresse (http eller https), en mailadresse eller et bogmærke i dokumentet (#navn).</p>
+      </div>
+      <div class="row">
+        <button type="button" id="link-remove" hidden>Fjern link</button>
+        <span class="grow"></span>
+        <button type="button" id="link-cancel">Annullér</button>
+        <button type="submit" class="primary" id="link-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para insert" id="date-dialog" aria-labelledby="date-h">
+    <form id="date-form" novalidate>
+      <div class="keys-head">
+        <h2 id="date-h">Dato og klokkeslæt</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <div id="date-formats" class="date-formats"></div>
+      <div class="checks">
+        <label><input id="date-auto" type="checkbox" checked aria-describedby="date-auto-hint"> Opdater automatisk</label>
+        <p class="field-hint" id="date-auto-hint">Feltet viser datoen eller klokkeslættet, når dokumentet vises eller udskrives. Uden afkrydsning indsættes teksten, som den lyder nu.</p>
+      </div>
+      <div class="row">
+        <span class="grow"></span>
+        <button type="button" id="date-cancel">Annullér</button>
+        <button type="submit" class="primary" id="date-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para insert chars" id="char-dialog" aria-labelledby="char-h">
+    <div class="keys-head">
+      <h2 id="char-h">Specialtegn</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+    </div>
+    <div class="field">
+      <label for="char-search">Søg</label>
+      <input id="char-search" type="search" autocomplete="off" spellcheck="false" placeholder="fx pil, §, nbsp, alpha" aria-controls="char-grid">
+    </div>
+    <p class="sr-only" id="char-status"></p>
+    <div id="char-grid" class="ch-grid"></div>
+    <p class="ch-name" id="char-name" aria-hidden="true"></p>
+    <div class="row">
+      <span class="grow"></span>
+      <button type="button" id="char-cancel">Luk</button>
+    </div>
   </dialog>
 </div>

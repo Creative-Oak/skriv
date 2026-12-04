@@ -346,3 +346,7 @@ No pushing or GitHub repo creation unless asked.
   updates derived like an undo), remote carets and names, a version history
   panel, two tabs merging over a BroadcastChannel, undo that is local and
   survives a reload while nobody else has edited since. `docs/phase1/collab.md`.
+- 2026-12-04: Indsæt (M11): links (Ctrl/Cmd+K, Ctrl/Cmd+click), table of
+  contents (insert and update, tab leaders), date and time fields, special
+  characters; one undo step each, in the CRDT, ODT and DOCX round trips.
+  `docs/phase1/m11-insert.md`.

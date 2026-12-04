@@ -224,6 +224,29 @@ test.describe('the Filer menu', () => {
 })
 
 test.describe('read-only', () => {
+  test('the Insert menu has nothing to change the text, and Ctrl+K opens no dialog', async ({
+    host,
+    page,
+  }) => {
+    await host.open()
+    await host.mount({ readOnly: true })
+    const before = await host.texts()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+k`)
+    await expect(host.root.locator('dialog[open]')).toHaveCount(0)
+    await host.root.locator('[id$="insert-btn"]').click()
+    const menu = host.root.locator('[id$="insert-menu"]')
+    for (const name of [
+      /^Link…/,
+      /^Dato og klokkeslæt…/,
+      /^Specialtegn…/,
+      /^Indholdsfortegnelse$/,
+      /^Opdater indholdsfortegnelse$/,
+    ])
+      await expect(menu.getByRole('menuitem', { name })).toBeDisabled()
+    expect(await host.texts()).toEqual(before)
+  })
+
   test('blocks typing, paste, cut and formatting; allows selection, copy and find', async ({
     host,
     page,

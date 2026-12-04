@@ -31,8 +31,10 @@
 //! of formatting is one.
 
 mod collab;
+mod datetime;
 mod format;
 mod lang;
+mod links;
 mod lists;
 mod notes;
 mod pagesetup;
@@ -42,6 +44,7 @@ mod pictures;
 pub use pictures::{Anchor, Placement, placement_of};
 mod places;
 mod tables;
+mod toc;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -58,8 +61,10 @@ use skriv_layout::input::{self, Block, ParaMap, Snap};
 use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
+pub use datetime::{FormatInfo, formats as date_time_formats};
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
 pub use lang::{LangChoice, LangValue, proof_code};
+pub use links::{LinkError, LinkInfo, check_href, openable};
 pub use lists::ListKind;
 pub use loro::UndoManager;
 pub use pagesetup::PageSetup;
@@ -288,6 +293,9 @@ pub struct Editor {
     moved: HashMap<String, String>,
     /// Styles were added to the document (a list style) since opening.
     styles_added: bool,
+    /// Named styles were added to the document since opening (the link
+    /// styles): `styles.xml` changes.
+    named_added: bool,
     /// Hash of the ODT's source parts: ties a snapshot to its file.
     source_hash: u64,
     /// After a save made the saved file the baseline: the IDs its nodes get
@@ -807,6 +815,7 @@ impl Editor {
             locked: HashSet::new(),
             moved: HashMap::new(),
             styles_added: false,
+            named_added: false,
             source_hash,
             renames,
             tops: Vec::new(),
@@ -1766,6 +1775,18 @@ impl Editor {
                 start_tag_end: start + 1,
             });
         }
+        // Named styles added (the link styles) change `office:styles`.
+        if self.named_added
+            && let Some(src) = self.odt.source(skriv_model::PartKind::Styles)
+            && let Some(start) = src.find("<office:styles")
+        {
+            touched.push(Origin {
+                part: skriv_model::PartKind::Styles,
+                start,
+                end: start + 1,
+                start_tag_end: start + 1,
+            });
+        }
         // A block added to the body (Enter in a top-level paragraph that
         // leaves the original as it was) changes `office:text` without
         // touching any node: report the body itself, as the codec reports
@@ -1886,6 +1907,7 @@ impl Editor {
         self.base = base;
         self.renames = renames;
         self.styles_added = false;
+        self.named_added = false;
         // The styles an earlier save minted are the file's own now.
         self.rebuild();
         true
@@ -2348,6 +2370,19 @@ impl Editor {
             }
             self.places.valued.retain(|_, c| *c != cell);
         }
+    }
+
+    /// Show the clock's date and time in the automatic date and time fields
+    /// (the clock is set with `skriv_layout::from_model::set_clock`), as when
+    /// the document is opened or printed. Not an edit: nothing to undo, and
+    /// the document isn't marked as changed.
+    pub fn refresh_fields(&mut self) -> Outcome {
+        let edited = self.edited;
+        self.rebuild();
+        let caret = self.caret;
+        let out = self.finish(EditHint::Full, true, caret);
+        self.edited = edited;
+        out
     }
 
     /// Derive everything from the CRDT, the whole body: top-level block by

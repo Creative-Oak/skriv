@@ -99,6 +99,11 @@ export class Flow {
         const { x, y } = runPos(l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
         span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${runLook(r)}`
+        if (r[14]) {
+          span.classList.add('leader')
+          span.dataset.leader = r[14]
+          span.style.cssText += `;width:${r[1] * PX}px;--dot:${r[10] ?? 'var(--sk-doc-ink)'}`
+        }
         host.append(span)
       }
     }
@@ -364,7 +369,7 @@ export class Flow {
           null,
           0,
         ]
-        const box = runBox(page, l, [...r0.slice(0, 13), 0] as Run)
+        const box = runBox(page, l, [...r0.slice(0, 13), 0] as unknown as Run)
         Object.assign(lab.style, {
           left: `${box.x - 28 * PX}px`,
           top: `${box.y}px`,

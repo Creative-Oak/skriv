@@ -134,12 +134,94 @@ fn change_info(c: &Node) -> String {
     o.s
 }
 
+/// Whether a `w:sdt` is a table of contents: the "Table of Contents" building
+/// block of the document-part gallery.
+fn is_toc(sdt: &Node) -> bool {
+    sdt.child("w:sdtPr")
+        .and_then(|p| p.child("w:docPartObj"))
+        .and_then(|o| o.child_val("w:docPartGallery"))
+        .is_some_and(|g| g.eq_ignore_ascii_case("Table of Contents"))
+}
+
+/// The deepest heading level the `TOC` field of `sdt` lists (`\o "1-3"`).
+fn toc_levels(sdt: &Node) -> u8 {
+    fn walk(n: &Node, out: &mut Option<String>) {
+        if out.is_some() {
+            return;
+        }
+        if n.name == "w:instrText" && n.all_text().trim_start().starts_with("TOC") {
+            *out = Some(n.all_text());
+        } else if n.name == "w:fldSimple"
+            && n.attr("w:instr").is_some_and(|i| i.trim_start().starts_with("TOC"))
+        {
+            *out = n.attr("w:instr").map(str::to_owned);
+        }
+        for c in &n.children {
+            walk(c, out);
+        }
+    }
+    let mut instr = None;
+    walk(sdt, &mut instr);
+    instr
+        .and_then(|i| {
+            let at = i.find("\\o")?;
+            let q = i[at..].split('"').nth(1)?.to_owned();
+            q.rsplit('-').next()?.trim().parse::<u8>().ok()
+        })
+        .map_or(3, |l| l.clamp(1, 9))
+}
+
 fn instr_kind(instr: &str) -> &str {
     instr.split_whitespace().next().unwrap_or("")
 }
 
 impl Ctx {
     // ------------------------------------------------------------ blocks
+
+    /// A table of contents building block as `text:table-of-content`: the
+    /// leading paragraphs in the heading style are the index title, the rest
+    /// the body (the paragraph that only ends the field is dropped), with a
+    /// source definition for the levels the field lists.
+    fn toc(&mut self, st: &mut St, sdt: &Node, content: &Node, out: &mut String) {
+        let mut title = String::new();
+        let mut body = String::new();
+        let mut title_text = String::new();
+        let mut in_title = true;
+        let paras: Vec<&Node> = content.children.iter().filter(|c| c.name == "w:p").collect();
+        for (k, c) in paras.iter().enumerate() {
+            // The paragraph that ends the field has no text of its own.
+            if k + 1 == paras.len() && k > 0 && c.all_text().trim().is_empty() {
+                continue;
+            }
+            let is_head = c
+                .child("w:pPr")
+                .and_then(|p| p.child_val("w:pStyle"))
+                .is_some_and(|id| id.eq_ignore_ascii_case("TOCHeading"));
+            if in_title && is_head {
+                if title_text.is_empty() {
+                    title_text = c.all_text().trim().to_owned();
+                }
+                self.para(st, c, &mut title);
+            } else {
+                in_title = false;
+                self.para(st, c, &mut body);
+            }
+        }
+        let n = self.next("TOC");
+        let title_text = if title_text.is_empty() { "Indholdsfortegnelse" } else { &title_text };
+        out.push_str(&format!(
+            "<text:table-of-content text:protected=\"true\" text:name=\"Table of Contents{n}\">"
+        ));
+        out.push_str(&skriv_model::toc_source(toc_levels(sdt), title_text));
+        out.push_str("<text:index-body>");
+        if !title.is_empty() {
+            out.push_str(&format!(
+                "<text:index-title text:name=\"Table of Contents{n}_Head\">{title}</text:index-title>"
+            ));
+        }
+        out.push_str(&body);
+        out.push_str("</text:index-body></text:table-of-content>");
+    }
 
     pub fn blocks(&mut self, st: &mut St, parent: &Node, out: &mut String) {
         for c in &parent.children {
@@ -151,7 +233,11 @@ impl Ctx {
                 }
                 "w:sdt" => {
                     if let Some(sc) = c.child("w:sdtContent") {
-                        self.blocks(st, sc, out);
+                        if is_toc(c) {
+                            self.toc(st, c, sc, out);
+                        } else {
+                            self.blocks(st, sc, out);
+                        }
                     }
                 }
                 "w:customXml" | "w:ins" | "w:moveTo" => self.blocks(st, c, out),
@@ -441,11 +527,12 @@ impl Ctx {
                 "w:fldSimple" => {
                     let instr = c.attr("w:instr").unwrap_or("").to_owned();
                     match instr_kind(&instr) {
-                        "PAGE" | "NUMPAGES" => {
+                        "PAGE" | "NUMPAGES" | "DATE" | "TIME" => {
                             let style = c
                                 .child("w:r")
                                 .and_then(|r| self.run_style(r.child("w:rPr"), base));
-                            items.push(Item::Span(style, field_xml(&instr)));
+                            let shown = c.all_text();
+                            items.push(Item::Span(style, self.field_xml(&instr, Some(&shown))));
                         }
                         "HYPERLINK" => {
                             let href = hyperlink_target(&instr);
@@ -769,8 +856,8 @@ impl Ctx {
                             if let Some(f) = st.flds.last_mut() {
                                 f.in_result = true;
                                 match instr_kind(&f.instr) {
-                                    "PAGE" | "NUMPAGES" => {
-                                        let x = field_xml(&f.instr);
+                                    "PAGE" | "NUMPAGES" | "DATE" | "TIME" => {
+                                        let x = self.field_xml(&f.instr, None);
                                         f.hide_result = true;
                                         f.emitted = true;
                                         let fs = f.style.clone();
@@ -794,9 +881,9 @@ impl Ctx {
                         }
                         Some("end") => {
                             if let Some(f) = st.flds.pop() {
-                                if !f.emitted && matches!(instr_kind(&f.instr), "PAGE" | "NUMPAGES") {
+                                if !f.emitted && matches!(instr_kind(&f.instr), "PAGE" | "NUMPAGES" | "DATE" | "TIME") {
                                     flush!();
-                                    items.push(Item::Span(f.style.clone(), field_xml(&f.instr)));
+                                    items.push(Item::Span(f.style.clone(), self.field_xml(&f.instr, None)));
                                 }
                                 if let Some(cl) = f.closer {
                                     flush!();
@@ -1123,10 +1210,61 @@ fn hyperlink_target(instr: &str) -> String {
     }
 }
 
-fn field_xml(instr: &str) -> String {
-    match instr_kind(instr) {
-        "NUMPAGES" => "<text:page-count>1</text:page-count>".into(),
-        _ => "<text:page-number text:select-page=\"current\">1</text:page-number>".into(),
+/// The picture of a `DATE` or `TIME` field: what follows `\@`, in quotes or
+/// not.
+fn picture_of(instr: &str) -> Option<String> {
+    let at = instr.find("\\@")?;
+    let rest = instr[at + 2..].trim_start();
+    if let Some(q) = rest.strip_prefix('"') {
+        Some(q[..q.find('"').unwrap_or(q.len())].to_owned())
+    } else {
+        rest.split_whitespace().next().map(str::to_owned)
+    }
+}
+
+impl Ctx {
+    /// The ODT field a Word field instruction stands for. `DATE` and `TIME`
+    /// become `text:date` and `text:time` that update themselves, with the
+    /// format of the field's picture as a data style; `shown` is the result
+    /// Word cached, kept as what the field shows until the host's clock
+    /// replaces it.
+    fn field_xml(&mut self, instr: &str, shown: Option<&str>) -> String {
+        use skriv_model::datefmt::{DataStyle, Kind};
+        let (kind, tag) = match instr_kind(instr) {
+            "NUMPAGES" => return "<text:page-count>1</text:page-count>".into(),
+            "DATE" => (Kind::Date, "text:date"),
+            "TIME" => (Kind::Time, "text:time"),
+            _ => {
+                return "<text:page-number text:select-page=\"current\">1</text:page-number>".into();
+            }
+        };
+        let default = if kind == Kind::Date { "dd-MM-yyyy" } else { "HH:mm" };
+        let pic = picture_of(instr).unwrap_or_else(|| default.to_owned());
+        let ds = DataStyle::from_picture(&pic, kind);
+        let name = self.data_style(&ds);
+        // Shown as of the reference moment until the host's clock is known.
+        let c = skriv_model::datefmt::Clock {
+            year: 2000,
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+        };
+        let value = if kind == Kind::Date {
+            format!("text:date-value=\"{}\"", c.date_value())
+        } else {
+            format!("text:time-value=\"{}\"", c.time_value())
+        };
+        format!(
+            "<{tag} style:data-style-name=\"{}\" {value} text:fixed=\"false\">{}</{tag}>",
+            dom::attr(&name),
+            dom::attr(
+                &shown
+                    .filter(|t| !t.trim().is_empty())
+                    .map_or_else(|| ds.format(&c), str::to_owned)
+            )
+        )
     }
 }
 

@@ -35,6 +35,20 @@ use wasm_bindgen::prelude::*;
 mod collab;
 mod find;
 
+/// The local date and time automatic date and time fields show. Set it
+/// before a document is opened and before it is printed.
+#[wasm_bindgen]
+pub fn set_clock(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) {
+    skriv_layout::from_model::set_clock(Some(skriv_model::datefmt::Clock {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    }));
+}
+
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Session {
@@ -325,7 +339,7 @@ impl Session {
 
     /// One page's lines (JSON): `[{id, p, y, h, b, s, e, hy, x0, runs:[[x,
     /// w, text, start, font, size, bold, italic, word_spacing, underline,
-    /// color, strike, background, raise]]}]`. A
+    /// color, strike, background, raise, leader]]}]`. A
     /// line's last run carries the whitespace collapsed at its end, so the
     /// DOM text reads continuously.
     pub fn page(&self, index: usize) -> String {
@@ -957,6 +971,109 @@ impl Session {
         self.edit(|e| e.insert_note((flat, offset), endnote, now))
     }
 
+    /// The date and time formats, shown as the clock has them (JSON:
+    /// `[{id, kind: "date"|"time", sample}]`). Empty before the clock is set.
+    pub fn date_time_formats(&self) -> String {
+        match (self.ed.as_ref(), skriv_layout::from_model::clock()) {
+            (Some(e), Some(c)) => json(&e.date_time_formats(&c)),
+            _ => "[]".into(),
+        }
+    }
+
+    /// The date or time in format `id` at (flat, offset): an automatic field
+    /// (`auto`) or the text as it reads now. One undo step.
+    pub fn insert_date_time(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        id: &str,
+        auto: bool,
+        now: f64,
+    ) -> String {
+        let Some(c) = skriv_layout::from_model::clock() else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("the clock is not set".into()),
+                ..Outcome::default()
+            });
+        };
+        self.edit(|e| e.insert_date_time((flat, offset), id, auto, &c, now))
+    }
+
+    /// Whether the document has a table of contents.
+    pub fn has_toc(&self) -> bool {
+        self.ed.as_ref().is_some_and(Editor::has_toc)
+    }
+
+    /// Whether paragraph `flat` is in a table of contents.
+    pub fn toc_at(&self, flat: usize) -> bool {
+        self.ed.as_ref().is_some_and(|e| e.toc_at(flat))
+    }
+
+    /// A new table of contents at (flat, offset): the headings 1 to 3 with
+    /// their pages. One undo step.
+    pub fn insert_toc(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_toc((flat, offset), now))
+    }
+
+    /// Make the entries of every table of contents again from the headings
+    /// and the pages. One undo step; an up-to-date table is left as it is.
+    pub fn update_toc(&mut self, now: f64) -> String {
+        self.edit(|e| e.update_toc(now))
+    }
+
+    /// Show the clock in the automatic date and time fields (not an edit).
+    pub fn refresh_fields(&mut self) -> String {
+        self.edit(Editor::refresh_fields)
+    }
+
+    /// The link the caret at (flat, offset) is in or touches (JSON:
+    /// `{href, text, from, to, internal, safe}`, `from` and `to` offsets in
+    /// the paragraph), or `null`.
+    pub fn link_at(&self, flat: usize, offset: usize) -> String {
+        json(&self.ed.as_ref().and_then(|e| e.link_at((flat, offset))))
+    }
+
+    /// Link (fa, oa) to (fb, ob) to `href`, showing `text` (empty: the
+    /// selected text). See `skriv_editor::Editor::set_link`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_link(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        text: &str,
+        href: &str,
+        now: f64,
+    ) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.set_link((fa, oa), (fb, ob), text, href, now))
+    }
+
+    /// Take the link off (fa, oa) to (fb, ob), or off the link at the caret.
+    pub fn remove_link(&mut self, fa: usize, oa: usize, fb: usize, ob: usize, now: f64) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.remove_link((fa, oa), (fb, ob), now))
+    }
+
+    /// The address to store for what was typed, or why not (JSON:
+    /// `{href}` or `{error}`, with `empty`, `space` or `scheme`).
+    pub fn check_link(&self, raw: &str) -> String {
+        match skriv_editor::check_href(raw) {
+            Ok(href) => json(&serde_json::json!({ "href": href })),
+            Err(e) => json(&serde_json::json!({ "error": e.code() })),
+        }
+    }
+
+    /// Where the bookmark `name` is (JSON `[flat, offset]`, or `[]`).
+    pub fn bookmark(&self, name: &str) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.bookmark(name))
+            .map_or_else(|| "[]".into(), |p| json(&p))
+    }
+
     /// The text of the `k`-th note cited in paragraph `flat`, one note
     /// paragraph per line.
     pub fn note_text(&self, flat: usize, k: usize) -> String {
@@ -1286,7 +1403,8 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
                 r.color,
                 r.strike,
                 r.background,
-                r.raise
+                r.raise,
+                r.leader.map(String::from)
             ])
         })
         .collect();
@@ -1555,7 +1673,7 @@ mod tests {
             for l in page.as_array().unwrap() {
                 if l["p"] == flat && l["s"] == 0 {
                     let r = &l["runs"][0];
-                    assert_eq!(r.as_array().unwrap().len(), 14);
+                    assert_eq!(r.as_array().unwrap().len(), 15);
                     assert_eq!((&r[9], &r[10]), (&true.into(), &"#c9211e".into()));
                     assert_eq!(r[4], "Liberation Sans");
                     assert_eq!((&r[11], &r[12]), (&true.into(), &"#ffff00".into()));
@@ -1679,7 +1797,7 @@ mod tests {
             .unwrap();
         let up = &runs[0];
         let down = runs.iter().find(|r| r[3] == 5).unwrap();
-        assert_eq!(up.as_array().unwrap().len(), 14);
+        assert_eq!(up.as_array().unwrap().len(), 15);
         assert!(up[5].as_f64().unwrap() < size, "smaller");
         assert!(up[13].as_f64().unwrap() > 0.0, "raised");
         assert!(down[5].as_f64().unwrap() < size);

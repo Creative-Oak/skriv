@@ -195,6 +195,7 @@ impl ParaChange {
                         pos: (pos * PT_PER_CM) as f32,
                         kind,
                         decimal: '.',
+                        leader: None,
                     });
                 }
                 stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
@@ -275,6 +276,12 @@ fn tab_stops_xml(stops: &[TabStop]) -> String {
                 };
                 s.push_str(&format!(" style:type=\"char\" style:char=\"{c}\""));
             }
+        }
+        match t.leader {
+            Some('.') => s.push_str(" style:leader-style=\"dotted\" style:leader-text=\".\""),
+            Some('-') => s.push_str(" style:leader-style=\"dash\" style:leader-text=\"-\""),
+            Some('_') => s.push_str(" style:leader-style=\"solid\" style:leader-text=\"_\""),
+            _ => {}
         }
         s.push_str("/>");
     }
@@ -438,6 +445,7 @@ impl Editor {
                 pos: at,
                 kind,
                 decimal: '.',
+                leader: None,
             });
             stops.sort_by(|x, y| x.pos.total_cmp(&y.pos));
             vec![ed.tab_prop(&stops)]

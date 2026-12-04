@@ -24,8 +24,9 @@
 // document (nothing is ever inserted into the page) and mapped to the same
 // blocks: paragraphs, headings, nested lists (also Word's `mso-list`
 // paragraphs), tables, and bold, italic, underline, strikethrough, colour and
-// background (highlight) colour from tags and inline CSS. Everything else
-// (scripts, images, links, sizes, fonts, classes and unknown styles) is
+// background (highlight) colour from tags and inline CSS, and links
+// (`a href` to http, https, mailto or a bookmark). Everything else
+// (scripts, images, sizes, fonts, classes and unknown styles) is
 // dropped. An image *file* on the clipboard (a
 // screenshot, a copied picture) is not read here: `editing.ts` hands it to
 // the core as a picture (docs/phase1/m10-pictures.md). The core inserts the blocks at the caret,
@@ -49,6 +50,8 @@ export interface Run {
   font?: string
   /** Other direct character properties, as the document keys them (skriv to skriv). */
   marks?: Record<string, string>
+  /** The address the text links to: http, https, mailto or `#bookmark` (the core checks it again). */
+  link?: string
 }
 
 /** A paragraph (with style, heading level and list), or a table of cells of blocks. */
@@ -68,6 +71,19 @@ const escAttr = (s: string): string => esc(s).replace(/"/g, '&quot;')
 
 const FAMILY = 'Δstyle:text-properties|fo:font-family'
 
+/** An address that may leave or enter the document: http, https, mailto or a bookmark. */
+export function safeHref(href: string | null | undefined): string | undefined {
+  const h = (href ?? '').trim()
+  // White space and control characters can hide a scheme (`java\tscript:`).
+  if (
+    !h ||
+    h.length > 2000 ||
+    [...h].some((c) => /\s/.test(c) || c.charCodeAt(0) < 32 || (c >= '\u007f' && c <= '\u009f'))
+  )
+    return undefined
+  return /^(https?:\/\/[^/]|mailto:[^?]|#.)/i.test(h) ? h : undefined
+}
+
 function runHtml(r: Run): string {
   let h = esc(r.text)
   // A tab keeps its width in another program only where white space is kept.
@@ -82,6 +98,8 @@ function runHtml(r: Run): string {
   if (family && /^[\w ,'"-]{1,80}$/.test(family))
     css.push(`font-family:${family.replace(/"/g, "'")}`)
   if (css.length) h = `<span style="${css.join(';')}">${h}</span>`
+  const href = safeHref(r.link)
+  if (href) h = `<a href="${escAttr(href)}">${h}</a>`
   if (r.s) h = `<s>${h}</s>`
   if (r.u) h = `<u>${h}</u>`
   if (r.i) h = `<i>${h}</i>`
@@ -200,7 +218,17 @@ export function isPlainText(blocks: Block[]): boolean {
     !b.style &&
     isPlainPara(b) &&
     (b.runs ?? []).every(
-      (r) => !r.b && !r.i && !r.u && !r.s && !r.size && !r.color && !r.bg && !r.font && !r.marks,
+      (r) =>
+        !r.b &&
+        !r.i &&
+        !r.u &&
+        !r.s &&
+        !r.size &&
+        !r.color &&
+        !r.bg &&
+        !r.font &&
+        !r.marks &&
+        !r.link,
     )
   )
 }
@@ -279,6 +307,7 @@ interface Fmt {
   s: boolean
   color?: string | undefined
   bg?: string | undefined
+  link?: string | undefined
 }
 
 interface Ctx {
@@ -356,6 +385,10 @@ function formatOf(el: Element, fmt: Fmt): Fmt {
       break
     case 'FONT':
       out.color = colour(el.getAttribute('color')) ?? out.color
+      break
+    case 'A':
+      // An address that isn't http, https, mailto or a bookmark is not kept (the text is).
+      if (el.hasAttribute('href')) out.link = safeHref(el.getAttribute('href'))
       break
   }
   const s = (el as HTMLElement).style
@@ -461,7 +494,8 @@ class Importer {
       prev.u === (fmt.u || undefined) &&
       prev.s === (fmt.s || undefined) &&
       prev.color === fmt.color &&
-      prev.bg === fmt.bg
+      prev.bg === fmt.bg &&
+      prev.link === fmt.link
     ) {
       prev.text += t
       return
@@ -472,6 +506,7 @@ class Importer {
     if (fmt.u) run.u = true
     if (fmt.s) run.s = true
     if (fmt.bg) run.bg = fmt.bg
+    if (fmt.link) run.link = fmt.link
     // A heading's colour is its style's.
     if (fmt.color && !ctx.heading) run.color = fmt.color
     runs.push(run)

@@ -436,7 +436,7 @@ impl Editor {
     }
 
     /// Where the text of paragraph `id` is now (it may have moved to a copy).
-    fn flat_of_text(&self, id: &str) -> Option<usize> {
+    pub(crate) fn flat_of_text(&self, id: &str) -> Option<usize> {
         let mut id = id.to_owned();
         while let Some(next) = self.moved.get(&id) {
             id = next.clone();

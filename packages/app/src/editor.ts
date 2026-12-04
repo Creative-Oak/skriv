@@ -13,6 +13,7 @@
 // (`scope.ts`), so `destroy()` leaves nothing behind.
 
 import { announcer, keysDialog, regions } from './a11y'
+import { charDialog } from './chardialog'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
 import type {
   CollabConfig,
@@ -31,6 +32,7 @@ import {
   type Pos,
   start,
 } from './core'
+import { dateDialog } from './datedialog'
 import { Editing, type TableOp } from './editing'
 import { Find } from './find'
 import { Flow } from './flow'
@@ -47,6 +49,7 @@ import {
   withExtension,
 } from './formats'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
+import { linkDialog } from './linkdialog'
 import { Local, type LocalState } from './local'
 import { mountMarkup } from './markup'
 import { pageSetupDialog } from './pagesetup'
@@ -58,6 +61,7 @@ import { LANGUAGE_CHOICES, languageLabel, ticked } from './proofing/language'
 import { fromHost } from './proofing/personal'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
 import { Scope } from './scope'
+import { fillShortcuts, label as shortcutLabel } from './shortcuts'
 import { type Stored, sha256 } from './store'
 import { startTabs, type Tabs } from './tabs'
 
@@ -693,6 +697,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           for (const f of [...selectionSubs]) f()
         },
         announce,
+        insertLink: () => links.open(),
         pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
       }
     }
@@ -1395,6 +1400,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     /** Build the print container and keep what it cost. */
     function preparePrint(doc: Doc): print.Prepared {
+      // Date and time fields show the time of printing.
+      doc.refreshFields()
       const p = print.prepare(scope, doc)
       Object.assign(printStats, { pages: p.pages, sizes: p.sizes, ms: p.ms })
       return p
@@ -1438,6 +1445,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     // ------------------------------------------------------------- Indsæt menu
 
     type InsertOp =
+      | 'link'
+      | 'date'
+      | 'chars'
+      | 'toc'
+      | 'toc-update'
       | 'footnote'
       | 'page-break'
       | 'page-number'
@@ -1454,6 +1466,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
      * just after the citation.
      */
     const INSERT_ITEMS: [op: InsertOp, label: string][] = [
+      ['link', 'Link…'],
+      ['date', 'Dato og klokkeslæt…'],
+      ['chars', 'Specialtegn…'],
+      ['toc', 'Indholdsfortegnelse'],
+      ['toc-update', 'Opdater indholdsfortegnelse'],
       ['footnote', 'Fodnote'],
       ['endnote', 'Slutnote'],
       ['page-break', 'Sideskift'],
@@ -1488,7 +1505,17 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           b.setAttribute('role', 'menuitem')
           b.dataset.op = op
           b.textContent = op === 'go-note' && inNote ? 'Tilbage til teksten' : label
+          if (op === 'link') {
+            const k = document.createElement('span')
+            k.className = 'shortcut'
+            k.textContent = shortcutLabel('link')
+            b.append(k)
+          }
           b.disabled =
+            ((op === 'link' || op === 'date' || op === 'chars' || op === 'toc') &&
+              !ed.canEditHere()) ||
+            (op === 'toc' && (!!inNote || inHf)) ||
+            (op === 'toc-update' && (readOnly || !doc.hasToc())) ||
             (op === 'go-note' && !inNote && !cited) ||
             ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
             // A note can't hold a note.
@@ -1502,6 +1529,24 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
               'Kun i sidehoved eller sidefod: i selve teksten kan sidetallet ikke vises rigtigt'
           b.addEventListener('click', () => {
             closeInsert(false)
+            if (op === 'link') {
+              links.open()
+              return
+            }
+            if (op === 'date') {
+              dates.open()
+              return
+            }
+            if (op === 'chars') {
+              chars.open()
+              return
+            }
+            if (op === 'toc' || op === 'toc-update') {
+              if (op === 'toc') ed.insertToc(performance.now())
+              else ed.updateToc(performance.now())
+              ed.focus()
+              return
+            }
             if (op === 'page-break') {
               ed.pageBreak(performance.now())
               ed.focus()
@@ -2275,6 +2320,24 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       () => (current ? editing : null),
       () => ui.fileBtn.focus(),
     )
+    const links = linkDialog(
+      scope,
+      announce,
+      () => (current ? editing : null),
+      () => ui.fileBtn.focus(),
+    )
+    const dates = dateDialog(
+      scope,
+      () => (current ? editing : null),
+      () => ui.fileBtn.focus(),
+    )
+    const chars = charDialog(
+      scope,
+      announce,
+      () => (current ? editing : null),
+      () => ui.fileBtn.focus(),
+    )
+    fillShortcuts(scope.root)
     const focusRegion = regions(scope, {
       focusDocument() {
         if (!current || !editing) return false
