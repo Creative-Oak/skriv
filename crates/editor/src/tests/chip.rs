@@ -54,7 +54,10 @@ fn copying_the_chip_carries_the_picture_and_its_bytes() {
 fn cutting_the_chip_and_pasting_it_elsewhere_moves_the_picture_with_its_rule() {
     let mut ed = open(&letter());
     let f = long_para(&ed, 40);
-    assert!(ed.insert_picture_as((f, 3), PNG.to_vec(), Placement::Hb, 0.0).ok);
+    assert!(
+        ed.insert_picture_as((f, 3), PNG.to_vec(), Placement::Hb, 0.0)
+            .ok
+    );
     let key = ed.input().paras()[f].images[0].key.clone();
     let blocks = ed.copy_blocks((f, 3), (f, 4));
     assert!(ed.delete((f, 3), (f, 4), 1.0).ok, "cut");
@@ -133,7 +136,9 @@ fn a_label_finds_the_picture_in_the_document_and_an_unknown_one_does_not() {
     let blocks = ed.copy_blocks((f, 3), (f, 4));
     let label = blocks[0].runs[0].pic.as_ref().unwrap().label.clone();
     assert_eq!(label, "Rådhuset i sol");
-    let pic = ed.picture_for_label(&label).expect("known in this document");
+    let pic = ed
+        .picture_for_label(&label)
+        .expect("known in this document");
     assert_eq!(crate::paste::b64_decode(&pic.bytes).unwrap(), PNG);
     assert!(ed.picture_for_label("ukendt").is_none());
     // Braces in an alternative text cannot break the token.

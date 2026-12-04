@@ -1068,8 +1068,12 @@ impl Editor {
                 if im.hidden {
                     continue;
                 }
-                let Some((pid, _)) = self.body_at(flat) else { continue };
-                let Some((_, f)) = self.picture_object_pub(&pid, ord) else { continue };
+                let Some((pid, _)) = self.body_at(flat) else {
+                    continue;
+                };
+                let Some((_, f)) = self.picture_object_pub(&pid, ord) else {
+                    continue;
+                };
                 if crate::pictures::picture_label(&f) != label {
                     continue;
                 }

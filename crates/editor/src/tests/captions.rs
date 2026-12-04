@@ -11,7 +11,10 @@
 
 use super::*;
 
-const FILES: [&str; 2] = ["picture-with-caption.odt", "picture-with-caption-in-line.odt"];
+const FILES: [&str; 2] = [
+    "picture-with-caption.odt",
+    "picture-with-caption-in-line.odt",
+];
 
 /// The outer frame as the file has it (`<draw:frame ...>` through its end).
 fn outer_frame(xml: &str) -> &str {
@@ -72,11 +75,19 @@ fn a_captioned_frame_is_saved_as_it_was_and_stays_so_after_edits_elsewhere() {
         assert!(ed.insert((0, 0), "Ny ", 0.0).ok);
         let mut back = save_and_reopen(&mut ed);
         let again = back.save().unwrap();
-        assert_eq!(outer_frame(&again.content_xml), frame, "{name}: after an edit");
+        assert_eq!(
+            outer_frame(&again.content_xml),
+            frame,
+            "{name}: after an edit"
+        );
         assert!(texts(&back)[0].starts_with("Ny "), "{name}");
         // The picture is still drawn in the reopened file.
         assert_eq!(
-            back.input().paras().iter().map(|p| p.images.len()).sum::<usize>(),
+            back.input()
+                .paras()
+                .iter()
+                .map(|p| p.images.len())
+                .sum::<usize>(),
             1,
             "{name}"
         );
