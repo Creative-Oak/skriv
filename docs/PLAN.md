@@ -316,3 +316,12 @@ No pushing or GitHub repo creation unless asked.
   from the keyboard (m10); spelling suggestions ranked across Danish and
   English by a typing distance (m4); axe in both themes (m7).
   - Next: the deferred Spike 2 manual runs (screen readers first).
+- 2026-12-04: Language tools (m4). Language is a character property
+  (`fo:language`/`fo:country`, set on a selection or a paragraph, read from
+  styles, kept through save and reopen, read by LibreOffice); the checker
+  follows it (Danish, English, "Ingen korrektur"; unmarked stays mixed), with
+  Formatér › Sprog and the language in the status bar. A rule-based grammar
+  checker of eight rules in the proofing worker (about 3 false positives in
+  190,000 characters of Danish), drawn as a blue dashed line with its own
+  menu. A "Personlig ordbog" dialog over a small storage interface.
+  `docs/phase1/m4-proofing.md`.
