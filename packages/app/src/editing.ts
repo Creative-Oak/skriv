@@ -40,6 +40,7 @@ import type {
   NotePara,
   Outcome,
   PageImage,
+  PageSetup,
   ParaChange,
   ParaValues,
   Pending,
@@ -203,14 +204,11 @@ export class Editing {
     overlay.append(this.caretEl)
     if (!this.collapsed()) {
       const [a, b] = this.ordered()
-      this.addRects(this.doc.s.selection_rects(a[0], a[1], b[0], b[1]), 'sel')
+      this.addRects(this.doc.selectionRects(a, b), 'sel')
     }
     const comp = this.composing
     if (comp && cmp(comp, this.head) < 0)
-      this.addRects(
-        this.doc.s.selection_rects(comp[0], comp[1], this.head[0], this.head[1]),
-        'comp',
-      )
+      this.addRects(this.doc.selectionRects(comp, this.head), 'comp')
     // A selected picture: the frame with its handles; no caret beside it.
     const pic = this.selectedPicture()
     this.picFrame.show(pic)
@@ -221,7 +219,7 @@ export class Editing {
         pic?.im.alt ? `Billede markeret: ${pic.im.alt}` : 'Billede markeret, uden alternativ tekst',
       )
     this.shownPic = picKey
-    const c = this.doc.s.locate(this.head[0], this.head[1])
+    const c = this.doc.locate(this.head[0], this.head[1])
     if (c.length < 5) return
     const [page, , x, y, h] = c as unknown as number[]
     const left = (x as number) * PX
@@ -361,6 +359,8 @@ export class Editing {
     // A selection stays in the body or in one note.
     h = this.doc.clamp(a, h)
     this.picSel = null
+    // The caret left the header or footer (an undo, say).
+    if (this.doc.hfPage >= 0 && h[0] < this.doc.hfBase) this.doc.setHfPage(-1)
     if (cmp(a, this.anchor) !== 0 || cmp(h, this.head) !== 0) this.pending = {}
     this.anchor = a
     this.head = h
@@ -694,6 +694,26 @@ export class Editing {
     return this.doc.languageAt(a, b)
   }
 
+  /** A page number (or, `count`, the number of pages) at the caret: a field, drawn per page. */
+  pageField(count: boolean, now: number): void {
+    this.deleteSelection(now)
+    this.named(count ? 'Antal sider' : 'Sidetal')
+    if (this.edit(() => this.doc.insertPageField(this.head, count, now)))
+      this.host.announce(count ? 'Antal sider indsat' : 'Sidetal indsat')
+  }
+
+  /** The page setup of the page style under the caret's page (or the first page). */
+  pageSetup(): PageSetup | null {
+    const w = this.doc.hfPage >= 0 ? { page: this.doc.hfPage } : this.doc.where(this.head[0])
+    return this.doc.pageSetup(this.doc.pageStyle(w?.page ?? 0))
+  }
+
+  /** Change a page style's setup: one undo step. */
+  setPageSetup(setup: PageSetup, now: number): boolean {
+    this.named('Sideopsætning')
+    return this.edit(() => this.doc.setPageSetup(setup.style, setup, now))
+  }
+
   /** Bulleted or numbered list on the selected paragraphs. */
   toggleList(numbered: boolean, now: number): void {
     const [a, b] = this.ordered()
@@ -902,7 +922,7 @@ export class Editing {
   // ------------------------------------------------------------- keyboard
 
   private lineEnds(pos: Pos): [number, number] {
-    const line = this.doc.lineAt(this.doc.s.locate(pos[0], pos[1]))
+    const line = this.doc.lineAt(this.doc.locate(pos[0], pos[1]))
     return line ? [line.s, line.e] : [0, this.doc.length(pos[0])]
   }
 
@@ -977,6 +997,10 @@ export class Editing {
       }
       if (e.key === 'Enter') this.select(this.ordered()[1])
     }
+    if (e.key === 'Escape' && !mod && !e.altKey && this.inHeaderFooter()) {
+      e.preventDefault()
+      return this.leaveHeaderFooter()
+    }
     switch (e.key) {
       case 'ArrowLeft':
         if (!e.shiftKey && !this.collapsed()) return move(this.ordered()[0])
@@ -990,7 +1014,7 @@ export class Editing {
         )
       case 'ArrowUp':
       case 'ArrowDown': {
-        const c = this.doc.s.locate(this.head[0], this.head[1])
+        const c = this.doc.locate(this.head[0], this.head[1])
         this.goalX ??= (c[2] as number) ?? 0
         const g = this.goalX
         const to = this.doc.s.vertical(this.head[0], this.head[1], g, e.key === 'ArrowUp' ? -1 : 1)
@@ -1108,9 +1132,44 @@ export class Editing {
 
   // ------------------------------------------------------------- mouse
 
+  /** The caret is in a header or footer (drawn on every page: `doc.hfPage` is its page). */
+  inHeaderFooter(): boolean {
+    return this.doc.hfPage >= 0 && this.head[0] >= this.doc.hfBase
+  }
+
+  /**
+   * Leave the header or footer for the body: the first paragraph of the
+   * page the caret was on, or of the document. Escape does it.
+   */
+  leaveHeaderFooter(): void {
+    const page = this.doc.hfPage
+    this.doc.setHfPage(-1)
+    let to: Pos = [0, 0]
+    const size = this.doc.sizes[page]
+    if (size) {
+      const h = this.doc.s.hit(page, size[0] / 2, size[1] / 3)
+      if (h.length === 2) to = [h[0] as number, h[1] as number]
+    }
+    this.select(to, to)
+    this.host.announce('Tilbage i teksten')
+  }
+
+  /** Put the caret in the header or footer under (x, y) on `page`, if there is one. */
+  private enterHeaderFooter(page: number, x: number, y: number): Pos | null {
+    const zone = this.doc.hfZone(page, y)
+    if (!zone) return null
+    const at = this.doc.hitHf(page, x, y)
+    if (!at) return null
+    if (!this.inHeaderFooter()) this.host.announce(zone === 1 ? 'Sidehoved' : 'Sidefod')
+    this.doc.setHfPage(page)
+    return at
+  }
+
   posAt(e: { clientX: number; clientY: number }): Pos | null {
     const r = this.host.docEl.getBoundingClientRect()
     const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
+    // In a header or footer the pointer picks places there, on that page.
+    if (this.inHeaderFooter()) return page === this.doc.hfPage ? this.doc.hitHf(page, x, y) : null
     const h = this.doc.s.hit(page, x, y)
     return h.length === 2 ? [h[0] as number, h[1] as number] : null
   }
@@ -1183,10 +1242,26 @@ export class Editing {
       downAt = { x: e.clientX, y: e.clientY, type: e.pointerType }
       if (e.pointerType === 'touch') return // a tap places the caret on pointerup
       e.preventDefault()
+      const n = e.shiftKey ? 1 : count(e)
+      // A double click in the header or footer area edits it; a click there
+      // while editing it stays; a click elsewhere goes back to the body.
+      const inHf = this.inHeaderFooter()
+      if (inHf || n >= 2) {
+        const r = this.host.docEl.getBoundingClientRect()
+        const w = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
+        const at = e.shiftKey ? null : this.enterHeaderFooter(w.page, w.x, w.y)
+        if (at) {
+          this.focus()
+          if (!inHf || !selectUnit(at, n)) this.select(at, at, false, false)
+          dragging = true
+          el.setPointerCapture(e.pointerId)
+          return
+        }
+        if (inHf && !e.shiftKey) this.doc.setHfPage(-1)
+      }
       const p = this.posAt(e)
       if (!p) return
       this.focus()
-      const n = e.shiftKey ? 1 : count(e)
       if (!selectUnit(p, n)) this.select(e.shiftKey ? this.anchor : p, p, false, false)
       dragging = true
       el.setPointerCapture(e.pointerId)
@@ -1390,8 +1465,8 @@ class EditContextSurface implements Surface {
       const rects: DOMRect[] = []
       const base = ed.host.docEl.getBoundingClientRect()
       for (let u = ev.rangeStart; u < ev.rangeEnd; u++) {
-        const c = ed.doc.s.locate(this.para, toChars(this.text, u))
-        const c2 = ed.doc.s.locate(this.para, toChars(this.text, u + 1))
+        const c = ed.doc.locate(this.para, toChars(this.text, u))
+        const c2 = ed.doc.locate(this.para, toChars(this.text, u + 1))
         if (c.length < 5 || c2.length < 5) continue
         const [pg, , x, y, h] = c as unknown as number[]
         const x2 = (c2[1] === c[1] ? (c2[2] as number) : (x as number) + 4) * PX

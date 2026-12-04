@@ -40,6 +40,7 @@ import {
 } from './formats'
 import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { Local, type LocalState } from './local'
+import { pageSetupDialog } from './pagesetup'
 import { paragraphDialog } from './paragraph'
 import { isPictureFile, MAX_PICTURE_BYTES, PICTURE_TYPES } from './pictures'
 import * as print from './print'
@@ -969,6 +970,7 @@ function openFormat(): void {
     ),
     action('Afsnit…', () => para.open()),
   ]
+  const page = [action('Sideopsætning…', () => pageSetup.open())]
 
   const lang = ed.language()
   const languages = LANGUAGE_CHOICES.map(([choice, name]) => {
@@ -995,6 +997,7 @@ function openFormat(): void {
     group('Justering', 'fmt-align', aligns),
     group('Afsnit', 'fmt-para', layout),
     group('Sprog', 'fmt-lang', [...languages, dictionary]),
+    group('Side', 'fmt-page', page),
   )
   ui.formatMenu.hidden = false
   ui.formatBtn.setAttribute('aria-expanded', 'true')
@@ -1252,6 +1255,8 @@ addEventListener(
 type InsertOp =
   | 'footnote'
   | 'page-break'
+  | 'page-number'
+  | 'page-count'
   | 'endnote'
   | 'go-note'
   | 'picture'
@@ -1267,6 +1272,8 @@ const INSERT_ITEMS: [op: InsertOp, label: string][] = [
   ['footnote', 'Fodnote'],
   ['endnote', 'Slutnote'],
   ['page-break', 'Sideskift'],
+  ['page-number', 'Sidetal'],
+  ['page-count', 'Antal sider'],
   ['go-note', 'Gå til noten'],
   ['picture', 'Billede…'],
   ['alt-text', 'Alternativ tekst…'],
@@ -1287,6 +1294,7 @@ function openInsert(): void {
   const ed = editing
   const doc = current
   const inNote = doc.noteOf(ed.head[0])
+  const inHf = ed.inHeaderFooter()
   const cited = ed.citedNote()
   ui.insertMenu.replaceChildren(
     ...INSERT_ITEMS.map(([op, label]) => {
@@ -1299,13 +1307,22 @@ function openInsert(): void {
         (op === 'go-note' && !inNote && !cited) ||
         ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
         // A note can't hold a note.
-        ((op === 'footnote' || op === 'endnote') && !!inNote) ||
-        // A page break goes between paragraphs of the body, not in a table or a note.
-        (op === 'page-break' && (!!inNote || doc.inTable(ed.head[0])))
+        ((op === 'footnote' || op === 'endnote') && (!!inNote || inHf)) ||
+        // A page break goes between paragraphs of the body, not in a table, a note, a header or a footer.
+        (op === 'page-break' && (!!inNote || inHf || doc.inTable(ed.head[0]))) ||
+        // Only a header or footer is drawn per page; in the body the field would show a stale number.
+        ((op === 'page-number' || op === 'page-count') && !inHf)
+      if ((op === 'page-number' || op === 'page-count') && !inHf)
+        b.title = 'Kun i sidehoved eller sidefod: i selve teksten kan sidetallet ikke vises rigtigt'
       b.addEventListener('click', () => {
         closeInsert(false)
         if (op === 'page-break') {
           ed.pageBreak(performance.now())
+          ed.focus()
+          return
+        }
+        if (op === 'page-number' || op === 'page-count') {
+          ed.pageField(op === 'page-count', performance.now())
           ed.focus()
           return
         }
@@ -1847,6 +1864,10 @@ const keys = keysDialog(() => {
   else ui.fileBtn.focus()
 })
 const para = paragraphDialog(
+  () => (current ? editing : null),
+  () => ui.fileBtn.focus(),
+)
+const pageSetup = pageSetupDialog(
   () => (current ? editing : null),
   () => ui.fileBtn.focus(),
 )

@@ -34,9 +34,6 @@ const EDIT_DEBOUNCE_MS = 150
 /** A selection this short (and in one paragraph) becomes the search text when the bar opens. */
 const PREFILL_MAX = 200
 
-/** Said when matches in headers and footers are left alone: the core can't edit them yet. */
-const HF_NOT_YET = 'Sidehoveder og -fødder erstattes ikke endnu'
-
 const num = new Intl.NumberFormat('da')
 const plural = (n: number, one: string, many: string) => `${num.format(n)} ${n === 1 ? one : many}`
 
@@ -67,6 +64,8 @@ export class Find {
   matches: Match[] = []
   /** Matches in headers and footers, on every page that draws them. */
   hf: HfHit[] = []
+  /** Matches in the headers' and footers' own text (flat indices after the notes'): replaced, not stepped to. */
+  private hfMatches: Match[] = []
   /** How many there are in each (one for a paragraph that every page shows). */
   hfCount = { header: 0, footer: 0 }
   /** Index of the current match, or -1 (the selection is not on a match). */
@@ -90,7 +89,6 @@ export class Find {
   private readonly regexBox = $<HTMLInputElement>('find-regex')
   private readonly qError = $('find-q-error')
   private readonly rError = $('find-r-error')
-  private readonly hfNote = $('find-hf-note')
   private readonly toggle = $<HTMLButtonElement>('find-toggle')
   private readonly row = $('find-replace-row')
   private readonly layer = document.createElement('div')
@@ -127,6 +125,7 @@ export class Find {
     this.ed = ed
     if (this.isOpen) this.close(false)
     this.matches = []
+    this.hfMatches = []
     this.hf = []
     this.current = -1
   }
@@ -171,6 +170,7 @@ export class Find {
     this.bar.hidden = true
     this.layer.replaceChildren()
     this.matches = []
+    this.hfMatches = []
     this.hf = []
     this.current = -1
     this.h.layout()
@@ -257,8 +257,13 @@ export class Find {
     const found = findIn(texts, query, (flat) => doc.paras[flat]?.hidden === true)
     this.found = found
     this.rank = this.readingOrder(doc.paras.length, doc.noteParas, texts.length)
+    // Headers and footers come last in the flat numbering: they are edited
+    // (replaced) like the text, but stepped to and counted as their own.
+    const base = doc.hfBase
+    this.hfMatches = found.matches.filter((m) => m.flat >= base)
     // Paragraphs come by flat index; the notes among them by reading order.
     this.matches = found.matches
+      .filter((m) => m.flat < base)
       .map((m, i) => [m, i] as const)
       .sort((x, y) => (this.rank[x[0].flat] ?? 0) - (this.rank[y[0].flat] ?? 0) || x[1] - y[1])
       .map(([m]) => m)
@@ -373,7 +378,6 @@ export class Find {
       else msg = t.message
     }
     this.mark(this.r, this.rError, msg)
-    this.hfNote.hidden = this.hfCount.header + this.hfCount.footer === 0
   }
 
   /** Whether paragraph `flat` can't be edited (held as opaque, in the body or a note). */
@@ -534,17 +538,15 @@ export class Find {
     const doc = this.doc
     if (!ed || !doc) return
     this.flush()
-    const todo = this.matches.filter((m) => !this.locked(m.flat))
+    const all = [...this.matches, ...this.hfMatches]
+    const todo = all.filter((m) => !this.locked(m.flat))
     const ranges = todo.map((m): [number, number, number] => [m.flat, m.a, m.b])
-    const locked = this.matches.length - ranges.length
-    const hf = this.hfCount.header + this.hfCount.footer > 0 ? ` ${HF_NOT_YET}` : ''
+    const locked = all.length - ranges.length
     if (ranges.length === 0) {
       this.h.note(
-        `${
-          this.matches.length === 0
-            ? 'Ingen resultater at erstatte.'
-            : 'Teksten kan ikke redigeres endnu, så intet er erstattet.'
-        }${hf ? `. ${HF_NOT_YET}` : ''}`,
+        all.length === 0
+          ? 'Ingen resultater at erstatte.'
+          : 'Teksten kan ikke redigeres endnu, så intet er erstattet.',
       )
       return
     }
@@ -569,7 +571,7 @@ export class Find {
     this.h.note(
       `${plural(out.replaced, 'erstatning', 'erstatninger')}${
         skipped ? `, ${num.format(skipped)} sprunget over (kan ikke redigeres)` : ''
-      }${hf ? `. ${HF_NOT_YET}` : ''}`,
+      }`,
     )
   }
 

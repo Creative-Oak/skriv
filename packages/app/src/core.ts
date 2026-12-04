@@ -114,6 +114,24 @@ export interface Furniture {
 /** A header or footer paragraph on a page: `[page, id, text]` (`hf:h…` header, `hf:f…` footer). */
 export type FurnitureText = [number, string, string]
 
+/** One page style's page setup, in centimetres (see `skriv_editor::PageSetup`). */
+export interface PageSetup {
+  style: string
+  name: string
+  whole: boolean
+  width: number
+  height: number
+  landscape: boolean
+  top: number
+  bottom: number
+  left: number
+  right: number
+  header: boolean
+  footer: boolean
+  first_different: boolean
+  locked: boolean
+}
+
 export interface ParaInfo {
   id: string
   flat: number
@@ -786,7 +804,71 @@ export class Doc {
     if (c.length < 5) return undefined
     const page = c[0] as number
     const line = c[1] as number
+    if (c[5] === 2) return this.furniture[page]?.lines[line]
     return c[5] ? this.notes[page]?.lines[line] : this.pages[page]?.[line]
+  }
+
+  /** The flat index of the first header or footer paragraph (they come after the notes'). */
+  get hfBase(): number {
+    return this.s.hf_base()
+  }
+
+  /** Header and footer paragraphs are drawn on every page: the one the caret is on, or -1. */
+  hfPage = -1
+
+  /** The caret's place at (`flat`, `offset`): `Session.locate`, on `hfPage` in a header or footer. */
+  locate(flat: number, offset: number): ArrayLike<number> {
+    return this.hfPage >= 0 && flat >= this.hfBase
+      ? this.s.locate_on(flat, offset, this.hfPage)
+      : this.s.locate(flat, offset)
+  }
+
+  /** `Session.selection_rects` (on `hfPage` in a header or footer). */
+  selectionRects(a: Pos, b: Pos): Float32Array {
+    return this.hfPage >= 0 && a[0] >= this.hfBase
+      ? this.s.selection_rects_on(a[0], a[1], b[0], b[1], this.hfPage)
+      : this.s.selection_rects(a[0], a[1], b[0], b[1])
+  }
+
+  /** Move the caret to a header or footer paragraph on `page` (or back to the body: -1). */
+  setHfPage(page: number): void {
+    this.hfPage = page
+    this.s.set_hf_page(page)
+  }
+
+  /** Whether `flat` is a header or footer paragraph. */
+  inHeaderFooter(flat: number): boolean {
+    return this.s.in_header_footer(flat)
+  }
+
+  /** The header or footer paragraph nearest (x, y) on `page`, in points. */
+  hitHf(page: number, x: number, y: number): Pos | null {
+    const h = this.s.hit_hf(page, x, y)
+    return h.length === 2 ? [h[0] as number, h[1] as number] : null
+  }
+
+  /** 1 when (x, y) on `page` is in the header's area, 2 in the footer's, else 0. */
+  hfZone(page: number, y: number): 0 | 1 | 2 {
+    return this.s.hf_zone(page, y) as 0 | 1 | 2
+  }
+
+  /** The page style (master page) of page `page`. */
+  pageStyle(page: number): string {
+    return this.s.page_style(page)
+  }
+
+  pageSetup(style: string): PageSetup | null {
+    return JSON.parse(this.s.page_setup(style))
+  }
+
+  /** Change a page style's setup: one undo step. */
+  setPageSetup(style: string, setup: PageSetup, now: number): Outcome {
+    return JSON.parse(this.s.set_page_setup(style, JSON.stringify(setup), now))
+  }
+
+  /** A page number (or, `count`, the page count) at the caret. */
+  insertPageField(at: Pos, count: boolean, now: number): Outcome {
+    return JSON.parse(this.s.insert_page_field(at[0], at[1], count, now))
   }
 
   /** Where paragraph `flat` starts: page and y in points. */

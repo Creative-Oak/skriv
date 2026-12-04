@@ -534,27 +534,48 @@ test.describe('headers and footers', () => {
     // Drawn where the header or footer is, on the pages on screen.
     await expect(page.locator('#doc .find-hit.hf').first()).toBeVisible()
     expect(await page.locator('#doc .find-hit.hf').count()).toBeGreaterThanOrEqual(f.expected)
-    // They are not replaced, and the bar says so.
-    await expect(page.locator('#find-hf-note')).toBeVisible()
-    await expect(page.locator('#find-hf-note')).toHaveText(
-      'Sidehoveder og -fødder erstattes ikke endnu',
-    )
+    // They are replaced like the text: one step, on every page, and no note says otherwise.
+    await expect(page.locator('#find-hf-note')).toHaveCount(0)
     await page.locator('#find-r').fill('xyz')
-    const before = await page.evaluate(() =>
-      (window.skriv.doc as unknown as { furnitureTexts(): unknown }).furnitureTexts(),
-    )
+    const furniture = () =>
+      page.evaluate(() =>
+        (window.skriv.doc as unknown as { furnitureTexts(): [number, string, string][] })
+          .furnitureTexts()
+          .map((p) => p[2])
+          .join('\n'),
+      )
+    const before = await furniture()
+    expect(before).toContain(f.word)
     await page.getByRole('button', { name: 'Erstat alle' }).click()
-    await expect(page.locator('#st-note')).toContainText(
-      'Sidehoveder og -fødder erstattes ikke endnu',
+    await expect(page.locator('#st-note')).toContainText('erstatning')
+    await expect(page.locator('#st-note')).not.toContainText('erstattes ikke')
+    await expect.poll(furniture).not.toContain(f.word)
+    expect(await furniture()).toContain('xyz')
+    // The count follows: nothing left for the word.
+    await field(page).fill(f.word)
+    await expect(count(page)).toHaveText('Ingen resultater')
+    // One undo step puts it all back, on every page.
+    await app.undo.click()
+    await expect.poll(furniture).toBe(before)
+  })
+
+  test('"Erstat alle" counts the text and the header together', async ({ app, page }) => {
+    await app.open(SAMPLE)
+    const f = await furnitureWord(page)
+    // Every paragraph the core edits: the text's, the notes' and the master pages'.
+    const every = await page.evaluate(() =>
+      (window.skriv.doc as unknown as { allTexts(): string[] }).allTexts(),
     )
-    const after = await page.evaluate(() =>
-      (window.skriv.doc as unknown as { furnitureTexts(): unknown }).furnitureTexts(),
+    await page.keyboard.press(`${MOD}+h`)
+    await field(page).fill(f.word)
+    await page.locator('#find-r').fill('xyz')
+    await page.getByRole('button', { name: 'Erstat alle' }).click()
+    const n = every.reduce((sum, t) => sum + t.split(f.word).length - 1, 0)
+    // Each occurrence in a master page's paragraph is one replacement, however many pages draw it.
+    expect(n).toBeGreaterThanOrEqual(f.expected)
+    await expect(page.locator('#st-note')).toHaveText(
+      `${n} ${n === 1 ? 'erstatning' : 'erstatninger'}`,
     )
-    expect(after).toEqual(before)
-    // With nothing in the text, the count says so and the header is still there.
-    const n = await page.evaluate(() => window.skriv.find.matches.length)
-    if (n === 0)
-      await expect(count(page)).toContainText(`Ingen i teksten, ${f.expected} i ${f.kind}`)
   })
 
   test('no header match, no note: the count is the plain one', async ({ app, page }) => {
@@ -562,7 +583,6 @@ test.describe('headers and footers', () => {
     await page.keyboard.press(`${MOD}+h`)
     await field(page).fill('zzzqqq')
     await expect(count(page)).toHaveText('Ingen resultater')
-    await expect(page.locator('#find-hf-note')).toBeHidden()
   })
 })
 

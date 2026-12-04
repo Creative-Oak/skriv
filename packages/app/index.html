@@ -117,7 +117,6 @@
             <input type="text" class="find-input" id="find-r" aria-label="Erstat med" placeholder="Erstat med" autocomplete="off" autocapitalize="off" spellcheck="false" />
             <button type="button" class="find-btn" id="find-replace-one">Erstat</button>
             <button type="button" class="find-btn" id="find-replace-all">Erstat alle</button>
-            <span class="find-note" id="find-hf-note" hidden>Sidehoveder og -fødder erstattes ikke endnu</span>
           </div>
           <p class="find-error" id="find-r-error" hidden></p>
         </search>
@@ -324,6 +323,58 @@
         <div class="row">
           <button type="submit" class="primary" id="pf-ok">OK</button>
           <button type="button" id="pf-cancel">Annullér</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="keys para" id="page-dialog" aria-labelledby="page-h" aria-describedby="ps-scope">
+      <form id="page-form" novalidate>
+        <div class="keys-head">
+          <h2 id="page-h">Sideopsætning</h2>
+        </div>
+        <p id="ps-scope"></p>
+        <p class="para-error" id="ps-error" hidden></p>
+        <fieldset>
+          <legend>Papir</legend>
+          <label for="ps-paper">Størrelse</label>
+          <select id="ps-paper">
+            <option value="a4">A4</option>
+            <option value="a5">A5</option>
+            <option value="a3">A3</option>
+            <option value="letter">Letter</option>
+            <option value="legal">Legal</option>
+            <option value="custom">Tilpasset</option>
+          </select>
+          <label for="ps-width">Bredde</label>
+          <input id="ps-width" type="number" step="0.1" min="2" max="200" inputmode="decimal" aria-describedby="ps-unit">
+          <label for="ps-height">Højde</label>
+          <input id="ps-height" type="number" step="0.1" min="2" max="200" inputmode="decimal" aria-describedby="ps-unit">
+          <label for="ps-orient">Retning</label>
+          <select id="ps-orient">
+            <option value="portrait">Stående</option>
+            <option value="landscape">Liggende</option>
+          </select>
+          <span id="ps-unit" class="unit">Alle mål er i cm.</span>
+        </fieldset>
+        <fieldset>
+          <legend>Margener</legend>
+          <label for="ps-top">Top</label>
+          <input id="ps-top" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+          <label for="ps-bottom">Bund</label>
+          <input id="ps-bottom" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+          <label for="ps-left">Venstre</label>
+          <input id="ps-left" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+          <label for="ps-right">Højre</label>
+          <input id="ps-right" type="number" step="0.1" min="0" max="100" inputmode="decimal" aria-describedby="ps-unit">
+        </fieldset>
+        <fieldset class="checks">
+          <legend>Sidehoved og sidefod</legend>
+          <label><input id="ps-header" type="checkbox"> Sidehoved</label>
+          <label><input id="ps-footer" type="checkbox"> Sidefod</label>
+          <label><input id="ps-first" type="checkbox"> Anden første side</label>
+        </fieldset>
+        <div class="row">
+          <button type="submit" class="primary" id="ps-ok">OK</button>
+          <button type="button" id="ps-cancel">Annullér</button>
         </div>
       </form>
     </dialog>

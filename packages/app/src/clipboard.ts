@@ -70,6 +70,8 @@ const FAMILY = 'Δstyle:text-properties|fo:font-family'
 
 function runHtml(r: Run): string {
   let h = esc(r.text)
+  // A tab keeps its width in another program only where white space is kept.
+  if (r.text.includes('\t')) h = `<span style="white-space:pre">${h}</span>`
   const css: string[] = []
   // Values come from the document: only well-formed ones reach the attribute.
   if (r.color && /^#[0-9a-fA-F]{3,8}$/.test(r.color)) css.push(`color:${r.color}`)
@@ -430,7 +432,15 @@ class Importer {
     this.blocks.push({ runs: [], ...props(ctx) })
   }
 
-  private append(text: string, fmt: Fmt, ctx: Ctx): void {
+  private append(text: string, fmt: Fmt, ctx: Ctx, tabs = false, raw = false): void {
+    // Where white space is kept, a tab stays one (the core makes it a `text:tab`).
+    if (tabs && !raw && text.includes('\t')) {
+      text.split('\t').forEach((piece, i) => {
+        if (i > 0) this.append('\t', fmt, ctx, false, true)
+        if (piece) this.append(piece, fmt, ctx, false)
+      })
+      return
+    }
     if (!this.cur) {
       if (/^[ \t\r\n\f]*$/.test(text)) return
       this.cur = { runs: [], ...props(ctx) }
@@ -438,10 +448,10 @@ class Importer {
     const runs = this.cur.runs ?? []
     this.cur.runs = runs
     const prev = runs[runs.length - 1]
-    let t = text.replace(/[ \t\r\n\f]+/g, ' ')
+    let t = raw ? text : text.replace(/[ \t\r\n\f]+/g, ' ')
     // Collapse a space after a space, and drop one that starts a paragraph.
     const before = prev ? prev.text : ''
-    if ((before === '' || before.endsWith(' ')) && t.startsWith(' ')) t = t.slice(1)
+    if (!raw && (before === '' || before.endsWith(' ')) && t.startsWith(' ')) t = t.slice(1)
     t = t.replace(/ /g, ' ')
     if (!t) return
     if (
@@ -472,7 +482,7 @@ class Importer {
     if (node.nodeType === 3) {
       const data = node.nodeValue ?? ''
       if (!ctx.pre) {
-        this.append(data, fmt, ctx)
+        this.append(data, fmt, ctx, keepsWhite(node))
         return
       }
       const lines = data.replace(/\r\n?/g, '\n').split('\n')
@@ -481,7 +491,7 @@ class Importer {
           if (this.cur) this.flush()
           else this.blank(ctx)
         }
-        if (line) this.append(line.replace(/ /g, ' '), fmt, ctx)
+        if (line) this.append(line.replace(/ /g, ' '), fmt, ctx, true)
       })
       return
     }
@@ -529,6 +539,16 @@ class Importer {
     )
       this.blank(next)
   }
+}
+
+/** Whether an ancestor of `node` says `white-space: pre` (or `pre-wrap`): tabs stay tabs. */
+function keepsWhite(node: Node): boolean {
+  let el = node.parentElement
+  for (let i = 0; el && i < 8; i++, el = el.parentElement) {
+    const ws = el.style?.whiteSpace
+    if (ws) return ws.startsWith('pre') || ws === 'break-spaces'
+  }
+  return false
 }
 
 function props(ctx: Ctx): Pick<Block, 'heading' | 'list'> {
