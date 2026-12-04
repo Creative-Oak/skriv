@@ -65,6 +65,7 @@ interface Hook {
     matches: { flat: number; a: number; b: number }[]
     current: number
   }
+  fonts: { complete: boolean }
   local: { state: 'idle' | 'stored' | 'failed' | 'off' }
   print: { pages: number; ms: number; prints: number }
   proofing: {
@@ -110,11 +111,11 @@ export class App {
     this.outline = page.locator('#outline-list')
   }
 
-  /** Open a sample from the generated corpus and wait until it is laid out. */
-  async open(name: string): Promise<void> {
+  /** Open a sample from the generated corpus and wait until it is laid out (see `ready`). */
+  async open(name: string, opts: { faces?: boolean } = {}): Promise<void> {
     const q = this.input === 'textarea' ? '&input=textarea' : ''
     await this.page.goto(`/?doc=samples/${name}${q}`)
-    await this.ready()
+    await this.ready(opts)
   }
 
   /** Wait until the browser copy of the open document is stored (so a reload can find it). */
@@ -128,9 +129,19 @@ export class App {
     await expect(this.page.locator('#samples a').first()).toBeVisible()
   }
 
-  async ready(): Promise<void> {
+  /**
+   * Wait until the document is laid out and, unless `faces` is false, every
+   * font face is in. The page is drawn with only the faces its text uses;
+   * the rest arrive in the background, and until they do, bold, italic,
+   * styles and formatted pastes are put off (`Editing.waitForFaces`). A
+   * test that made such an edit and read the document at once would race
+   * the font fetch, and lose it when the machine is busy. Only the tests of
+   * that waiting itself (`fonts.spec.ts`) pass `faces: false`.
+   */
+  async ready({ faces = true }: { faces?: boolean } = {}): Promise<void> {
     await this.page.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
     await expect(this.page.locator('#doc')).toBeVisible()
+    if (faces) await this.page.waitForFunction(() => window.skriv.fonts.complete)
   }
 
   /** The text of paragraph `flat`. */

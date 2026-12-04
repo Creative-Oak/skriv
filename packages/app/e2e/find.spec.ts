@@ -58,9 +58,14 @@ test.describe('find', () => {
     await page.keyboard.type('kommune')
     await expect(count(page)).toHaveText(`1 af ${n}`)
     // The first match is selected in the document, and the field keeps focus.
-    const [a, h] = [await app.anchor(), await app.head()]
-    expect(a[0]).toBe(h[0])
-    expect(h[1] - a[1]).toBe('kommune'.length)
+    // (The search waits for typing to pause, and "kommun" already counts the
+    // same: wait for the search of the whole word.)
+    await expect
+      .poll(async () => {
+        const [a, h] = [await app.anchor(), await app.head()]
+        return [h[0] - a[0], h[1] - a[1]]
+      })
+      .toEqual([0, 'kommune'.length])
     await expect(field(page)).toBeFocused()
     await expect(page.locator('#announce')).toHaveText(`1 af ${n}`)
     // Nothing found.
@@ -309,7 +314,8 @@ test.describe('replace', () => {
   })
 })
 
-test.describe('speed', () => {
+// Timed: runs after the rest of the suite, alone (`@timing` in playwright.config.ts).
+test.describe('speed', { tag: '@timing' }, () => {
   test('search as you type and replace all on the 100-page letter', async ({ app, page }) => {
     test.setTimeout(120_000)
     await app.open('large/letter-100.odt')
@@ -376,7 +382,7 @@ test.describe('speed', () => {
     )
     for (const r of runs) expect(r.replaced).toBe(500)
     // The aim is 100 ms (docs/phase1/m9-find.md has the numbers on an idle machine); the test
-    // only catches a regression, as the suite runs workers side by side.
+    // only catches a regression, with room for a busier machine than that.
     expect(Math.min(...runs.map((r) => r.ms))).toBeLessThan(160)
     // Replace all of them, from the button.
     await page.locator('#find-r').fill('ÆØÅ')

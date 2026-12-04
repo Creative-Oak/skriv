@@ -39,7 +39,7 @@ const used = (page: import('@playwright/test').Page) =>
 test.describe('fonts on demand', () => {
   test('a regular-only document draws its first page with one face', async ({ app, page }) => {
     const h = await hold(page)
-    await app.open(REGULAR_ONLY)
+    await app.open(REGULAR_ONLY, { faces: false })
     // The page is up (text drawn) while the other seven faces are still held.
     await expect(page.locator('.flow .r').first()).toBeVisible()
     expect(await used(page)).toEqual([REGULAR])
@@ -72,7 +72,7 @@ test.describe('fonts on demand', () => {
     page,
   }) => {
     const h = await hold(page)
-    await app.open(REGULAR_ONLY)
+    await app.open(REGULAR_ONLY, { faces: false })
     const p = await app.findPara(20)
     await app.select([p, 5], [p, 0])
     await page.keyboard.press(`${MOD}+b`)

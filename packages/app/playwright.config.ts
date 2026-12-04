@@ -2,11 +2,37 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { defineConfig, devices } from '@playwright/test'
+import { defineConfig, devices, type Project } from '@playwright/test'
 import type { Options } from './e2e/fixtures'
 
 // A port of its own, so the tests never meet a dev server running on 5190.
 const PORT = Number(process.env.SKRIV_E2E_PORT ?? 5191)
+
+const BROWSERS: Project<Options>[] = [
+  // Chrome and Edge: text comes in through EditContext.
+  { name: 'chromium', use: { ...devices['Desktop Chrome'], input: 'default' } },
+  // The hidden-textarea input path, in Chromium (`?input=textarea`).
+  { name: 'chromium-textarea', use: { ...devices['Desktop Chrome'], input: 'textarea' } },
+  // Safari has no EditContext: the hidden textarea.
+  { name: 'webkit', use: { ...devices['Desktop Safari'], input: 'default' } },
+]
+
+// Tests tagged `@timing` hold the app to a time budget. Beside four other
+// workers the same edit takes up to 70 % longer (replace 500 on letter-100:
+// 86–98 ms alone, up to ~170 ms in the parallel suite), so they run after
+// everything else, one at a time: `<browser>-timing`, each after the last.
+// (A failure in the main projects skips them; `--no-deps` runs them alone.)
+const TIMING = /@timing/
+const timing = BROWSERS.map(
+  (p, i): Project<Options> => ({
+    ...p,
+    name: `${p.name}-timing`,
+    grep: TIMING,
+    workers: 1,
+    dependencies:
+      i === 0 ? BROWSERS.map((b) => b.name as string) : [`${BROWSERS[i - 1]?.name}-timing`],
+  }),
+)
 
 export default defineConfig<Options>({
   testDir: 'e2e',
@@ -21,14 +47,7 @@ export default defineConfig<Options>({
     acceptDownloads: true,
     trace: 'retain-on-failure',
   },
-  projects: [
-    // Chrome and Edge: text comes in through EditContext.
-    { name: 'chromium', use: { ...devices['Desktop Chrome'], input: 'default' } },
-    // The hidden-textarea input path, in Chromium (`?input=textarea`).
-    { name: 'chromium-textarea', use: { ...devices['Desktop Chrome'], input: 'textarea' } },
-    // Safari has no EditContext: the hidden textarea.
-    { name: 'webkit', use: { ...devices['Desktop Safari'], input: 'default' } },
-  ],
+  projects: [...BROWSERS.map((p) => ({ ...p, grepInvert: TIMING })), ...timing],
   webServer: {
     command: `node scripts/assets.mjs && vite --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
