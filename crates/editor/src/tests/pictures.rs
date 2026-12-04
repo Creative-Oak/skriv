@@ -88,6 +88,18 @@ fn sniffing_reads_the_kind_and_size_of_each_format() {
 }
 
 #[test]
+fn a_new_picture_is_a_float_ht_by_default() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    assert!(ed.insert_picture((flat, 3), PNG.to_vec(), 0.0).ok);
+    let im = &pics(&ed, flat)[0];
+    assert_eq!(im.float, Some(skriv_layout::input::Float::Ht));
+    assert!(im.chip, "its anchor is a character, shown as a chip");
+    assert_eq!(ed.picture_placement(flat, 0), Some(crate::Placement::Ht));
+    // In a table cell there is no room for a float: it goes in the line.
+}
+
+#[test]
 fn inserting_a_picture_lays_it_out_in_the_line() {
     let mut ed = open(&letter());
     let flat = long_para(&ed, 40);
@@ -96,7 +108,7 @@ fn inserting_a_picture_lays_it_out_in_the_line() {
         ed.pages().pages[c.page].lines[c.line].height
     };
     let before = line_h(&ed);
-    let out = ed.insert_picture((flat, 0), PNG.to_vec(), 0.0);
+    let out = ed.insert_picture_as((flat, 0), PNG.to_vec(), crate::Placement::Inline, 0.0);
     assert!(out.ok, "{:?}", out.error);
     // One object in the text; the caret is after it.
     assert_eq!(out.caret, (flat, 1));
@@ -143,7 +155,10 @@ fn a_picture_survives_saving_with_its_bytes_and_manifest_entry() {
     let bytes = letter();
     let mut ed = open(&bytes);
     let flat = long_para(&ed, 40);
-    assert!(ed.insert_picture((flat, 5), PNG.to_vec(), 0.0).ok);
+    assert!(
+        ed.insert_picture_as((flat, 5), PNG.to_vec(), crate::Placement::Inline, 0.0)
+            .ok
+    );
     let href = pics(&ed, flat)[0].href.clone();
     assert_eq!(href, part_name(PNG, "png"));
     let saved = ed.save().unwrap();

@@ -1192,6 +1192,89 @@ impl Session {
         self.edit(|e| e.set_picture_alt(flat, ord, text, now))
     }
 
+    /// Insert a picture placed as `mode` (`inline`, `ht`, `hb`, `square`,
+    /// `topbottom`, `behind`, `front`; for the last four `anchor` is `char`,
+    /// `para` or `page`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_picture_as(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        bytes: Vec<u8>,
+        mode: &str,
+        anchor: &str,
+        now: f64,
+    ) -> String {
+        let Some(p) = skriv_editor::Placement::parse(mode, anchor) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("not a placement".into()),
+                ..Outcome::default()
+            });
+        };
+        self.edit(|e| e.insert_picture_as((flat, offset), bytes, p, now))
+    }
+
+    /// Give the `ord`-th picture of paragraph `flat` a placement (names as
+    /// for `insert_picture_as`): one undo step.
+    pub fn set_picture_placement(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        mode: &str,
+        anchor: &str,
+        now: f64,
+    ) -> String {
+        let Some(p) = skriv_editor::Placement::parse(mode, anchor) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("not a placement".into()),
+                ..Outcome::default()
+            });
+        };
+        self.edit(|e| e.set_picture_placement(flat, ord, p, now))
+    }
+
+    /// The placement of the `ord`-th picture of paragraph `flat`:
+    /// `{mode, anchor}` (see `insert_picture_as`), or `{}` for one placed by
+    /// its file's own style.
+    pub fn picture_placement(&self, flat: usize, ord: usize) -> String {
+        match self.ed.as_ref().and_then(|e| e.picture_placement(flat, ord)) {
+            Some(p) => {
+                let (mode, anchor) = p.names();
+                json(&serde_json::json!({ "mode": mode, "anchor": anchor }))
+            }
+            None => "{}".into(),
+        }
+    }
+
+    /// Move the `ord`-th picture of paragraph `flat` to the text position
+    /// (`to_flat`, `to_offset`): its anchor goes there. One undo step.
+    pub fn move_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        to_flat: usize,
+        to_offset: usize,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.move_picture(flat, ord, (to_flat, to_offset), now))
+    }
+
+    /// Nudge a floating picture (a wrap mode) by `dx`, `dy` points. One undo step.
+    pub fn nudge_picture(&mut self, flat: usize, ord: usize, dx: f32, dy: f32, now: f64) -> String {
+        self.edit(|e| e.nudge_picture(flat, ord, dx, dy, now))
+    }
+
+    /// The picture a `%fig{label}` in pasted text stands for, if this
+    /// document has it (JSON, a clipboard picture; `{}` if not).
+    pub fn picture_for_label(&self, label: &str) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.picture_for_label(label))
+            .map_or_else(|| "{}".into(), |p| json(&p))
+    }
+
     /// Take the `ord`-th picture of paragraph `flat` out (one undo step).
     pub fn remove_picture(&mut self, flat: usize, ord: usize, now: f64) -> String {
         self.edit(|e| e.remove_picture(flat, ord, now))
@@ -1440,7 +1523,8 @@ fn furniture_json(f: &skriv_layout::Furniture) -> String {
             v
         })
         .collect();
-    let images: Vec<_> = f.images.iter().map(image_json).collect();
+    // A second anchor of a picture anchored twice has no size: not drawn.
+    let images: Vec<_> = f.images.iter().filter(|i| i.w > 0.0 || i.h > 0.0).map(image_json).collect();
     serde_json::json!({
         "lines": lines, "images": images, "cells": f.cells, "rule": f.rule,
     })
@@ -1456,6 +1540,8 @@ fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {
             skriv_layout::input::ImgAnchor::Page => "page",
         },
         "x": i.x, "y": i.y, "w": i.w, "h": i.h, "href": i.href, "alt": i.alt,
+        // The anchor is a character (a chip on screen); drawn over the text.
+        "c": i.chip, "f": i.front,
     })
 }
 

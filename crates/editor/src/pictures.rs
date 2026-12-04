@@ -413,12 +413,15 @@ impl Editor {
     }
 
     /// Insert a picture (the bytes of a PNG, JPEG, GIF, WebP or SVG file)
-    /// at `at`, anchored like a character, at its own size (its stored
-    /// resolution, else 96 dpi) scaled down to fit the text width. One undo
-    /// step; the caret goes after it. Refused with `UNSUPPORTED` for any
-    /// other kind of file and `TOO_LARGE` over [`MAX_PICTURE_BYTES`].
+    /// at `at`, at its own size (its stored resolution, else 96 dpi) scaled
+    /// down to fit the text width. It is a float like LaTeX's `[ht]`: it
+    /// stays here if it fits, otherwise it goes to the top of the next page
+    /// while the text fills this one (in a table or a list item it goes in
+    /// the line). One undo step; the caret goes after its anchor. Refused
+    /// with `UNSUPPORTED` for any other kind of file and `TOO_LARGE` over
+    /// [`MAX_PICTURE_BYTES`].
     pub fn insert_picture(&mut self, at: Pos, bytes: Vec<u8>, now: f64) -> Outcome {
-        self.insert_picture_as(at, bytes, Placement::Inline, now)
+        self.insert_picture_as(at, bytes, Placement::Ht, now)
     }
 
     /// Like [`Editor::insert_picture`], placed as `placement`. A float
@@ -721,6 +724,19 @@ pub fn placement_of(f: &Frame) -> Option<Placement> {
 }
 
 impl Editor {
+    pub(crate) fn picture_object_pub(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
+        self.picture_object(pid, ord)
+    }
+
+    pub(crate) fn add_picture_pub(&mut self, bytes: Vec<u8>, s: &Sniffed) -> String {
+        self.add_picture(bytes, s)
+    }
+
+    /// Put `placement` on a frame that is not in the document yet.
+    pub(crate) fn place_frame_pub(&self, f: &mut Frame, placement: Placement) {
+        self.place_frame(f, placement, (0.0, 0.0));
+    }
+
     /// Floats and wrapped pictures have their anchor in a paragraph of the
     /// body (the layout places them there), not in a table cell, which has
     /// no room for them.
@@ -1161,9 +1177,38 @@ fn standard_form(
     }
 }
 
+/// The part a picture frame shows.
+pub(crate) fn frame_href(f: &Frame) -> Option<&str> {
+    f.children.iter().find_map(|c| match c {
+        FrameChild::Image(i) => i.href(),
+        _ => None,
+    })
+}
+
+/// What a picture is called in the plain-text flavour of the clipboard
+/// (`%fig{...}`): its alternative text, else the name of its frame, on one
+/// line and without braces.
+pub(crate) fn picture_label(f: &Frame) -> String {
+    let raw = f
+        .alt_text()
+        .filter(|a| !a.trim().is_empty())
+        .or_else(|| f.attrs.get("draw:name"))
+        .unwrap_or("Billede");
+    let clean: String = raw
+        .chars()
+        .map(|c| match c {
+            '{' => '(',
+            '}' => ')',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    clean.trim().to_owned()
+}
+
 /// What names a picture frame across the document: its `skriv:id`, or (a
 /// picture of a file) its part and name. As `skriv_layout::input::Img::key`.
-fn frame_key(f: &Frame) -> Option<String> {
+pub(crate) fn frame_key(f: &Frame) -> Option<String> {
     let href = f.children.iter().find_map(|c| match c {
         FrameChild::Image(i) => i.href(),
         _ => None,

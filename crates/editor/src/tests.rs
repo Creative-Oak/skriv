@@ -2468,5 +2468,6 @@ mod datetime;
 mod find;
 mod links;
 mod parafmt;
+mod chip;
 mod floats;
 mod toc;

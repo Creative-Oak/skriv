@@ -72,6 +72,24 @@ pub struct PasteRun {
     /// `#bookmark`; anything else is dropped when it is pasted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// A picture's anchor (the chip): this run is that one character. The
+    /// picture goes with it: its frame and its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pic: Option<PastePic>,
+}
+
+/// A picture on the clipboard: its frame as the document holds it (the
+/// CRDT's object JSON, with `skriv:id`, the float rule and the size) and its
+/// bytes (base64), so it can be pasted into another document, window or tab.
+/// The plain-text flavour has `%fig{label}` in its place.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct PastePic {
+    pub frame: String,
+    #[serde(default)]
+    pub bytes: String,
+    /// Its caption, alternative text or name: what the token says.
+    #[serde(default)]
+    pub label: String,
 }
 
 /// A list item's place: kind and nesting level (0 is the outermost list).
@@ -192,6 +210,7 @@ fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
 fn paste_run(r: &Run, known: &[String]) -> PasteRun {
     let g = |attr: &str| r.marks.get(&format!("{TEXT_PROPS}{attr}"));
     PasteRun {
+        pic: None,
         text: clean(&r.text),
         b: g("fo:font-weight")
             .is_some_and(|v| v == "bold" || v.parse::<u32>().is_ok_and(|n| n >= 600)),
@@ -234,6 +253,25 @@ fn slice(p: &Para, s: usize, e: usize, known: &[String]) -> Vec<PasteRun> {
         let (lo, hi) = (at.max(s), (at + n).min(e));
         at += n;
         if lo >= hi {
+            continue;
+        }
+        // A picture's anchor is a run of its own, with the picture in it.
+        if r.text.starts_with(skriv_crdt::logical::OBJ)
+            && lo == at - n
+            && let Some(j) = r.marks.get("obj")
+            && let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(j)
+            && f.children
+                .iter()
+                .any(|c| matches!(c, skriv_model::FrameChild::Image(_)))
+        {
+            out.push(PasteRun {
+                pic: Some(PastePic {
+                    frame: j.clone(),
+                    bytes: String::new(),
+                    label: crate::pictures::picture_label(&f),
+                }),
+                ..PasteRun::default()
+            });
             continue;
         }
         // A tab object copies as a tab character.
@@ -303,7 +341,9 @@ impl Editor {
         let lp = self.crdt.para(&pid)?;
         let s = map.to_pos(lo, true, Snap::Before);
         let e = map.to_pos(hi, false, Snap::After).max(s);
-        let mut block = self.block_of_para(&lp, slice(&lp, s, e, known));
+        let mut runs = slice(&lp, s, e, known);
+        self.fill_pictures(&mut runs);
+        let mut block = self.block_of_para(&lp, runs);
         // Only a paragraph taken whole brings its style and list with it.
         if lo == 0 && hi >= self.para_len(f) {
             block.list = self.list_of(f, &pid);
@@ -467,6 +507,7 @@ impl Editor {
         if blocks.is_empty() {
             return self.refuse("nothing to paste");
         }
+        self.adopt_pictures(&mut blocks, in_note, in_cell || item.is_some());
 
         self.end_group();
         self.begin(Kind::Structure, a, now);
@@ -743,6 +784,12 @@ impl Editor {
     /// the position after them.
     fn put_runs(&mut self, pid: &str, mut at: usize, runs: &[PasteRun]) -> usize {
         for r in runs {
+            if let Some(pic) = &r.pic {
+                if self.put_picture_anchor(pid, at, &pic.frame) {
+                    at += 1;
+                }
+                continue;
+            }
             let text = clean(&r.text);
             let want = run_marks(r);
             for (i, piece) in text.split('\t').enumerate() {
@@ -845,6 +892,12 @@ impl Editor {
                 .runs
                 .iter()
                 .flat_map(|r| {
+                    if let Some(pic) = &r.pic {
+                        return vec![Run {
+                            text: skriv_crdt::logical::OBJ.to_string(),
+                            marks: BTreeMap::from([("obj".to_owned(), pic.frame.clone())]),
+                        }];
+                    }
                     let marks = run_marks(r);
                     let mut out = Vec::new();
                     for (i, piece) in clean(&r.text).split('\t').enumerate() {
@@ -949,4 +1002,188 @@ fn flatten(blocks: &[PasteBlock], in_cell: bool, in_item: bool) -> Vec<PasteBloc
         }
     }
     out
+}
+
+// ----------------------------------------------------------- pictures
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub(crate) fn b64_encode(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = u32::from(c[0]) << 16
+            | u32::from(*c.get(1).unwrap_or(&0)) << 8
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for ch in s.bytes().filter(|c| *c != b'=') {
+        let v = B64.iter().position(|b| *b == ch)? as u32;
+        acc = acc << 6 | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+impl Editor {
+    /// The bytes of the pictures in `runs`, for the clipboard.
+    fn fill_pictures(&self, runs: &mut [PasteRun]) {
+        for r in runs {
+            let Some(pic) = &mut r.pic else { continue };
+            if let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(&pic.frame)
+                && let Some(href) = crate::pictures::frame_href(&f)
+                && let Some((bytes, _)) = self.image(href)
+            {
+                pic.bytes = b64_encode(&bytes);
+            }
+        }
+    }
+
+    /// The picture whose label is `label` (its caption, alternative text or
+    /// name), as the clipboard would carry it: what a `%fig{label}` in pasted
+    /// text stands for, if this document has it. The first in the text.
+    pub fn picture_for_label(&self, label: &str) -> Option<PastePic> {
+        for (flat, p) in self.input.paras().into_iter().enumerate() {
+            for (ord, im) in p.images.iter().enumerate() {
+                if im.hidden {
+                    continue;
+                }
+                let Some((pid, _)) = self.body_at(flat) else { continue };
+                let Some((_, f)) = self.picture_object_pub(&pid, ord) else { continue };
+                if crate::pictures::picture_label(&f) != label {
+                    continue;
+                }
+                let href = crate::pictures::frame_href(&f)?;
+                let (bytes, _) = self.image(href)?;
+                return Some(PastePic {
+                    frame: skriv_crdt::codec::object_json(&skriv_model::Inline::Frame(f)),
+                    bytes: b64_encode(&bytes),
+                    label: label.to_owned(),
+                });
+            }
+        }
+        None
+    }
+
+    /// Make the pictures of the pasted `blocks` ready to put in: the bytes
+    /// go into the document (a picture it holds already is not stored
+    /// twice), the frame names them, a picture the document already has an
+    /// anchor for gets an id of its own (a copy is another picture; a cut
+    /// that is pasted keeps its id: it moved), and where floats have no
+    /// room (a table, a list item) the picture goes in the line. A picture
+    /// whose bytes are missing or not a picture is left out; in a note
+    /// there are none.
+    fn adopt_pictures(&mut self, blocks: &mut [PasteBlock], in_note: bool, no_floats: bool) {
+        let mut taken: std::collections::HashSet<String> = self
+            .input
+            .paras()
+            .iter()
+            .flat_map(|p| p.images.iter().map(|i| i.key.clone()))
+            .collect();
+        fn walk<'a>(bs: &'a mut [PasteBlock], out: &mut Vec<&'a mut PasteRun>) {
+            for b in bs {
+                out.extend(b.runs.iter_mut().filter(|r| r.pic.is_some()));
+                if let Some(t) = &mut b.table {
+                    for row in t {
+                        for cell in row {
+                            walk(cell, out);
+                        }
+                    }
+                }
+            }
+        }
+        let mut runs: Vec<&mut PasteRun> = Vec::new();
+        walk(blocks, &mut runs);
+        for r in runs {
+            let Some(pic) = r.pic.take() else { continue };
+            if in_note {
+                continue;
+            }
+            if let Some(frame) = self.adopt_picture(&pic, no_floats, &mut taken) {
+                r.pic = Some(PastePic {
+                    frame,
+                    bytes: String::new(),
+                    label: pic.label,
+                });
+            }
+        }
+    }
+
+    fn adopt_picture(
+        &mut self,
+        pic: &PastePic,
+        no_floats: bool,
+        taken: &mut std::collections::HashSet<String>,
+    ) -> Option<String> {
+        use skriv_model::{FrameChild, Inline};
+        let Some(Inline::Frame(mut f)) = skriv_crdt::codec::parse_object(&pic.frame) else {
+            return None;
+        };
+        let old = crate::pictures::frame_href(&f)?.to_owned();
+        // The bytes: the clipboard's, else the ones this document holds.
+        let bytes = if pic.bytes.is_empty() {
+            self.image(&old)?.0
+        } else {
+            b64_decode(&pic.bytes)?
+        };
+        if bytes.len() > crate::pictures::MAX_PICTURE_BYTES {
+            return None;
+        }
+        let s = crate::pictures::sniff(&bytes)?;
+        let name = self.add_picture_pub(bytes, &s);
+        for c in &mut f.children {
+            if let FrameChild::Image(i) = c {
+                i.attrs.set("xlink:href", name.clone());
+            }
+        }
+        let key = crate::pictures::frame_key(&f)?;
+        if !taken.insert(key) {
+            f.attrs.set("skriv:id", NodeId::mint().0);
+            taken.insert(crate::pictures::frame_key(&f)?);
+        }
+        if no_floats && crate::pictures::placement_of(&f) != Some(crate::Placement::Inline) {
+            self.place_frame_pub(&mut f, crate::Placement::Inline);
+        }
+        f.meta.dirty = true;
+        Some(skriv_crdt::codec::object_json(&Inline::Frame(f)))
+    }
+
+    /// Put a picture's anchor character (with the frame `json`) into
+    /// paragraph `pid` at CRDT position `at`.
+    fn put_picture_anchor(&mut self, pid: &str, at: usize, json: &str) -> bool {
+        if !self
+            .crdt
+            .insert_text(pid, at, &skriv_crdt::logical::OBJ.to_string())
+        {
+            return false;
+        }
+        if let Some(p) = self.crdt.para(pid) {
+            let keys: std::collections::BTreeSet<String> = p
+                .runs
+                .iter()
+                .flat_map(|r| r.marks.keys().cloned())
+                .filter(|k| k != "obj")
+                .collect();
+            for k in keys {
+                self.crdt.mark(pid, at, at + 1, &k, None);
+            }
+        }
+        self.crdt.mark(pid, at, at + 1, "obj", Some(json));
+        true
+    }
 }

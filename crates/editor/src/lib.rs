@@ -69,7 +69,7 @@ pub use lists::ListKind;
 pub use loro::UndoManager;
 pub use pagesetup::PageSetup;
 pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};
-pub use paste::{PasteBlock, PasteList, PasteRun};
+pub use paste::{PasteBlock, PasteList, PastePic, PasteRun};
 pub use pictures::{MAX_PICTURE_BYTES, Sniffed, TOO_LARGE, UNSUPPORTED, sniff};
 use places::Places;
 
