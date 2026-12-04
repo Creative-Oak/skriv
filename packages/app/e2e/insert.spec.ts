@@ -494,8 +494,7 @@ test.describe('Indholdsfortegnelse', () => {
       return [d.insertToc([0, 0], 0).ok, d.updateToc(0).ok]
     })
     expect(out).toEqual([false, false])
-    await openMenu(page)
-    await expect(item(page, 'Indholdsfortegnelse')).toBeDisabled()
+    // (The menu's own lock is checked with the embed's readOnly, in packages/embed.)
     expect((await inToc(page)).some(Boolean)).toBe(false)
   })
 })
