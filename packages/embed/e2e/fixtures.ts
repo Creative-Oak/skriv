@@ -30,7 +30,6 @@ interface Birk {
     save(): Promise<void>
     focus(): void
     setTheme(t: string): void
-    setReadOnly(on: boolean): void
   } | null
   mount(over?: Record<string, unknown>, into?: HTMLElement): Promise<unknown>
   file(path: string): Promise<{ name: string; bytes: Uint8Array; format: string }>

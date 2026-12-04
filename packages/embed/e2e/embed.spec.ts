@@ -961,20 +961,27 @@ test.describe('pictures', () => {
     await expect(root.locator('.flow img')).toHaveCount(1)
   }
 
+  /** A document of plain body paragraphs: a float can stand there (not in a table cell). */
+  const BODY_DOC = 'files/odt/styles-inheritance-and-direct-formatting.odt'
+
   test('a picture is copied from one editor into another, with its chip and rule', async ({
     host,
     page,
   }) => {
     await host.open()
+    await host.mount({}, BODY_DOC)
+    const first = page.locator('.skriv-root').first()
+    await host.caretAtEndOfText()
+    await insert(page, first)
+    await expect(first.locator('.anchor-chip')).toHaveCount(1)
     await page.evaluate(() => {
       const el = document.createElement('div')
       el.id = 'second'
       el.style.height = '500px'
       document.body.append(el)
     })
-    await host.mount()
     await page.evaluate(async () => {
-      const f = await window.birk.file('files/odt/danish-municipal-letter.odt')
+      const f = await window.birk.file('files/odt/styles-inheritance-and-direct-formatting.odt')
       const mod = await window.birk.load()
       ;(window as unknown as { second: unknown }).second = await (
         mod as { mount: (e: HTMLElement, o: object) => Promise<unknown> }
@@ -985,12 +992,9 @@ test.describe('pictures', () => {
         save: async () => {},
       })
     })
-    const first = page.locator('.skriv-root').first()
     const second = page.locator('#second .skriv-root')
-    await host.caretAtEndOfText()
-    await insert(page, first)
-    // Select the picture's character (the caret is after it) and copy.
-    await page.keyboard.press('Shift+ArrowLeft')
+    await first.locator('.flow').focus()
+    // The new picture is selected (its character): copy.
     const clip = await first.locator('.flow').evaluate((flow) => {
       const dt = new DataTransfer()
       flow.dispatchEvent(
@@ -1007,7 +1011,7 @@ test.describe('pictures', () => {
     expect(clip.skriv).not.toBe('')
     // Paste into the second editor.
     const before = await second.locator('.flow img').count()
-    await second.locator('.flow p', { hasText: /\S{4}/ }).first().click()
+    await second.locator('.flow').focus()
     await second.locator('.flow').evaluate((flow, c) => {
       const dt = new DataTransfer()
       dt.setData('text/plain', c.text)
@@ -1029,26 +1033,29 @@ test.describe('pictures', () => {
 
   test('read-only: no placement bar, no menu, no nudge, no delete', async ({ host, page }) => {
     await host.open()
-    await host.mount()
-    await host.caretAtEndOfText()
-    await insert(page, host.root)
-    await page.evaluate(() => window.birk.handle?.setReadOnly(true))
-    const img = host.root.locator('.flow img')
+    await host.mount({ readOnly: true }, 'files/odt/wrapped-images-text-beside.odt')
+    const img = host.root.locator('.page-images img, .flow img').first()
+    await expect(img).toBeVisible()
     const b = await img.boundingBox()
     if (!b) throw new Error('not drawn')
-    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+    const at = [b.x + b.width / 2, b.y + b.height / 2] as const
+    await page.mouse.click(...at)
     await expect(host.root.locator('.pic-bar')).toBeHidden()
-    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { button: 'right' })
+    await page.mouse.click(...at, { button: 'right' })
     await expect(host.root.locator('.pic-menu')).toBeHidden()
+    const count = await host.root.locator('.page-images img, .flow img').count()
     await page.keyboard.press('ArrowRight')
     await page.keyboard.press('Delete')
-    await expect(img).toHaveCount(1)
+    await page.keyboard.press('Backspace')
+    expect(await host.root.locator('.page-images img, .flow img').count()).toBe(count)
+    const after = await img.boundingBox()
+    expect(after?.x).toBeCloseTo(b.x, 0)
     expect(host.errors).toEqual([])
   })
 
   test('destroy removes the bar, the menu and the chips', async ({ host, page }) => {
     await host.open()
-    await host.mount()
+    await host.mount({}, BODY_DOC)
     await host.caretAtEndOfText()
     await insert(page, host.root)
     await expect(host.root.locator('.anchor-chip')).toHaveCount(1)
