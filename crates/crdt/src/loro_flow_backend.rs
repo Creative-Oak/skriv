@@ -912,10 +912,10 @@ impl LoroFlowDocument {
                                     .collect(),
                             }
                         }
-                        None => LCell {
-                            id: format!("{r}|{c}"),
-                            ..Default::default()
-                        },
+                        // A cell a concurrent row and column insert left
+                        // out: an empty one, with an ID the same on every
+                        // peer (a minted one would differ at each read).
+                        None => crate::new_cell(&format!("{r}|{c}"), None),
                     })
                     .collect()
             })
@@ -1604,3 +1604,6 @@ impl CrdtDoc for LoroFlowDocument {
         t.insert(m + 1 + pos.min(len), text).is_ok()
     }
 }
+
+mod sync;
+pub use sync::{Imported, LocalLog};

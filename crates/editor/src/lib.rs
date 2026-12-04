@@ -30,6 +30,7 @@
 //! typing (or of deleting) is one step; Enter, a join, a paste or a change
 //! of formatting is one.
 
+mod collab;
 mod format;
 mod lang;
 mod lists;
@@ -167,6 +168,29 @@ type CellAt = (usize, usize, usize);
 /// One undo step's carets: before it, and after it.
 type Step = (Pos, Pos);
 
+/// What an undo step changed, as two versions of the document (Loro
+/// frontiers, encoded): where it stood before the step and after it.
+#[derive(Clone, Debug, Default)]
+struct Mark {
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+/// The origin of commits that put the document back for an undo or redo of
+/// a persisted step: the undo manager leaves them out of its stack.
+const PERSISTED_ORIGIN: &str = "skriv:persisted-undo";
+
+/// What a snapshot keeps besides the Loro state: the undo steps and the
+/// document's lineage.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    undo: Vec<(Vec<u8>, Vec<u8>)>,
+    lineage: (u64, i32),
+}
+
+/// How many undo steps a snapshot keeps.
+const KEPT_STEPS: usize = 100;
+
 /// What an edit did, for the view.
 #[derive(Serialize, Debug, Default, Clone)]
 pub struct Outcome {
@@ -220,6 +244,11 @@ pub struct Editor {
     base: Baseline,
     crdt: LoroFlowDocument,
     undo: UndoManager,
+    /// Local commits as updates, once [`Editor::sync_start`] was called.
+    outbox: Option<collab::Outbox>,
+    /// The peer whose seed history this document grew from, and how many
+    /// ops of it the seed has (see [`Editor::sync_compatible`]).
+    lineage: (u64, i32),
     /// The styles the layout input was resolved against.
     styles: Styles,
     exporter: ParaExporter,
@@ -237,6 +266,14 @@ pub struct Editor {
     group: Option<Group>,
     undo_steps: Vec<Step>,
     redo_steps: Vec<Step>,
+    /// Where the document stood before and after each undo step, beside
+    /// `undo_steps` (see [`Editor::undo_persisted`]).
+    marks: Vec<Mark>,
+    redo_marks: Vec<Mark>,
+    /// Undo steps from before the snapshot this was opened from, oldest
+    /// first, and the ones of them undone since.
+    legacy: Vec<Mark>,
+    legacy_redo: Vec<Mark>,
     caret: Pos,
     /// Edits since the last save.
     edited: bool,
@@ -291,7 +328,10 @@ pub struct Editor {
 /// and JSON) before the Loro state, and `SKS3`, which adds the pictures put
 /// in since the file was opened (a count, then for each a name, media type
 /// and bytes, each with its length) between the renames and the Loro state.
-const SNAP_MAGIC: &[u8; 4] = b"SKS3";
+/// `SKS4` adds the undo steps (a length and JSON: pairs of encoded Loro
+/// frontiers) between the pictures and the Loro state.
+const SNAP_MAGIC: &[u8; 4] = b"SKS4";
+const SNAP_MAGIC_V3: &[u8; 4] = b"SKS3";
 const SNAP_MAGIC_V2: &[u8; 4] = b"SKS2";
 const SNAP_MAGIC_V1: &[u8; 4] = b"SKS1";
 /// Magic plus the 8-byte source hash.
@@ -328,6 +368,8 @@ struct Unwrapped<'a> {
     loro: &'a [u8],
     renames: BTreeMap<String, String>,
     pictures: Vec<(String, Vec<u8>, &'static str)>,
+    undo: Vec<(Vec<u8>, Vec<u8>)>,
+    lineage: Option<(u64, i32)>,
 }
 
 /// A snapshot taken apart.
@@ -335,7 +377,8 @@ fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
     let bad = || "this is not a skriv snapshot".to_owned();
     let magic = snap.get(..4).ok_or_else(bad)?;
     let (v1, v2) = (magic == SNAP_MAGIC_V1, magic == SNAP_MAGIC_V2);
-    if snap.len() < SNAP_HEAD || (!v1 && !v2 && magic != SNAP_MAGIC) {
+    let v3 = magic == SNAP_MAGIC_V3;
+    if snap.len() < SNAP_HEAD || (!v1 && !v2 && !v3 && magic != SNAP_MAGIC) {
         return Err(bad());
     }
     let got = u64::from_le_bytes(snap[4..SNAP_HEAD].try_into().expect("8 bytes"));
@@ -347,6 +390,8 @@ fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
         loro: rest,
         renames: BTreeMap::new(),
         pictures: Vec::new(),
+        undo: Vec::new(),
+        lineage: None,
     };
     if v1 {
         return Ok(out);
@@ -375,6 +420,11 @@ fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
             out.pictures.push((name, bytes, mime));
         }
     }
+    if !v2 && !v3 {
+        let kept: Kept = serde_json::from_slice(take(&mut rest, &bad)?).map_err(|_| bad())?;
+        out.undo = kept.undo;
+        out.lineage = Some((kept.lineage.0, kept.lineage.1));
+    }
     out.loro = rest;
     Ok(out)
 }
@@ -399,6 +449,13 @@ fn rename_nodes(doc: &mut skriv_model::Document, renames: &BTreeMap<String, Stri
 }
 
 /// A peer ID for this session of the CRDT.
+/// The peer that makes the document from a file: the same for everyone who
+/// opens the same file, and another for any other file, so seeds of two
+/// different files never share an op ID.
+fn seed_peer(source_hash: u64) -> u64 {
+    (source_hash & (u64::MAX >> 1)).max(1)
+}
+
 fn fresh_peer() -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     NodeId::mint().0.hash(&mut h);
@@ -618,9 +675,17 @@ impl Editor {
         let mut renames = BTreeMap::new();
         let mut loro_bytes = None;
         let mut added = BTreeMap::new();
+        let mut persisted_undo = Vec::new();
+        let mut snapshot_lineage = None;
         if let Some(snap) = snapshot {
             let u = unwrap_snapshot(snap, source_hash)?;
             loro_bytes = Some(u.loro);
+            snapshot_lineage = u.lineage;
+            persisted_undo = u
+                .undo
+                .into_iter()
+                .map(|(before, after)| Mark { before, after })
+                .collect();
             renames = u.renames;
             for (n, b, m) in u.pictures {
                 added.insert(n, (b, m));
@@ -639,11 +704,22 @@ impl Editor {
             l.body.push(m);
         }
         let masters = masters_src.clone();
-        let crdt = match loro_bytes {
-            None => LoroFlowDocument::create(&l, 1),
+        let mut crdt = match loro_bytes {
+            // Every peer opening this file makes the same seed, under the
+            // same peer: it is one history they share, so their edits
+            // merge. Edits are made under a peer of its own.
+            None => {
+                let mut c = LoroFlowDocument::create(&l, seed_peer(source_hash));
+                c.set_peer(fresh_peer());
+                c
+            }
             // A peer of its own: ops made now must not collide with an
             // earlier session's (or another tab's) under the same ID.
             Some(bytes) => LoroFlowDocument::load(bytes, fresh_peer()),
+        };
+        let lineage = match snapshot_lineage {
+            Some(l) => l,
+            None => (seed_peer(source_hash), crdt.seed_end(seed_peer(source_hash))),
         };
         let styles = odt.doc.styles.clone();
         let numbering = from_model::NoteNumbering::of(&styles);
@@ -651,6 +727,7 @@ impl Editor {
         let places = Places::default();
         let mut undo = UndoManager::new(&crdt.doc);
         undo.set_merge_interval(0);
+        undo.add_exclude_origin_prefix(PERSISTED_ORIGIN);
         let mut engine = Paginator::new(fonts);
         // Greedy breaking everywhere: LibreOffice's own (ADR 0007).
         engine.breaker = Breaker::Greedy;
@@ -662,6 +739,8 @@ impl Editor {
             base,
             crdt,
             undo,
+            outbox: None,
+            lineage,
             styles,
             input,
             omitted,
@@ -674,6 +753,10 @@ impl Editor {
             group: None,
             undo_steps: Vec::new(),
             redo_steps: Vec::new(),
+            marks: Vec::new(),
+            redo_marks: Vec::new(),
+            legacy: persisted_undo,
+            legacy_redo: Vec::new(),
             caret: (0, 0),
             edited: false,
             places,
@@ -733,6 +816,25 @@ impl Editor {
                 out.extend_from_slice(part);
             }
         }
+        // A step still open (typing goes on) is kept as far as it has got.
+        let now = self.crdt.frontiers();
+        let mut steps: Vec<(Vec<u8>, Vec<u8>)> = self
+            .legacy
+            .iter()
+            .chain(self.marks.iter())
+            .map(|m| {
+                let after = if m.after.is_empty() { &now } else { &m.after };
+                (m.before.clone(), after.clone())
+            })
+            .collect();
+        steps.drain(..steps.len().saturating_sub(KEPT_STEPS));
+        let kept = Kept {
+            undo: steps,
+            lineage: self.lineage,
+        };
+        let undo = serde_json::to_vec(&kept).unwrap_or_default();
+        out.extend_from_slice(&(undo.len() as u32).to_le_bytes());
+        out.extend_from_slice(&undo);
         out.extend_from_slice(&body);
         out
     }
@@ -778,11 +880,11 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.undo.can_undo() || self.group.is_some()
+        self.undo.can_undo() || self.group.is_some() || !self.legacy.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.undo.can_redo()
+        self.undo.can_redo() || !self.legacy_redo.is_empty()
     }
 
     /// Characters in paragraph `flat`'s layout text.
@@ -1146,13 +1248,21 @@ impl Editor {
 
     pub fn undo(&mut self) -> Outcome {
         self.end_group();
-        let before = self.undo.can_undo();
-        if !before || !self.undo.undo().unwrap_or(false) {
+        if !self.undo.can_undo() {
+            return match self.legacy.last().cloned() {
+                Some(m) => self.undo_persisted(m, true),
+                None => self.refuse("nothing to undo"),
+            };
+        }
+        if !self.undo.undo().unwrap_or(false) {
             return self.refuse("nothing to undo");
         }
         let step = self.undo_steps.pop();
         if let Some(s) = step {
             self.redo_steps.push(s);
+        }
+        if let Some(m) = self.marks.pop() {
+            self.redo_marks.push(m);
         }
         let hint = self.sync();
         let caret = step.map_or(self.caret, |s| s.0);
@@ -1161,15 +1271,60 @@ impl Editor {
 
     pub fn redo(&mut self) -> Outcome {
         self.end_group();
-        if !self.undo.can_redo() || !self.undo.redo().unwrap_or(false) {
+        if !self.undo.can_redo() {
+            return match self.legacy_redo.last().cloned() {
+                Some(m) => self.undo_persisted(m, false),
+                None => self.refuse("nothing to redo"),
+            };
+        }
+        if !self.undo.redo().unwrap_or(false) {
             return self.refuse("nothing to redo");
         }
         let step = self.redo_steps.pop();
         if let Some(s) = step {
             self.undo_steps.push(s);
         }
+        if let Some(m) = self.redo_marks.pop() {
+            self.marks.push(m);
+        }
         let hint = self.sync();
         let caret = step.map_or(self.caret, |s| s.1);
+        self.finish(hint, true, caret)
+    }
+
+    /// Undo (or redo) a step from before the snapshot the document was
+    /// opened from. Loro's `UndoManager` can't be saved, so the step is
+    /// two versions of the document, and undoing it puts the document back
+    /// as it was before. That is only the step's own change while nothing
+    /// else happened since: the document must now be what it was right
+    /// after the step (redo: right before it). If it isn't (someone else
+    /// edited, in this session or since), nothing is changed and the
+    /// persisted steps are dropped, so an undo can never take back anyone
+    /// else's work.
+    fn undo_persisted(&mut self, m: Mark, undo: bool) -> Outcome {
+        let (from, to) = if undo {
+            (&m.after, &m.before)
+        } else {
+            (&m.before, &m.after)
+        };
+        let now = self.crdt.frontiers();
+        if !self.crdt.same_at(&now, from) {
+            self.legacy.clear();
+            self.legacy_redo.clear();
+            return self.refuse("the document changed since; the earlier steps can't be undone");
+        }
+        if self.crdt.revert_to(to, PERSISTED_ORIGIN).is_err() {
+            return self.refuse("nothing to undo");
+        }
+        if undo {
+            self.legacy.pop();
+            self.legacy_redo.push(m);
+        } else {
+            self.legacy_redo.pop();
+            self.legacy.push(m);
+        }
+        let hint = self.sync();
+        let caret = self.caret;
         self.finish(hint, true, caret)
     }
 
@@ -1987,6 +2142,16 @@ impl Editor {
                 let _ = self.undo.group_start();
                 self.undo_steps.push((caret, caret));
                 self.redo_steps.clear();
+                let before = self.crdt.frontiers();
+                self.marks.push(Mark {
+                    before,
+                    after: Vec::new(),
+                });
+                if self.marks.len() > KEPT_STEPS {
+                    self.marks.remove(0);
+                }
+                self.redo_marks.clear();
+                self.legacy_redo.clear();
                 self.group = Some(Group { kind, last: now });
             }
         }
@@ -1996,6 +2161,10 @@ impl Editor {
         if self.group.take().is_some() {
             self.crdt.commit();
             self.undo.group_end();
+            let after = self.crdt.frontiers();
+            if let Some(m) = self.marks.last_mut() {
+                m.after = after;
+            }
         }
     }
 
