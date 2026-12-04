@@ -2273,7 +2273,7 @@ button:disabled {
 /* Floating pictures: the bar over a selected picture, its placement menu, the
    ghost while one is dragged, the layer in front of the text and the anchors
    (chips) of floats. The chips are screen only: print.css hides them. */
-.overlay .pic-bar {
+.pic-bar {
   position: absolute;
   z-index: 3;
   display: flex;
@@ -2285,7 +2285,7 @@ button:disabled {
   box-shadow: var(--sk-shadow-overlay);
   pointer-events: auto;
 }
-.overlay .pic-bar[hidden] {
+.pic-bar[hidden] {
   display: none;
 }
 .pic-place {
@@ -2344,7 +2344,6 @@ button:disabled {
   cursor: pointer;
   user-select: none;
 }
-.app[data-anchors="off"] .anchor-layer,
 [data-anchors="off"] .anchor-layer {
   display: none;
 }

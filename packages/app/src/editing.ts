@@ -172,7 +172,7 @@ export class Editing {
     )
     this.picBar = new PictureBar(
       host.scope,
-      host.overlay,
+      host.overlay.parentElement ?? host.overlay,
       (c) => this.placePicture(c, performance.now()),
       () => this.focus(),
     )

@@ -4,8 +4,9 @@
 
 import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
-import type { Browser } from '@playwright/test'
+import type { Browser, Locator, Page } from '@playwright/test'
 import { type Relay, startRelay } from '../../app/e2e/fixtures/relay.mjs'
+import { png } from '../../app/e2e/pics'
 import { DOCX, entry, expect, Host, MOD, test } from './fixtures'
 
 test.describe('mount', () => {
@@ -944,5 +945,115 @@ test.describe('co-editing through options.collab', () => {
     await anna.page.waitForTimeout(500)
     expect(anna.host.errors).toEqual([])
     await anna.context.close()
+  })
+})
+
+test.describe('pictures', () => {
+  const FILE = { name: 'billede.png', mimeType: 'image/png', buffer: png(192, 96) }
+
+  /** Indsæt › Billede… in the editor mounted in `root`, then leave the alt panel. */
+  async function insert(page: Page, root: Locator): Promise<void> {
+    await root.locator('[id$="insert-btn"]').click()
+    const chooser = page.waitForEvent('filechooser')
+    await root.locator('[id$="insert-menu"]').getByRole('menuitem', { name: 'Billede…' }).click()
+    await (await chooser).setFiles(FILE)
+    await root.locator('[id$="alt-cancel"]').click()
+    await expect(root.locator('.flow img')).toHaveCount(1)
+  }
+
+  test('a picture is copied from one editor into another, with its chip and rule', async ({
+    host,
+    page,
+  }) => {
+    await host.open()
+    await page.evaluate(() => {
+      const el = document.createElement('div')
+      el.id = 'second'
+      el.style.height = '500px'
+      document.body.append(el)
+    })
+    await host.mount()
+    await page.evaluate(async () => {
+      const f = await window.birk.file('files/odt/danish-municipal-letter.odt')
+      const mod = await window.birk.load()
+      ;(window as unknown as { second: unknown }).second = await (
+        mod as { mount: (e: HTMLElement, o: object) => Promise<unknown> }
+      ).mount(document.getElementById('second') as HTMLElement, {
+        file: f,
+        locale: 'da',
+        assetBase: window.birk.base,
+        save: async () => {},
+      })
+    })
+    const first = page.locator('.skriv-root').first()
+    const second = page.locator('#second .skriv-root')
+    await host.caretAtEndOfText()
+    await insert(page, first)
+    // Select the picture's character (the caret is after it) and copy.
+    await page.keyboard.press('Shift+ArrowLeft')
+    const clip = await first.locator('.flow').evaluate((flow) => {
+      const dt = new DataTransfer()
+      flow.dispatchEvent(
+        new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }),
+      )
+      return {
+        text: dt.getData('text/plain'),
+        skriv: dt.getData('application/x-skriv'),
+        html: dt.getData('text/html'),
+      }
+    })
+    expect(clip.text).toMatch(/%fig\{.*\}/)
+    expect(clip.html).toContain('<img')
+    expect(clip.skriv).not.toBe('')
+    // Paste into the second editor.
+    const before = await second.locator('.flow img').count()
+    await second.locator('.flow p', { hasText: /\S{4}/ }).first().click()
+    await second.locator('.flow').evaluate((flow, c) => {
+      const dt = new DataTransfer()
+      dt.setData('text/plain', c.text)
+      dt.setData('application/x-skriv', c.skriv)
+      flow.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
+      )
+    }, clip)
+    await expect(second.locator('.flow img')).toHaveCount(before + 1)
+    await expect(second.locator('.anchor-chip')).toHaveCount(1)
+    // Ids stay unique across the two editors.
+    const ids = await page.locator('.skriv-root [id]').evaluateAll((l) => l.map((e) => e.id))
+    expect(new Set(ids).size).toBe(ids.length)
+    await page.evaluate(() =>
+      (window as unknown as { second: { destroy(): void } }).second.destroy(),
+    )
+    expect(host.errors).toEqual([])
+  })
+
+  test('read-only: no placement bar, no menu, no nudge, no delete', async ({ host, page }) => {
+    await host.open()
+    await host.mount()
+    await host.caretAtEndOfText()
+    await insert(page, host.root)
+    await page.evaluate(() => window.birk.handle?.setReadOnly(true))
+    const img = host.root.locator('.flow img')
+    const b = await img.boundingBox()
+    if (!b) throw new Error('not drawn')
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+    await expect(host.root.locator('.pic-bar')).toBeHidden()
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { button: 'right' })
+    await expect(host.root.locator('.pic-menu')).toBeHidden()
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Delete')
+    await expect(img).toHaveCount(1)
+    expect(host.errors).toEqual([])
+  })
+
+  test('destroy removes the bar, the menu and the chips', async ({ host, page }) => {
+    await host.open()
+    await host.mount()
+    await host.caretAtEndOfText()
+    await insert(page, host.root)
+    await expect(host.root.locator('.anchor-chip')).toHaveCount(1)
+    await page.evaluate(() => window.birk.handle?.destroy())
+    expect(await page.locator('.pic-bar, .pic-menu, .anchor-chip, .pic-ghost').count()).toBe(0)
+    expect(host.errors).toEqual([])
   })
 })

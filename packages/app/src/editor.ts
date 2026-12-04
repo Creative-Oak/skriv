@@ -2137,8 +2137,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     ui.toggleAnchors.addEventListener('click', () => {
       const on = ui.toggleAnchors.getAttribute('aria-pressed') !== 'true'
       ui.toggleAnchors.setAttribute('aria-pressed', `${on}`)
-      if (on) delete root.dataset.anchors
-      else root.dataset.anchors = 'off'
+      if (on) delete ui.doc.dataset.anchors
+      else ui.doc.dataset.anchors = 'off'
     })
 
     // ------------------------------------------------------------- outline
