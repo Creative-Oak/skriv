@@ -512,6 +512,158 @@ impl W<'_> {
     }
 
     pub(super) fn inlines(&mut self, v: &[Inline], rs: &RunCtx, out: &mut String) {
+        if let Some(b) = self.bracket_targets(v) {
+            return self.inlines_plain(&b, rs, out);
+        }
+        self.inlines_plain(v, rs, out)
+    }
+
+    /// The inlines with the bookmarks Word's REF fields point at put in:
+    /// round a caption's label and number (`_Ref…`) and round the number
+    /// alone, so a reference can show either. None when nothing in `v` is
+    /// the target of a reference.
+    fn bracket_targets(&self, v: &[Inline]) -> Option<Vec<Inline>> {
+        let targeted = |i: &Inline| match i {
+            Inline::Field(f) => {
+                f.name == "text:sequence"
+                    && f.attrs
+                        .get("text:ref-name")
+                        .is_some_and(|n| self.ref_targets.contains(n))
+            }
+            _ => false,
+        };
+        if !v.iter().any(targeted) {
+            return None;
+        }
+        let mark = |kind: MarkKind, name: &str| {
+            Inline::Bookmark(skriv_model::Mark {
+                meta: skriv_model::NodeMeta::new(),
+                name: match kind {
+                    MarkKind::Start => "text:bookmark-start",
+                    MarkKind::End => "text:bookmark-end",
+                    MarkKind::Point => "text:bookmark",
+                }
+                .into(),
+                kind,
+                attrs: skriv_model::Attrs::from([("text:name", name)]),
+            })
+        };
+        let mut out: Vec<Inline> = Vec::new();
+        for i in v {
+            if !targeted(i) {
+                out.push(i.clone());
+                continue;
+            }
+            let Inline::Field(f) = i else { continue };
+            let target = f.attrs.get("text:ref-name").unwrap_or("");
+            let (all, num) = (ref_bookmark(target, ""), ref_bookmark(target, "n"));
+            // The label: the last word of the text before the number.
+            let mut at = out.len();
+            if let Some(Inline::Text(t)) = out.last() {
+                let body = t.text.trim_end();
+                let cut = body
+                    .rfind(char::is_whitespace)
+                    .map_or(0, |k| k + body[k..].chars().next().map_or(1, char::len_utf8));
+                if !body.is_empty() && cut < t.text.len() {
+                    let mut head = t.clone();
+                    let mut label = t.clone();
+                    head.text = t.text[..cut].to_owned();
+                    label.text = t.text[cut..].to_owned();
+                    out.pop();
+                    if !head.text.is_empty() {
+                        out.push(Inline::Text(head));
+                    }
+                    at = out.len();
+                    out.push(Inline::Text(label));
+                }
+            }
+            out.insert(at, mark(MarkKind::Start, &all));
+            out.push(mark(MarkKind::Start, &num));
+            out.push(i.clone());
+            out.push(mark(MarkKind::End, &num));
+            out.push(mark(MarkKind::End, &all));
+        }
+        Some(out)
+    }
+
+    /// The complex field `instr` with `shown` as its cached result.
+    fn complex_field(&mut self, instr: &str, shown: &str, rs: &RunCtx, out: &mut String) {
+        let mut i = String::from("<w:instrText xml:space=\"preserve\">");
+        dom::esc_text(instr, &mut i);
+        i.push_str("</w:instrText>");
+        let mut t = String::from("<w:t xml:space=\"preserve\">");
+        dom::esc_text(shown, &mut t);
+        t.push_str("</w:t>");
+        for x in [
+            "<w:fldChar w:fldCharType=\"begin\"/>".to_owned(),
+            i,
+            "<w:fldChar w:fldCharType=\"separate\"/>".to_owned(),
+            t,
+            "<w:fldChar w:fldCharType=\"end\"/>".to_owned(),
+        ] {
+            self.run(rs, &x, out);
+        }
+    }
+
+    /// `SEQ`, `REF`, `PAGEREF` and `NOTEREF` for the fields of numbered
+    /// captions and cross-references. Word writes the number of a caption as
+    /// a simple field and a cross-reference as a complex one.
+    fn xref_field(&mut self, f: &skriv_model::Field, shown: &str, rs: &RunCtx, out: &mut String) -> bool {
+        if f.name == "text:sequence" {
+            let name = f.attrs.get("text:name").unwrap_or("Figure");
+            let fmt = match f.attrs.get("style:num-format") {
+                Some("I") => "ROMAN",
+                Some("i") => "roman",
+                Some("A") => "ALPHABETIC",
+                Some("a") => "alphabetic",
+                _ => "ARABIC",
+            };
+            out.push_str(&format!(
+                "<w:fldSimple w:instr=\" SEQ {} \\* {fmt} \">",
+                dom::attr(name)
+            ));
+            let mut x = String::from("<w:rPr><w:noProof/></w:rPr><w:t>");
+            dom::esc_text(shown, &mut x);
+            x.push_str("</w:t>");
+            out.push_str(&format!("<w:r>{x}</w:r>"));
+            out.push_str("</w:fldSimple>");
+            return true;
+        }
+        let (Some(target), Some(format)) = (
+            f.attrs.get("text:ref-name"),
+            f.attrs.get("text:reference-format"),
+        ) else {
+            return false;
+        };
+        let (bm, switch) = match f.name.as_str() {
+            "text:sequence-ref" => match format {
+                "value" | "number" | "number-no-superior" | "number-all-superior" | "chapter" => {
+                    (ref_bookmark(target, "n"), "")
+                }
+                _ => (ref_bookmark(target, ""), ""),
+            },
+            "text:note-ref" => (ref_bookmark(target, ""), ""),
+            "text:bookmark-ref" | "text:reference-ref" => (
+                target.to_owned(),
+                match format {
+                    "number" | "number-no-superior" | "number-all-superior" | "chapter" => " \\r",
+                    _ => "",
+                },
+            ),
+            _ => return false,
+        };
+        let word = match (f.name.as_str(), format) {
+            (_, "page") => "PAGEREF",
+            ("text:note-ref", _) => "NOTEREF",
+            _ => "REF",
+        };
+        let dir = if format == "direction" { " \\p" } else { "" };
+        let instr = format!(" {word} {bm}{switch}{dir} \\h ");
+        self.complex_field(&instr, shown, rs, out);
+        true
+    }
+
+    fn inlines_plain(&mut self, v: &[Inline], rs: &RunCtx, out: &mut String) {
         let mut acc = RunAcc {
             del: self.in_del,
             ..Default::default()
@@ -596,6 +748,8 @@ impl W<'_> {
                             self.run(rs, &x, out);
                             out.push_str("</w:fldSimple>");
                         }
+                        FieldKind::Sequence | FieldKind::Reference
+                            if self.xref_field(f, &disp, rs, out) => {}
                         _ => self.inlines(&f.display, rs, out),
                     }
                 }
@@ -648,9 +802,24 @@ impl W<'_> {
                         ("w:footnoteReference", "Footnote_20_Symbol")
                     };
                     let rid = self.style_id(sty, None);
+                    // A note a reference points at is bookmarked, as Word does.
+                    let bm = n
+                        .id()
+                        .filter(|i| self.ref_targets.contains(*i))
+                        .map(|i| ref_bookmark(i, ""));
+                    if let Some(b) = &bm {
+                        let bid = self.bookmark_id(b);
+                        out.push_str(&format!(
+                            "<w:bookmarkStart w:id=\"{bid}\" w:name=\"{b}\"/>"
+                        ));
+                    }
                     out.push_str(&format!(
                         "<w:r><w:rPr><w:rStyle w:val=\"{rid}\"/></w:rPr><{tag} w:id=\"{id}\"/></w:r>"
                     ));
+                    if let Some(b) = &bm {
+                        let bid = self.bookmark_id(b);
+                        out.push_str(&format!("<w:bookmarkEnd w:id=\"{bid}\"/>"));
+                    }
                 }
                 Inline::Frame(f) => {
                     flush!();
@@ -1025,7 +1194,26 @@ impl W<'_> {
     fn text_box(&mut self, f: &Frame, tb: &TextBox) -> String {
         let (w, h) = f.size();
         let cx = w.and_then(len_to_emu).unwrap_or(1_800_000).max(1);
-        let cy = h.and_then(len_to_emu).unwrap_or(720_000).max(1);
+        // A box with no height of its own (a caption frame grows with its
+        // text) is as high as the pictures in it and a line or two; Word and
+        // LibreOffice grow it to its text (`spAutoFit`).
+        let grows = h.is_none();
+        let nested = {
+            let mut m = 0i64;
+            skriv_model::visit_inlines(&tb.blocks, &mut |i| {
+                if let Inline::Frame(n) = i
+                    && let (_, Some(nh)) = n.size()
+                    && let Some(e) = len_to_emu(nh)
+                {
+                    m = m.max(e);
+                }
+            });
+            m
+        };
+        let cy = h
+            .and_then(len_to_emu)
+            .unwrap_or(if nested > 0 { nested + 457_200 } else { 720_000 })
+            .max(1);
         self.doc_pr += 1;
         let id = self.doc_pr;
         let name = f.attrs.get("draw:name").unwrap_or("Tekstboks");
@@ -1055,8 +1243,8 @@ impl W<'_> {
             inner.push_str("<w:p/>");
         }
         let graphic = format!(
-            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}{}</wps:spPr><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx><wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" bIns=\"{b}\" anchor=\"t\" anchorCtr=\"0\"><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>",
-            look.fill, look.ln
+            "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}{}</wps:spPr><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx><wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" bIns=\"{b}\" anchor=\"t\" anchorCtr=\"0\">{}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>",
+            look.fill, look.ln, if grows { "<a:spAutoFit/>" } else { "<a:noAutofit/>" }
         );
         let drawing = self.placed_drawing(
             f,
@@ -1071,6 +1259,9 @@ impl W<'_> {
         // The fallback has its own copy of the content (pictures in it get ids of their own).
         let mut fallback = String::new();
         let _ = self.blocks(&tb.blocks, &mut fallback);
+        // Bookmarks belong to the drawing's copy; ids are unique in the part.
+        let fallback = strip_bookmarks(&fallback);
+        let mut fallback = fallback;
         if fallback.is_empty() {
             fallback.push_str("<w:p/>");
         }
@@ -1505,4 +1696,47 @@ fn frame_rotation(f: &Frame) -> f32 {
     } else {
         d
     }
+}
+
+/// The `_Ref<digits>` bookmark Word's REF field uses for `target`: one name
+/// for the label and number, another (`salt` "n") for the number alone.
+pub(crate) fn ref_bookmark(target: &str, salt: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in target.bytes().chain(salt.bytes()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    format!("_Ref{:09}", h % 1_000_000_000)
+}
+
+/// The names the document's sequence and note references point at.
+pub(crate) fn ref_targets(doc: &Document) -> std::collections::BTreeSet<String> {
+    let mut set = std::collections::BTreeSet::new();
+    skriv_model::visit_inlines(&doc.body, &mut |i| {
+        if let Inline::Field(f) = i
+            && matches!(f.name.as_str(), "text:sequence-ref" | "text:note-ref")
+            && let Some(n) = f.attrs.get("text:ref-name")
+        {
+            set.insert(n.to_owned());
+        }
+    });
+    set
+}
+
+/// `xml` without its `w:bookmarkStart` and `w:bookmarkEnd` elements.
+fn strip_bookmarks(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(at) = rest.find("<w:bookmark") {
+        out.push_str(&rest[..at]);
+        match rest[at..].find("/>") {
+            Some(end) => rest = &rest[at + end + 2..],
+            None => {
+                rest = &rest[at..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
