@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 skriv-model.workspace = true
 skriv-odf.workspace = true
+skriv-docx = { path = "../docx" }
 skriv-layout = { path = "../layout" }
 skriv-editor = { path = "../editor" }
 serde.workspace = true

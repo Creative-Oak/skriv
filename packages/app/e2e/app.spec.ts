@@ -74,7 +74,7 @@ test.describe('opening', () => {
       mimeType: 'text/plain',
       buffer: Buffer.from('hej'),
     })
-    await expect(page.locator('#error')).toContainText('er ikke en .odt-fil')
+    await expect(page.locator('#error')).toContainText('hverken en .odt- eller en .docx-fil')
   })
 })
 

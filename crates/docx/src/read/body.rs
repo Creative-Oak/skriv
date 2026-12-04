@@ -1,0 +1,1144 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The body: paragraphs, runs, fields, lists, notes and pictures
+//! (`w:p`, `w:r`, `w:numPr`, `w:footnoteReference`, `w:drawing`).
+
+use super::styles::{Kind, emit_para_props, emit_text_props};
+use super::{Comment, Ctx};
+use crate::dom::{self, Node, Out};
+use crate::names;
+use crate::pkg;
+use crate::props::{ParaProps, RunProps, emu_to_len, len_to_pt};
+
+#[derive(Default)]
+pub struct St {
+    pub prev_space: bool,
+    /// Open `text:list`s, outermost first: (numId, an item is open).
+    pub lists: Vec<(i64, bool)>,
+    /// Numberings opened before (a later list with one continues it).
+    pub seen: Vec<i64>,
+    pub pending_break: bool,
+    pub pending_master: Option<String>,
+    pub flds: Vec<Fld>,
+    /// Paragraph and run properties the table style gives its cells.
+    pub tbl: Option<(ParaProps, RunProps)>,
+}
+
+pub struct Fld {
+    instr: String,
+    in_result: bool,
+    hide_result: bool,
+    emitted: bool,
+    style: Option<String>,
+    /// Closing markup when the field ends (a hyperlink).
+    closer: Option<&'static str>,
+}
+
+enum Item {
+    Span(Option<String>, String),
+    Raw(String),
+    Break,
+}
+
+fn clear_run(a: &mut RunProps, by: &RunProps) {
+    macro_rules! c {
+        ($($f:ident),*) => {$(if by.$f.is_some() { a.$f = None; })*};
+    }
+    c!(
+        bold, italic, underline, strike, dstrike, caps, small_caps, vanish, size, color, font,
+        background, vert, lang, spacing
+    );
+}
+
+fn clear_para(a: &mut ParaProps, by: &ParaProps) {
+    macro_rules! c {
+        ($($f:ident),*) => {$(if by.$f.is_some() { a.$f = None; })*};
+    }
+    c!(
+        jc, ind_left, ind_right, ind_first, before, after, line, keep_next, keep_lines,
+        page_break_before, widow, background, outline, num, contextual
+    );
+    for i in 0..4 {
+        if by.borders[i].is_some() {
+            a.borders[i] = None;
+        }
+    }
+    if !by.tabs.is_empty() {
+        a.tabs.clear();
+    }
+}
+
+/// Split a paragraph's items at its page breaks. Returns the segments to
+/// write, whether each starts a page, and whether the next block does.
+fn split_segments(items: Vec<Item>, taken: bool) -> (Vec<Vec<Item>>, Vec<bool>, bool) {
+    let blank = |seg: &[Item]| {
+        !seg.iter().any(|i| match i {
+            Item::Span(_, x) => !x.trim().is_empty(),
+            _ => false,
+        })
+    };
+    let mut segs: Vec<Vec<Item>> = vec![Vec::new()];
+    for it in items {
+        if matches!(it, Item::Break) {
+            segs.push(Vec::new());
+        } else {
+            segs.last_mut().unwrap().push(it);
+        }
+    }
+    let mut before = vec![taken];
+    before.extend(std::iter::repeat_n(true, segs.len() - 1));
+    let mut pending = false;
+    if segs.len() > 1 {
+        if segs.iter().all(|s| blank(s)) {
+            segs.clear();
+            before.clear();
+            pending = true;
+        } else {
+            if blank(&segs[0]) {
+                let mut f = segs.remove(0);
+                before.remove(0);
+                before[0] = true;
+                f.append(&mut segs[0]);
+                segs[0] = f;
+            }
+            if segs.len() > 1 && blank(&segs[segs.len() - 1]) {
+                let l = segs.pop().unwrap();
+                before.pop();
+                pending = true;
+                segs.last_mut().unwrap().extend(l);
+            }
+        }
+    } else if blank(&segs[0]) && false {
+        // unreachable: an ordinary empty paragraph stays
+    }
+    (segs, before, pending)
+}
+
+/// `office:change-info` from a `w:ins` / `w:del`'s author and date.
+fn change_info(c: &Node) -> String {
+    let mut o = Out::new();
+    o.start("office:change-info", &[]);
+    if let Some(a) = c.attr("w:author") {
+        o.start("dc:creator", &[]);
+        o.text(a);
+        o.end("dc:creator");
+    }
+    if let Some(d) = c.attr("w:date") {
+        o.start("dc:date", &[]);
+        o.text(d.trim_end_matches('Z'));
+        o.end("dc:date");
+    }
+    o.end("office:change-info");
+    o.s
+}
+
+fn instr_kind(instr: &str) -> &str {
+    instr.split_whitespace().next().unwrap_or("")
+}
+
+impl Ctx {
+    // ------------------------------------------------------------ blocks
+
+    pub fn blocks(&mut self, st: &mut St, parent: &Node, out: &mut String) {
+        for c in &parent.children {
+            match c.name.as_str() {
+                "w:p" => self.para(st, c, out),
+                "w:tbl" => {
+                    self.close_lists(st, out);
+                    self.table(st, c, out);
+                }
+                "w:sdt" => {
+                    if let Some(sc) = c.child("w:sdtContent") {
+                        self.blocks(st, sc, out);
+                    }
+                }
+                "w:customXml" | "w:ins" | "w:moveTo" => self.blocks(st, c, out),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn close_lists(&mut self, st: &mut St, out: &mut String) {
+        while let Some((_, item)) = st.lists.pop() {
+            if item {
+                out.push_str("</text:list-item>");
+            }
+            out.push_str("</text:list>");
+        }
+    }
+
+    /// Open or close lists so a paragraph at `target` (numId, level) can go
+    /// in a new item.
+    fn set_list(&mut self, st: &mut St, target: Option<(i64, usize)>, out: &mut String) {
+        let Some((id, lvl)) = target else {
+            self.close_lists(st, out);
+            return;
+        };
+        if st.lists.first().is_some_and(|(n, _)| *n != id) {
+            self.close_lists(st, out);
+        }
+        while st.lists.len() > lvl + 1 {
+            let (_, item) = st.lists.pop().unwrap();
+            if item {
+                out.push_str("</text:list-item>");
+            }
+            out.push_str("</text:list>");
+        }
+        if st.lists.len() == lvl + 1 {
+            let top = st.lists.last_mut().unwrap();
+            if top.1 {
+                out.push_str("</text:list-item>");
+                top.1 = false;
+            }
+        } else {
+            while st.lists.len() < lvl + 1 {
+                if let Some(parent) = st.lists.last_mut()
+                    && !parent.1
+                {
+                    out.push_str("<text:list-item>");
+                    parent.1 = true;
+                }
+                let first = st.lists.is_empty();
+                if first {
+                    let cont = st.seen.contains(&id);
+                    out.push_str(&format!("<text:list text:style-name=\"LN{id}\""));
+                    if cont {
+                        out.push_str(" text:continue-numbering=\"true\"");
+                    }
+                    out.push('>');
+                    if !cont {
+                        st.seen.push(id);
+                    }
+                    self.lists_used.insert(id);
+                } else {
+                    out.push_str("<text:list>");
+                }
+                st.lists.push((id, false));
+            }
+        }
+        out.push_str("<text:list-item>");
+        st.lists.last_mut().unwrap().1 = true;
+    }
+
+    // -------------------------------------------------------- paragraphs
+
+    fn para(&mut self, st: &mut St, p: &Node, out: &mut String) {
+        let ppr = p.child("w:pPr");
+        let mut direct = ppr.map(ParaProps::from_xml).unwrap_or_default();
+        let sid = ppr
+            .and_then(|x| x.child_val("w:pStyle"))
+            .filter(|id| self.sheet.get(id).is_some_and(|s| s.kind == Kind::Paragraph))
+            .map(str::to_owned)
+            .or_else(|| self.sheet.default_of(Kind::Paragraph).map(|d| d.id.clone()));
+        let odf_style = sid
+            .as_deref()
+            .and_then(|id| self.sheet.get(id))
+            .map(|d| names::odf_name(&d.id, &d.name));
+        let style_pp = sid
+            .as_deref()
+            .map(|id| self.sheet.para_props(id))
+            .unwrap_or_default();
+
+        // Numbering: direct, else through the style, else a level linked
+        // to the style.
+        let linked = sid.as_deref().and_then(|id| self.numbering.linked_style(id));
+        let mut num = direct.num;
+        let direct_num = num.is_some();
+        if num.is_none() {
+            num = style_pp.num;
+        }
+        let list = match num {
+            Some((id, lvl)) if id > 0 => {
+                let lvl = lvl
+                    .or_else(|| linked.filter(|(n, _)| *n == id).map(|(_, l)| l))
+                    .unwrap_or(0);
+                // A level with no number (LibreOffice numbers headings this
+                // way) is no list item.
+                let visible = self
+                    .numbering
+                    .level(id, lvl)
+                    .is_none_or(|l| l.fmt != "none");
+                visible.then_some((id, lvl))
+            }
+            Some(_) => None,
+            None => linked.filter(|(n, _)| *n > 0),
+        };
+        let outline = direct
+            .outline
+            .or_else(|| sid.as_deref().and_then(|id| self.sheet.outline(id)))
+            .filter(|l| *l < 9);
+
+        // Table style defaults that the paragraph's own style does not set.
+        let mut tbl_ppr = ParaProps::default();
+        let mut run_base = RunProps::default();
+        if let Some((tp, tr)) = &st.tbl {
+            tbl_ppr = tp.clone();
+            clear_para(&mut tbl_ppr, &style_pp);
+            run_base = tr.clone();
+            if let Some(id) = sid.as_deref() {
+                clear_run(&mut run_base, &self.sheet.run_props(id));
+            }
+        }
+        direct.num = None;
+        direct.outline = None;
+        let mut props = tbl_ppr;
+        props.merge(&direct);
+
+        // List items: the list level brings its own indent; the paragraph's
+        // margin is what is left over.
+        if let Some((id, lvl)) = list {
+            let lv = self.numbering.level(id, lvl);
+            let (ll, lf) = lv
+                .as_ref()
+                .map_or((0, 0), |l| (l.ppr.ind_left.unwrap_or(0), l.ppr.ind_first.unwrap_or(0)));
+            let eff_left = direct.ind_left.or(if direct_num {
+                Some(ll)
+            } else {
+                style_pp.ind_left.or(Some(ll))
+            });
+            let eff_first = direct.ind_first.or(if direct_num {
+                Some(lf)
+            } else {
+                style_pp.ind_first.or(Some(lf))
+            });
+            props.ind_left = Some(eff_left.unwrap_or(ll) - ll);
+            props.ind_first = Some(eff_first.unwrap_or(lf) - lf);
+        }
+
+        if let Some(pp) = ppr {
+            if pp.child("w:pPrChange").is_some() {
+                self.note("tracked changes: formatting changes are not tracked; the formatting is shown as it stands");
+            }
+            if pp.child("w:rPr").is_some_and(|r| r.child("w:ins").is_some() || r.child("w:del").is_some()) {
+                self.note("tracked changes: inserted or deleted paragraph marks are not tracked");
+            }
+        }
+        st.prev_space = true;
+        let mut items: Vec<Item> = Vec::new();
+        let rbase = run_base;
+        self.items(st, p, &mut items, &rbase);
+
+        // Page breaks inside the paragraph: a break at the very start
+        // belongs to the paragraph, one at the very end to whatever comes
+        // next, one in the middle splits it. A paragraph that held nothing
+        // but a break is dropped.
+        let section_end = ppr.and_then(|x| x.child("w:sectPr")).is_some();
+        let taken = st.pending_break;
+        st.pending_break = false;
+        let (segs, breaks_before, pending_after) = split_segments(items, taken);
+        st.pending_break = pending_after;
+        let master = if segs.is_empty() {
+            None
+        } else {
+            st.pending_master.take()
+        };
+        if !segs.is_empty() {
+            self.set_list(st, list.map(|(id, l)| (id, l as usize)), out);
+        }
+        let _ = section_end;
+        for (k, seg) in segs.into_iter().enumerate() {
+            let mut pp = props.clone();
+            if breaks_before.get(k).copied().unwrap_or(false) {
+                pp.page_break_before = Some(true);
+            }
+            let mut body = Out::new();
+            emit_para_props(&pp, &mut body);
+            let mut attrs: Vec<(&str, &str)> = Vec::new();
+            if let Some(par) = &odf_style {
+                attrs.push(("style:parent-style-name", par));
+            }
+            let m = if k == 0 { master.clone() } else { None };
+            if let Some(m) = &m {
+                attrs.push(("style:master-page-name", m));
+            }
+            let style = if body.s.is_empty() && m.is_none() {
+                odf_style.clone()
+            } else {
+                Some(self.auto_style("paragraph", "P", &attrs, &body.s))
+            };
+            let mut o = String::new();
+            let tag = match outline {
+                Some(l) => format!("text:h text:outline-level=\"{}\"", l + 1),
+                None => "text:p".to_owned(),
+            };
+            let close = if outline.is_some() { "text:h" } else { "text:p" };
+            o.push('<');
+            o.push_str(&tag);
+            if let Some(s) = &style {
+                o.push_str(&format!(" text:style-name=\"{}\"", dom::attr(s)));
+            }
+            o.push('>');
+            o.push_str(&coalesce(seg));
+            o.push_str(&format!("</{close}>"));
+            out.push_str(&o);
+        }
+        if let Some(sp) = ppr.and_then(|x| x.child("w:sectPr")) {
+            let _ = sp;
+            self.next_section += 1;
+            if let Some(s) = self.sections.get(self.next_section)
+                && s.new_page
+            {
+                st.pending_master = Some(s.master.clone());
+            }
+        }
+    }
+
+    // ------------------------------------------------------ paragraph content
+
+    fn change_id(&mut self) -> String {
+        format!("ct{}", self.next("ct"))
+    }
+
+    fn run_style(&mut self, rpr: Option<&Node>, base: &RunProps) -> Option<String> {
+        let rstyle = rpr
+            .and_then(|r| r.child_val("w:rStyle"))
+            .and_then(|id| self.sheet.get(id))
+            .filter(|s| s.kind == Kind::Character)
+            .map(|s| names::odf_name(&s.id, &s.name));
+        let mut rp = base.clone();
+        if let Some(r) = rpr {
+            rp.merge(&RunProps::from_xml(r));
+        }
+        if let Some(f) = &rp.font {
+            self.font(f);
+        }
+        if rp.is_empty() && rstyle.is_none() {
+            return None;
+        }
+        let mut body = Out::new();
+        emit_text_props(&rp, &mut body);
+        let mut attrs: Vec<(&str, &str)> = Vec::new();
+        if let Some(p) = &rstyle {
+            attrs.push(("style:parent-style-name", p));
+        }
+        Some(self.auto_style("text", "T", &attrs, &body.s))
+    }
+
+    fn items(&mut self, st: &mut St, parent: &Node, items: &mut Vec<Item>, base: &RunProps) {
+        for c in &parent.children {
+            match c.name.as_str() {
+                "w:r" => self.run(st, c, items, base),
+                "w:hyperlink" => {
+                    let href = if let Some(id) = c.attr("r:id") {
+                        self.rel(id).map(|r| r.target.clone())
+                    } else {
+                        c.attr("w:anchor").map(|a| format!("#{a}"))
+                    };
+                    match href {
+                        Some(h) => {
+                            items.push(Item::Raw(format!(
+                                "<text:a xlink:type=\"simple\" xlink:href=\"{}\">",
+                                dom::attr(&h)
+                            )));
+                            self.items(st, c, items, base);
+                            items.push(Item::Raw("</text:a>".into()));
+                        }
+                        None => self.items(st, c, items, base),
+                    }
+                }
+                "w:fldSimple" => {
+                    let instr = c.attr("w:instr").unwrap_or("").to_owned();
+                    match instr_kind(&instr) {
+                        "PAGE" | "NUMPAGES" => {
+                            let style = c
+                                .child("w:r")
+                                .and_then(|r| self.run_style(r.child("w:rPr"), base));
+                            items.push(Item::Span(style, field_xml(&instr)));
+                        }
+                        "HYPERLINK" => {
+                            let href = hyperlink_target(&instr);
+                            items.push(Item::Raw(format!(
+                                "<text:a xlink:type=\"simple\" xlink:href=\"{}\">",
+                                dom::attr(&href)
+                            )));
+                            self.items(st, c, items, base);
+                            items.push(Item::Raw("</text:a>".into()));
+                        }
+                        _ => self.items(st, c, items, base),
+                    }
+                }
+                "w:ins" | "w:moveTo" if self.scope == 0 => {
+                    let mut inner = Vec::new();
+                    self.items(st, c, &mut inner, base);
+                    if inner.is_empty() {
+                        continue;
+                    }
+                    let id = self.change_id();
+                    let info = change_info(c);
+                    self.changes.push(format!(
+                        "<text:changed-region text:id=\"{id}\" xml:id=\"{id}\"><text:insertion>{info}</text:insertion></text:changed-region>"
+                    ));
+                    items.push(Item::Raw(format!("<text:change-start text:change-id=\"{id}\"/>")));
+                    items.extend(inner);
+                    items.push(Item::Raw(format!("<text:change-end text:change-id=\"{id}\"/>")));
+                }
+                "w:del" | "w:moveFrom" if self.scope == 0 => {
+                    // The deleted text lives inside the change record, as
+                    // ODF has it; the flow keeps a point mark where it was.
+                    let saved = st.prev_space;
+                    st.prev_space = true;
+                    let mut inner = Vec::new();
+                    self.items(st, c, &mut inner, base);
+                    st.prev_space = saved;
+                    if inner.is_empty() {
+                        continue;
+                    }
+                    let id = self.change_id();
+                    let info = change_info(c);
+                    let body = coalesce(inner);
+                    self.changes.push(format!(
+                        "<text:changed-region text:id=\"{id}\" xml:id=\"{id}\"><text:deletion>{info}<text:p>{body}</text:p></text:deletion></text:changed-region>"
+                    ));
+                    items.push(Item::Raw(format!("<text:change text:change-id=\"{id}\"/>")));
+                }
+                "w:ins" | "w:moveTo" | "w:smartTag" | "w:customXml" | "w:sdtContent" => {
+                    if c.name == "w:ins" {
+                        self.note("tracked changes: insertions in headers and footers are shown as ordinary text");
+                    }
+                    self.items(st, c, items, base)
+                }
+                "w:sdt" => {
+                    if let Some(sc) = c.child("w:sdtContent") {
+                        self.items(st, sc, items, base);
+                    }
+                }
+                "w:del" | "w:moveFrom" => {
+                    self.note("tracked changes: deletions in headers and footers are dropped");
+                }
+                "w:bookmarkStart" => {
+                    if let (Some(id), Some(name)) = (c.attr("w:id"), c.attr("w:name"))
+                        && name != "_GoBack"
+                    {
+                        self.bookmarks.insert(id.to_owned(), name.to_owned());
+                        items.push(Item::Raw(format!(
+                            "<text:bookmark-start text:name=\"{}\"/>",
+                            dom::attr(name)
+                        )));
+                    }
+                }
+                "w:bookmarkEnd" => {
+                    if let Some(id) = c.attr("w:id")
+                        && let Some(name) = self.bookmarks.get(id)
+                    {
+                        items.push(Item::Raw(format!(
+                            "<text:bookmark-end text:name=\"{}\"/>",
+                            dom::attr(name)
+                        )));
+                    }
+                }
+                "w:commentRangeStart" => {
+                    if let Some(id) = c.int("w:id") {
+                        self.comment_start(st, id, items);
+                    }
+                }
+                "w:commentRangeEnd" => {
+                    if let Some(id) = c.int("w:id")
+                        && self.comments_done.contains(&id)
+                        && self.comment_ended.insert(id)
+                    {
+                        items.push(Item::Raw(format!(
+                            "<office:annotation-end office:name=\"cmt{id}\"/>"
+                        )));
+                    }
+                }
+                "mc:AlternateContent" => {
+                    let pick = c
+                        .child("mc:Choice")
+                        .filter(|ch| ch.find("w:drawing").is_some() || ch.find("wp:inline").is_some() || ch.find("wp:anchor").is_some() || ch.find("w:r").is_some())
+                        .or_else(|| c.child("mc:Fallback"));
+                    if let Some(p) = pick {
+                        self.items(st, p, items, base);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn comment_start(&mut self, st: &mut St, id: i64, items: &mut Vec<Item>) {
+        if self.comments_done.contains(&id) {
+            return;
+        }
+        let Some(Comment { node }) = self.comments.get(&id).cloned() else {
+            return;
+        };
+        self.comments_done.insert(id);
+        let mut o = Out::new();
+        o.start("office:annotation", &[("office:name", &format!("cmt{id}"))]);
+        if let Some(a) = node.attr("w:author") {
+            o.start("dc:creator", &[]);
+            o.text(a);
+            o.end("dc:creator");
+        }
+        if let Some(d) = node.attr("w:date") {
+            o.start("dc:date", &[]);
+            o.text(d.trim_end_matches('Z'));
+            o.end("dc:date");
+        }
+        if let Some(i) = node.attr("w:initials") {
+            o.start("meta:creator-initials", &[]);
+            o.text(i);
+            o.end("meta:creator-initials");
+        }
+        let mut inner = St::default();
+        let mut body = String::new();
+        let saved = st.prev_space;
+        self.blocks(&mut inner, &node, &mut body);
+        self.close_lists(&mut inner, &mut body);
+        st.prev_space = saved;
+        o.raw(&body);
+        o.end("office:annotation");
+        items.push(Item::Raw(o.s));
+    }
+
+    fn text(&mut self, st: &mut St, s: &str, buf: &mut String) {
+        let mut extra = 0usize;
+        let flush = |extra: &mut usize, buf: &mut String| {
+            match *extra {
+                0 => {}
+                1 => buf.push_str("<text:s/>"),
+                n => buf.push_str(&format!("<text:s text:c=\"{n}\"/>")),
+            }
+            *extra = 0;
+        };
+        for ch in s.chars() {
+            match ch {
+                ' ' | '\n' | '\r' => {
+                    if st.prev_space {
+                        extra += 1;
+                    } else {
+                        buf.push(' ');
+                        st.prev_space = true;
+                    }
+                }
+                '\t' => {
+                    flush(&mut extra, buf);
+                    buf.push_str("<text:tab/>");
+                    st.prev_space = true;
+                }
+                c => {
+                    flush(&mut extra, buf);
+                    dom::esc_text(&c.to_string(), buf);
+                    st.prev_space = false;
+                }
+            }
+        }
+        flush(&mut extra, buf);
+    }
+
+    fn hidden(st: &St) -> bool {
+        st.flds.iter().any(|f| !f.in_result || f.hide_result)
+    }
+
+    fn run(&mut self, st: &mut St, r: &Node, items: &mut Vec<Item>, base: &RunProps) {
+        if r.child("w:rPr").is_some_and(|x| x.child("w:rPrChange").is_some()) {
+            self.note("tracked changes: formatting changes are not tracked; the formatting is shown as it stands");
+        }
+        let style = self.run_style(r.child("w:rPr"), base);
+        let mut buf = String::new();
+        macro_rules! flush {
+            () => {
+                if !buf.is_empty() {
+                    items.push(Item::Span(style.clone(), std::mem::take(&mut buf)));
+                }
+            };
+        }
+        for c in &r.children {
+            match c.name.as_str() {
+                "w:t" | "w:delText" => {
+                    if !Self::hidden(st) {
+                        let t = c.all_text();
+                        self.text(st, &t, &mut buf);
+                    }
+                }
+                "w:instrText" => {
+                    if let Some(f) = st.flds.last_mut()
+                        && !f.in_result
+                    {
+                        f.instr.push_str(&c.all_text());
+                    }
+                }
+                "w:tab" | "w:ptab" => {
+                    if !Self::hidden(st) {
+                        buf.push_str("<text:tab/>");
+                        st.prev_space = true;
+                    }
+                }
+                "w:br" | "w:cr" => {
+                    if Self::hidden(st) {
+                        continue;
+                    }
+                    // A column break ends the page here: columns are not modelled.
+                    if c.name == "w:br" && matches!(c.attr("w:type"), Some("page" | "column")) {
+                        flush!();
+                        items.push(Item::Break);
+                    } else {
+                        buf.push_str("<text:line-break/>");
+                        st.prev_space = true;
+                    }
+                }
+                "w:noBreakHyphen" => {
+                    if !Self::hidden(st) {
+                        buf.push('\u{2011}');
+                        st.prev_space = false;
+                    }
+                }
+                "w:softHyphen" => {
+                    if !Self::hidden(st) {
+                        buf.push('\u{00AD}');
+                    }
+                }
+                "w:sym" => {
+                    if !Self::hidden(st)
+                        && let Some(ch) = c
+                            .attr("w:char")
+                            .and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+                            .and_then(char::from_u32)
+                    {
+                        dom::esc_text(&ch.to_string(), &mut buf);
+                        st.prev_space = false;
+                    }
+                }
+                "w:drawing" => {
+                    if !Self::hidden(st)
+                        && let Some(x) = self.drawing(c)
+                    {
+                        buf.push_str(&x);
+                        st.prev_space = false;
+                    }
+                }
+                "w:pict" => {
+                    if !Self::hidden(st)
+                        && let Some(x) = self.pict(c)
+                    {
+                        buf.push_str(&x);
+                        st.prev_space = false;
+                    }
+                }
+                "mc:AlternateContent" => {
+                    let pick = c
+                        .child("mc:Choice")
+                        .filter(|ch| ch.find("a:blip").is_some())
+                        .or_else(|| c.child("mc:Fallback"));
+                    if let Some(p) = pick {
+                        for d in p.children.iter() {
+                            let x = match d.name.as_str() {
+                                "w:drawing" => self.drawing(d),
+                                "w:pict" => self.pict(d),
+                                _ => None,
+                            };
+                            if let Some(x) = x {
+                                buf.push_str(&x);
+                            }
+                        }
+                    }
+                }
+                "w:footnoteReference" | "w:endnoteReference" => {
+                    if !Self::hidden(st)
+                        && let Some(x) = self.note_ref(c)
+                    {
+                        buf.push_str(&x);
+                        st.prev_space = false;
+                    }
+                }
+                "w:commentReference" => {
+                    if let Some(id) = c.int("w:id") {
+                        flush!();
+                        self.comment_start(st, id, items);
+                        if self.comments_done.contains(&id) && self.comment_ended.insert(id) {
+                            items.push(Item::Raw(format!(
+                                "<office:annotation-end office:name=\"cmt{id}\"/>"
+                            )));
+                        }
+                    }
+                }
+                "w:fldChar" => {
+                    match c.attr("w:fldCharType") {
+                        Some("begin") => st.flds.push(Fld {
+                            instr: String::new(),
+                            in_result: false,
+                            hide_result: false,
+                            emitted: false,
+                            style: style.clone(),
+                            closer: None,
+                        }),
+                        Some("separate") => {
+                            let mut open: Option<String> = None;
+                            if let Some(f) = st.flds.last_mut() {
+                                f.in_result = true;
+                                match instr_kind(&f.instr) {
+                                    "PAGE" | "NUMPAGES" => {
+                                        let x = field_xml(&f.instr);
+                                        f.hide_result = true;
+                                        f.emitted = true;
+                                        let fs = f.style.clone();
+                                        flush!();
+                                        items.push(Item::Span(fs, x));
+                                    }
+                                    "HYPERLINK" => {
+                                        open = Some(hyperlink_target(&f.instr));
+                                        f.closer = Some("</text:a>");
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(h) = open {
+                                flush!();
+                                items.push(Item::Raw(format!(
+                                    "<text:a xlink:type=\"simple\" xlink:href=\"{}\">",
+                                    dom::attr(&h)
+                                )));
+                            }
+                        }
+                        Some("end") => {
+                            if let Some(f) = st.flds.pop() {
+                                if !f.emitted && matches!(instr_kind(&f.instr), "PAGE" | "NUMPAGES") {
+                                    flush!();
+                                    items.push(Item::Span(f.style.clone(), field_xml(&f.instr)));
+                                }
+                                if let Some(cl) = f.closer {
+                                    flush!();
+                                    items.push(Item::Raw(cl.into()));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        flush!();
+    }
+
+    // ------------------------------------------------------------- notes
+
+    fn note_ref(&mut self, c: &Node) -> Option<String> {
+        let endnote = c.name == "w:endnoteReference";
+        let id = c.int("w:id")?;
+        let node = if endnote {
+            self.endnotes.get(&id)
+        } else {
+            self.footnotes.get(&id)
+        }?
+        .clone();
+        let k = usize::from(endnote);
+        self.note_n[k] += 1;
+        let n = self.note_n[k];
+        let mut inner = St::default();
+        let mut body = String::new();
+        self.blocks(&mut inner, &node, &mut body);
+        self.close_lists(&mut inner, &mut body);
+        if body.is_empty() {
+            body.push_str("<text:p/>");
+        }
+        let (class, prefix) = if endnote {
+            ("endnote", "edn")
+        } else {
+            ("footnote", "ftn")
+        };
+        Some(format!(
+            "<text:note text:id=\"{prefix}{id}\" text:note-class=\"{class}\"><text:note-citation>{n}</text:note-citation><text:note-body>{body}</text:note-body></text:note>"
+        ))
+    }
+
+    // ---------------------------------------------------------- pictures
+
+    fn media_for(&mut self, rid: &str) -> Option<String> {
+        let rel = self.rel(rid)?.clone();
+        if rel.external {
+            return None;
+        }
+        let part = pkg::resolve(&self.part, &rel.target);
+        self.picture(&part)
+    }
+
+    fn drawing(&mut self, d: &Node) -> Option<String> {
+        let holder = d
+            .children
+            .iter()
+            .find(|c| c.name == "wp:inline" || c.name == "wp:anchor")?;
+        let anchored = holder.name == "wp:anchor";
+        let ext = holder.child("wp:extent")?;
+        let (cx, cy) = (ext.int("cx")?, ext.int("cy")?);
+        let blip = holder.find("a:blip")?;
+        let rid = blip.attr("r:embed").or_else(|| blip.attr("r:link"))?;
+        let Some(href) = self.media_for(rid) else {
+            self.note("pictures: linked or missing pictures are dropped");
+            return None;
+        };
+        let doc_pr = holder.child("wp:docPr");
+        let id = doc_pr.and_then(|p| p.int("id")).unwrap_or(0);
+        let name = doc_pr
+            .and_then(|p| p.attr("name"))
+            .map_or_else(|| format!("Image{id}"), str::to_owned);
+        let (w, h) = (emu_to_len(cx), emu_to_len(cy));
+        let mut at: Vec<(String, String)> = Vec::new();
+        let mut gprops: Vec<(String, String)> = Vec::new();
+        if anchored {
+            let rel_h = holder
+                .child("wp:positionH")
+                .and_then(|p| p.attr("relativeFrom"))
+                .unwrap_or("column");
+            let rel_v = holder
+                .child("wp:positionV")
+                .and_then(|p| p.attr("relativeFrom"))
+                .unwrap_or("paragraph");
+            let pos = |n: &Node| -> (Option<String>, Option<i64>) {
+                let a = n.child("wp:align").map(|a| a.all_text().trim().to_owned());
+                let o = n
+                    .child("wp:posOffset")
+                    .and_then(|o| o.all_text().trim().parse::<i64>().ok());
+                (a, o)
+            };
+            let (ha, ho) = holder.child("wp:positionH").map_or((None, None), pos);
+            let (va, vo) = holder.child("wp:positionV").map_or((None, None), pos);
+            let hrel = match rel_h {
+                "page" => "page",
+                "margin" => "page-content",
+                "character" => "char",
+                "leftMargin" | "insideMargin" => "page-start-margin",
+                "rightMargin" | "outsideMargin" => "page-end-margin",
+                _ => "paragraph",
+            };
+            let vrel = match rel_v {
+                "page" => "page",
+                "margin" | "topMargin" | "bottomMargin" | "insideMargin" | "outsideMargin" => {
+                    "page-content"
+                }
+                "line" => "line",
+                _ => "paragraph",
+            };
+            gprops.push(("style:horizontal-rel".into(), hrel.into()));
+            gprops.push(("style:vertical-rel".into(), vrel.into()));
+            match ha.as_deref() {
+                Some("center") => gprops.push(("style:horizontal-pos".into(), "center".into())),
+                Some("right") | Some("outside") => {
+                    gprops.push(("style:horizontal-pos".into(), "right".into()))
+                }
+                Some("left") | Some("inside") => {
+                    gprops.push(("style:horizontal-pos".into(), "left".into()))
+                }
+                _ => {
+                    gprops.push(("style:horizontal-pos".into(), "from-left".into()));
+                    at.push(("svg:x".into(), emu_to_len(ho.unwrap_or(0))));
+                }
+            }
+            match va.as_deref() {
+                Some("center") => gprops.push(("style:vertical-pos".into(), "middle".into())),
+                Some("bottom") => gprops.push(("style:vertical-pos".into(), "bottom".into())),
+                Some("top") => gprops.push(("style:vertical-pos".into(), "top".into())),
+                _ => {
+                    gprops.push(("style:vertical-pos".into(), "from-top".into()));
+                    at.push(("svg:y".into(), emu_to_len(vo.unwrap_or(0))));
+                }
+            }
+            let behind = holder.attr("behindDoc") == Some("1");
+            let wrap = if holder.child("wp:wrapTopAndBottom").is_some() {
+                "none"
+            } else if let Some(w) = holder
+                .child("wp:wrapSquare")
+                .or_else(|| holder.child("wp:wrapTight"))
+                .or_else(|| holder.child("wp:wrapThrough"))
+            {
+                match w.attr("wrapText") {
+                    Some("left") => "left",
+                    Some("right") => "right",
+                    Some("largest") => "biggest",
+                    _ => "parallel",
+                }
+            } else {
+                "run-through"
+            };
+            gprops.push(("style:wrap".into(), wrap.into()));
+            if behind {
+                gprops.push(("style:run-through".into(), "background".into()));
+            }
+            let dist = |a: &str| holder.int(a).map_or("0cm".to_owned(), emu_to_len);
+            gprops.push(("fo:margin-top".into(), dist("distT")));
+            gprops.push(("fo:margin-bottom".into(), dist("distB")));
+            gprops.push(("fo:margin-left".into(), dist("distL")));
+            gprops.push(("fo:margin-right".into(), dist("distR")));
+        }
+        let mut o = Out::new();
+        let mut attrs: Vec<(String, String)> = Vec::new();
+        if anchored {
+            let refs: Vec<(&str, &str)> =
+                gprops.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let mut b = Out::new();
+            b.empty("style:graphic-properties", &refs);
+            let s = self.auto_style("graphic", "fr", &[], &b.s);
+            attrs.push(("draw:style-name".into(), s));
+        }
+        attrs.push(("draw:name".into(), name));
+        attrs.push((
+            "text:anchor-type".into(),
+            if anchored { "paragraph" } else { "as-char" }.into(),
+        ));
+        attrs.extend(at);
+        attrs.push(("svg:width".into(), w));
+        attrs.push(("svg:height".into(), h));
+        attrs.push(("draw:z-index".into(), "0".into()));
+        let refs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        o.start("draw:frame", &refs);
+        o.empty(
+            "draw:image",
+            &[
+                ("xlink:href", &href),
+                ("xlink:type", "simple"),
+                ("xlink:show", "embed"),
+                ("xlink:actuate", "onLoad"),
+            ],
+        );
+        if let Some(t) = doc_pr.and_then(|p| p.attr("title")).filter(|t| !t.is_empty()) {
+            o.start("svg:title", &[]);
+            o.text(t);
+            o.end("svg:title");
+        }
+        if let Some(t) = doc_pr.and_then(|p| p.attr("descr")).filter(|t| !t.is_empty()) {
+            o.start("svg:desc", &[]);
+            o.text(t);
+            o.end("svg:desc");
+        }
+        o.end("draw:frame");
+        Some(o.s)
+    }
+
+    /// Legacy VML pictures (`w:pict/v:shape/v:imagedata`).
+    fn pict(&mut self, p: &Node) -> Option<String> {
+        let img = p.find("v:imagedata")?;
+        let rid = img.attr("r:id")?;
+        let href = self.media_for(rid)?;
+        let shape = p.find("v:shape")?;
+        let style = shape.attr("style").unwrap_or("");
+        let get = |k: &str| {
+            style.split(';').find_map(|kv| {
+                let (a, b) = kv.split_once(':')?;
+                (a.trim() == k).then(|| b.trim().to_owned())
+            })
+        };
+        let (w, h) = (
+            get("width").and_then(|v| len_to_pt(&v))?,
+            get("height").and_then(|v| len_to_pt(&v))?,
+        );
+        let mut o = Out::new();
+        o.start(
+            "draw:frame",
+            &[
+                ("draw:name", &format!("Image{}", self.media.len())),
+                ("text:anchor-type", "as-char"),
+                ("svg:width", &crate::props::pt_str(w)),
+                ("svg:height", &crate::props::pt_str(h)),
+                ("draw:z-index", "0"),
+            ],
+        );
+        o.empty(
+            "draw:image",
+            &[
+                ("xlink:href", &href),
+                ("xlink:type", "simple"),
+                ("xlink:show", "embed"),
+                ("xlink:actuate", "onLoad"),
+            ],
+        );
+        o.end("draw:frame");
+        Some(o.s)
+    }
+
+    // ------------------------------------------------------------ tables
+
+    fn table(&mut self, st: &mut St, tbl: &Node, out: &mut String) {
+        super::table::table(self, st, tbl, out);
+    }
+}
+
+fn hyperlink_target(instr: &str) -> String {
+    let mut url = String::new();
+    let mut anchor = None;
+    let mut it = instr.split_whitespace().skip(1).peekable();
+    // Quoted arguments may hold spaces: re-split on quotes.
+    let rest: String = instr
+        .trim_start()
+        .trim_start_matches("HYPERLINK")
+        .trim()
+        .to_owned();
+    let mut chars = rest.chars().peekable();
+    let mut args: Vec<String> = Vec::new();
+    while let Some(&c) = chars.peek() {
+        if c == '"' {
+            chars.next();
+            let mut s = String::new();
+            for d in chars.by_ref() {
+                if d == '"' {
+                    break;
+                }
+                s.push(d);
+            }
+            args.push(s);
+        } else if c.is_whitespace() {
+            chars.next();
+        } else {
+            let mut s = String::new();
+            while let Some(&d) = chars.peek() {
+                if d.is_whitespace() {
+                    break;
+                }
+                s.push(d);
+                chars.next();
+            }
+            args.push(s);
+        }
+    }
+    let _ = it.next();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "\\l" && i + 1 < args.len() {
+            anchor = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i].starts_with('\\') {
+            i += 1;
+        } else {
+            if url.is_empty() {
+                url = args[i].clone();
+            }
+            i += 1;
+        }
+    }
+    match anchor {
+        Some(a) => format!("{url}#{a}"),
+        None => url,
+    }
+}
+
+fn field_xml(instr: &str) -> String {
+    match instr_kind(instr) {
+        "NUMPAGES" => "<text:page-count>1</text:page-count>".into(),
+        _ => "<text:page-number text:select-page=\"current\">1</text:page-number>".into(),
+    }
+}
+
+/// Merge neighbouring runs that have the same style into one span.
+fn coalesce(items: Vec<Item>) -> String {
+    let mut merged: Vec<Item> = Vec::new();
+    for it in items {
+        match (merged.last_mut(), it) {
+            (Some(Item::Span(a, x)), Item::Span(b, y)) if *a == b => x.push_str(&y),
+            (_, it) => merged.push(it),
+        }
+    }
+    let mut s = String::new();
+    for it in merged {
+        match it {
+            Item::Span(None, x) => s.push_str(&x),
+            Item::Span(Some(n), x) => s.push_str(&format!(
+                "<text:span text:style-name=\"{}\">{x}</text:span>",
+                dom::attr(&n)
+            )),
+            Item::Raw(x) => s.push_str(&x),
+            Item::Break => {}
+        }
+    }
+    s
+}

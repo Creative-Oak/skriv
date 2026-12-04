@@ -1,0 +1,17 @@
+[package]
+name = "skriv-docx"
+version = "0.0.0"
+description = "DOCX reader/writer for skriv: OOXML into the ODF-shaped model and back, natively, no conversion server (ADR 0011)."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+skriv-model.workspace = true
+skriv-odf.workspace = true
+quick-xml.workspace = true
+zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

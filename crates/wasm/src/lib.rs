@@ -41,6 +41,11 @@ pub struct Session {
     next: Option<Editor>,
     /// The last save became the baseline (see [`Session::rebased`]).
     rebased: bool,
+    /// The DOCX the open document was read from, if it was one: a DOCX save
+    /// carries the parts skriv does not edit through from it.
+    origin_docx: Option<Vec<u8>>,
+    /// Same for the document read by [`Session::begin`].
+    next_docx: Option<Vec<u8>>,
 }
 
 /// What the view shows about an opened document.
@@ -100,8 +105,17 @@ impl Session {
     /// [`Session::finish`]. The open document stays as it was until then.
     pub fn begin(&mut self, bytes: Vec<u8>, snapshot: Vec<u8>) -> Result<String, JsError> {
         let snap = (!snapshot.is_empty()).then_some(snapshot.as_slice());
+        // A Word document is read into the same model through an ODT the
+        // reader makes (deterministically, so a snapshot still fits).
+        let (bytes, docx) = if skriv_docx::sniff(&bytes) == Some(skriv_docx::Format::Docx) {
+            let c = skriv_docx::docx_to_odt(&bytes).map_err(|e| JsError::new(&e.to_string()))?;
+            (c.odt, Some(bytes))
+        } else {
+            (bytes, None)
+        };
         let ed = Editor::read(bytes, snap, self.fonts.clone()).map_err(|e| JsError::new(&e))?;
         let files = face_names(ed.needed_faces());
+        self.next_docx = docx;
         self.next = Some(ed);
         Ok(json(&files))
     }
@@ -115,6 +129,7 @@ impl Session {
             .ok_or_else(|| JsError::new("no document begun"))?;
         ed.lay_out();
         self.ed = Some(ed);
+        self.origin_docx = self.next_docx.take();
         Ok(self.summary())
     }
 
@@ -1074,6 +1089,25 @@ impl Session {
         Ok(saved.bytes)
     }
 
+    /// The format the open document was read from: `"docx"` or `"odt"`.
+    pub fn origin_format(&self) -> String {
+        if self.origin_docx.is_some() { "docx" } else { "odt" }.into()
+    }
+
+    /// DOCX bytes for the ODT a [`Session::save`] returned. A document
+    /// that was opened as DOCX keeps every part skriv does not edit; any
+    /// other gets a fresh package.
+    pub fn to_docx(&self, odt: Vec<u8>) -> Result<Vec<u8>, JsError> {
+        skriv_docx::odt_to_docx(&odt, self.origin_docx.as_deref())
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// The document as DOCX bytes (a save, then [`Session::to_docx`]).
+    pub fn save_docx(&mut self) -> Result<Vec<u8>, JsError> {
+        let odt = self.save()?;
+        self.to_docx(odt)
+    }
+
     /// Whether the last [`Session::save`] made the saved bytes the baseline:
     /// the next save copies untouched elements from them, and a snapshot
     /// taken now belongs to them. If false, the baseline is still the file
@@ -1258,6 +1292,43 @@ mod tests {
         let mut again = session();
         again.open(bytes).unwrap();
         assert!(again.para_text(flat).starts_with("Hej "));
+    }
+
+    /// Opening a reviewed Word file and typing in it must not accept the
+    /// reviewer's changes: they come back out of Gem as .docx.
+    #[test]
+    fn typing_in_a_reviewed_docx_keeps_its_tracked_changes() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docx/tests/fixtures/tracked-changes-two-authors.docx"
+        );
+        let summary: serde_json::Value =
+            serde_json::from_str(&s.open(std::fs::read(path).unwrap()).unwrap()).unwrap();
+        // The app lists them under "Ikke vist".
+        assert_eq!(summary["omitted"]["tracked_changes"], true, "{summary}");
+        let plain = (0..s.para_count())
+            .find(|f| s.para_text(*f).starts_with("Uændret"))
+            .unwrap();
+        let tracked = (0..s.para_count())
+            .find(|f| s.para_text(*f).starts_with("Kommunen"))
+            .unwrap();
+        for f in [plain, tracked] {
+            let out: serde_json::Value = serde_json::from_str(&s.insert(f, 0, "Nyt ", 0.0)).unwrap();
+            assert_eq!(out["ok"], true);
+        }
+        let docx = s.save_docx().unwrap();
+        let pkg = skriv_docx::pkg::Package::open(&docx).unwrap();
+        let d = pkg.get_str("word/document.xml").unwrap();
+        assert_eq!(d.matches("<w:ins ").count(), 3, "{d}");
+        assert_eq!(d.matches("<w:del ").count(), 3, "{d}");
+        assert!(d.contains("Nyt "));
+        assert!(d.contains("w:author=\"Anna Madsen\"") && d.contains("w:author=\"Bo Jensen\""));
+        // Reopened, still pending.
+        let mut again = session();
+        let summary: serde_json::Value =
+            serde_json::from_str(&again.open(docx).unwrap()).unwrap();
+        assert_eq!(summary["omitted"]["tracked_changes"], true);
     }
 
     /// A note paragraph is a place the caret can be: its lines carry its
