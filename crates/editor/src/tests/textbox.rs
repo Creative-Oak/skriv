@@ -113,3 +113,187 @@ fn two_peers_typing_in_one_box_converge() {
     assert_eq!(b.map_mismatches(), 0);
     assert_eq!(a.save().unwrap().content_xml, b.save().unwrap().content_xml);
 }
+
+// ---------------------------------------------------------------- inserting
+
+use skriv_layout::from_model::BOX_ORD;
+
+fn letter_ed() -> Editor {
+    open(&letter())
+}
+
+fn images_of(ed: &Editor, flat: usize) -> Vec<skriv_layout::input::Img> {
+    ed.input().paras()[flat].images.clone()
+}
+
+#[test]
+fn a_new_text_box_is_a_float_with_a_chip_and_its_text_is_typed_in_it() {
+    let mut ed = letter_ed();
+    let f = long_para(&ed, 40);
+    let out = ed.insert_text_box((f, 10), &BoxOptions::default(), 1000.0);
+    assert!(out.ok, "{:?}", out.error);
+    let im = images_of(&ed, f)
+        .into_iter()
+        .find(|i| i.ord == BOX_ORD)
+        .expect("the box");
+    assert!(im.chip, "an anchor chip");
+    assert_eq!(im.float, Some(skriv_layout::input::Float::Ht));
+    assert!(im.look.boxed.as_ref().unwrap().live);
+    // Its text can be typed in.
+    let first = ed.box_first_flat(f, BOX_ORD).expect("a paragraph");
+    assert_eq!(ed.input().all_paras()[first].text, "");
+    assert!(ed.insert((first, 0), "Hej verden", 2000.0).ok);
+    assert_eq!(ed.box_text(f, BOX_ORD).as_deref(), Some("Hej verden"));
+    assert_eq!(ed.map_mismatches(), 0);
+    // One undo step takes the typing, the next the whole box.
+    assert!(ed.undo().ok);
+    assert_eq!(ed.box_text(f, BOX_ORD).as_deref(), Some(""));
+    assert!(ed.undo().ok);
+    assert!(images_of(&ed, f).iter().all(|i| i.ord != BOX_ORD));
+    assert!(ed.redo().ok);
+    assert!(images_of(&ed, f).iter().any(|i| i.ord == BOX_ORD));
+}
+
+#[test]
+fn a_text_box_is_placed_moved_resized_and_removed_like_a_picture() {
+    use crate::{Anchor, Placement};
+    let mut ed = letter_ed();
+    let f = long_para(&ed, 40);
+    assert!(ed.insert_text_box((f, 10), &BoxOptions { text: "x".into(), ..Default::default() }, 1.0).ok);
+    assert_eq!(ed.picture_placement(f, BOX_ORD), Some(Placement::Ht));
+    assert!(ed
+        .set_picture_placement(f, BOX_ORD, Placement::Square(Anchor::Char), 2.0)
+        .ok);
+    assert_eq!(
+        ed.picture_placement(f, BOX_ORD),
+        Some(Placement::Square(Anchor::Char))
+    );
+    assert!(ed.nudge_picture(f, BOX_ORD, 10.0, 5.0, 3.0).ok);
+    assert!(ed.resize_picture(f, BOX_ORD, 200.0, 90.0, 4.0).ok);
+    let im = images_of(&ed, f).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    assert!((im.w - 200.0).abs() < 0.5 && (im.h - 90.0).abs() < 0.5, "{} {}", im.w, im.h);
+    // Crop and rotation are for pictures.
+    assert!(!ed.crop_picture(f, BOX_ORD, [0.1; 4], 5.0).ok);
+    assert!(!ed.rotate_picture(f, BOX_ORD, 30.0, 5.0).ok);
+    // Move to another paragraph: its text goes with it.
+    let g = (0..ed.input().body_len())
+        .find(|g| *g != f && ed.input().paras()[*g].text.len() > 20)
+        .unwrap();
+    assert!(ed.move_picture(f, BOX_ORD, (g, 5), 6.0).ok);
+    assert_eq!(ed.box_text(g, BOX_ORD).as_deref(), Some("x"));
+    assert!(ed.remove_picture(g, BOX_ORD, 7.0).ok);
+    assert!(ed.input().box_paras().is_empty());
+    assert_eq!(ed.map_mismatches(), 0);
+}
+
+#[test]
+fn a_new_text_box_is_saved_as_a_frame_and_read_again_whole() {
+    let mut ed = letter_ed();
+    let f = long_para(&ed, 40);
+    assert!(ed.insert_text_box((f, 10), &BoxOptions { text: "Første\nAnden".into(), ..Default::default() }, 1.0).ok);
+    let saved = ed.save().unwrap();
+    let xml = &saved.content_xml;
+    assert!(xml.contains("<draw:text-box"), "a text box is written");
+    assert!(xml.contains("Første") && xml.contains("Anden"));
+    assert!(xml.contains("skriv:float=\"ht\""));
+    let again = open(&saved.bytes);
+    let g = again
+        .input()
+        .paras()
+        .iter()
+        .position(|p| p.images.iter().any(|i| i.ord == BOX_ORD))
+        .expect("the box is back");
+    assert_eq!(again.box_text(g, BOX_ORD).as_deref(), Some("Første\nAnden"));
+    let im = images_of(&again, g).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    assert_eq!(im.float, Some(skriv_layout::input::Float::Ht));
+    assert!(im.look.boxed.as_ref().unwrap().stroke.is_some(), "its outline survives");
+    // Saving again changes nothing.
+    let mut again = again;
+    let content = again.source(skriv_model::PartKind::Content).unwrap().to_owned();
+    assert_eq!(again.save().unwrap().content_xml, content);
+}
+
+// ---------------------------------------------------------------- clipboard
+
+fn with_box(text: &str) -> (Editor, usize) {
+    let mut ed = letter_ed();
+    let f = long_para(&ed, 40);
+    assert!(ed
+        .insert_text_box((f, 3), &BoxOptions { text: text.into(), ..Default::default() }, 0.0)
+        .ok);
+    (ed, f)
+}
+
+fn target(ed: &Editor, f: usize) -> usize {
+    (f + 2..ed.input().body_len())
+        .find(|g| ed.place(*g).is_none() && ed.input().paras()[*g].text.chars().count() > 10)
+        .unwrap()
+}
+
+#[test]
+fn the_chip_of_a_text_box_cuts_and_pastes_and_the_text_goes_with_it() {
+    let (mut ed, f) = with_box("Flyt mig");
+    let key = images_of(&ed, f).iter().find(|i| i.ord == BOX_ORD).unwrap().key.clone();
+    let blocks = ed.copy_blocks((f, 3), (f, 4));
+    let pic = blocks[0].runs.iter().find_map(|r| r.pic.as_ref()).expect("the chip");
+    assert_eq!(pic.label, "Flyt mig");
+    assert_eq!(pic.texts, vec!["Flyt mig".to_string()]);
+    assert!(ed.delete((f, 3), (f, 4), 1.0).ok, "cut");
+    assert!(ed.input().box_paras().is_empty());
+    let g = target(&ed, f);
+    let out = ed.paste_blocks((g, 5), (g, 5), &blocks, 2.0);
+    assert!(out.ok, "{:?}", out.error);
+    let im = images_of(&ed, g).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    assert_eq!(im.key, key, "a cut that is pasted is the same box");
+    assert_eq!(im.float, Some(skriv_layout::input::Float::Ht), "with its rule");
+    assert_eq!(ed.box_text(g, BOX_ORD).as_deref(), Some("Flyt mig"));
+    assert!(ed.undo().ok);
+    assert!(ed.input().box_paras().is_empty());
+    assert!(ed.redo().ok);
+    assert_eq!(ed.box_text(g, BOX_ORD).as_deref(), Some("Flyt mig"));
+    ed.check_derived().unwrap();
+}
+
+#[test]
+fn copying_a_text_box_duplicates_it_with_a_text_of_its_own() {
+    let (mut ed, f) = with_box("Kopi");
+    let blocks = ed.copy_blocks((f, 3), (f, 4));
+    let g = target(&ed, f);
+    assert!(ed.paste_blocks((g, 5), (g, 5), &blocks, 2.0).ok);
+    let a = images_of(&ed, f).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    let b = images_of(&ed, g).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    assert_ne!(a.key, b.key, "a copy is another box");
+    // Typing in the copy leaves the original alone.
+    let first = ed.box_first_flat(g, BOX_ORD).unwrap();
+    assert!(ed.insert((first, 4), "!", 3.0).ok);
+    assert_eq!(ed.box_text(g, BOX_ORD).as_deref(), Some("Kopi!"));
+    assert_eq!(ed.box_text(f, BOX_ORD).as_deref(), Some("Kopi"));
+    assert_eq!(ed.map_mismatches(), 0);
+    ed.check_derived().unwrap();
+}
+
+#[test]
+fn pasting_a_text_box_into_another_document_brings_the_text_and_the_token_finds_it() {
+    let (mut a, f) = with_box("Til dig");
+    let blocks = a.copy_blocks((f, 3), (f, 4));
+    let blocks: Vec<crate::paste::PasteBlock> =
+        serde_json::from_str(&serde_json::to_string(&blocks).unwrap()).unwrap();
+    let mut b = letter_ed();
+    assert!(b.paste_blocks((f, 5), (f, 5), &blocks, 1.0).ok);
+    assert_eq!(b.box_text(f, BOX_ORD).as_deref(), Some("Til dig"));
+    assert_eq!(b.map_mismatches(), 0);
+    // `%tekstboks{Til dig}` stands for the box a document holds.
+    let p = a.box_for_label("Til dig").expect("the box with that label");
+    assert_eq!(p.texts, vec!["Til dig".to_string()]);
+    assert!(a.box_for_label("Findes ikke").is_none());
+    // A box the sync made reaches a second peer whole.
+    let mut c = letter_ed();
+    c.sync_start();
+    let mut d = letter_ed();
+    d.sync_start();
+    assert!(c.paste_blocks((f, 5), (f, 5), &blocks, 1.0).ok);
+    let empty = loro::VersionVector::new().encode();
+    let up = c.sync_updates_since(&empty).unwrap();
+    d.sync_import(&up).unwrap();
+    assert_eq!(d.box_text(f, BOX_ORD).as_deref(), Some("Til dig"));
+}

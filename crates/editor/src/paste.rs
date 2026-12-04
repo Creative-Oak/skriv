@@ -93,6 +93,13 @@ pub struct PastePic {
     /// The media type of the bytes (for an `<img>` in the HTML flavour).
     #[serde(default)]
     pub mime: String,
+    /// A text box (the frame names one): its paragraphs' text, for a document
+    /// that does not hold the box, and the ID of the box it was copied from
+    /// (so a copy within one document keeps its formatting).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub src: String,
 }
 
 /// A list item's place: kind and nesting level (0 is the outermost list).
@@ -263,16 +270,17 @@ fn slice(p: &Para, s: usize, e: usize, known: &[String]) -> Vec<PasteRun> {
             && lo == at - n
             && let Some(j) = r.marks.get("obj")
             && let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(j)
-            && f.children
+            && (f
+                .children
                 .iter()
                 .any(|c| matches!(c, skriv_model::FrameChild::Image(_)))
+                || f.stripped_box().is_some())
         {
             out.push(PasteRun {
                 pic: Some(PastePic {
                     frame: j.clone(),
-                    bytes: String::new(),
                     label: crate::pictures::picture_label(&f),
-                    mime: String::new(),
+                    ..PastePic::default()
                 }),
                 ..PasteRun::default()
             });
@@ -515,6 +523,9 @@ impl Editor {
 
         self.end_group();
         self.begin(Kind::Structure, a, now);
+        for c in std::mem::take(&mut self.pending_boxes) {
+            self.crdt.add_note(&c);
+        }
         let mut pos = map.to_pos(a.1.min(self.para_len(a.0)), true, Snap::After);
         if a != b {
             pos = self.cut(&pid, &map, a, b);
@@ -1044,11 +1055,42 @@ pub(crate) fn b64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// What a text box is called in the plain-text flavour of the clipboard
+/// (`%tekstboks{...}`): the start of its text, else the name of its frame,
+/// on one line and without braces.
+pub(crate) fn box_label(texts: &[String], f: &skriv_model::Frame) -> String {
+    let raw = texts
+        .iter()
+        .map(|t| t.trim())
+        .find(|t| !t.is_empty())
+        .or_else(|| f.attrs.get("draw:name"))
+        .unwrap_or("Tekstboks");
+    let clean: String = raw
+        .chars()
+        .map(|c| match c {
+            '{' => '(',
+            '}' => ')',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .take(40)
+        .collect();
+    clean.trim().to_owned()
+}
+
 impl Editor {
     /// The bytes of the pictures in `runs`, for the clipboard.
     fn fill_pictures(&self, runs: &mut [PasteRun]) {
         for r in runs {
             let Some(pic) = &mut r.pic else { continue };
+            if let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(&pic.frame)
+                && let Some(tb) = f.stripped_box()
+            {
+                pic.src = tb.meta.id.0.clone();
+                pic.texts = self.box_lines(&pic.src);
+                pic.label = box_label(&pic.texts, &f);
+                continue;
+            }
             if let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(&pic.frame)
                 && let Some(href) = crate::pictures::frame_href(&f)
                 && let Some((bytes, mime)) = self.image(href)
@@ -1064,10 +1106,12 @@ impl Editor {
     /// text stands for, if this document has it. The first in the text.
     pub fn picture_for_label(&self, label: &str) -> Option<PastePic> {
         for (flat, p) in self.input.paras().into_iter().enumerate() {
-            for (ord, im) in p.images.iter().enumerate() {
-                if im.hidden {
+            for im in &p.images {
+                // Pictures only (not text boxes, captions and shapes).
+                if im.hidden || im.ord >= skriv_layout::from_model::CAPTION_ORD {
                     continue;
                 }
+                let ord = im.ord;
                 let Some((pid, _)) = self.body_at(flat) else {
                     continue;
                 };
@@ -1084,6 +1128,7 @@ impl Editor {
                     bytes: b64_encode(&bytes),
                     label: label.to_owned(),
                     mime,
+                    ..PastePic::default()
                 });
             }
         }
@@ -1127,9 +1172,10 @@ impl Editor {
             if let Some(frame) = self.adopt_picture(&pic, no_floats, &mut taken) {
                 r.pic = Some(PastePic {
                     frame,
-                    bytes: String::new(),
                     label: pic.label,
-                    mime: String::new(),
+                    texts: pic.texts,
+                    src: pic.src,
+                    ..PastePic::default()
                 });
             }
         }
@@ -1145,6 +1191,9 @@ impl Editor {
         let Some(Inline::Frame(mut f)) = skriv_crdt::codec::parse_object(&pic.frame) else {
             return None;
         };
+        if f.stripped_box().is_some() {
+            return self.adopt_box(f, pic, no_floats, taken);
+        }
         let old = crate::pictures::frame_href(&f)?.to_owned();
         // The bytes: the clipboard's, else the ones this document holds.
         let bytes = if pic.bytes.is_empty() {
@@ -1172,6 +1221,138 @@ impl Editor {
         }
         f.meta.dirty = true;
         Some(skriv_crdt::codec::object_json(&Inline::Frame(f)))
+    }
+
+    /// A text box on the clipboard: cut and pasted it keeps its IDs (it
+    /// moved, and its paragraphs are still in the document); copied, or from
+    /// another document, it is a box of its own, with paragraphs made from
+    /// the original's (formatting kept when this document holds it) or from
+    /// the text on the clipboard.
+    fn adopt_box(
+        &mut self,
+        mut f: skriv_model::Frame,
+        pic: &PastePic,
+        no_floats: bool,
+        taken: &mut std::collections::HashSet<String>,
+    ) -> Option<String> {
+        use skriv_model::{FrameChild, Inline};
+        let old = f.stripped_box()?.meta.id.0.clone();
+        let key = f.attrs.get("skriv:id").map(str::to_owned);
+        let held = self.crdt.note_body(&old);
+        let moved = key.as_ref().is_some_and(|k| !taken.contains(k)) && held.is_some();
+        if moved {
+            taken.extend(key);
+        } else {
+            let id = NodeId::mint().0;
+            taken.insert(id.clone());
+            f.attrs.set("skriv:id", id);
+            let new = NodeId::mint();
+            for c in &mut f.children {
+                if let FrameChild::TextBox(tb) = c {
+                    tb.meta.id = new.clone();
+                }
+            }
+            let kids: Vec<LNode> = match held {
+                Some(v) => v
+                    .into_iter()
+                    .filter_map(|k| match k {
+                        LNode::Para(p) => Some(LNode::Para(Para {
+                            id: NodeId::mint().0,
+                            props: crate::places::copy_props(&p.props),
+                            runs: p.runs,
+                        })),
+                        _ => None,
+                    })
+                    .collect(),
+                None => pic
+                    .texts
+                    .iter()
+                    .map(|t| {
+                        LNode::Para(Para {
+                            id: NodeId::mint().0,
+                            props: Default::default(),
+                            runs: if t.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![Run {
+                                    text: clean(t),
+                                    marks: Default::default(),
+                                }]
+                            },
+                        })
+                    })
+                    .collect(),
+            };
+            let kids = if kids.is_empty() {
+                vec![LNode::Para(Para {
+                    id: NodeId::mint().0,
+                    props: Default::default(),
+                    runs: Vec::new(),
+                })]
+            } else {
+                kids
+            };
+            self.pending_boxes.push(LNode::Container {
+                id: new.0,
+                kind: skriv_crdt::codec::NOTE_KIND.into(),
+                props: Default::default(),
+                children: kids,
+            });
+        }
+        if no_floats && crate::pictures::placement_of(&f) != Some(crate::Placement::Inline) {
+            self.place_frame_pub(&mut f, crate::Placement::Inline);
+        }
+        f.meta.dirty = true;
+        Some(skriv_crdt::codec::object_json(&Inline::Frame(f)))
+    }
+
+    /// The text of each paragraph of the text box whose container is `id`
+    /// (objects in it left out).
+    pub(crate) fn box_lines(&self, id: &str) -> Vec<String> {
+        self.crdt
+            .note_body(id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|k| match k {
+                LNode::Para(p) => Some(
+                    p.runs
+                        .iter()
+                        .filter(|r| !r.marks.contains_key("obj"))
+                        .map(|r| r.text.as_str())
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The text box whose label is `label` (what `%tekstboks{label}` says),
+    /// as the clipboard would carry it: the first in the text.
+    pub fn box_for_label(&self, label: &str) -> Option<PastePic> {
+        for (flat, p) in self.input.paras().into_iter().enumerate() {
+            for im in &p.images {
+                if im.hidden || !crate::Editor::is_box_ord(im.ord) {
+                    continue;
+                }
+                let (pid, _) = self.body_at(flat)?;
+                let Some((_, f)) = self.picture_object_pub(&pid, im.ord) else {
+                    continue;
+                };
+                let id = f.stripped_box()?.meta.id.0.clone();
+                let texts = self.box_lines(&id);
+                if box_label(&texts, &f) != label {
+                    continue;
+                }
+                return Some(PastePic {
+                    frame: skriv_crdt::codec::object_json(&skriv_model::Inline::Frame(f)),
+                    label: label.to_owned(),
+                    texts,
+                    src: id,
+                    ..PastePic::default()
+                });
+            }
+        }
+        None
     }
 
     /// Put a picture's anchor character (with the frame `json`) into

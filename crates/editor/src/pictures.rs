@@ -21,7 +21,7 @@ use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::OBJ;
 use skriv_layout::EditHint;
-use skriv_layout::from_model::frame_rotation;
+use skriv_layout::from_model::{BOX_ORD, frame_rotation};
 use skriv_layout::input::{Block, Snap};
 use skriv_layout::{FloatEdge, PlacedImage};
 use skriv_model::{
@@ -490,18 +490,25 @@ impl Editor {
     /// positions, and its frame.
     fn picture_object(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
         let lp = self.crdt.para(pid)?;
+        // A text box has an `ord` of its own (`BOX_ORD` and its place among
+        // the paragraph's text boxes), a picture its place among the pictures.
+        let want_box = Self::is_box_ord(ord);
+        let target = if want_box { ord - BOX_ORD } else { ord };
         let (mut pos, mut seen) = (0usize, 0usize);
         for r in &lp.runs {
             let n = r.text.chars().count();
             if r.text.starts_with(OBJ)
                 && let Some(Inline::Frame(f)) =
                     r.marks.get("obj").and_then(|j| codec::parse_object(j))
-                && f.children.iter().any(|c| matches!(c, FrameChild::Image(_)))
             {
-                if seen == ord {
-                    return Some((pos, f));
+                let is_pic = f.children.iter().any(|c| matches!(c, FrameChild::Image(_)));
+                let is_box = !is_pic && (f.stripped_box().is_some() || f.live_box().is_some());
+                if (want_box && is_box) || (!want_box && is_pic) {
+                    if seen == target {
+                        return Some((pos, f));
+                    }
+                    seen += 1;
                 }
-                seen += 1;
             }
             pos += n;
         }
@@ -759,6 +766,23 @@ impl Editor {
         (f[0] + f[2] < 0.98 && f[1] + f[3] < 0.98).then_some(f)
     }
 
+    pub(crate) fn picture_room_pub(&self, flat: usize) -> (f32, f32) {
+        self.picture_room(flat)
+    }
+
+    pub(crate) fn floats_allowed_pub(&self, flat: usize) -> bool {
+        self.floats_allowed(flat)
+    }
+
+    pub(crate) fn place_frame_sized(
+        &self,
+        f: &mut Frame,
+        placement: Placement,
+        room: (f32, f32),
+    ) {
+        self.place_frame(f, placement, room);
+    }
+
     pub(crate) fn picture_object_pub(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
         self.picture_object(pid, ord)
     }
@@ -785,6 +809,8 @@ impl Editor {
     /// picture of this size has across and its width, for a first offset.
     fn place_frame(&self, frame: &mut Frame, placement: Placement, (room, width): (f32, f32)) {
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        // A text box keeps its own style (outline, padding, fill).
+        let boxed = frame.stripped_box().is_some() || frame.live_box().is_some();
         let a = &mut frame.attrs;
         for n in [
             "skriv:float",
@@ -794,6 +820,9 @@ impl Editor {
             "draw:style-name",
             "text:anchor-page-number",
         ] {
+            if boxed && n == "draw:style-name" {
+                continue;
+            }
             a.remove(n);
         }
         let (mode, anchor) = placement.names();
@@ -999,6 +1028,9 @@ impl Editor {
     /// frame with an offset from its anchor keeps the picture's untrimmed
     /// part where it was. One undo step.
     pub fn crop_picture(&mut self, flat: usize, ord: usize, crop: [f32; 4], now: f64) -> Outcome {
+        if Self::is_box_ord(ord) {
+            return self.refuse("a text box can't be cropped");
+        }
         if crop.iter().any(|v| !v.is_finite()) {
             return self.refuse("not a crop");
         }
@@ -1056,6 +1088,9 @@ impl Editor {
     /// Turn picture `ord` of paragraph `flat` to `deg` degrees clockwise (0 to
     /// 360; any number is taken modulo that). One undo step.
     pub fn rotate_picture(&mut self, flat: usize, ord: usize, deg: f32, now: f64) -> Outcome {
+        if Self::is_box_ord(ord) {
+            return self.refuse("a text box can't be turned");
+        }
         if !deg.is_finite() {
             return self.refuse("not an angle");
         }
@@ -1219,14 +1254,21 @@ fn resolve_block(b: &mut MBlock, cx: &mut Resolve) {
     match b {
         MBlock::Paragraph(p) => {
             let id = p.meta.id.0.clone();
-            let mut ord = 0usize;
+            let (mut ord, mut boxes) = (0usize, 0usize);
             for i in &mut p.content {
                 let Inline::Frame(f) = i else { continue };
-                if !f.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
+                let is_pic = f.children.iter().any(|c| matches!(c, FrameChild::Image(_)));
+                let is_box = !is_pic && f.live_box().is_some();
+                if !is_pic && !is_box {
                     continue;
                 }
-                let this = ord;
-                ord += 1;
+                let this = if is_box {
+                    boxes += 1;
+                    BOX_ORD + boxes - 1
+                } else {
+                    ord += 1;
+                    ord - 1
+                };
                 let at = cx.seen.get(&(id.clone(), this)).copied();
                 let before = f.attrs.clone();
                 resolve_frame(f, at, cx);
@@ -1369,7 +1411,41 @@ fn resolve_frame(f: &mut Frame, at: Option<(usize, Option<FloatEdge>)>, cx: &mut
                 format!("{:.3}cm", f64::from((bh - h) / 2.0) / 72.0 * 2.54),
             );
         }
-        style = Some((name.to_owned(), graphic_style(name, &props)));
+        style = Some(if f.live_box().is_some() {
+            // A text box keeps its outline, padding and fill: the placement's
+            // properties and the box's own, in one style.
+            let own = f
+                .attrs
+                .get("draw:style-name")
+                .and_then(|n| cx.styles.find("graphic", n))
+                .and_then(|(s, _)| {
+                    s.children.iter().find_map(|c| match c {
+                        StyleChild::Props(p) if p.name == "style:graphic-properties" => {
+                            Some(p.attrs.clone())
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or_default();
+            let mut all: Vec<(String, String)> = props
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let mut mine = Vec::new();
+            for a in own.iter() {
+                if !PLACEMENT_KEYS.contains(&a.name.as_str()) {
+                    mine.push(format!("{}={}", a.name, a.value));
+                    all.push((a.name.clone(), a.value.clone()));
+                }
+            }
+            mine.sort();
+            let composite = format!("{name}Box{:08x}", fnv(&mine.join(";")));
+            let refs: Vec<(&str, &str)> =
+                all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            (composite.clone(), graphic_style(&composite, &refs))
+        } else {
+            (name.to_owned(), graphic_style(name, &props))
+        });
     } else if let Some(n) = f.attrs.get("draw:style-name") {
         let base = without_clip(n);
         if let Some((s, _)) = cx.styles.find("graphic", base) {
@@ -1432,6 +1508,21 @@ fn resolve_frame(f: &mut Frame, at: Option<(usize, Option<FloatEdge>)>, cx: &mut
         }
     }
 }
+
+/// The graphic properties a placement sets itself (the rest of a text box's
+/// style is its own: outline, padding, fill).
+const PLACEMENT_KEYS: &[&str] = &[
+    "style:wrap",
+    "style:run-through",
+    "style:vertical-pos",
+    "style:vertical-rel",
+    "style:horizontal-pos",
+    "style:horizontal-rel",
+    "fo:margin-top",
+    "fo:margin-bottom",
+    "fo:margin-left",
+    "fo:margin-right",
+];
 
 /// The ODF form of a placement: style name, anchor type, anchor page number
 /// (1-based; a frame fixed to a page) and graphic properties, given where

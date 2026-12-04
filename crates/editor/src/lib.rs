@@ -44,6 +44,8 @@ mod pictures;
 pub use pictures::{Anchor, Placement, placement_of};
 mod places;
 mod tables;
+mod textbox;
+pub use textbox::{BOX_STYLE, BoxOptions};
 mod toc;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -318,6 +320,9 @@ pub struct Editor {
     /// it changes the lines of the boxes' paragraphs are numbered again, so
     /// everything is laid out again.
     box_shape: Vec<usize>,
+    /// Containers of text boxes a paste made ready, put into the document
+    /// inside the paste's undo step.
+    pending_boxes: Vec<LNode>,
     /// How the document numbers its notes, and the citation each note
     /// shows (its number in the sequence): kept current by
     /// [`Editor::renumber_notes`] after every edit.
@@ -845,6 +850,7 @@ impl Editor {
             note_sigs: HashMap::new(),
             notes_shifted: false,
             box_shape: Vec::new(),
+            pending_boxes: Vec::new(),
             numbering,
             note_labels: from_model::NoteLabels::new(),
             #[cfg(debug_assertions)]
