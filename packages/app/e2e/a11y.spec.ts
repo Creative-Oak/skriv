@@ -114,7 +114,11 @@ for (const scheme of ['light', 'dark'] as const)
 
     test('the keyboard shortcuts dialog', async ({ app, page }) => {
       await app.open(LETTER)
-      await page.keyboard.press(`${MOD}+/`)
+      await page.locator('#file-btn').click()
+      await page
+        .locator('#file-menu')
+        .getByRole('menuitem', { name: /Tastaturgenveje/ })
+        .click()
       await expect(page.locator('#keys-dialog')).toBeVisible()
       await audit(page, 'the shortcuts dialog')
     })
@@ -249,7 +253,7 @@ test.describe('keyboard', () => {
 
   test('the shortcuts dialog lists find and replace', async ({ app, page }) => {
     await app.open(LETTER)
-    await page.keyboard.press(`${MOD}+/`)
+    await app.command('Tastaturgenveje')
     const dlg = page.locator('#keys-dialog')
     await expect(dlg.getByRole('rowheader', { name: 'Søg og erstat' })).toBeVisible()
     const text = (await dlg.textContent()) ?? ''
@@ -283,7 +287,7 @@ test.describe('keyboard', () => {
     expect(first).not.toBe(second)
   })
 
-  test('Ctrl+/ opens the shortcuts dialog, which traps focus and closes on Escape', async ({
+  test('the shortcuts dialog opens from the palette, traps focus and closes on Escape', async ({
     app,
     page,
     browserName,
@@ -294,7 +298,7 @@ test.describe('keyboard', () => {
     )
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
-    await page.keyboard.press(`${MOD}+/`)
+    await app.command('Tastaturgenveje')
     const dlg = page.locator('#keys-dialog')
     await expect(dlg).toBeVisible()
     await expect(dlg).toHaveAttribute('aria-labelledby', 'keys-h')

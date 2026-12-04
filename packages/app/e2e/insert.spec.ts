@@ -426,8 +426,11 @@ test.describe('Indholdsfortegnelse', () => {
     await app.open(LETTER)
     const flat = await plainPara(page)
     await app.select([flat, 0])
+    const update = await app.paletteHit('Opdater indholdsfortegnelse')
+    await expect(update).toHaveAttribute('aria-disabled', 'true')
+    await expect(update).toContainText('ingen indholdsfortegnelse')
+    await page.keyboard.press('Escape')
     await openMenu(page)
-    await expect(item(page, 'Opdater indholdsfortegnelse')).toBeDisabled()
     await item(page, 'Indholdsfortegnelse').click()
     const heads = await page.evaluate(() =>
       window.skriv.doc.paras.map((p, i) => (p.h ? window.skriv.doc.text(i) : null)),
@@ -442,8 +445,9 @@ test.describe('Indholdsfortegnelse', () => {
     expect((await inToc(page)).some(Boolean)).toBe(false)
     await page.keyboard.press(`${MOD}+Shift+z`)
     expect((await inToc(page)).some(Boolean)).toBe(true)
-    await openMenu(page)
-    await expect(item(page, 'Opdater indholdsfortegnelse')).toBeEnabled()
+    const again = await app.paletteHit('Opdater indholdsfortegnelse')
+    await expect(again).not.toHaveAttribute('aria-disabled', 'true')
+    await page.keyboard.press('Escape')
   })
 
   test('Opdater follows a changed heading and is one undo step; an unchanged table is left alone', async ({
@@ -459,8 +463,7 @@ test.describe('Indholdsfortegnelse', () => {
     expect(heading).toBeGreaterThan(-1)
     // Nothing changed: the update is not an edit.
     const same = await app.texts()
-    await openMenu(page)
-    await item(page, 'Opdater indholdsfortegnelse').click()
+    await app.command('Opdater indholdsfortegnelse')
     expect(await app.texts()).toEqual(same)
     // A new heading text is in the table after the update.
     await app.caretAtEnd(heading)
@@ -469,8 +472,7 @@ test.describe('Indholdsfortegnelse', () => {
     const edited = await app.texts()
     const title = edited[heading] ?? ''
     expect(title).not.toBe('')
-    await openMenu(page)
-    await item(page, 'Opdater indholdsfortegnelse').click()
+    await app.command('Opdater indholdsfortegnelse')
     const after = await app.texts()
     const flags = await inToc(page)
     expect(after.some((t, i) => flags[i] && t.startsWith(title))).toBe(true)

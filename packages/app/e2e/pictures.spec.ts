@@ -372,15 +372,13 @@ test.describe('alternative text', () => {
   }) => {
     const img = await withPicture(app, 'Første')
     await app.pointAt(BODY, 2)
-    await page.locator('#insert-btn').click()
-    await expect(
-      page.locator('#insert-menu').getByRole('menuitem', { name: 'Alternativ tekst…' }),
-    ).toBeDisabled()
+    const off = await app.paletteHit('Alternativ tekst')
+    await expect(off).toHaveAttribute('aria-disabled', 'true')
+    await expect(off).toContainText('Markér et billede først')
     await page.keyboard.press('Escape')
     const b = await sizeOf(img)
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await page.locator('#insert-btn').click()
-    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Alternativ tekst…' }).click()
+    await app.command('Alternativ tekst')
     await expect(page.locator('#alt-editor')).toBeVisible()
     await expect(page.locator('#alt-text')).toHaveValue('Første')
     await page.locator('#alt-text').fill('Anden <b>tekst</b> & mere')
@@ -393,8 +391,7 @@ test.describe('alternative text', () => {
     await expect(page.locator('#doc .flow img[alt="Første"]')).toHaveCount(1)
     // Emptied: announced as having none.
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await page.locator('#insert-btn').click()
-    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Alternativ tekst…' }).click()
+    await app.command('Alternativ tekst')
     await page.locator('#alt-text').fill('')
     await page.locator('#alt-save').click()
     await expect(page.getByRole('img', { name: NO_ALT })).toHaveCount(1)
@@ -407,8 +404,7 @@ test.describe('alternative text', () => {
     const img = await withPicture(app, 'Første')
     const b = await sizeOf(img)
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await page.locator('#insert-btn').click()
-    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billedstørrelse…' }).click()
+    await app.command('Billedstørrelse')
     const w = page.locator('#pic-w')
     const h = page.locator('#pic-h')
     await expect(w).toBeFocused()
@@ -430,8 +426,7 @@ test.describe('alternative text', () => {
 
     // Without "Bevar forholdet" each side is its own; nonsense is refused.
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await page.locator('#insert-btn').click()
-    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billedstørrelse…' }).click()
+    await app.command('Billedstørrelse')
     await page.getByLabel('Bevar forholdet').uncheck()
     await h.fill('0')
     await page.keyboard.press('Enter')

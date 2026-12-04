@@ -151,16 +151,17 @@ test.describe('print', () => {
     await page.locator('#file-btn').click()
     const menu = page.locator('#file-menu')
     await expect(menu).toBeVisible()
+    // The everyday ones; ODT and PDF are in the palette, reached by "Flere kommandoer…".
     await expect(menu.getByRole('menuitem')).toHaveText([
-      'Åbn…',
-      'Gem',
+      /^Åbn…/,
+      /^Gem(Ctrl|Cmd)/,
       'Gem som Word-dokument (.docx)',
-      'Gem som ODT',
-      'Udskriv…',
-      'Gem som PDF…',
+      /^Udskriv…/,
       'Tastaturgenveje',
+      /^Flere kommandoer…/,
     ])
-    await menu.getByRole('menuitem', { name: 'Gem som PDF…' }).click()
+    await page.keyboard.press('Escape')
+    await app.command('Gem som PDF…')
     await expect(app.note).toContainText('Gem som PDF')
     await expect
       .poll(() => page.evaluate(() => (window as never as { printed: number }).printed))
@@ -177,7 +178,7 @@ test.describe('print', () => {
     await page.keyboard.press('ArrowDown')
     await expect(menu.getByRole('menuitem', { name: 'Gem', exact: true })).toBeFocused()
     await page.keyboard.press('End')
-    await expect(menu.getByRole('menuitem', { name: 'Tastaturgenveje' })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: /Flere kommandoer/ })).toBeFocused()
     await page.keyboard.press('ArrowDown')
     await expect(menu.getByRole('menuitem', { name: 'Åbn…' })).toBeFocused()
     await page.keyboard.press('Escape')
