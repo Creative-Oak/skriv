@@ -314,6 +314,10 @@ pub struct Editor {
     /// An edit inside a paragraph changed how many note paragraphs follow
     /// the body: the layout must renumber the notes after it.
     notes_shifted: bool,
+    /// How many paragraphs each text box the store holds has, in order: when
+    /// it changes the lines of the boxes' paragraphs are numbered again, so
+    /// everything is laid out again.
+    box_shape: Vec<usize>,
     /// How the document numbers its notes, and the citation each note
     /// shows (its number in the sequence): kept current by
     /// [`Editor::renumber_notes`] after every edit.
@@ -456,6 +460,10 @@ fn rename_nodes(doc: &mut skriv_model::Document, renames: &BTreeMap<String, Stri
     });
 }
 
+/// The second part of a text box's region (see `Editor::region`): past any
+/// note's index in its paragraph.
+const BOX_REGION: usize = 1 << 30;
+
 /// How documents are seeded: bump it whenever a build seeds the same file
 /// differently (`from_model`, the CRDT projection, the Loro layout of the
 /// seed), and update the pinned digest in `tests/collab.rs`. It is mixed into
@@ -463,7 +471,7 @@ fn rename_nodes(doc: &mut skriv_model::Document, renames: &BTreeMap<String, Stri
 /// [`Editor::sync_compatible`] refuses to merge with the old one. Without
 /// it two builds would make ops with the same (peer, counter) IDs and
 /// different content, which Loro takes for the same op.
-pub const SEED_FORMAT: u32 = 1;
+pub const SEED_FORMAT: u32 = 2;
 
 /// The peer that makes the document from a file: the same for everyone who
 /// opens the same file with a build that seeds alike, and another for any
@@ -528,11 +536,19 @@ fn cited_notes(node: &LNode) -> Vec<String> {
         match n {
             LNode::Para(p) => {
                 for r in &p.runs {
-                    if let Some(j) = r.marks.get("obj")
-                        && j.starts_with("{\"Note\"")
-                        && let Some(skriv_model::Inline::Note(n)) = codec::parse_object(j)
+                    let Some(j) = r.marks.get("obj") else {
+                        continue;
+                    };
+                    if j.starts_with("{\"Note\"") {
+                        if let Some(skriv_model::Inline::Note(n)) = codec::parse_object(j) {
+                            out.push(n.meta.id.0);
+                        }
+                    } else if j.starts_with("{\"Frame\"")
+                        && let Some(skriv_model::Inline::Frame(f)) = codec::parse_object(j)
+                        && let Some(tb) = f.stripped_box()
                     {
-                        out.push(n.meta.id.0);
+                        // A text box whose paragraphs are in the store.
+                        out.push(tb.meta.id.0.clone());
                     }
                 }
             }
@@ -828,6 +844,7 @@ impl Editor {
             dups_flipped: false,
             note_sigs: HashMap::new(),
             notes_shifted: false,
+            box_shape: Vec::new(),
             numbering,
             note_labels: from_model::NoteLabels::new(),
             #[cfg(debug_assertions)]
@@ -2047,7 +2064,18 @@ impl Editor {
             // A header or footer (its slot) is a region of its own.
             return Some((usize::MAX, h.slot));
         }
+        if let Some((c, ord, _)) = self.input.box_at(flat) {
+            // A text box (its `ord` is past any note's index).
+            return Some((c, BOX_REGION + ord));
+        }
         self.input.note_at(flat).map(|(c, k, _)| (c, k))
+    }
+
+    /// Where paragraph `flat` is if it is a text box's: the flat index of
+    /// the paragraph anchoring the box, the box's `ord` in it and the
+    /// paragraph's index in the box.
+    pub fn box_of(&self, flat: usize) -> Option<(usize, usize, usize)> {
+        self.input.box_at(flat)
     }
 
     /// Where paragraph `flat` is if it is a header's or footer's.
@@ -2064,6 +2092,17 @@ impl Editor {
         let Some(r) = self.region(flat) else {
             return (0, body.saturating_sub(1));
         };
+        if r.1 >= BOX_REGION {
+            let base = body + self.input.note_paras().len();
+            let (mut lo, mut hi) = (usize::MAX, 0);
+            for (i, (c, ord, ..)) in self.input.box_paras().into_iter().enumerate() {
+                if (c, BOX_REGION + ord) == r {
+                    lo = lo.min(base + i);
+                    hi = hi.max(base + i);
+                }
+            }
+            return (lo, hi);
+        }
         let mut lo = usize::MAX;
         let mut hi = 0;
         for (i, (c, k, ..)) in self.input.note_paras().into_iter().enumerate() {
@@ -2097,7 +2136,12 @@ impl Editor {
         if self.input.hf_at(flat).is_some() {
             return EditHint::Full;
         }
-        let f = self.input.note_at(flat).map_or(flat, |n| n.0);
+        let f = self
+            .input
+            .note_at(flat)
+            .map(|n| n.0)
+            .or_else(|| self.input.box_at(flat).map(|n| n.0))
+            .unwrap_or(flat);
         if self.notes_shifted
             && let Some((b, _)) = self.block_of(f)
         {
@@ -2316,6 +2360,11 @@ impl Editor {
         // A note's paragraph: the paragraph citing the note is derived again
         // (the note's paragraphs are part of its layout input).
         if let Some((c, _, _)) = self.input.note_at(flat) {
+            return self.rederive(c);
+        }
+        // A text box's paragraph: the paragraph anchoring the box is derived
+        // again (the box's paragraphs are part of its layout input).
+        if let Some((c, _, _)) = self.input.box_at(flat) {
             return self.rederive(c);
         }
         let Some((pid, old)) = self.para_at(flat) else {
@@ -2541,6 +2590,17 @@ impl Editor {
             // A note's paragraphs too (a note held inside its citation's
             // object, not as paragraphs, can't be edited in place).
             for n in p.notes.iter().flat_map(|n| n.paras.iter()) {
+                if n.hidden || self.crdt.para_len(&n.id).is_none() {
+                    self.locked.insert(n.id.clone());
+                }
+            }
+            // And a text box's, when the store doesn't hold them.
+            for n in p
+                .images
+                .iter()
+                .filter_map(|i| i.look.boxed.as_ref().filter(|b| b.live))
+                .flat_map(|b| b.paras.iter())
+            {
                 if n.hidden || self.crdt.para_len(&n.id).is_none() {
                     self.locked.insert(n.id.clone());
                 }
@@ -2881,6 +2941,23 @@ impl Editor {
         // A note inserted, deleted or moved: the ones after it show new
         // numbers, so their pages are laid out again.
         let hint = if self.renumber_notes() {
+            EditHint::Full
+        } else {
+            hint
+        };
+        // A text box gained or lost a paragraph (or a box came or went): the
+        // lines of the boxes after it are numbered again.
+        let shape = self.input.box_paras().iter().fold(Vec::new(), |mut v: Vec<usize>, t| {
+            if t.2 == 0 {
+                v.push(0);
+            }
+            if let Some(n) = v.last_mut() {
+                *n += 1;
+            }
+            v
+        });
+        let hint = if shape != self.box_shape {
+            self.box_shape = shape;
             EditHint::Full
         } else {
             hint

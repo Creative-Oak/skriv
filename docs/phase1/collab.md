@@ -50,6 +50,24 @@ seeded under (`Kept.lineage`; `SKS1` to `SKS3`, which name none, are read under
 the pre-`SEED_FORMAT` peer), so an old snapshot only matches peers on its own
 old lineage: refused against the new, never merged wrongly.
 
+**Format 2 (text boxes).** The paragraphs of a text box moved out of the
+frame's JSON into containers of the notes kind (one per box, under the text
+box's ID, in the notes container), so they are edited, undone and merged like a
+note's body. That changed the seed of every file with a text box (and
+the lineage peer of every file, since the format is mixed into it), so
+`SEED_FORMAT` went from 1 to 2, once, and the pinned digests in
+`tests/collab.rs` changed (`danish-municipal-letter.odt`, and a new one for
+`text-box-and-shapes.odt`). Only plain text boxes are split (`Frame::live_box`:
+no picture, paragraphs only, none holding a frame): a LibreOffice caption frame
+and a shape keep their JSON. A snapshot seeded under format 1 holds its boxes
+whole; they show but are read-only until the file is opened again.
+
+**Birk's sync service resets rooms seeded under format 1.** Their lineage peer
+differs from every format 2 client's, so new clients would refuse them. The
+service handles it automatically through the lone-writer fallback (a room with
+nobody in it, or one whose only writer is the old seed, is reset and reseeded
+from the base file); nothing to do by hand for this bump.
+
 **Open follow-up for Birk.** After a seeding change the service's rooms that
 hold state from the old `SEED_FORMAT` are refused by every new client, because
 their lineage peer differs, until the room is reset. The service should
@@ -103,6 +121,12 @@ replaces it.
 
 **The caret** is a Loro cursor while an update goes in (`Replica.apply` in
 `replica.ts`), so a person's selection stays in the text it was in.
+
+**Text boxes** travel the same way as notes: a box's paragraphs are in a
+container of the notes container, the box itself (its size, placement, fill) is
+the `obj` mark of its anchor character, so two people typing in one box merge
+as in any paragraph (`tests/textbox.rs` `two_peers_typing_in_one_box_converge`,
+`e2e/collab.spec.ts`). Pressing Enter in a box adds a paragraph to its container.
 
 **Pictures** travel in the document: the bytes are in the Loro map `pictures`,
 keyed by the part name (a hash of the bytes), written in a commit of their own

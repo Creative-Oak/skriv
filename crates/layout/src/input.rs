@@ -545,6 +545,11 @@ pub struct Boxed {
     pub pad: [f32; 4],
     /// The box's text, laid out in the width inside the padding.
     pub paras: Vec<Para>,
+    /// The text is held by the document store, so the caret can be in it:
+    /// its paragraphs have flat indices after the notes' (see
+    /// [`Doc::box_paras`]).
+    #[serde(default)]
+    pub live: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -565,6 +570,9 @@ pub struct Inner {
     pub lines: Vec<crate::Line>,
     /// For each line, the text of its paragraph.
     pub texts: Vec<String>,
+    /// For each line, the index of its paragraph in the box.
+    #[serde(default)]
+    pub ix: Vec<usize>,
 }
 
 /// What is trimmed off a picture's edges: top, right, bottom, left.
@@ -1118,13 +1126,59 @@ impl Doc {
         out
     }
 
-    /// The body's paragraphs, then the notes', then the headers' and
-    /// footers' (see [`Doc::note_paras`], [`Doc::hf_paras`]): the index in
-    /// this list is the flat index the caret and editing use.
+    /// Every paragraph of every text box the store holds, in the order of
+    /// the paragraphs that anchor them: `(flat index of the anchoring
+    /// paragraph, `ord` of the box in it, index in the box, paragraph)`.
+    /// Their flat indices follow the notes': the first is
+    /// `body_len() + note_paras().len()`.
+    pub fn box_paras(&self) -> Vec<(usize, usize, usize, &Para)> {
+        let mut out = Vec::new();
+        for (f, p) in self.paras().into_iter().enumerate() {
+            for im in &p.images {
+                if im.hidden {
+                    continue;
+                }
+                if let Some(b) = im.look.boxed.as_ref().filter(|b| b.live) {
+                    for (j, bp) in b.paras.iter().enumerate() {
+                        out.push((f, im.ord, j, bp));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The flat index of the first paragraph of each text box, by anchoring
+    /// paragraph and `ord`, and the box's number among the boxes (the
+    /// layout's `para` for its lines: [`crate::box_para`]).
+    pub fn box_firsts(&self) -> std::collections::HashMap<(usize, usize), (usize, usize)> {
+        let base = self.body_len() + self.note_paras().len();
+        let mut out = std::collections::HashMap::new();
+        for (i, (f, ord, j, _)) in self.box_paras().into_iter().enumerate() {
+            if j == 0 {
+                out.insert((f, ord), (base + i, i));
+            }
+        }
+        out
+    }
+
+    /// Where flat paragraph `flat` is, if it is a text box's: the flat index
+    /// of the paragraph anchoring the box, the box's `ord` in it and the
+    /// paragraph's index in the box.
+    pub fn box_at(&self, flat: usize) -> Option<(usize, usize, usize)> {
+        let n = flat.checked_sub(self.body_len() + self.note_paras().len())?;
+        self.box_paras().get(n).map(|t| (t.0, t.1, t.2))
+    }
+
+    /// The body's paragraphs, then the notes', then the text boxes', then
+    /// the headers' and footers' (see [`Doc::note_paras`],
+    /// [`Doc::box_paras`], [`Doc::hf_paras`]): the index in this list is the
+    /// flat index the caret and editing use.
     pub fn all_paras(&self) -> Vec<&Para> {
         let mut out = self.paras();
         let notes = self.note_paras();
         out.extend(notes.into_iter().map(|n| n.3));
+        out.extend(self.box_paras().into_iter().map(|n| n.3));
         out.extend(self.hf_paras());
         out
     }
@@ -1160,7 +1214,7 @@ impl Doc {
     /// The flat index of the first header or footer paragraph: after the
     /// body's and the notes'.
     pub fn hf_base(&self) -> usize {
-        self.body_len() + self.note_paras().len()
+        self.body_len() + self.note_paras().len() + self.box_paras().len()
     }
 
     /// How many header and footer paragraphs come before the content of
@@ -1268,8 +1322,12 @@ impl Doc {
             if flat >= self.hf_base() {
                 return self.hf_para_mut(flat);
             }
-            let (f, k, j) = self.note_at(flat)?;
-            return self.para_mut(f)?.notes.get_mut(k)?.paras.get_mut(j);
+            if let Some((f, k, j)) = self.note_at(flat) {
+                return self.para_mut(f)?.notes.get_mut(k)?.paras.get_mut(j);
+            }
+            let (f, ord, j) = self.box_at(flat)?;
+            let im = self.para_mut(f)?.images.iter_mut().find(|i| i.ord == ord)?;
+            return im.look.boxed.as_mut()?.paras.get_mut(j);
         }
         let mut i = 0;
         for b in &mut self.blocks {

@@ -97,6 +97,12 @@ pub struct Page {
     /// stay with the real header rows where the table starts.
     #[serde(default)]
     pub repeated: Furniture,
+    /// The lines of the text boxes on this page, in page coordinates, for
+    /// the caret: [`locate`] and [`hit_box`] find them (a box's text is
+    /// drawn from the box's own `look.inner`). Their `para` is
+    /// [`box_para`]. `lines[i]` shows `texts[i]`.
+    #[serde(default)]
+    pub boxes: Furniture,
 }
 
 /// What a page shows outside its body: the header and footer.
@@ -140,6 +146,24 @@ pub const fn hf_para(k: usize) -> usize {
 pub const fn hf_ord(para: usize) -> Option<usize> {
     if para != FURNITURE && para > usize::MAX / 2 {
         Some(FURNITURE - 1 - para)
+    } else {
+        None
+    }
+}
+
+/// The `para` of the lines of the `k`-th text box paragraph (the order of
+/// [`input::Doc::box_paras`]): counted down from half of `usize`'s range, so
+/// it is neither a body, note or header paragraph's flat index (which shift as
+/// the document changes) and a page's lines keep it while others change.
+/// [`box_ord`] gives `k` back.
+pub const fn box_para(k: usize) -> usize {
+    usize::MAX / 2 - k
+}
+
+/// The `k` of a text box line's `para` (see [`box_para`]).
+pub const fn box_ord(para: usize) -> Option<usize> {
+    if para <= usize::MAX / 2 && para > usize::MAX / 4 {
+        Some(usize::MAX / 2 - para)
     } else {
         None
     }
@@ -289,6 +313,9 @@ pub struct Caret {
     /// The line is one of the page's header or footer lines (`line`
     /// indexes `furniture.lines`).
     pub hf: bool,
+    /// The line is one of a text box's lines on the page (`line` indexes
+    /// `boxes.lines`).
+    pub boxed: bool,
 }
 
 impl Pages {
@@ -297,6 +324,8 @@ impl Pages {
         let p = &self.pages[c.page];
         if c.hf {
             &p.furniture.lines[c.line]
+        } else if c.boxed {
+            &p.boxes.lines[c.line]
         } else if c.note {
             &p.notes.lines[c.line]
         } else {
@@ -311,6 +340,7 @@ enum Spot {
     Body,
     Note,
     Hf,
+    Box,
 }
 
 /// A page's lines that hold text a caret can be in: the body's, then the
@@ -329,6 +359,13 @@ fn caret_lines(p: &Page, hf: bool) -> impl Iterator<Item = (usize, Spot, &Line)>
                 .enumerate()
                 .filter(|(_, l)| l.para != FURNITURE)
                 .map(|(i, l)| (i, Spot::Note, l)),
+        )
+        .chain(
+            p.boxes
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (i, Spot::Box, l)),
         )
         .chain(
             p.furniture
@@ -387,6 +424,7 @@ fn locate_in(
                 x,
                 note: spot == Spot::Note,
                 hf: spot == Spot::Hf,
+                boxed: spot == Spot::Box,
             };
             if offset >= l.range.start && offset < l.range.end {
                 return Some(at(l.carets[offset - l.range.start]));
@@ -414,13 +452,55 @@ pub fn hit_in(pages: &Pages, page: usize, x: f32, y: f32, hf: bool) -> Option<(u
     let p = pages.pages.get(page)?;
     let lines = || {
         caret_lines(p, hf)
-            .filter(move |(_, spot, _)| (*spot == Spot::Hf) == hf)
+            .filter(move |(_, spot, _)| (*spot == Spot::Hf) == hf && *spot != Spot::Box)
             .map(|(_, _, l)| l)
     };
     // Nearest line vertically; among lines at that distance (table cells
     // side by side), the one nearest horizontally.
     let best = lines().map(|l| dist(l, y)).fold(f32::INFINITY, f32::min);
     let line = lines()
+        .filter(|l| dist(l, y) <= best + 0.01)
+        .min_by(|a, b| xdist(a, x).total_cmp(&xdist(b, x)))?;
+    let i = line
+        .carets
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+        .map(|(i, _)| i)?;
+    Some((line.para, line.range.start + i))
+}
+
+/// The text box paragraph and offset nearest to (x, y) on `page`, if the
+/// point is inside a text box whose text can be edited (`para` is
+/// [`box_para`]); [`input::Doc::box_firsts`] numbers them.
+pub fn hit_box(pages: &Pages, page: usize, x: f32, y: f32) -> Option<(usize, usize)> {
+    let p = pages.pages.get(page)?;
+    // The last box in drawing order that holds the point.
+    let inside = p.images.iter().rev().find(|im| {
+        im.look.boxed.as_ref().is_some_and(|b| b.live)
+            && x >= im.x
+            && x <= im.x + im.w
+            && y >= im.y
+            && y <= im.y + im.h
+    })?;
+    let mine = |l: &&Line| {
+        l.carets.first().is_some_and(|c| *c >= inside.x - 0.5)
+            && l.y >= inside.y - 0.5
+            && l.y + l.height <= inside.y + inside.h + 0.5
+    };
+    let dist_to = |l: &Line| dist(l, y);
+    let best = p
+        .boxes
+        .lines
+        .iter()
+        .filter(mine)
+        .map(dist_to)
+        .fold(f32::INFINITY, f32::min);
+    let line = p
+        .boxes
+        .lines
+        .iter()
+        .filter(mine)
         .filter(|l| dist(l, y) <= best + 0.01)
         .min_by(|a, b| xdist(a, x).total_cmp(&xdist(b, x)))?;
     let i = line
@@ -488,6 +568,7 @@ pub fn layout_hash(pages: &Pages) -> u64 {
         hash_furniture(&p.furniture, &mut h);
         hash_furniture(&p.notes, &mut h);
         hash_furniture(&p.repeated, &mut h);
+        hash_furniture(&p.boxes, &mut h);
         u(p.images.len()).hash(&mut h);
         for i in &p.images {
             (u(i.para), i.anchor as u8, &i.href).hash(&mut h);
@@ -590,6 +671,7 @@ mod tests {
                 furniture: Furniture::default(),
                 notes: Furniture::default(),
                 repeated: Furniture::default(),
+                boxes: Furniture::default(),
             }],
         };
         for (para, len) in [(0, 20), (1, 5)] {
@@ -617,6 +699,7 @@ mod tests {
                 furniture: Furniture::default(),
                 notes: Furniture::default(),
                 repeated: Furniture::default(),
+                boxes: Furniture::default(),
             }],
         };
         let c = locate(&pages, 0, 11).unwrap();
@@ -635,6 +718,7 @@ mod tests {
                 furniture: Furniture::default(),
                 notes: Furniture::default(),
                 repeated: Furniture::default(),
+                boxes: Furniture::default(),
             }],
         };
         let mut b = a.clone();

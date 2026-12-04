@@ -509,9 +509,18 @@ fn the_seed_is_pinned() {
     // them for the same ops.)
     assert_eq!(
         (SEED_FORMAT, d, ops),
-        (1, 0x22cf_be92_2688_0f91, 2413),
+        (2, 0x1adb_3107_3429_6d99, 2413),
         "digest {d:#018x}, {ops} ops"
     );
+}
+
+/// A document with a text box: its paragraphs are in the seed (SEED_FORMAT 2),
+/// so this digest changes if the box's containers are made differently.
+#[test]
+fn the_seed_of_a_document_with_a_text_box_is_pinned() {
+    let (d, ops) = seed_digest("text-box-and-shapes.odt");
+    assert_eq!(seed_digest("text-box-and-shapes.odt"), (d, ops), "unstable");
+    assert_eq!((d, ops), (0xf1de_e4c8_3d49_e567, 481), "digest {d:#018x}, {ops} ops");
 }
 
 #[test]

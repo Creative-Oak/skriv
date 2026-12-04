@@ -343,6 +343,12 @@ pub struct Baseline {
     /// and the note as read, so a note nobody edited is written from its
     /// source bytes (its origin does not travel in the JSON).
     notes: HashMap<String, (String, Note)>,
+    /// Text boxes whose paragraphs live in the CRDT's notes container, by
+    /// the text box's ID: the frame's JSON as the CRDT holds it (without
+    /// the paragraphs) and the frame as read, so a box nobody edited is
+    /// written from its source bytes. Their body paragraphs are in
+    /// `note_bodies` and the citing paragraphs' `para_notes`, like a note's.
+    frames: HashMap<String, (String, Frame)>,
     /// Notes whose body paragraphs live in the CRDT's notes container: note
     /// ID → the IDs of the body paragraphs as read.
     note_bodies: HashMap<String, Vec<String>>,
@@ -504,14 +510,27 @@ impl Baseline {
     pub fn rebase(&mut self, l: &LDoc) {
         self.adopt(l, &|_, _| true);
         self.rekey_styles(&l.styles);
-        // Notes: the JSON the CRDT holds, for notes of the same ID.
+        // Notes and text boxes: the JSON the CRDT holds, for those of the
+        // same ID.
         for p in l.paras() {
             for r in &p.runs {
-                if let Some(json) = r.marks.get("obj")
-                    && let Some(Inline::Note(n)) = from_json::<Inline>(json)
-                    && let Some(e) = self.notes.get_mut(&n.meta.id.0)
-                {
-                    e.0 = json.clone();
+                let Some(json) = r.marks.get("obj") else {
+                    continue;
+                };
+                match from_json::<Inline>(json) {
+                    Some(Inline::Note(n)) => {
+                        if let Some(e) = self.notes.get_mut(&n.meta.id.0) {
+                            e.0 = json.clone();
+                        }
+                    }
+                    Some(Inline::Frame(f)) => {
+                        if let Some(tb) = f.stripped_box()
+                            && let Some(e) = self.frames.get_mut(&tb.meta.id.0)
+                        {
+                            e.0 = json.clone();
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -646,8 +665,12 @@ struct Importer<'a> {
     ix: &'a StyleIndex,
     base: Baseline,
     embeds: usize,
-    /// One `note` container per note whose body is all paragraphs.
+    /// One `note` container per note whose body is all paragraphs (and per
+    /// text box: its paragraphs, see `Frame::live_box`).
     note_conts: Vec<LNode>,
+    /// Take the paragraphs of text boxes out into containers (not in the
+    /// headers and footers, which have no container for them).
+    split_boxes: bool,
 }
 
 /// The ID of the top-level container holding the notes' bodies, and its kind.
@@ -698,6 +721,7 @@ pub fn import_masters(
         base: std::mem::take(base),
         embeds: 0,
         note_conts: Vec::new(),
+        split_boxes: false,
     };
     let mut conts = Vec::new();
     for m in masters {
@@ -768,6 +792,17 @@ fn stripped_json(n: &Note) -> String {
     to_json(&Inline::Note(s))
 }
 
+/// The frame without its text box's paragraphs, as the `obj` mark's JSON.
+fn stripped_frame_json(f: &Frame) -> String {
+    let mut s = f.clone();
+    for c in &mut s.children {
+        if let FrameChild::TextBox(tb) = c {
+            tb.blocks.clear();
+        }
+    }
+    to_json(&Inline::Frame(s))
+}
+
 /// Turn a model document into the logical document a CRDT stores.
 pub fn import(doc: &Document) -> (LDoc, Baseline) {
     let ix = StyleIndex::new(&doc.styles);
@@ -776,6 +811,7 @@ pub fn import(doc: &Document) -> (LDoc, Baseline) {
         base: Baseline::default(),
         embeds: 0,
         note_conts: Vec::new(),
+        split_boxes: true,
     };
     let mut body: Vec<LNode> = doc.body.iter().map(|b| imp.block(b)).collect();
     if !imp.note_conts.is_empty() {
@@ -813,6 +849,11 @@ fn collect_notes(v: &[Inline], out: &mut Vec<String>) {
     for i in v {
         match i {
             Inline::Note(n) => out.push(n.meta.id.0.clone()),
+            Inline::Frame(f) => {
+                if let Some(tb) = f.live_box() {
+                    out.push(tb.meta.id.0.clone());
+                }
+            }
             Inline::Span(s) | Inline::Link(s) => collect_notes(&s.content, out),
             _ => {}
         }
@@ -963,6 +1004,34 @@ impl Importer<'_> {
         json
     }
 
+    /// A frame with a plain text box: its paragraphs become a container
+    /// (of the notes kind, under the text box's ID) and the object keeps the
+    /// frame without them.
+    fn frame(&mut self, f: &Frame) -> String {
+        let Some(tb) = f.live_box() else {
+            return to_json(&Inline::Frame(f.clone()));
+        };
+        let id = tb.meta.id.0.clone();
+        let mut kids = Vec::new();
+        let mut ids = Vec::new();
+        for b in &tb.blocks {
+            if let Block::Paragraph(p) = b {
+                ids.push(p.meta.id.0.clone());
+                kids.push(LNode::Para(self.para(p)));
+            }
+        }
+        self.note_conts.push(LNode::Container {
+            id: id.clone(),
+            kind: NOTE_KIND.into(),
+            props: Props::new(),
+            children: kids,
+        });
+        let json = stripped_frame_json(f);
+        self.base.frames.insert(id.clone(), (json.clone(), f.clone()));
+        self.base.note_bodies.insert(id, ids);
+        json
+    }
+
     fn inlines(&mut self, v: &[Inline], marks: &BTreeMap<String, String>, out: &mut Vec<Run>) {
         for i in v {
             match i {
@@ -1038,6 +1107,9 @@ impl Importer<'_> {
                     let mut m = marks.clone();
                     let json = match other {
                         Inline::Note(n) => self.note(n),
+                        Inline::Frame(f) if self.split_boxes && f.live_box().is_some() => {
+                            self.frame(f)
+                        }
                         _ => to_json(other),
                     };
                     m.insert("obj".into(), json);
@@ -1745,7 +1817,11 @@ impl Exporter<'_> {
     /// exported through the paragraph baseline, so untouched ones are copied
     /// verbatim), and its source counts as touched.
     fn object(&mut self, obj: Inline, json: Option<&String>) -> Inline {
-        let Inline::Note(mut n) = obj else { return obj };
+        let mut n = match obj {
+            Inline::Note(n) => n,
+            Inline::Frame(f) => return self.frame_object(f, json),
+            other => return other,
+        };
         let id = n.meta.id.0.clone();
         let split = (self.notes)(&id);
         if let Some(kids) = &split {
@@ -1779,6 +1855,47 @@ impl Exporter<'_> {
                 Inline::Note(n)
             }
             None => Inline::Note(n),
+        }
+    }
+
+    /// A frame whose text box's paragraphs are in the CRDT: they are put
+    /// back, and a frame nobody edited (same JSON, same paragraphs) is the
+    /// one read (copied byte for byte); an edited one is written from the
+    /// model around its paragraphs (exported through the paragraph
+    /// baseline, so untouched ones are copied verbatim), and its source
+    /// counts as touched.
+    fn frame_object(&mut self, mut f: Frame, json: Option<&String>) -> Inline {
+        let Some(id) = f.stripped_box().map(|tb| tb.meta.id.0.clone()) else {
+            return Inline::Frame(f);
+        };
+        let Some(kids) = (self.notes)(&id) else {
+            return Inline::Frame(f);
+        };
+        let blocks: Vec<Block> = kids
+            .iter()
+            .filter_map(|k| match k {
+                LNode::Para(p) => Some(Block::Paragraph(self.para(p))),
+                _ => None,
+            })
+            .collect();
+        match self.base.frames.get(&id) {
+            Some((j, orig)) if Some(j) == json && self.note_clean(&id) => {
+                self.reused += 1;
+                Inline::Frame(orig.clone())
+            }
+            other => {
+                if let Some((_, orig)) = other
+                    && let Some(o) = orig.meta.origin
+                {
+                    self.touched.push(o);
+                }
+                for c in &mut f.children {
+                    if let FrameChild::TextBox(tb) = c {
+                        tb.blocks = blocks.clone();
+                    }
+                }
+                Inline::Frame(f)
+            }
         }
     }
 

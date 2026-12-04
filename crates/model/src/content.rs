@@ -744,7 +744,51 @@ pub struct Frame {
     pub children: Vec<FrameChild>,
 }
 
+impl Inline {
+    /// Whether the inline holds a frame, however deep (a span, a link).
+    pub fn holds_frame(&self) -> bool {
+        match self {
+            Inline::Frame(_) => true,
+            Inline::Span(s) | Inline::Link(s) => s.content.iter().any(Inline::holds_frame),
+            _ => false,
+        }
+    }
+}
+
 impl Frame {
+    /// The frame's text box, if it is a plain one whose text skriv edits: no
+    /// picture beside it, and its text is paragraphs only (at least one),
+    /// none holding a frame of its own (a LibreOffice caption frame is
+    /// not: its paragraph holds the picture). The text of such a box lives in
+    /// the document store like a note's body (see `skriv_crdt::codec`).
+    pub fn live_box(&self) -> Option<&TextBox> {
+        if self.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
+            return None;
+        }
+        let tb = self.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let ok = !tb.blocks.is_empty()
+            && tb.blocks.iter().all(|b| match b {
+                Block::Paragraph(p) => !p.content.iter().any(Inline::holds_frame),
+                _ => false,
+            });
+        ok.then_some(tb)
+    }
+
+    /// The text box of a frame whose paragraphs were taken out into the
+    /// document store (its `blocks` are empty in the stored form).
+    pub fn stripped_box(&self) -> Option<&TextBox> {
+        if self.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
+            return None;
+        }
+        self.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) if tb.blocks.is_empty() => Some(tb),
+            _ => None,
+        })
+    }
+
     pub fn anchor(&self) -> Option<&str> {
         self.attrs.get("text:anchor-type")
     }

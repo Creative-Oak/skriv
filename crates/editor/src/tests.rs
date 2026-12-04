@@ -2475,5 +2475,6 @@ mod floats_support {
     pub(super) use super::floats::{all_images, fake_png};
 }
 mod boxes;
+mod textbox;
 mod crop;
 mod toc;

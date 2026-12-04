@@ -1819,6 +1819,7 @@ impl Paginator {
                     hyphen: l.hyphen,
                 });
                 inner.texts.push(p.text.clone());
+                inner.ix.push(n);
                 y += l.height;
             }
             y += bx.space_after;
@@ -1922,6 +1923,40 @@ impl Paginator {
                 }
                 self.pages.pages[i].notes = self.page_notes(spec, &notes);
             }
+        }
+        // The lines of the text boxes the store holds, in page coordinates,
+        // for the caret (after the floats at a page's foot have moved).
+        let firsts = doc.box_firsts();
+        for i in first..=last {
+            let page = &mut self.pages.pages[i];
+            let mut out = Furniture::default();
+            for im in &page.images {
+                let (Some(b), Some(inner)) = (&im.look.boxed, &im.look.inner) else {
+                    continue;
+                };
+                if !b.live {
+                    continue;
+                }
+                let Some(&(_, k0)) = firsts.get(&(im.para, im.ord)) else {
+                    continue;
+                };
+                for (li, l) in inner.lines.iter().enumerate() {
+                    let n = inner.ix.get(li).copied().unwrap_or(0);
+                    out.lines.push(Line {
+                        para: crate::box_para(k0 + n),
+                        id: l.id.clone(),
+                        y: im.y + l.y,
+                        height: l.height,
+                        baseline: im.y + l.baseline,
+                        range: l.range.clone(),
+                        carets: l.carets.iter().map(|c| im.x + c).collect(),
+                        runs: Vec::new(),
+                        hyphen: l.hyphen,
+                    });
+                    out.texts.push(inner.texts.get(li).cloned().unwrap_or_default());
+                }
+            }
+            page.boxes = out;
         }
         self.stats.pages_rebuilt += last + 1 - first;
         self.rebuilt = first..last + 1;

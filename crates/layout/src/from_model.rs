@@ -1584,16 +1584,22 @@ impl Builder<'_> {
                                 Some(img)
                             });
                             if let Some(img) = boxed {
-                                let ord = CAPTION_ORD + acc.captions;
-                                acc.captions += 1;
-                                if img.anchor == input::ImgAnchor::AsChar {
+                                // A text box the store holds has an `ord` of
+                                // its own (the editor reaches it), and an
+                                // anchor chip like a picture's.
+                                let live = img.look.boxed.as_ref().is_some_and(|b| b.live);
+                                let ord = if live {
+                                    acc.text_boxes += 1;
+                                    BOX_ORD + acc.text_boxes - 1
+                                } else {
+                                    acc.captions += 1;
+                                    CAPTION_ORD + acc.captions - 1
+                                };
+                                let chip = live && img.chip;
+                                if img.anchor == input::ImgAnchor::AsChar || chip {
                                     Self::push(acc, "\u{FFFC}", cs);
                                 }
-                                acc.images.push(input::Img {
-                                    ord,
-                                    chip: false,
-                                    ..img
-                                });
+                                acc.images.push(input::Img { ord, chip, ..img });
                             } else {
                                 self.omitted.borrow_mut().frames += 1;
                             }
@@ -1725,6 +1731,11 @@ pub fn frame_clip<'a>(f: &Frame, gp: impl Fn(&str) -> Option<&'a str>) -> Option
 /// so it names no picture the editor can change.
 pub const CAPTION_ORD: usize = 1 << 20;
 
+/// The `ord` of the first text box of a paragraph that the document store
+/// holds (see `Frame::live_box`): the editor moves, resizes and edits it
+/// like a picture, with this base in place of the pictures' 0.
+pub const BOX_ORD: usize = 1 << 21;
+
 /// The picture inside an outer frame with a text box, as a frame of its own
 /// placed like the outer one (its anchor, wrap and offsets) and as big as the
 /// picture: what LibreOffice's "Insert Caption" writes.
@@ -1798,6 +1809,7 @@ impl Builder<'_> {
             stroke_w: if kind == input::ShapeKind::Placeholder { 0.0 } else { stroke_w.max(0.0) },
             pad: [side("top"), side("right"), side("bottom"), side("left")],
             paras: Vec::new(),
+            live: false,
         }
     }
 
@@ -1809,6 +1821,7 @@ impl Builder<'_> {
             _ => None,
         })?;
         let mut b = self.boxed(f.attrs.get("draw:style-name"), input::ShapeKind::Rect);
+        b.live = f.live_box().is_some();
         for blk in &tb.blocks {
             if let Block::Paragraph(p) = blk {
                 let mut para = self.para(p, None, 0.0);
@@ -2149,6 +2162,8 @@ struct Acc {
     frames: usize,
     /// Captioned pictures seen so far (see [`CAPTION_ORD`]).
     captions: usize,
+    /// Text boxes the store holds seen so far (see [`BOX_ORD`]).
+    text_boxes: usize,
     fields: Vec<input::PageField>,
     /// Where tabs stand in `text`.
     tabs: Vec<usize>,
