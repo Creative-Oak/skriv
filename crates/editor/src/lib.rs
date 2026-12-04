@@ -448,11 +448,43 @@ fn rename_nodes(doc: &mut skriv_model::Document, renames: &BTreeMap<String, Stri
     });
 }
 
-/// A peer ID for this session of the CRDT.
+/// How documents are seeded: bump it whenever a build seeds the same file
+/// differently (`from_model`, the CRDT projection, the Loro layout of the
+/// seed), and update the pinned digest in `tests/collab.rs`. It is mixed into
+/// the seed peer, so such a build gets another lineage and
+/// [`Editor::sync_compatible`] refuses to merge with the old one. Without
+/// it two builds would make ops with the same (peer, counter) IDs and
+/// different content, which Loro takes for the same op.
+pub const SEED_FORMAT: u32 = 1;
+
 /// The peer that makes the document from a file: the same for everyone who
-/// opens the same file, and another for any other file, so seeds of two
-/// different files never share an op ID.
+/// opens the same file with a build that seeds alike, and another for any
+/// other file or seed format, so seeds that differ never share an op ID.
 fn seed_peer(source_hash: u64) -> u64 {
+    // FNV-1a over (format, source hash), then a splitmix64 finish so every
+    // input bit reaches the 63 bits that are kept. Stable: lineages outlive
+    // builds (snapshots keep theirs).
+    let mut h: u64 = 0xcbf29ce484222325;
+    for x in SEED_FORMAT
+        .to_le_bytes()
+        .into_iter()
+        .chain(source_hash.to_le_bytes())
+    {
+        h ^= u64::from(x);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d049bb133111eb);
+    h ^= h >> 31;
+    (h & (u64::MAX >> 1)).max(1)
+}
+
+/// The seed peer before `SEED_FORMAT` existed (format 0): the file's hash
+/// alone. A snapshot that does not name its lineage (`SKS1` to `SKS3`) was
+/// seeded under it, and keeps it.
+fn legacy_seed_peer(source_hash: u64) -> u64 {
     (source_hash & (u64::MAX >> 1)).max(1)
 }
 
@@ -719,10 +751,16 @@ impl Editor {
         };
         let lineage = match snapshot_lineage {
             Some(l) => l,
-            None => (
-                seed_peer(source_hash),
-                crdt.seed_end(seed_peer(source_hash)),
-            ),
+            // A snapshot that does not name its lineage was seeded before
+            // `SEED_FORMAT` existed; one that does has it in `Some` above.
+            None => {
+                let peer = if snapshot.is_some() {
+                    legacy_seed_peer(source_hash)
+                } else {
+                    seed_peer(source_hash)
+                };
+                (peer, crdt.seed_end(peer))
+            }
         };
         let styles = odt.doc.styles.clone();
         let numbering = from_model::NoteNumbering::of(&styles);

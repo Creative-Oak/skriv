@@ -31,9 +31,32 @@ snapshot, just the VERSION exchange. This is also why two peers must open the
 it) would merge its own seed in, and the text would be there twice.
 `Session.sync_compatible(version)` checks it against the other side's version
 vector (the seed peer's ops must be there, or the other side must be empty);
-`collab.ts` and `tabs.ts` refuse to merge and show "Kan ikke deles: dokumentet
-bygger på en anden fil". The embed host must therefore open a shared document
-from the room's base file, not from a later save.
+`collab.ts` and `tabs.ts` refuse to merge and show "Kan ikke deles: …" (the
+person can go on editing their own copy; the changes are not shared). The embed
+host must therefore open a shared document from the room's base file, not from a
+later save.
+
+**`SEED_FORMAT`.** The seed peer id is a hash of `SEED_FORMAT` (a `u32` in
+`crates/editor/src/lib.rs`) and the file's source hash. Two builds that seed
+one file differently (a change in `from_model`, in the CRDT projection or in
+the Loro layout of the seed) would otherwise make ops with the same (peer,
+counter) IDs and different content, and Loro, which takes equal IDs for the
+same op, would let the peers diverge or corrupt without a word. With the
+format in the hash, such a build has another lineage peer and
+`sync_compatible` refuses the merge. A test pins a digest of the seed ops of a
+corpus document: if it fails you changed how documents are seeded, so bump
+`SEED_FORMAT` and update the digest. Snapshots keep the lineage they were
+seeded under (`Kept.lineage`; `SKS1` to `SKS3`, which name none, are read under
+the pre-`SEED_FORMAT` peer), so an old snapshot only matches peers on its own
+old lineage: refused against the new, never merged wrongly.
+
+**Open follow-up for Birk.** After a seeding change the service's rooms that
+hold state from the old `SEED_FORMAT` are refused by every new client, because
+their lineage peer differs, until the room is reset. The service should
+reseed or reset such a room once nobody is in it (it can tell by the seed
+peer's ops in the room's version vector not being the one a current client
+sends), rather than leave the document unshareable. Until then a deploy that
+bumps `SEED_FORMAT` needs the rooms reset by hand.
 
 ### Wire protocol (the sync service)
 
@@ -133,8 +156,9 @@ noted as a version by the service, so a restore can be taken back.
 No new Loro text-style key and no change to the expand rules: the style
 configuration is as `crates/crdt` `configure` has it (`obj`, `link`, `pid`,
 `embed`, `para` do not expand; the rest expands after). New: the seed peer id is
-a function of the file (`seed_peer` in `crates/editor/src/lib.rs`); the
-service need not know it.
+a function of the file and `SEED_FORMAT` (`seed_peer` in
+`crates/editor/src/lib.rs`); the service need not know it, but see the open
+follow-up under "One shared history".
 
 ## Dev hook
 

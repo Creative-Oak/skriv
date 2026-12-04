@@ -37,7 +37,8 @@ export const STATE_TEXT: Record<ConnectionState, string> = {
   connected: 'Forbundet',
   reconnecting: 'Forbinder igen…',
   offline: 'Offline – ændringer gemmes lokalt',
-  incompatible: 'Kan ikke deles: dokumentet bygger på en anden fil',
+  incompatible:
+    'Kan ikke deles: den delte version bygger på en anden fil eller udgave. Du kan redigere her, men ændringerne deles ikke',
 }
 
 const frame = (tag: number, bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
@@ -234,12 +235,15 @@ class Collab implements CollabHandle {
     const data = new Uint8Array(e.data as ArrayBuffer)
     const body = data.subarray(1)
     if (data[0] === VERSION) {
-      // A document that grew from another file (or another save of it)
-      // can't be merged with ours: the text would be in twice. Stop here.
+      // A document that grew from another file (or another save of it, or
+      // from a build that seeds documents differently: `SEED_FORMAT`)
+      // can't be merged with ours: the text would be in twice. Stop here:
+      // nothing is sent or applied, but the person goes on editing their
+      // own copy, and the status row and the screen reader say it is not
+      // shared.
       this.compatible = this.ctx.session.sync_compatible(body)
       if (!this.compatible) {
         this.stopRetrying = true
-        this.ctx.setReadOnly(true)
         this.canWrite = false
         this.setState('incompatible')
         this.ctx.announce?.(STATE_TEXT.incompatible)

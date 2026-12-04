@@ -474,3 +474,81 @@ fn a_reloaded_documents_persisted_undo_is_exact_beside_a_second_peer_that_did_no
     converged(&mut a2, &mut b);
     assert!(!texts(&b)[f].starts_with('X'));
 }
+
+/// FNV-1a, for pinning bytes in a test (stable across builds).
+fn digest(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &x in bytes {
+        h ^= u64::from(x);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Everything a freshly opened document holds is the seed: its ops, as one
+/// update, hashed, with how many ops the seed peer made.
+fn seed_digest(name: &str) -> (u64, i32) {
+    let bytes = std::fs::read(corpus_dir().join(name)).unwrap();
+    let mut ed = open(&bytes);
+    let empty = loro::VersionVector::new().encode();
+    let ops = ed.sync_updates_since(&empty).unwrap();
+    (digest(&ops), ed.lineage.1)
+}
+
+#[test]
+fn the_seed_is_pinned() {
+    let (d, ops) = seed_digest("danish-municipal-letter.odt");
+    assert_eq!(
+        seed_digest("danish-municipal-letter.odt"),
+        (d, ops),
+        "unstable"
+    );
+    // If this fails you changed how documents are seeded: bump SEED_FORMAT
+    // and update this digest. (Two builds that seed differently under one
+    // lineage make the same op IDs with different content, and Loro takes
+    // them for the same ops.)
+    assert_eq!(
+        (SEED_FORMAT, d, ops),
+        (1, 0x22cf_be92_2688_0f91, 2413),
+        "digest {d:#018x}, {ops} ops"
+    );
+}
+
+#[test]
+fn a_seed_format_has_its_own_lineage() {
+    let bytes = letter();
+    let ed = open(&bytes);
+    let h = ed.source_hash;
+    assert_eq!(ed.lineage.0, seed_peer(h));
+    assert_ne!(seed_peer(h), legacy_seed_peer(h), "SEED_FORMAT is mixed in");
+    assert_eq!(seed_peer(h) >> 63, 0, "a peer id Loro takes");
+    assert!(seed_peer(h) >= 1);
+    // A build from before SEED_FORMAT (the file's hash alone as the peer)
+    // has the seed's ops under another peer: refused.
+    let mut old = loro::VersionVector::new();
+    old.insert(legacy_seed_peer(h), ed.lineage.1);
+    assert!(!ed.sync_compatible(&old.encode()));
+    let mut same = loro::VersionVector::new();
+    same.insert(ed.lineage.0, ed.lineage.1);
+    assert!(ed.sync_compatible(&same.encode()));
+    assert!(ed.sync_compatible(&loro::VersionVector::new().encode()));
+}
+
+#[test]
+fn a_snapshot_keeps_the_lineage_it_was_seeded_under() {
+    let bytes = letter();
+    let mut ed = open(&bytes);
+    let lineage = ed.lineage;
+    let again = reopen(&mut ed, &bytes);
+    assert_eq!(again.lineage, lineage);
+    // An older snapshot names its own lineage (SKS4 stores it): it matches
+    // only peers on that lineage, whatever this build seeds under.
+    let mut old = again;
+    old.lineage.0 = 7;
+    let snap = old.snapshot();
+    let back = Editor::open_with(bytes, &snap, skriv_layout::fonts::test_fonts()).unwrap();
+    assert_eq!(back.lineage.0, 7);
+    let mut vv = loro::VersionVector::new();
+    vv.insert(lineage.0, lineage.1);
+    assert!(!back.sync_compatible(&vv.encode()));
+}
