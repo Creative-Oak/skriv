@@ -4,7 +4,9 @@
 
 import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
-import { DOCX, entry, expect, MOD, test } from './fixtures'
+import type { Browser } from '@playwright/test'
+import { type Relay, startRelay } from '../../app/e2e/fixtures/relay.mjs'
+import { DOCX, entry, expect, Host, MOD, test } from './fixtures'
 
 test.describe('mount', () => {
   test('mounts into the element and types', async ({ host, page }) => {
@@ -766,9 +768,10 @@ test.describe('collab hook', () => {
     await expect
       .poll(() => host.requests.some((p) => /\/chunks\/collab-.*\.js$/.test(p)))
       .toBe(true)
-    expect(host.errors).toEqual([])
+    // The address is nobody's: only the failed connection is reported.
+    expect(host.errors.filter((e) => !/WebSocket/.test(e))).toEqual([])
     await page.evaluate(() => window.birk.handle?.destroy())
-    expect(host.errors).toEqual([])
+    expect(host.errors.filter((e) => !/WebSocket/.test(e))).toEqual([])
   })
 
   test('without options.collab the chunk is not loaded', async ({ host }) => {
@@ -837,5 +840,86 @@ test.describe('the Word module is loaded lazily', () => {
     } finally {
       f.done()
     }
+  })
+})
+
+test.describe('co-editing through options.collab', () => {
+  let relay: Relay
+  test.beforeAll(async () => {
+    relay = await startRelay()
+  })
+  test.afterAll(async () => {
+    await relay.close()
+  })
+
+  async function join(browser: Browser, room: string, who: string, mode: 'rw' | 'ro' = 'rw') {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+    const page = await context.newPage()
+    const host = new Host(page)
+    await host.open()
+    const url = relay.url(room, who, who.toLowerCase(), mode)
+    await host.mount({ collab: { url, name: who, id: who.toLowerCase(), readOnly: mode === 'ro' } })
+    await expect(host.root.locator('[id$="st-collab"]')).toHaveText('Forbundet')
+    return { host, page, context }
+  }
+
+  test('two embedded editors converge; saves carry the sync session; the connection state is shown', async ({
+    browser,
+  }) => {
+    const room = `embed-${Date.now()}`
+    const anna = await join(browser, room, 'Anna')
+    const ben = await join(browser, room, 'Ben')
+    await anna.page.evaluate(() => window.birk.handle?.focus())
+    await anna.page.keyboard.press(`${MOD}+Home`)
+    await anna.page.keyboard.type('Fra Anna ')
+    await expect
+      .poll(async () => (await ben.host.texts())[0], { timeout: 15_000 })
+      .toContain('Fra Anna')
+    // Both saves name the same session, and the document each saves has both.
+    await anna.page.keyboard.press(`${MOD}+s`)
+    await expect.poll(() => anna.host.saveCount()).toBe(1)
+    await ben.page.evaluate(() => window.birk.handle?.save())
+    await expect.poll(() => ben.host.saveCount()).toBe(1)
+    const a = await anna.page.evaluate(() => window.birk.saves[0]?.info?.session)
+    const b = await ben.page.evaluate(() => window.birk.saves[0]?.info?.session)
+    expect(a).toBeTruthy()
+    expect(a).toBe(b)
+    expect(anna.host.errors).toEqual([])
+    expect(ben.host.errors).toEqual([])
+    await anna.page.evaluate(() => window.birk.handle?.destroy())
+    await expect.poll(() => ben.page.locator('#editor .skriv-root').count()).toBe(1)
+    await anna.context.close()
+    await ben.context.close()
+  })
+
+  test('a read-only connection can follow but not edit; the host asked for a ticket', async ({
+    browser,
+  }) => {
+    const room = `embed-ro-${Date.now()}`
+    const anna = await join(browser, room, 'Anna')
+    const ben = await join(browser, room, 'Ben', 'ro')
+    expect(await ben.page.evaluate(() => window.birk.connects)).toBeGreaterThanOrEqual(1)
+    const before = await ben.host.texts()
+    await ben.page.evaluate(() => window.birk.handle?.focus())
+    await ben.page.keyboard.type('Nej')
+    await anna.page.evaluate(() => window.birk.handle?.focus())
+    await anna.page.keyboard.press(`${MOD}+Home`)
+    await anna.page.keyboard.type('Kun Anna ')
+    await expect
+      .poll(async () => (await ben.host.texts())[0], { timeout: 15_000 })
+      .toContain('Kun Anna')
+    expect((await ben.host.texts()).join('\n')).not.toContain('Nej')
+    expect((await ben.host.texts()).length).toBe(before.length)
+    await anna.context.close()
+    await ben.context.close()
+  })
+
+  test('destroy leaves the room', async ({ browser }) => {
+    const room = `embed-leave-${Date.now()}`
+    const anna = await join(browser, room, 'Anna')
+    await anna.page.evaluate(() => window.birk.handle?.destroy())
+    await anna.page.waitForTimeout(500)
+    expect(anna.host.errors).toEqual([])
+    await anna.context.close()
   })
 })

@@ -14,7 +14,13 @@
 
 import { announcer, keysDialog, regions } from './a11y'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
-import type { CollabConfig, EditorContext, StartCollab } from './collab-api'
+import type {
+  CollabConfig,
+  CollabHandle,
+  ConnectionState,
+  EditorContext,
+  StartCollab,
+} from './collab-api'
 import {
   type Align,
   type Core,
@@ -53,6 +59,7 @@ import { fromHost } from './proofing/personal'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
 import { Scope } from './scope'
 import { type Stored, sha256 } from './store'
+import { startTabs, type Tabs } from './tabs'
 
 export interface EmbedConfig {
   file: { name: string; bytes: Uint8Array; format: Format }
@@ -181,6 +188,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       stPage: $('st-page'),
       stWords: $('st-words'),
       stNote: $('st-note'),
+      stCollab: $('st-collab'),
       stSave: $('st-save'),
       stMode: $('st-mode'),
       mode: $('mode'),
@@ -437,6 +445,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       // An embedded editor leaves focus to the host (`focus()` on the handle).
       if (standalone) editing.focus()
       local.begin({ name, title, odt: bytes, handle: h, restored, ...(origin ? { origin } : {}) })
+      if (standalone) startTabSync()
       if (!embed) setSaved(!session.edited())
       updateUndo()
       onScroll()
@@ -540,6 +549,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     // ------------------------------------------------------------- editing
 
     const REFUSALS: Record<string, string> = {
+      'read-only': 'Du kan kun læse dette dokument.',
+      "the document changed since; the earlier steps can't be undone":
+        'Andre har ændret dokumentet, så de ældre trin kan ikke fortrydes.',
       "lists in tables can't be made here yet": 'Lister i tabeller kan ikke laves endnu.',
       "the first item can't go a level in": 'Det første punkt i en liste kan ikke rykkes ind.',
       "this part of the document can't be edited yet":
@@ -1290,6 +1302,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           ['save', 'Gem', true],
           ['docx', 'Hent som Word-dokument (.docx)', true],
           ['odt', 'Hent som ODT (.odt)', true],
+          ['versions', 'Versionshistorik…', true],
           ['print', 'Udskriv…', true],
           ['pdf', 'Gem som PDF…', true],
           ['keys', 'Tastaturgenveje', false],
@@ -1299,6 +1312,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           ['save', 'Gem', true],
           ['docx', 'Gem som Word-dokument (.docx)', true],
           ['odt', 'Gem som ODT', true],
+          ['versions', 'Versionshistorik…', true],
           ['print', 'Udskriv…', true],
           ['pdf', 'Gem som PDF…', true],
           ['keys', 'Tastaturgenveje', false],
@@ -1319,27 +1333,30 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       closeFormat(false)
       closeTable(false)
       ui.fileMenu.replaceChildren(
-        ...FILE_ITEMS.map(([id, label, needsDoc]) => {
-          const b = document.createElement('button')
-          b.type = 'button'
-          b.setAttribute('role', 'menuitem')
-          b.dataset.op = id
-          b.textContent = label
-          b.disabled = (needsDoc && !current) || (id === 'save' && readOnly)
-          b.addEventListener('click', () => {
-            closeFile(false)
-            if (id === 'keys') {
-              keys.open()
-              return
-            }
-            if (id === 'open') void pick()
-            else if (id === 'save') void save()
-            else if (id === 'docx' || id === 'odt') void saveAs(id)
-            else void printDocument(id === 'pdf')
-            if (id !== 'open') editing?.focus()
-          })
-          return b
-        }),
+        ...FILE_ITEMS.filter(([id]) => id !== 'versions' || collab?.openVersions).map(
+          ([id, label, needsDoc]) => {
+            const b = document.createElement('button')
+            b.type = 'button'
+            b.setAttribute('role', 'menuitem')
+            b.dataset.op = id
+            b.textContent = label
+            b.disabled = (needsDoc && !current) || (id === 'save' && readOnly)
+            b.addEventListener('click', () => {
+              closeFile(false)
+              if (id === 'keys') {
+                keys.open()
+                return
+              }
+              if (id === 'versions') collab?.openVersions?.()
+              else if (id === 'open') void pick()
+              else if (id === 'save') void save()
+              else if (id === 'docx' || id === 'odt') void saveAs(id)
+              else void printDocument(id === 'pdf')
+              if (id !== 'open') editing?.focus()
+            })
+            return b
+          },
+        ),
       )
       ui.fileMenu.hidden = false
       ui.fileBtn.setAttribute('aria-expanded', 'true')
@@ -1819,7 +1836,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     let inflight: Promise<void> | null = null
     let shownState = ''
     /** The sync's session id, once a collab has one: saves of everyone in it make one version. */
-    let collab: { stop(): void; sessionId?(): string | undefined } | null = null
+    let collab: CollabHandle | null = null
+    let tabs: Tabs | null = null
+    const disposers: (() => void)[] = []
 
     const dirty = () => editSeq !== savedSeq
 
@@ -1967,6 +1986,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           setSaved(true)
           announce('Gemt')
           local.saved(odt, handle, session.rebased())
+          tabs?.saved()
           return
         } catch {
           // Fall through to a download.
@@ -1976,6 +1996,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       setSaved(true, 'Gemt som download')
       announce('Gemt som download')
       local.saved(odt, null, session.rebased())
+      tabs?.saved()
     }
 
     function download(blob: Blob, name: string): void {
@@ -2039,6 +2060,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       proofing.refresh()
       find.refresh()
       onScroll()
+      placeOutline()
     }
 
     ui.zoomIn.addEventListener('click', () => {
@@ -2068,13 +2090,26 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       const on = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
       ui.toggleOutline.setAttribute('aria-pressed', `${on}`)
       ui.outline.hidden = !on
-      if (zoom === null) rezoom(null)
+      placeOutline()
     })
+
+    /**
+     * The outline floats over the canvas without taking room from the page. It
+     * sits bare on the grey where the page leaves at least its width free at
+     * the left; otherwise (a narrow window, a big zoom) it gets a card
+     * background and overlays the page's left edge.
+     */
+    function placeOutline(): void {
+      if (ui.outline.hidden) return
+      const free = ui.doc.getBoundingClientRect().left - ui.scroller.getBoundingClientRect().left
+      ui.outline.classList.toggle('over', free < ui.outline.offsetWidth + 24)
+    }
 
     function buildOutline(): void {
       const doc = current
       if (!doc) return
       ui.outline.hidden = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
+      placeOutline()
       if (doc.outline.length === 0) {
         const li = document.createElement('li')
         li.className = 'empty'
@@ -2088,7 +2123,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           const a = document.createElement('a')
           a.href = '#'
           a.dataset.id = h.id
-          a.style.paddingLeft = `${8 + (Math.min(h.level, 4) - 1) * 12}px`
+          a.style.paddingLeft = `${12 + (Math.min(h.level, 6) - 1) * 14}px`
           const n = document.createElement('span')
           n.className = 'num'
           n.textContent = h.label ?? ''
@@ -2137,6 +2172,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       if (!doc) return
       const probe = ui.scroller.scrollTop - ui.doc.offsetTop + ui.scroller.clientHeight / 3
       const page = Math.max(0, Math.min(doc.pages.length - 1, pageAt(probe)))
+      placeOutline()
       ui.stPage.textContent = `Side ${num.format(page + 1)} af ${num.format(doc.pages.length)}`
       // The outline marks the last heading above the reading line.
       let active: string | null = null
@@ -2274,32 +2310,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         get readOnly() {
           return readOnly
         },
-        setReadOnly,
-        applyRemote(out) {
-          const doc = current
-          if (!doc || !flow || !editing || !out.ok) return
-          const before = doc.pages.length
-          const touched = doc.absorb(out)
-          if (out.structural || doc.notesChanged) flow.reconcile()
-          flow.update(touched, before !== out.pages)
-          if (out.structural) {
-            doc.outline = JSON.parse(doc.s.outline())
-            buildOutline()
-          }
-          editing.measure()
-          editing.draw(false)
-          proofing.onEdit(touched, editing.head)
-          find.onEdit()
-          clearTimeout(wordsTimer)
-          wordsTimer = setTimeout(() => {
-            if (scope.isDisposed) return
-            doc.readSummary()
-            updateWords()
-            onScroll()
-          }, 400) as unknown as number
-          updateUndo()
-          if (embed) edited()
-        },
+        // The sync service may lock a person out and let them back in; a host's own readOnly stays.
+        setReadOnly: (on) => setReadOnly(on || (embed?.readOnly ?? false)),
+        applyRemote: (out) => editing?.applyRemote(out),
         selection: () => ({
           anchor: editing?.anchor ?? [0, 0],
           head: editing?.head ?? [0, 0],
@@ -2314,8 +2327,53 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           updateSubs.add(fn)
           return () => updateSubs.delete(fn)
         },
-        onDispose: (fn) => scope.onDispose(fn),
+        onDispose: (fn) => disposers.push(fn),
+        announce,
+        setConnectionState: showConnection,
+        root,
       }
+    }
+
+    /**
+     * Tabs of this browser with the same document open merge their edits
+     * (`tabs.ts`); in development and tests `?collab=ws://…` joins a sync
+     * service in the standalone app. The embed's `collab` is started once,
+     * after the file is open.
+     */
+    function startTabSync(): void {
+      for (const f of disposers.splice(0)) f()
+      tabs?.stop()
+      tabs = null
+      collab = null
+      if (!editing) return
+      const q = new URLSearchParams(location.search)
+      const url = import.meta.env.DEV ? q.get('collab') : null
+      if (url) {
+        void import('./collab').then(({ startCollab }) => {
+          if (scope.isDisposed) return
+          collab = startCollab(collabContext(), {
+            connect: async () => ({ url, readOnly: q.get('ro') === '1' }),
+            user: { id: q.get('user') ?? 'u', name: q.get('name') ?? 'Jeg', color: '#1565c0' },
+          })
+          Object.assign(window, { skrivCollab: collab })
+        })
+        return
+      }
+      // The key is known once the record is settled (see `Local.docKey`).
+      const opened = current
+      void local.docKey().then((key) => {
+        if (!key || current !== opened || tabs || scope.isDisposed) return
+        tabs = startTabs(collabContext(), key, {
+          onSaved: () => local.baseChanged(),
+          onShared: () => local.shared(),
+        })
+      })
+    }
+
+    function showConnection(state: ConnectionState, text: string): void {
+      ui.stCollab.hidden = false
+      ui.stCollab.textContent = text
+      ui.stCollab.dataset.state = state
     }
 
     // ------------------------------------------------------------- start
@@ -2328,6 +2386,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       cancelAnimationFrame(pillFrame)
       selectionSubs.clear()
       updateSubs.clear()
+      for (const f of disposers.splice(0)) f()
+      tabs?.stop()
+      tabs = null
       collab?.stop()
       collab = null
       proofing.dispose()

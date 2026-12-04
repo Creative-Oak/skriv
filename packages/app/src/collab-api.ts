@@ -31,7 +31,14 @@ export interface CollabHandle {
    * `save` as `info.session`, so that everyone's saves make one version.
    */
   sessionId?(): string | undefined
+  /** Open the version history panel (Filer › Versionshistorik…); absent when the connection has none. */
+  openVersions?(): void
+  /** Whether the person may edit: false for a read-only connection. */
+  canEdit?(): boolean
 }
+
+/** Where the connection to the sync service stands. */
+export type ConnectionState = 'connected' | 'reconnecting' | 'offline' | 'incompatible'
 
 export type StartCollab = (context: EditorContext, config: CollabConfig) => CollabHandle
 
@@ -68,4 +75,10 @@ export interface EditorContext {
   readonly readOnly: boolean
   /** Something to undo when the editor is destroyed (a listener, a timer). */
   onDispose(fn: () => void): void
+  /** Something to say to a screen reader, politely (the editor's live region). */
+  announce?(msg: string): void
+  /** The connection's state for the status bar ("Forbundet", "Forbinder igen…", "Offline – ændringer gemmes lokalt"). */
+  setConnectionState?(state: ConnectionState, text: string): void
+  /** Where dialogs go (the editor's own root); the page body when absent. */
+  readonly root?: HTMLElement
 }

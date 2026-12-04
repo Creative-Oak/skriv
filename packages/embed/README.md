@@ -73,6 +73,9 @@ All optional.
   connection and reconnection, so a single-use ticket can be fetched each time.
   The collab code is a separate chunk, loaded and started with the editor's
   context when this is given (`app/src/collab-api.ts`).
+  While connected the status bar shows the state ("Forbundet", "Forbinder igen…", offline), remote carets are drawn,
+  and Filer gets "Versionshistorik…" if the service has versions. A `readOnly` connection can follow but not edit,
+  whatever the host's own `readOnly` says; the host's own `readOnly: true` is never lifted by it.
 - **`save`'s third argument `info?: { session?: string }`**. The sync session's
   id while co-editing, so every participant's saves make one version.
 - **`dictionary?: { list(), add(w), remove(w) }`**. Where the person's own

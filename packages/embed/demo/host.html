@@ -143,11 +143,17 @@
           const doc = over.file ?? (await file(q.get('doc') ?? 'files/odt/danish-municipal-letter.odt'))
           const { file: _f, ...rest } = over
           // The page's own personal dictionary (a test can't send functions): `dictionary: 'host'`.
-          if (rest.collab === 'stub') {
-            // What a host passes: how to reach the room, and who is here.
+          if (rest.collab) {
+            // What a host passes: how to reach the room, and who is here. A test sends `{ url, readOnly, name }`
+            // (it can't send functions); `connect` is asked for every connection.
+            const c = rest.collab === 'stub' ? { url: 'ws://localhost:9/none' } : rest.collab
+            window.birk.connects = 0
             rest.collab = {
-              connect: async () => ({ url: 'ws://localhost:9/none', readOnly: false }),
-              user: { id: 'u1', name: 'Tester', color: '#c0392b' },
+              connect: async () => {
+                window.birk.connects++
+                return { url: c.url, readOnly: c.readOnly === true }
+              },
+              user: { id: c.id ?? 'u1', name: c.name ?? 'Tester', color: '#c0392b' },
             }
           }
           if (rest.dictionary === 'host') {

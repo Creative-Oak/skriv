@@ -123,16 +123,27 @@ No new Rust crates: the change takes features *out* (`zip` without
 only gets shorter. The app's build compresses with Node's built-in `zlib`
 (gzip and brotli), no package.
 
-## The app's UI font (verified 2026-12-04)
+## The app's fonts (verified 2026-12-04)
+
+All four are SIL OFL 1.1, the families Birk loads in `apps/web/app/layout.tsx`.
+Latin and Latin Extended subsets only, as woff2 in `packages/app/src/fonts/`,
+bundled by Vite and loaded lazily by `@font-face` (`unicode-range`,
+`font-display: swap`; `docs/design.md`, "Type"). The files for the three new
+families come from the `@fontsource-variable/familjen-grotesk` 5.3.0,
+`@fontsource-variable/source-serif-4` 5.3.1 and `@fontsource/ibm-plex-mono` 5.3.0
+npm packages (all OFL) and are vendored, not dependencies. The OFL's
+reserved-font-name rule is met by keeping the families' own names and not
+modifying the files.
 
 | Font | Licence | Used by |
 |---|---|---|
-| Instrument Sans, Latin and Latin Extended subsets, variable weight 400 to 700 (`packages/app/src/fonts/instrument-sans-latin*.woff2`, the files Birk serves; © The Instrument Sans Project Authors, https://github.com/Instrument/instrument-sans) | SIL OFL 1.1 | `packages/app`: the interface font, bundled by Vite, so the chrome matches Birk's Daylight (the document is still drawn in Liberation) |
+| Instrument Sans, variable weight 400 to 700, upright (the files Birk serves) and italic (`@fontsource-variable/instrument-sans` 5.3.0); © The Instrument Sans Project Authors, https://github.com/Instrument/instrument-sans | SIL OFL 1.1 | `packages/app`: the interface font (`--sk-font`); the document is still drawn in Liberation |
+| Familjen Grotesk, variable weight 400 to 700; © 2021 The Familjen Grotesk Project Authors, https://github.com/Familjen-Sthlm/Familjen-Grotesk | SIL OFL 1.1 | `packages/app`: display face for dialog and start-screen titles (`--sk-font-display`) |
+| Source Serif 4, variable weight 200 to 900, upright and italic; © Adobe (the package's licence file names Google Inc. as the distributor), https://github.com/adobe-fonts/source-serif | SIL OFL 1.1 | `packages/app`: the serif token (`--sk-font-serif`) |
+| IBM Plex Mono, 400 and 500; © 2017 IBM Corp., https://github.com/IBM/plex | SIL OFL 1.1 | `packages/app`: keys and other mono bits (`--sk-font-mono`) |
 
-It replaces `@fontsource/ibm-plex-sans` 5.3.0 (also OFL), which is no longer a
-dependency. Familjen Grotesk (dialog titles) and IBM Plex Mono (keys) are named
-in the CSS through Birk's tokens but not shipped: where the page lacks them the
-fallbacks apply.
+Instrument Sans replaced `@fontsource/ibm-plex-sans` 5.3.0 (also OFL), which
+is no longer a dependency.
 
 ## Phase 1, milestone 2: editing (verified 2026-11-18)
 

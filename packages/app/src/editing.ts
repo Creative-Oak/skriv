@@ -415,10 +415,29 @@ export class Editing {
   }
 
   edit(f: () => Outcome): boolean {
+    if (this.readOnly) return this.refuseReadOnly()
     if (!this.apply(f())) return false
     this.surface.sync()
     this.draw()
     return true
+  }
+
+  private refuseReadOnly(): false {
+    this.host.refused('read-only')
+    return false
+  }
+
+  /**
+   * Draw a change somebody else made (the sync's): not an undo step of ours,
+   * and the selection is the caller's to put back (`select`).
+   */
+  applyRemote(out: Outcome): void {
+    this.picSel = null
+    const before = this.doc.pages.length
+    const touched = this.doc.absorb(out)
+    if (out.structural || this.doc.notesChanged) this.view.reconcile()
+    this.view.update(touched, before !== out.pages)
+    this.host.changed(out, touched)
   }
 
   /**
@@ -867,6 +886,7 @@ export class Editing {
   /** An edit that keeps the selection where it was (formatting). */
   private keep(f: () => Outcome, anchor: Pos, head: Pos): boolean {
     const sel = this.picSel
+    if (this.readOnly) return this.refuseReadOnly()
     if (!this.apply(f())) return false
     this.picSel = sel
     this.anchor = anchor
@@ -1056,7 +1076,7 @@ export class Editing {
         return move([this.head[0], this.lineEnds(this.head)[1]])
       }
       case 'Enter':
-        if (this.readOnly) return
+        if (this.readOnly) return void this.refuseReadOnly()
         e.preventDefault()
         // Ctrl/Cmd+Enter: a page break, as in LibreOffice and Word.
         if (mod && !e.altKey && !e.shiftKey) return this.pageBreak(now)
@@ -1067,7 +1087,7 @@ export class Editing {
       // of a textarea, so the textarea path needs this too.
       case 'Backspace':
       case 'Delete': {
-        if (this.readOnly) return
+        if (this.readOnly) return void this.refuseReadOnly()
         const back = e.key === 'Backspace'
         const atEdge = back ? this.head[1] === 0 : this.head[1] === this.doc.length(this.head[0])
         const across = !this.collapsed() && this.anchor[0] !== this.head[0]
@@ -1539,6 +1559,10 @@ class EditContextSurface implements Surface {
 
   onText(e: TextUpdateEvent): void {
     const ed = this.ed
+    if (ed.readOnly) {
+      this.sync()
+      return
+    }
     // The EditContext has already changed its own copy of the paragraph.
     const a = toChars(this.text, e.updateRangeStart)
     const b = toChars(this.text, e.updateRangeEnd)
@@ -1681,6 +1705,10 @@ class TextareaSurface implements Surface {
   onInput(e: InputEvent): void {
     const ed = this.ed
     const ta = this.ta
+    if (ed.readOnly) {
+      this.sync()
+      return
+    }
     const old = this.text
     const now = ta.value
     if (now === old) {

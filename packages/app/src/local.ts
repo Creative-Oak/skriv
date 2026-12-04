@@ -77,7 +77,11 @@ export class Local {
   private dirty = false
   private chain: Promise<void> = Promise.resolve()
   private asked = false
+  /** Another tab has the same document open: every write carries the base (see `shared`). */
+  private sharing = false
   private noted = false
+  /** The record of the document just opened is settled (it may turn out to be an entry already in the list). */
+  private opening: Promise<unknown> = Promise.resolve()
 
   private readonly key: string | undefined
   private closed = false
@@ -133,6 +137,34 @@ export class Local {
     return null
   }
 
+  /**
+   * The open document's record in the browser copy: what tabs with the same
+   * document share. Known once the record is settled: opening the same file
+   * again takes the entry that is in the list already.
+   */
+  async docKey(): Promise<string | null> {
+    const rec = this.rec
+    await this.opening
+    return rec && this.rec === rec ? rec.meta.id : null
+  }
+
+  /**
+   * Another tab has the same document open. Each of them writes snapshots
+   * into the one record, and one may save the file (new base bytes) while
+   * the others don't know: so from now on every snapshot is written with
+   * the bytes it belongs to, and a record is never a base of one and a
+   * snapshot of another.
+   */
+  shared(): void {
+    this.sharing = true
+    if (this.rec) this.rec.storedIsBase = false
+  }
+
+  /** Another tab saved the file: the stored bytes aren't ours any more. */
+  baseChanged(): void {
+    this.shared()
+  }
+
   /** Whether edits are being kept in the browser (so leaving loses nothing). */
   safe(): boolean {
     return this.store !== null && this.state !== 'failed'
@@ -175,6 +207,8 @@ export class Local {
     this.cancel()
     this.dirty = false
     this.noted = false
+    this.sharing = false
+    this.opening = Promise.resolve()
     const now = Date.now()
     const store = this.store
     if (this.key) {
@@ -228,7 +262,7 @@ export class Local {
       this.note()
       return
     }
-    void this.run(async () => {
+    const opening = this.run(async () => {
       rec.meta.hash = await sha256(o.odt)
       // The same file again, with nothing unsaved in the list: one entry.
       const same = (await store.list()).find((m) => m.hash === rec.meta.hash && !m.unsaved)
@@ -239,7 +273,9 @@ export class Local {
       }
       await store.put({ meta: rec.meta, odt: o.odt })
       await store.prune()
-    }).then((ok) => {
+    })
+    this.opening = opening
+    void opening.then((ok) => {
       if (!ok) rec.storedIsBase = false
       else if (this.rec === rec && !this.dirty) this.set('stored')
     })
@@ -395,7 +431,7 @@ export class Local {
     this.stats.snapshotMs = performance.now() - t0
     this.stats.snapshotBytes = snapshot.length
     const now = Date.now()
-    const odt = rec.storedIsBase ? undefined : rec.base
+    const odt = rec.storedIsBase && !this.sharing ? undefined : rec.base
     rec.storedIsBase = true
     void this.run(async () => {
       const t1 = performance.now()

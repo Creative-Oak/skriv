@@ -226,6 +226,7 @@ export function paragraphDialog(
     dlg.close()
   })
   $('pf-cancel').addEventListener('click', () => dlg.close())
+  dlg.querySelector('.dialog-x')?.addEventListener('click', () => dlg.close())
 
   dlg.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return

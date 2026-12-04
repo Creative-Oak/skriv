@@ -22,6 +22,7 @@ interface Birk {
   states: { dirty: boolean; saving: boolean; error: string | null }[]
   failSaves: boolean
   base: string
+  connects: number
   dict: { words: string[]; added: string[]; removed: string[] }
   load(): Promise<unknown>
   handle: {

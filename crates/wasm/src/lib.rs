@@ -32,6 +32,7 @@ use skriv_layout::input::Block;
 use skriv_layout::{Line, Pages};
 use wasm_bindgen::prelude::*;
 
+mod collab;
 mod find;
 
 #[wasm_bindgen]
