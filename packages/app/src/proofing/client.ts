@@ -7,7 +7,20 @@
 // too long (Danish compounds can take seconds) is abandoned and the
 // worker restarted, so checking is never stuck behind it.
 
-import type { FromWorker, ToWorker } from './protocol'
+import type { FromWorker, GrammarIssue, ToWorker } from './protocol'
+
+/** What the worker found in one paragraph. */
+export interface Checked {
+  /** Misspelled words: `[start, end, …]` in characters. */
+  spell: Uint32Array
+  grammar: GrammarIssue[]
+}
+
+/** A paragraph to check: its text and its language runs (see `ToWorker`). */
+export interface Item {
+  text: string
+  runs: ArrayLike<number>
+}
 
 export interface LoadTimes {
   ms: number
@@ -26,6 +39,8 @@ export class ProofingWorker {
   loaded: LoadTimes | null = null
   /** Counts up when the worker is replaced: results of the old one are void. */
   generation = 0
+  /** The personal dictionary, sent again to a replacement worker. */
+  private personal: string[] = []
 
   /** Start the worker (once); resolves true when the dictionaries are loaded. */
   start(): Promise<boolean> {
@@ -47,6 +62,7 @@ export class ProofingWorker {
       }
       w.onerror = () => resolve(false)
       this.post({ t: 'init', base: import.meta.env.BASE_URL })
+      this.post({ t: 'words', words: this.personal })
     })
     return this.ready
   }
@@ -55,30 +71,40 @@ export class ProofingWorker {
     this.worker?.postMessage(m)
   }
 
-  /** Misspelled ranges (`[start, end, …]` in characters) of each text. */
-  async check(texts: string[]): Promise<Uint32Array[] | null> {
+  /** The personal dictionary: words that are right. Replaces the earlier list. */
+  setPersonal(words: string[]): void {
+    this.personal = words
+    this.post({ t: 'words', words })
+  }
+
+  /** Misspelled ranges and grammar issues of each paragraph. */
+  async check(items: Item[]): Promise<Checked[] | null> {
     if (!(await this.start())) return null
     const gen = this.generation
     const id = this.next++
     const m = await new Promise<FromWorker>((resolve) => {
       this.waiting.set(id, resolve)
-      this.post({ t: 'check', id, items: texts.map((t, i) => [i, t]) })
+      this.post({
+        t: 'check',
+        id,
+        items: items.map((it, i) => [i, it.text, Array.from(it.runs)]),
+      })
     })
     if (m.t !== 'checked' || gen !== this.generation) return null
-    const out: Uint32Array[] = new Array(texts.length)
-    for (const [i, r] of m.results) out[i] = r
+    const out: Checked[] = new Array(items.length)
+    for (const [i, spell, grammar] of m.results) out[i] = { spell, grammar }
     return out
   }
 
-  /** Suggestions for a word; empty when the worker is slow or has none. */
-  async suggest(word: string, n: number): Promise<string[]> {
+  /** Suggestions for a word in the language `mode` (0 none set, 1 Danish, 2 English); empty when the worker is slow or has none. */
+  async suggest(word: string, n: number, mode = 0): Promise<string[]> {
     if (!(await this.start())) return []
     const id = this.next++
     const reply = new Promise<FromWorker | null>((resolve) => {
       this.waiting.set(id, resolve)
       setTimeout(() => resolve(null), SUGGEST_TIMEOUT_MS)
     })
-    this.post({ t: 'suggest', id, word, n })
+    this.post({ t: 'suggest', id, word, n, mode })
     const m = await reply
     this.waiting.delete(id)
     if (m?.t === 'suggested') return m.words

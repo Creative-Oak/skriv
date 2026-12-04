@@ -329,3 +329,12 @@ No pushing or GitHub repo creation unless asked.
   step; reading order: a footnote after the paragraph citing it), and
   matches in headers and footers (counted once, highlighted where drawn, not
   replaced yet). +2.8 KB gzipped wasm.
+- 2026-12-04: Language tools (m4). Language is a character property
+  (`fo:language`/`fo:country`, set on a selection or a paragraph, read from
+  styles, kept through save and reopen, read by LibreOffice); the checker
+  follows it (Danish, English, "Ingen korrektur"; unmarked stays mixed), with
+  Formatér › Sprog and the language in the status bar. A rule-based grammar
+  checker of eight rules in the proofing worker (about 3 false positives in
+  190,000 characters of Danish), drawn as a blue dashed line with its own
+  menu. A "Personlig ordbog" dialog over a small storage interface.
+  `docs/phase1/m4-proofing.md`.

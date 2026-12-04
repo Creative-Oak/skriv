@@ -2447,6 +2447,8 @@ fn replace_all_works_in_table_cells() {
     assert!(texts(&ed)[cell].starts_with("abc abc"));
 }
 
+mod lang;
+
 mod paste;
 
 mod pictures;

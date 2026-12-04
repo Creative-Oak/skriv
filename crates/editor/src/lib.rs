@@ -31,6 +31,7 @@
 //! of formatting is one.
 
 mod format;
+mod lang;
 mod lists;
 mod notes;
 mod parafmt;
@@ -55,6 +56,7 @@ use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
+pub use lang::{LangChoice, LangValue, proof_code};
 pub use lists::ListKind;
 pub use loro::UndoManager;
 pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};

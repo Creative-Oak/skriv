@@ -34,6 +34,8 @@ import type {
   Align,
   CharValues,
   Doc,
+  LangChoice,
+  LangValue,
   LineSpec,
   NotePara,
   Outcome,
@@ -84,6 +86,13 @@ const ALIGN_NAMES: Record<Align, string> = {
   center: 'centreret',
   end: 'højre',
   justify: 'lige margener',
+}
+
+const LANGUAGE_NAMES: Record<LangChoice, string> = {
+  da: 'dansk',
+  en: 'engelsk',
+  zxx: 'ingen korrektur',
+  auto: 'automatisk',
 }
 
 const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
@@ -669,6 +678,20 @@ export class Editing {
     this.deleteSelection(now)
     this.named('Tabulator')
     this.edit(() => this.doc.insertTab(this.head, now))
+  }
+
+  /** Give the selection a language, or the paragraph at a caret (one undo step). */
+  setLanguage(lang: LangChoice, now: number): void {
+    const [a, b] = this.ordered()
+    this.named('Sprog')
+    if (this.keep(() => this.doc.setLanguage(a, b, lang, now), this.anchor, this.head))
+      this.host.announce(`Sprog: ${LANGUAGE_NAMES[lang]}`)
+  }
+
+  /** The language at the caret or over the selection. */
+  language(): LangValue {
+    const [a, b] = this.ordered()
+    return this.doc.languageAt(a, b)
   }
 
   /** Bulleted or numbered list on the selected paragraphs. */

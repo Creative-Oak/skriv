@@ -28,6 +28,7 @@ interface Hook {
   doc: {
     copyBlocks(a: [number, number], b: [number, number]): Blk[]
     length(flat: number): number
+    languageRuns(flat: number): Uint32Array
     paras: { id: string; label: string | null; indent: number; h: number; locked: boolean }[]
     sizes: [number, number][]
     flatOf: Map<string, number>

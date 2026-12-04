@@ -730,6 +730,51 @@ impl Session {
         self.edit(|e| e.insert_tab((flat, offset), now))
     }
 
+    /// Give the text from (fa, oa) to (fb, ob) a language (`"da"`, `"en"`,
+    /// `"zxx"` for no proofing, `"auto"` to take the direct language off);
+    /// with a caret, the whole paragraph. One undo step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_language(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        lang: &str,
+        now: f64,
+    ) -> String {
+        let Some(choice) = skriv_editor::LangChoice::parse(lang) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some(format!("no such language: {lang}")),
+                ..Outcome::default()
+            });
+        };
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.set_language((fa, oa), (fb, ob), choice, now))
+    }
+
+    /// The language at (fa, oa)..(fb, ob), or at a caret (JSON): `{lang:
+    /// "da"|"en"|"zxx"|<code>|null, mixed, direct}`; null: none set, so
+    /// Danish and English are proofed together.
+    pub fn language_at(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.language_at((fa, oa), (fb, ob))))
+            .unwrap_or_else(|| "null".into())
+    }
+
+    /// The languages set in paragraph `flat`, for the proofer: `[start,
+    /// end, code, …]` in characters, code 1 Danish, 2 English, 3 not
+    /// proofed; text with no language is not listed.
+    pub fn language_runs(&self, flat: usize) -> Vec<u32> {
+        self.ed
+            .as_ref()
+            .map(|e| e.language_runs(flat))
+            .unwrap_or_default()
+    }
+
     /// How many edits were followed incrementally and how many derived the
     /// whole document again (JSON `[incremental, full]`), for measuring.
     pub fn derivations(&self) -> String {
@@ -1387,6 +1432,44 @@ mod tests {
         let last = s.para_count() - 1;
         let end = s.para_text(last).chars().count() as u32;
         assert_eq!(s.clamp(0, 0, flat, 3), vec![last as u32, end]);
+    }
+
+    /// The language of text through the session's API: set on a selection
+    /// or a paragraph, read back, and handed on as runs for the proofer.
+    #[test]
+    fn language_is_set_read_and_listed_for_the_proofer() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flat = (0..s.para_count())
+            .find(|f| s.editable(*f) && s.para_text(*f).chars().count() > 40)
+            .unwrap();
+        assert!(s.language_runs(flat).is_empty());
+        let v = |r: String| serde_json::from_str::<serde_json::Value>(&r).unwrap();
+        assert_eq!(v(s.set_language(flat, 3, flat, 9, "en", 0.0))["ok"], true);
+        assert_eq!(s.language_runs(flat), vec![3, 9, 2]);
+        let at = v(s.language_at(flat, 3, flat, 9));
+        assert_eq!(
+            (&at["lang"], &at["direct"], &at["mixed"]),
+            (&"en".into(), &true.into(), &false.into())
+        );
+        assert_eq!(v(s.language_at(flat, 0, flat, 20))["mixed"], true);
+        // A caret takes the paragraph.
+        assert_eq!(
+            v(s.set_language(flat, 5, flat, 5, "zxx", 5000.0))["ok"],
+            true
+        );
+        let n = s.para_text(flat).chars().count() as u32;
+        assert_eq!(s.language_runs(flat), vec![0, n, 3]);
+        assert_eq!(
+            v(s.set_language(flat, 5, flat, 5, "auto", 9000.0))["ok"],
+            true
+        );
+        assert!(s.language_runs(flat).is_empty());
+        assert_eq!(v(s.set_language(flat, 0, flat, 3, "fr", 0.0))["ok"], false);
     }
 
     /// Underline, size, colour and alignment through the session's API,

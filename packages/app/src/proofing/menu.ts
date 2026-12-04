@@ -4,8 +4,9 @@
 
 // The spelling menu: a popover at a misspelled word with up to five
 // suggestions, "Ignorer" (this session) and "Tilføj til ordbog" (this
-// browser). The same pattern as the style menu: role="menu", arrow keys,
-// Escape, focus back in the document.
+// browser). The same menu serves a grammar issue: its message on top, the
+// replacements, "Ignorer". The same pattern as the style menu:
+// role="menu", arrow keys, Escape, focus back in the document.
 
 const SUGGESTIONS = 5
 
@@ -14,10 +15,15 @@ export interface SpellMenuOptions {
   x: number
   y: number
   word: string
+  /** The menu's name for assistive technology (default "Stavekontrol"). */
+  label?: string
+  /** A grammar issue's message: shown above the replacements. */
+  message?: string
   suggest(n: number): Promise<string[]>
   pick(word: string): void
   ignore(): void
-  add(): void
+  /** "Tilføj til ordbog" (spelling only). */
+  add?: () => void
   /** The menu closed without a choice: put focus back in the document. */
   close(): void
 }
@@ -66,6 +72,7 @@ export class SpellMenu {
 
   open(o: SpellMenuOptions): void {
     this.onClose = o.close
+    this.el.setAttribute('aria-label', o.label ?? 'Stavekontrol')
     const note = document.createElement('div')
     note.className = 'menu-note'
     note.setAttribute('role', 'none')
@@ -75,11 +82,21 @@ export class SpellMenu {
     list.append(note)
     const hr = document.createElement('hr')
     hr.setAttribute('role', 'separator')
+    const head: HTMLElement[] = []
+    if (o.message) {
+      const m = document.createElement('div')
+      m.className = 'menu-heading'
+      m.setAttribute('role', 'none')
+      m.textContent = o.message
+      head.push(m)
+    }
+    const add = o.add
     this.el.replaceChildren(
+      ...head,
       list,
       hr,
       this.item('Ignorer', o.ignore),
-      this.item('Tilføj til ordbog', o.add),
+      ...(add ? [this.item('Tilføj til ordbog', add)] : []),
     )
     this.el.hidden = false
     // Beside the word, kept inside the window.
