@@ -2452,3 +2452,5 @@ mod paste;
 mod pictures;
 
 mod notes;
+
+mod find;
