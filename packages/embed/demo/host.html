@@ -1,0 +1,188 @@
+<!doctype html>
+<!--
+  A page like Birk's, for trying the embed in and for its tests (not shipped):
+  Tailwind's preflight (the reset every Birk page starts from), Birk-like
+  tokens (--birk-*), its own header, its own `body`, `button`, `h1`, ids and
+  classes that skriv's must not meet, and a div the editor is mounted in.
+
+    /host.html                   skriv from /skriv/ (dist), light, a sample letter
+    ?theme=dark                  the host's dark theme
+    ?reset=0                     without the preflight (to compare what it does)
+    ?doc=files/odt/x.odt         another document (format from the extension)
+    ?readonly=1                  mount read-only
+    ?base=/alt/skriv/            assetBase
+
+  `window.birk` is what the tests drive: load(), mount(overrides), saves, states.
+-->
+<html lang="da">
+  <head>
+    <meta charset="utf-8" />
+    <title>Birk-like host</title>
+    <style id="host-tokens">
+      :root {
+        --birk-bg: #fbfaf8;
+        --birk-fg: #1b1a17;
+        --birk-border: #d9d4cb;
+        --birk-accent: #b4532a;
+        --birk-radius: 6px;
+        --birk-font: "Inter", ui-sans-serif, system-ui, sans-serif;
+      }
+      [data-theme="dark"] {
+        --birk-bg: #14130f;
+        --birk-fg: #ece9e2;
+        --birk-border: #2d2a24;
+      }
+    </style>
+    <style id="preflight">
+      /* Tailwind v3 preflight (base layer), as Birk includes it. */
+      *, ::before, ::after { box-sizing: border-box; border-width: 0; border-style: solid; border-color: #e5e7eb; }
+      ::before, ::after { --tw-content: ''; }
+      html, :host { line-height: 1.5; -webkit-text-size-adjust: 100%; -moz-tab-size: 4; tab-size: 4; font-family: ui-sans-serif, system-ui, sans-serif; font-feature-settings: normal; font-variation-settings: normal; -webkit-tap-highlight-color: transparent; }
+      body { margin: 0; line-height: inherit; }
+      hr { height: 0; color: inherit; border-top-width: 1px; }
+      abbr:where([title]) { text-decoration: underline dotted; }
+      h1, h2, h3, h4, h5, h6 { font-size: inherit; font-weight: inherit; }
+      a { color: inherit; text-decoration: inherit; }
+      b, strong { font-weight: bolder; }
+      code, kbd, samp, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-feature-settings: normal; font-variation-settings: normal; font-size: 1em; }
+      small { font-size: 80%; }
+      sub, sup { font-size: 75%; line-height: 0; position: relative; vertical-align: baseline; }
+      sub { bottom: -0.25em; }
+      sup { top: -0.5em; }
+      table { text-indent: 0; border-color: inherit; border-collapse: collapse; }
+      button, input, optgroup, select, textarea { font-family: inherit; font-feature-settings: inherit; font-variation-settings: inherit; font-size: 100%; font-weight: inherit; line-height: inherit; letter-spacing: inherit; color: inherit; margin: 0; padding: 0; }
+      button, select { text-transform: none; }
+      button, input:where([type='button']), input:where([type='reset']), input:where([type='submit']) { -webkit-appearance: button; background-color: transparent; background-image: none; }
+      :-moz-focusring { outline: auto; }
+      :-moz-ui-invalid { box-shadow: none; }
+      progress { vertical-align: baseline; }
+      ::-webkit-inner-spin-button, ::-webkit-outer-spin-button { height: auto; }
+      [type='search'] { -webkit-appearance: textfield; outline-offset: -2px; }
+      ::-webkit-search-decoration { -webkit-appearance: none; }
+      ::-webkit-file-upload-button { -webkit-appearance: button; font: inherit; }
+      summary { display: list-item; }
+      blockquote, dl, dd, h1, h2, h3, h4, h5, h6, hr, figure, p, pre { margin: 0; }
+      fieldset { margin: 0; padding: 0; }
+      legend { padding: 0; }
+      ol, ul, menu { list-style: none; margin: 0; padding: 0; }
+      dialog { padding: 0; }
+      textarea { resize: vertical; }
+      input::placeholder, textarea::placeholder { opacity: 1; color: #9ca3af; }
+      button, [role="button"] { cursor: pointer; }
+      :disabled { cursor: default; }
+      img, svg, video, canvas, audio, iframe, embed, object { display: block; vertical-align: middle; }
+      img, video { max-width: 100%; height: auto; }
+      [hidden]:where(:not([hidden="until-found"])) { display: none !important; }
+    </style>
+    <style id="host-styles">
+      /* The host's own rules, written for its own elements: all of them are what skriv must not change or meet. */
+      body { background: var(--birk-bg); color: var(--birk-fg); font-family: var(--birk-font); font-size: 15px; }
+      button { border-radius: var(--birk-radius); }
+      .host { display: grid; grid-template-rows: 48px 1fr; height: 100vh; }
+      .host-header { display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--birk-border); }
+      .host-header h1 { font-size: 15px; font-weight: 600; }
+      .host-header button { padding: 4px 10px; border: 1px solid var(--birk-border); }
+      .host-body { display: grid; grid-template-columns: 200px 1fr; min-height: 0; }
+      .host-nav { border-right: 1px solid var(--birk-border); padding: 12px; }
+      .host-main { min-width: 0; min-height: 0; padding: 12px; }
+      #editor { height: 100%; border: 1px solid var(--birk-border); border-radius: var(--birk-radius); overflow: hidden; }
+      /* ids and classes skriv's own markup also uses */
+      #title, #save, #file, #state, #open, #doc, #find, #status, #outline, #scroller, #announce { outline: 0 solid transparent; }
+      .bar, .tray, .pill, .app, .doc, .find, .status, .body, .caret, .grow, .sep, .primary, .chip, .keys, .welcome { letter-spacing: normal; }
+      ul.host-list li { padding: 2px 0; }
+    </style>
+  </head>
+  <body>
+    <div class="host" id="host">
+      <header class="host-header">
+        <h1 id="title">Birk — Filer</h1>
+        <span id="state">host state</span>
+        <button type="button" id="save">Host-knap</button>
+        <button type="button" id="open">Åbn</button>
+        <input type="file" id="file" hidden />
+      </header>
+      <div class="host-body">
+        <nav class="host-nav" id="outline"><ul class="host-list"><li>Rodmappe</li><li>Breve</li></ul></nav>
+        <main class="host-main" id="scroller">
+          <div id="editor" data-testid="editor"></div>
+        </main>
+      </div>
+    </div>
+    <script type="module">
+      const q = new URLSearchParams(location.search)
+      if (q.get('reset') === '0') document.getElementById('preflight').remove()
+      if (q.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark'
+
+      const base = q.get('base') ?? '/skriv/'
+      const saves = []
+      const states = []
+      let handle = null
+
+      const kind = (name) => (name.endsWith('.docx') ? 'docx' : 'odt')
+      async function file(path) {
+        const r = await fetch(`/${path}`)
+        if (!r.ok) throw new Error(`${path}: ${r.status}`)
+        const name = decodeURIComponent(path.split('/').pop())
+        return { name, bytes: new Uint8Array(await r.arrayBuffer()), format: kind(name) }
+      }
+
+      window.birk = {
+        saves,
+        states,
+        base,
+        get handle() {
+          return handle
+        },
+        /** Birk's loader, as doc-editor.tsx does it: a dynamic import of the bundle. */
+        load: () => import(/* @vite-ignore */ `${base}skriv.js`),
+        file,
+        /** Mount into #editor (or `into`), with the page's defaults overridden by `over`. */
+        async mount(over = {}, into) {
+          const mod = await window.birk.load()
+          const el = into ?? document.getElementById('editor')
+          const doc = over.file ?? (await file(q.get('doc') ?? 'files/odt/danish-municipal-letter.odt'))
+          const { file: _f, ...rest } = over
+          // The page's own personal dictionary (a test can't send functions): `dictionary: 'host'`.
+          if (rest.collab === 'stub') {
+            // What a host passes: how to reach the room, and who is here.
+            rest.collab = {
+              connect: async () => ({ url: 'ws://localhost:9/none', readOnly: false }),
+              user: { id: 'u1', name: 'Tester', color: '#c0392b' },
+            }
+          }
+          if (rest.dictionary === 'host') {
+            const d = window.birk.dict
+            rest.dictionary = {
+              list: async () => [...d.words],
+              add: async (w) => {
+                d.added.push(w)
+                d.words.push(w)
+              },
+              remove: async (w) => {
+                d.removed.push(w)
+                d.words = d.words.filter((x) => x !== w)
+              },
+            }
+          }
+          handle = await mod.mount(el, {
+            file: doc,
+            readOnly: q.get('readonly') === '1',
+            locale: 'da',
+            theme: q.get('theme') === 'dark' ? 'dark' : 'light',
+            assetBase: base,
+            async save(bytes, format, info) {
+              saves.push({ bytes: bytes.slice(), format, info })
+              if (window.birk.failSaves) throw new Error('Serveren sagde nej')
+            },
+            onStateChange: (s) => states.push(s),
+            ...rest,
+          })
+          return handle
+        },
+        failSaves: false,
+        dict: { words: ['skrivfejlx'], added: [], removed: [] },
+      }
+      if (q.get('auto') === '1') await window.birk.mount()
+    </script>
+  </body>
+</html>
