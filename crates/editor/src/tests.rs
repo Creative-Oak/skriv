@@ -2463,6 +2463,6 @@ mod pictures;
 mod notes;
 mod pages;
 
+mod collab;
 mod find;
 mod parafmt;
-mod collab;

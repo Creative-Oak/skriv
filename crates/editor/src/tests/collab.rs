@@ -93,7 +93,10 @@ fn typing_live_each_commit_sent_at_once() {
     for (i, ch) in "hello".chars().enumerate() {
         assert!(a.insert((f, 2 + i), &ch.to_string(), i as f64).ok);
         flush(&mut a, &mut b);
-        assert!(b.insert((f, 0), &ch.to_string().to_uppercase(), i as f64).ok);
+        assert!(
+            b.insert((f, 0), &ch.to_string().to_uppercase(), i as f64)
+                .ok
+        );
         flush(&mut b, &mut a);
     }
     converged(&mut a, &mut b);
@@ -171,7 +174,10 @@ fn overlapping_formatting_converges() {
     assert!(a.format((f, 0), (f, 15), CharProp::Bold, true, 0.0).ok);
     assert!(b.format((f, 8), (f, 25), CharProp::Italic, true, 0.0).ok);
     assert!(b.format((f, 5), (f, 12), CharProp::Bold, false, 1.0).ok);
-    assert!(a.format((f, 10), (f, 30), CharProp::Underline, true, 1.0).ok);
+    assert!(
+        a.format((f, 10), (f, 30), CharProp::Underline, true, 1.0)
+            .ok
+    );
     meet(&mut a, &mut b);
     converged(&mut a, &mut b);
 }
@@ -293,7 +299,11 @@ fn a_caret_follows_the_text_while_others_edit() {
     // The same cursor, resolved by the other peer.
     assert!(a.insert((f, 0), "xx", 0.0).ok);
     flush(&mut a, &mut b);
-    assert_eq!(b.cursor_pos(&c), Some((f, 22)), "after the text typed before");
+    assert_eq!(
+        b.cursor_pos(&c),
+        Some((f, 22)),
+        "after the text typed before"
+    );
     // A paragraph inserted above: the flat index moves.
     assert!(b.split((f, 1), 5000.0).ok);
     flush(&mut b, &mut a);

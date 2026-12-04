@@ -719,7 +719,10 @@ impl Editor {
         };
         let lineage = match snapshot_lineage {
             Some(l) => l,
-            None => (seed_peer(source_hash), crdt.seed_end(seed_peer(source_hash))),
+            None => (
+                seed_peer(source_hash),
+                crdt.seed_end(seed_peer(source_hash)),
+            ),
         };
         let styles = odt.doc.styles.clone();
         let numbering = from_model::NoteNumbering::of(&styles);
