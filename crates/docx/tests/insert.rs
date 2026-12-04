@@ -245,3 +245,68 @@ fn a_word_date_field_reads_as_an_automatic_date_and_survives_a_second_round() {
     assert!(xml.contains(" DATE \\@ &quot;dddd"), "{xml}");
     assert!(xml.contains(" TIME \\@ &quot;HH:mm&quot; "), "{xml}");
 }
+
+fn toc_sections(doc: &Document) -> Vec<Vec<String>> {
+    fn walk(blocks: &[Block], out: &mut Vec<Vec<String>>) {
+        for b in blocks {
+            if let Block::Section(s) = b {
+                if s.is_toc() {
+                    out.push(
+                        s.blocks
+                            .iter()
+                            .filter_map(|b| match b {
+                                Block::Paragraph(p) => Some(p.plain_text()),
+                                _ => None,
+                            })
+                            .collect(),
+                    );
+                } else {
+                    walk(&s.blocks, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&doc.body, &mut out);
+    out
+}
+
+#[test]
+fn a_table_of_contents_is_an_sdt_with_a_toc_field_and_comes_back_as_one() {
+    let odt = std::fs::read("../../fidelity/corpus/generated/table-of-contents.odt").unwrap();
+    let d = odt_to_docx(&odt, None).unwrap();
+    let problems = validate(&d);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let xml = document_xml(&d);
+    assert_eq!(xml.matches("<w:sdt>").count(), 1, "{xml}");
+    assert!(xml.contains("<w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/>"));
+    assert!(xml.contains("TOC \\o &quot;1-9&quot; \\h \\z \\u"), "{xml}");
+    // The field begins once, separates once and ends once.
+    for t in ["begin", "separate", "end"] {
+        assert_eq!(
+            xml.matches(&format!("<w:fldChar w:fldCharType=\"{t}\"/>")).count(),
+            1,
+            "{t}"
+        );
+    }
+    // The entries are links to the headings' bookmarks, in the TOC styles.
+    assert!(xml.contains("<w:hyperlink w:anchor=\"__RefHeading___Toc44_2596841277\""));
+    assert!(xml.contains("<w:pStyle w:val=\"TOCHeading\"/>"));
+    assert!(xml.contains("<w:pStyle w:val=\"TOC1\"/>"));
+    // Read back: a table of contents with the same title and entries.
+    let back = model(&d);
+    let want = vec![
+        "Table of Contents".to_owned(),
+        "Indledning\t1".to_owned(),
+        "Baggrund\t1".to_owned(),
+        "Vurdering\t1".to_owned(),
+        "Konklusion\t1".to_owned(),
+    ];
+    assert_eq!(toc_sections(&back.doc), [want.clone()]);
+    // A second trip doesn't grow it (the paragraph that ends the field is not an entry).
+    let c = docx_to_odt(&d).unwrap();
+    let d2 = odt_to_docx(&c.odt, Some(&d)).unwrap();
+    assert!(validate_with(&d2, false).is_empty());
+    assert_eq!(toc_sections(&model(&d2).doc), [want]);
+    assert_eq!(document_xml(&d2).matches("<w:sdt>").count(), 1);
+}

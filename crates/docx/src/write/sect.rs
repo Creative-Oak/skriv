@@ -52,7 +52,7 @@ impl W<'_> {
         fn flatten<'b>(v: &'b [Block], out: &mut Vec<&'b Block>) {
             for b in v {
                 match b {
-                    Block::Section(s) => flatten(&s.blocks, out),
+                    Block::Section(s) if !s.is_toc() => flatten(&s.blocks, out),
                     other => out.push(other),
                 }
             }
