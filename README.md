@@ -9,7 +9,7 @@ ODT, beautiful by default, versioned, local-first and calm.
 
 **skriv is a working name.** Renaming touches crate and package names only.
 
-## Where we are: Phase 1, milestone 2
+## Where we are: Phase 1, milestones 1–10
 
 **Open, edit and save an ODT in the browser.** Text editing (typing, Enter,
 Backspace, selection, a clipboard that keeps formatting, lists and tables, undo) on skriv's own layout,
@@ -18,16 +18,21 @@ file byte for byte: over 476 of LibreOffice's own test files, edited and
 saved, 147,225 of 147,225 untouched elements survived, and LibreOffice
 found every edit. See [docs/phase1/m2-editing.md](docs/phase1/m2-editing.md)
 and, for the viewer, [docs/phase1/m1-viewer.md](docs/phase1/m1-viewer.md).
-Milestone 3 is under way: bold, italic, paragraph styles and lists
-(making, removing, levels) work through the design's typography pill, and
-Enter is fast on long documents; see
-[docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md). Pages now
+Milestone 3 is nearly done: bold, italic, underline, font size, colour,
+alignment, paragraph styles, lists (making, removing, levels) and tables
+(borders, shading, structure editing) work through the design's typography
+pill and Formatér menu, and structural edits re-derive only the blocks they
+touch, so Enter is fast on long documents; font family, background colour and
+strikethrough are still to come; see
+[docs/phase1/m3-formatting.md](docs/phase1/m3-formatting.md). Pages
 follow the document's page styles (size, margins, landscape sections) and
-show their headers and footers with page numbers; see
+show their headers and footers with page numbers; table rows split across
+pages with repeated header rows, and text wraps beside pictures; see
 [docs/phase1/m3-pages.md](docs/phase1/m3-pages.md). Footnotes are drawn at
 the foot of their page and endnotes after the body; a note can be inserted
-(Indsæt menu) and its text edited in a panel, but not yet in place in the
-page; see [docs/phase1/m3-notes.md](docs/phase1/m3-notes.md).
+(Indsæt menu). In the core a note's paragraphs are ordinary editable
+paragraphs (typing, Enter, formatting, paste, undo); the app still edits
+note text in a panel until it draws them in place; see [docs/phase1/m3-notes.md](docs/phase1/m3-notes.md).
 Spell checking while typing, Danish and English together (a word is right
 if either dictionary knows it), works in the app, in a worker, with
 suggestions on right-click; see
@@ -89,9 +94,9 @@ Phase 0 retired risk; it didn't build product.
   switching fails the criterion (5.1 false switches per 10 pages); checking
   every word against both dictionaries works; see
   [docs/spikes/06-results.md](docs/spikes/06-results.md) (ADR 0009, proposed).
-- **Next:** Spike 2's deferred manual runs (screen readers, phones,
-  Windows, reference hardware), then decide the proposed ADRs and leave
-  Phase 0; see [docs/PLAN.md](docs/PLAN.md).
+- **Still open from Phase 0:** Spike 2's deferred manual runs (screen
+  readers, phones, Windows, reference hardware), deferred by decision when
+  Phase 1 began, and the proposed ADRs; see [docs/PLAN.md](docs/PLAN.md).
 - **Decisions:** [docs/adr/](docs/adr/). **Progress:** [docs/PLAN.md](docs/PLAN.md).
 
 ## Layout

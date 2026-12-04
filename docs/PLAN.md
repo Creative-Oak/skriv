@@ -274,3 +274,29 @@ No pushing or GitHub repo creation unless asked.
   (Enter 3.5 ms in the core on 100 pages, was 56–84). LibreOffice shows
   skriv-made lists with bullets.
 
+- 2026-11-18: Milestone 3, parts 3 and 4: underline, font size, colour and
+  alignment (Formatér menu); pictures drawn as LibreOffice anchors them. Page
+  parity 416 of 475. `docs/phase1/m3-formatting.md`.
+- 2026-11-18: Tables (borders, shading, padding, structure editing); page
+  styles, headers and footers (page parity 425 of 475); spell checking while
+  typing, Danish and English together (M4, ADR 0009); autosave in the browser
+  and recent documents (M5); print and save as PDF (M6); accessibility pass,
+  automated (M7: axe, named editing surface, announcements, F6 regions; the
+  screen-reader test is still to do); footnotes and endnotes shown, inserted
+  and edited in a panel. Docs in `docs/phase1/`.
+- 2026-11-18: Incremental structural edits: `Editor::sync` re-derives only the
+  top-level blocks Loro's events touched and splices the paginator (Enter in a
+  list item 31 → 1.4 ms on 100 pages); a saved file becomes the baseline.
+  Core size (M8): 2.54 → 1.98 MB gzipped; fonts fetched on demand.
+- 2026-11-19: Layout: table rows split across pages, repeated header rows,
+  text wrapped beside pictures (`docs/phase1/m3-pages.md`). Clipboard keeps
+  formatting, lists and tables. ADR 0010 (stamp `xml:id` lazily). Find and
+  replace (M9). Inserting, selecting, resizing, deleting and describing
+  pictures (M10).
+- 2026-11-20: Notes in place, the core half: footnote and endnote bodies are
+  paragraphs of the CRDT (a `notes` container) with flat indices after the
+  body's, so typing, Enter, formatting, paste and undo work in them; untouched
+  notes still byte-identical. `docs/phase1/m3-notes.md`.
+  - Next: the app half (note paragraphs drawn in place, caret and selection
+    in the note area); then font family, background colour, strikethrough;
+    the deferred Spike 2 manual runs (screen readers first).

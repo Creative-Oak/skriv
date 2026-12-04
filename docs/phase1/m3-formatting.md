@@ -1,12 +1,13 @@
 # Milestone 3: formatting, styles and lists
 
-**Status: in progress (2026-11-18).** Bold, italic, underline, font size,
+**Status: nearly done (2026-11-20).** Bold, italic, underline, font size,
 text colour, paragraph alignment, paragraph styles and lists (making,
 removing, levels, Enter and Backspace in them) work, in the core and in the
 app, through the typography pill and a Formatér menu from the UI design;
 Enter and Backspace are fast on long documents. Tables are drawn (borders, shading, padding) and their structure can be
-edited. Still to come in milestone 3: images, font family, background
-colour, strikethrough.
+edited. Pictures are drawn, and can be inserted and edited
+([m10-pictures.md](m10-pictures.md)). Still to come in milestone 3: font
+family, background colour, strikethrough.
 
 ## What works
 
@@ -121,13 +122,14 @@ How it is verified:
   from the earlier 26 is saved byte for byte as it was before this work (the
   list is in a file with tracked changes), so it isn't about pictures.
 
-Not done: text wrapping around pictures (`parallel`, `dynamic`, `left`,
-`right`: the text goes below instead of beside, so some pages come out longer);
-vertical alignment other than "on the baseline" for `as-char`; horizontal
+Text wrapping beside pictures (`parallel`, `dynamic`, `left`, `right`,
+`biggest`) has since been done; see [m3-pages.md](m3-pages.md).
+
+Not done: vertical alignment other than "on the baseline" for `as-char`; horizontal
 placement relative to the paragraph's indent; pictures in headers and footers
 (not drawn at all yet); text frames; cropping, rotation, mirroring and
-transparency; shrinking a picture wider than the line; clicking a picture to
-put the caret next to it (a click goes through it to the nearest caret).
+transparency; shrinking a picture wider than the line. (Clicking a picture
+now selects it; see [m10-pictures.md](m10-pictures.md).)
 
 ## Found and fixed
 
@@ -201,9 +203,7 @@ typing in it).
 **Not done in tables.** Border styles beyond solid, dotted and dashed
 (double, groove, ridge, inset, outset draw as solid); the table's own
 background and borders (`style:table-properties`), per-row backgrounds and
-the vertical alignment of cells; a row that is taller than the rest of a page
-is not split over pages (LibreOffice splits rows, which accounts for page
-counts that still differ in a handful of table files); merged cells can't be
+the vertical alignment of cells; merged cells can't be
 inserted around, split or made; no delete-table; a new column takes the
 average width rather than splitting its neighbour's (the core has no way to
 change a column's width yet); tables inside tables and in sections stay
@@ -219,8 +219,6 @@ opaque.
   set directly, even if the style itself gives a size or colour.
 - The style menu shows every paragraph style in the document; LibreOffice's
   long tail of rarely used styles needs a "more" section.
-- Enter in a list item, joins across list items, multi-paragraph
-  deletes, list changes and undo still re-derive the whole document.
 - Lists inside table cells can't be made yet.
 
 ## Clipboard
