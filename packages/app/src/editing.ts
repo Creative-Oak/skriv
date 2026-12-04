@@ -29,6 +29,7 @@ import {
   blocksToHtml,
   blocksToText,
   figBlocks,
+  figToken,
   isPlainText,
   rememberCopy,
 } from './clipboard'
@@ -83,6 +84,8 @@ export interface Host {
   fonts: { readonly complete: boolean; rest(): Promise<void> }
   /** Something to say to a screen reader: a formatting change, an undo (polite, not every keystroke). */
   announce(msg: string): void
+  /** A key before the editor's own handling (the `%` menu's arrows, Enter and Escape): true when it took it. */
+  preKey?(e: KeyboardEvent): boolean
 }
 
 /** What the Tabel menu can do at the caret. */
@@ -123,6 +126,12 @@ export class Editing {
   composing: Pos | null = null
   /** Formatting chosen at the caret, for what is typed next. */
   pending: Pending = {}
+  /** The core's Outcome of the latest edit (a command returns it: see `commands.ts`). */
+  lastOutcome: Outcome | null = null
+  /** Set while the text being applied is what the person typed (not an undo, a paste or a command). */
+  typing = false
+  /** Where the caret was drawn last, on screen (the `%` menu stands under it). */
+  caretRect: DOMRect | null = null
   /** Until when the next paste is plain text (Shift+Ctrl/Cmd+V). */
   private plainUntil = 0
   /** For measuring: how long the core took for the last replace-all (ms). */
@@ -132,8 +141,8 @@ export class Editing {
   /** What the next edit is called, for "Fortrudt: …" (see `label`). */
   private what = 'Skrivning'
   /** Names of the undo and redo steps, newest last; the core's steps are not named. */
-  private done: { what: string; at: number }[] = []
-  private undone: string[] = []
+  private done: { what: string; at: number; steps?: number }[] = []
+  private undone: { what: string; steps: number }[] = []
   private undoing = false
   private caretEl = document.createElement('div')
   /** The frame with handles round the selected picture. */
@@ -292,6 +301,7 @@ export class Editing {
     const f = this.frame
     const rect = new DOMRect(f.left + f.docLeft + left, f.top + f.docTop + top, 1, height)
     if (scroll) this.reveal(rect)
+    this.caretRect = rect
     this.surface.place(rect)
     this.surface.mirror()
     this.host.selection()
@@ -524,6 +534,7 @@ export class Editing {
 
   /** Apply an edit's outcome to the view. */
   apply(out: Outcome): boolean {
+    this.lastOutcome = out
     if (!out.ok) {
       this.what = 'Skrivning'
       this.host.refused(out.error ?? '')
@@ -581,7 +592,7 @@ export class Editing {
     const top = this.done[this.done.length - 1]
     const burst = what === 'Skrivning' || what === 'Sletning'
     if (top && burst && top.what === what && now - top.at <= 1000) top.at = now
-    else this.done.push({ what, at: now })
+    else this.done.push({ what, at: now, steps: 1 })
     if (this.done.length > 200) this.done.shift()
   }
 
@@ -636,6 +647,50 @@ export class Editing {
       return res
     })
     return res
+  }
+
+  /** The element that has the focus while editing (the `%` menu describes itself on it). */
+  get inputEl(): HTMLElement {
+    return this.surface.el
+  }
+
+  /**
+   * Run `f`, several edits that belong together (a `%` command and the text it
+   * removes), as one step for undo and redo, named `what`.
+   */
+  compound(what: string, f: () => void): void {
+    const first = this.done.length
+    f()
+    const made = this.done.splice(first)
+    if (made.length === 0) return
+    const steps = made.reduce((n, m) => n + (m.steps ?? 1), 0)
+    this.done.push({ what, at: performance.now(), steps })
+  }
+
+  /** Take characters `a` to `b` of paragraph `flat` out, the caret where they were. */
+  removeText(flat: number, a: number, b: number, now: number): boolean {
+    this.named('Kommando')
+    return this.edit(() => this.doc.delete([flat, a], [flat, b], now))
+  }
+
+  /** `%fig{label}`: the picture of the document with that label, again, at the caret (the clipboard's token and parser). */
+  insertFigure(label: string, now: number): boolean {
+    const figs = figBlocks(figToken(label), (l) => this.doc.pictureForLabel(l))
+    if (!figs) return false
+    this.pasteBlocks(figs, now, figToken(label))
+    return true
+  }
+
+  /** A link to `href` with the selection as its text (the address itself when nothing is selected); false: refused. */
+  linkTo(href: string, now: number): boolean {
+    const check = this.doc.checkLink(href)
+    if ('error' in check) {
+      this.host.announce('Adressen kan ikke bruges som link')
+      return false
+    }
+    const [a, b] = this.ordered()
+    const text = this.collapsed() ? check.href : a[0] === b[0] ? this.selectedText() : ''
+    return this.setLink(a, b, text, check.href, now)
   }
 
   typeText(text: string, now: number): void {
@@ -924,6 +979,12 @@ export class Editing {
     )
   }
 
+  /** A table of `rows` by `cols` at the caret (`%tabel{3x4}`). */
+  insertTable(rows: number, cols: number, now: number): boolean {
+    this.named('Tabel')
+    return this.edit(() => this.doc.insertTable(this.head[0], rows, cols, now))
+  }
+
   /** A table edit at the caret (the Tabel menu). */
   tableEdit(op: TableOp, now: number): void {
     const f = this.head[0]
@@ -1210,11 +1271,16 @@ export class Editing {
       return
     }
     const was = this.done.pop()
+    // A step that was several edits made together (a `%` command and the text
+    // it removed) is taken back together.
+    const steps = was?.steps ?? 1
     this.undoing = true
-    const ok = this.edit(() => this.doc.undo())
+    let ok = true
+    for (let i = 0; i < steps && ok && (i === 0 || this.doc.s.can_undo()); i++)
+      ok = this.edit(() => this.doc.undo())
     this.undoing = false
     if (!ok) return
-    if (was) this.undone.push(was.what)
+    if (was) this.undone.push({ what: was.what, steps })
     this.host.announce(`Fortrudt: ${was ? was.what.toLowerCase() : 'ændring'}`)
   }
 
@@ -1224,12 +1290,15 @@ export class Editing {
       return
     }
     const was = this.undone.pop()
+    const steps = was?.steps ?? 1
     this.undoing = true
-    const ok = this.edit(() => this.doc.redo())
+    let ok = true
+    for (let i = 0; i < steps && ok && (i === 0 || this.doc.s.can_redo()); i++)
+      ok = this.edit(() => this.doc.redo())
     this.undoing = false
     if (!ok) return
-    if (was) this.done.push({ what: was, at: 0 })
-    this.host.announce(`Gentaget: ${was ? was.toLowerCase() : 'ændring'}`)
+    if (was) this.done.push({ what: was.what, at: 0, steps })
+    this.host.announce(`Gentaget: ${was ? was.what.toLowerCase() : 'ændring'}`)
   }
 
   /** The selected text, paragraphs separated by line breaks. */
@@ -1253,13 +1322,13 @@ export class Editing {
   }
 
   /** The first and last paragraphs shown (not hidden text) of the region the caret is in. */
-  private firstShown(): number {
+  firstShown(): number {
     const [lo, hi] = this.doc.region(this.head[0])
     for (let q = lo; q <= hi; q++) if (!this.doc.paras[q]?.hidden) return q
     return lo
   }
 
-  private lastShown(): number {
+  lastShown(): number {
     const [lo, hi] = this.doc.region(this.head[0])
     for (let q = hi; q >= lo; q--) if (!this.doc.paras[q]?.hidden) return q
     return hi
@@ -1302,6 +1371,7 @@ export class Editing {
   // each case one line.
   onKey(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return
+    if (this.host.preKey?.(e)) return
     const mod = e.metaKey || e.ctrlKey
     const word = e.altKey || (e.ctrlKey && !e.metaKey)
     const now = e.timeStamp
@@ -1806,6 +1876,8 @@ export class Editing {
 
 interface Surface {
   readonly name: string
+  /** The element that has the focus while editing. */
+  readonly el: HTMLElement
   focus(): void
   /** Load the caret's paragraph and the selection into the surface. */
   sync(): void
@@ -1836,6 +1908,9 @@ function domPoint(ed: Editing, pos: Pos): [Node, number] | null {
 
 class EditContextSurface implements Surface {
   readonly name = 'EditContext'
+  get el(): HTMLElement {
+    return this.ed.host.flowEl
+  }
   ec: EditContext
   para = -1
   text = ''
@@ -1861,7 +1936,11 @@ class EditContextSurface implements Surface {
       ed.composing = f0 ? [this.para, toChars(this.text, f0.rangeStart)] : null
       ed.draw(false)
     })
+    this.ec.addEventListener('compositionstart', () => {
+      this.ime = true
+    })
     this.ec.addEventListener('compositionend', () => {
+      this.ime = false
       ed.composing = null
       ed.draw(false)
     })
@@ -1899,7 +1978,20 @@ class EditContextSurface implements Surface {
     }
   }
 
+  /** An IME is composing (its text is not what the person typed, as the `%` menu reads it). */
+  private ime = false
+
   onText(e: TextUpdateEvent): void {
+    // The text of this event is typed, unless an IME is composing it.
+    this.ed.typing = !!e.text && !this.ime
+    try {
+      this.textUpdate(e)
+    } finally {
+      this.ed.typing = false
+    }
+  }
+
+  private textUpdate(e: TextUpdateEvent): void {
     const ed = this.ed
     if (ed.readOnly) {
       this.sync()
@@ -1985,6 +2077,9 @@ class EditContextSurface implements Surface {
 
 class TextareaSurface implements Surface {
   readonly name = 'textarea'
+  get el(): HTMLElement {
+    return this.ta
+  }
   ta = document.createElement('textarea')
   para = -1
   text = ''
@@ -2045,6 +2140,15 @@ class TextareaSurface implements Surface {
 
   /** Read the textarea back: whatever changed is the edit. */
   onInput(e: InputEvent): void {
+    this.ed.typing = e.inputType === 'insertText' && !e.isComposing
+    try {
+      this.input(e)
+    } finally {
+      this.ed.typing = false
+    }
+  }
+
+  private input(e: InputEvent): void {
     const ed = this.ed
     const ta = this.ta
     if (ed.readOnly) {

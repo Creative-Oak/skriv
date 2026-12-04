@@ -4,7 +4,8 @@
 
 // Keyboard and screen-reader support that does not belong to the editor:
 // the one polite live region, F6 to move between the page's regions, and
-// the "Tastaturgenveje" dialog.
+// the "Tastaturgenveje" dialog (opened from Filer and from the command
+// palette; Ctrl+/ is the palette's key now, see `palette.ts`).
 
 import type { Scope } from './scope'
 
@@ -161,23 +162,5 @@ export function keysDialog(scope: Scope, fallback: () => void): { open(): void }
     dlg.showModal()
     dlg.querySelector<HTMLElement>('[data-close]')?.focus()
   }
-  scope.on(
-    scope.window,
-    'keydown',
-    (e) => {
-      // Ctrl+/ (Cmd+/): on a Danish keyboard "/" is Shift+7.
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.altKey &&
-        (e.key === '/' || e.code === 'Slash') &&
-        scope.owns(e)
-      ) {
-        e.preventDefault()
-        e.stopPropagation()
-        open()
-      }
-    },
-    true,
-  )
   return { open }
 }
