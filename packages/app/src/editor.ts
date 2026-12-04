@@ -36,6 +36,7 @@ import {
   mimeOf,
   nativeFormat,
   OPEN_TYPES,
+  prepareFormat,
   stem,
   withExtension,
 } from './formats'
@@ -77,6 +78,8 @@ export interface EditorOptions {
   assets: string
   /** The core's wasm, where the bundler did not put it beside the code. */
   wasm?: string
+  /** The Word module's wasm (loaded when a DOCX is opened or written), likewise. */
+  docxWasm?: string
   /** The proofing worker's script and wasm, where the bundler did not make them. */
   proofing?: { script?: string; wasm?: string }
   /** The standalone app: the editor owns the page (shortcuts anywhere, a start screen, files on disk). */
@@ -243,7 +246,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 
     setViewControls(false)
-    const core = await start(assets, opts.wasm).catch((e: unknown) => {
+    const core = await start(assets, opts.wasm, opts.docxWasm).catch((e: unknown) => {
       showError(`skriv kunne ikke starte: ${String(e)}`)
       throw e
     })
@@ -1331,7 +1334,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
             }
             if (id === 'open') void pick()
             else if (id === 'save') void save()
-            else if (id === 'docx' || id === 'odt') saveAs(id)
+            else if (id === 'docx' || id === 'odt') void saveAs(id)
             else void printDocument(id === 'pdf')
             if (id !== 'open') editing?.focus()
           })
@@ -1882,6 +1885,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         emitState()
         let sent = false
         try {
+          await prepareFormat(fmt)
           const { odt, out } = bytesIn(session, fmt)
           // The core took these bytes as its baseline (or not): the browser copy goes on from them
           // whether or not the host takes the file.
@@ -1939,6 +1943,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       let odt: Uint8Array
       let bytes: Uint8Array
       try {
+        await prepareFormat(fmt)
         ;({ odt, out: bytes } = bytesIn(session, fmt))
       } catch (e) {
         note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
@@ -1985,9 +1990,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
      * "Gem som Word-dokument" and "Gem som ODT": a copy in the other format,
      * downloaded. The open file and its saved state stay as they are.
      */
-    function saveAs(fmt: Format): void {
+    async function saveAs(fmt: Format): Promise<void> {
       if (!current) return
       try {
+        await prepareFormat(fmt)
         const { odt, out } = bytesIn(session, fmt)
         // That was a save as far as the core is concerned: the browser copy goes on from its bytes.
         local.rebase(odt, session.rebased())

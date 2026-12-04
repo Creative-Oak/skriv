@@ -2248,6 +2248,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "skriv-docx-wasm"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "skriv-docx",
+ "uuid",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "skriv-editor"
 version = "0.0.0"
 dependencies = [

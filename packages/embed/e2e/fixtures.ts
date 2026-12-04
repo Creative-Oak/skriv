@@ -21,6 +21,9 @@ interface Birk {
   saves: { bytes: Uint8Array; format: 'odt' | 'docx'; info?: { session?: string } }[]
   states: { dirty: boolean; saving: boolean; error: string | null }[]
   failSaves: boolean
+  base: string
+  dict: { words: string[]; added: string[]; removed: string[] }
+  load(): Promise<unknown>
   handle: {
     destroy(): void
     save(): Promise<void>
@@ -29,7 +32,6 @@ interface Birk {
   } | null
   mount(over?: Record<string, unknown>, into?: HTMLElement): Promise<unknown>
   file(path: string): Promise<{ name: string; bytes: Uint8Array; format: string }>
-  load(): Promise<unknown>
 }
 
 declare global {

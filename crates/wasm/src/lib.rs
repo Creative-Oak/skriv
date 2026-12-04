@@ -111,15 +111,28 @@ impl Session {
     /// needs (JSON, file names): give those to [`Session::add_face`], then
     /// [`Session::finish`]. The open document stays as it was until then.
     pub fn begin(&mut self, bytes: Vec<u8>, snapshot: Vec<u8>) -> Result<String, JsError> {
-        let snap = (!snapshot.is_empty()).then_some(snapshot.as_slice());
         // A Word document is read into the same model through an ODT the
         // reader makes (deterministically, so a snapshot still fits).
-        let (bytes, docx) = if skriv_docx::sniff(&bytes) == Some(skriv_docx::Format::Docx) {
+        #[cfg(feature = "docx")]
+        if skriv_docx::sniff(&bytes) == Some(skriv_docx::Format::Docx) {
             let c = skriv_docx::docx_to_odt(&bytes).map_err(|e| JsError::new(&e.to_string()))?;
-            (c.odt, Some(bytes))
-        } else {
-            (bytes, None)
-        };
+            return self.begin_with_origin(c.odt, snapshot, bytes);
+        }
+        self.begin_with_origin(bytes, snapshot, Vec::new())
+    }
+
+    /// As [`Session::begin`] for an ODT that was made from a Word document
+    /// (by `docx_to_odt`, outside this module): `origin_docx` is that
+    /// document, kept so that saving as DOCX carries over every part skriv
+    /// does not edit. Empty for an ODT.
+    pub fn begin_with_origin(
+        &mut self,
+        bytes: Vec<u8>,
+        snapshot: Vec<u8>,
+        origin_docx: Vec<u8>,
+    ) -> Result<String, JsError> {
+        let snap = (!snapshot.is_empty()).then_some(snapshot.as_slice());
+        let docx = (!origin_docx.is_empty()).then_some(origin_docx);
         let ed = Editor::read(bytes, snap, self.fonts.clone()).map_err(|e| JsError::new(&e))?;
         let files = face_names(ed.needed_faces());
         self.next_docx = docx;
@@ -1158,15 +1171,23 @@ impl Session {
         .into()
     }
 
+    /// The Word document the open one was read from (empty for an ODT): what
+    /// `odt_to_docx` takes to keep the parts skriv does not edit.
+    pub fn origin_docx(&self) -> Vec<u8> {
+        self.origin_docx.clone().unwrap_or_default()
+    }
+
     /// DOCX bytes for the ODT a [`Session::save`] returned. A document
     /// that was opened as DOCX keeps every part skriv does not edit; any
     /// other gets a fresh package.
+    #[cfg(feature = "docx")]
     pub fn to_docx(&self, odt: Vec<u8>) -> Result<Vec<u8>, JsError> {
         skriv_docx::odt_to_docx(&odt, self.origin_docx.as_deref())
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
     /// The document as DOCX bytes (a save, then [`Session::to_docx`]).
+    #[cfg(feature = "docx")]
     pub fn save_docx(&mut self) -> Result<Vec<u8>, JsError> {
         let odt = self.save()?;
         self.to_docx(odt)
@@ -1362,6 +1383,7 @@ mod tests {
     /// Opening a reviewed Word file and typing in it must not accept the
     /// reviewer's changes: they come back out of Gem as .docx.
     #[test]
+    #[cfg(feature = "docx")]
     fn typing_in_a_reviewed_docx_keeps_its_tracked_changes() {
         let mut s = session();
         let path = concat!(

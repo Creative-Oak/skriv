@@ -1,13 +1,14 @@
 # @skriv/embed
 
 skriv as an ES module that a host page mounts into one of its own elements.
-`pnpm --filter @skriv/embed build` writes `dist/`:
+`pnpm --filter @skriv/embed build` writes `dist/` (it first builds what is missing: the core, Word and proofing wasm, the layout fonts and the dictionaries, see `scripts/deps.mjs`):
 
 | File | What |
 |---|---|
 | `skriv.js` | the entry (ES module); `skriv.css` is the stylesheet it adds to `<head>` |
-| `skriv_wasm_bg.wasm` | the core (open, edit, lay out, save ODT and DOCX) |
+| `skriv_wasm_bg.wasm` | the core (open, edit, lay out and save ODT) |
 | `proofing-worker.js`, `skriv_proofing_wasm_bg.wasm` | the spell checker, in a worker |
+| `skriv_docx_wasm_bg.wasm`, `chunks/skriv_docx_wasm-*.js` | Word documents (DOCX to ODT and back), fetched only when a DOCX is opened or written |
 | `chunks/collab-*.js` | loaded only when `collab` is given |
 | `fonts/`, `dicts/` | Liberation fonts for layout and printing, the UI font, the dictionaries |
 
@@ -82,5 +83,5 @@ All optional.
 `pnpm --filter @skriv/embed e2e` runs `e2e/` against the built `dist/` in the
 host test page `demo/host.html` (not shipped: a Tailwind-preflight-like reset,
 `--birk-*` tokens, and ids and classes that skriv also uses). Build first
-(`pnpm --filter @skriv/core build`, `@skriv/proofing build`, then this).
+(`pnpm --filter @skriv/embed build` does it all).
 `node scripts/serve.mjs` serves the page by hand.

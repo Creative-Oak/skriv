@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@skriv/core": "workspace:*",
+    "@skriv/docx": "workspace:*",
     "@skriv/proofing": "workspace:*"
   },
   "devDependencies": {

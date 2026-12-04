@@ -76,6 +76,8 @@ export async function mount(
       root,
       assets: base,
       wasm: `${base}skriv_wasm_bg.wasm`,
+      // Fetched only when a Word document is opened or written.
+      docxWasm: `${base}skriv_docx_wasm_bg.wasm`,
       proofing: {
         script: `${base}proofing-worker.js`,
         wasm: `${base}skriv_proofing_wasm_bg.wasm`,

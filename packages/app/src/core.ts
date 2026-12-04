@@ -9,6 +9,7 @@
 
 import init, { Session } from '@skriv/core'
 import type { Block } from './clipboard'
+import { configureDocx, isDocx, loadDocx } from './docx'
 import { setPages } from './geometry'
 
 /** Types a picture's object URL may have (see `Doc.imageUrl`). */
@@ -462,9 +463,15 @@ export interface Core {
 /**
  * Start the core (the wasm; the fonts come with the first document).
  * `assets`: the URL of the folder holding `fonts/` (ends with a slash);
- * `wasm`: the core's wasm, where the bundler didn't put it beside the code.
+ * `wasm`: the core's wasm, where the bundler didn't put it beside the code;
+ * `docxWasm`: the same for the Word module, which is loaded when a DOCX is opened or written.
  */
-export async function start(assets: string, wasm?: string | URL): Promise<Core> {
+export async function start(
+  assets: string,
+  wasm?: string | URL,
+  docxWasm?: string | URL,
+): Promise<Core> {
+  configureDocx(docxWasm)
   await (wasm ? init({ module_or_path: wasm }) : init())
   const session = new Session()
   const fonts = new Fonts(session, assets)
@@ -530,7 +537,17 @@ export class Doc {
    * for this same file: edits made since.
    */
   static async open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
-    const files: string[] = JSON.parse(core.session.begin(bytes, snapshot ?? new Uint8Array()))
+    // A Word document is read through the ODT the Word module makes of it (the same ODT every time,
+    // so a snapshot of edits still fits); the core keeps the DOCX for writing it back.
+    const files: string[] = JSON.parse(
+      isDocx(bytes)
+        ? core.session.begin_with_origin(
+            (await loadDocx()).docx_to_odt(bytes),
+            snapshot ?? new Uint8Array(),
+            bytes,
+          )
+        : core.session.begin(bytes, snapshot ?? new Uint8Array()),
+    )
     await core.fonts.load(files)
     return new Doc(core.session)
   }

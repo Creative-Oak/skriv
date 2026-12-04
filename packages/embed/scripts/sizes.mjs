@@ -24,6 +24,10 @@ const kb = (n) => `${(n / 1024).toFixed(1)} KB`
 const files = walk(dist)
 const total = files.reduce((s, f) => s + statSync(f).size, 0)
 console.log(`dist total: ${files.length} files, ${total} bytes (${kb(total)})`)
+const own = files.filter((f) => !/[\\/](fonts|dicts)[\\/]/.test(f))
+console.log(
+  `  of which fonts and dictionaries: ${total - own.reduce((s, f) => s + statSync(f).size, 0)} bytes; the rest ${own.reduce((s, f) => s + statSync(f).size, 0)} bytes`,
+)
 const rows = files
   .filter((f) => /\.(js|css|wasm)$/.test(f))
   .sort((a, b) => statSync(b).size - statSync(a).size)

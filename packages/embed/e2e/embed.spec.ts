@@ -587,7 +587,7 @@ test.describe('assets and styles', () => {
       // The host's own layout differs with its reset (body margin): give the editor the same box.
       await p.addStyleTag({
         content:
-          '#editor { position: fixed; inset: 0 auto auto 0; width: 1000px; height: 800px; border: 0 !important; }',
+          '#editor { position: fixed; inset: 0 auto auto 0; width: 1000px; height: 800px; border: 0 !important; } * { transition: none !important; animation: none !important; }',
       })
       await h.mount()
       await p.waitForTimeout(600) // the outline's links fade
@@ -776,5 +776,66 @@ test.describe('collab hook', () => {
     await host.mount()
     await host.page.waitForTimeout(500)
     expect(host.requests.some((p) => /\/chunks\/collab-/.test(p))).toBe(false)
+  })
+})
+
+test.describe('the Word module is loaded lazily', () => {
+  const docxWasm = (p: string) => p.endsWith('skriv_docx_wasm_bg.wasm')
+
+  test('an ODT that is only edited and saved never fetches it', async ({ host, page }) => {
+    await host.open()
+    await host.mount()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.type('x')
+    await page.keyboard.press(`${MOD}+s`)
+    await expect.poll(() => host.saveCount()).toBe(1)
+    expect(host.requests.some(docxWasm)).toBe(false)
+  })
+
+  test('opening a DOCX fetches it, from assetBase', async ({ host }) => {
+    await host.open('base=/alt/skriv/')
+    await host.mount({}, DOCX)
+    expect(host.requests.filter(docxWasm)).toEqual(['/alt/skriv/skriv_docx_wasm_bg.wasm'])
+  })
+
+  test('"Hent som Word-dokument" from an ODT fetches it and downloads a valid docx', async ({
+    host,
+    page,
+  }) => {
+    await host.open()
+    await host.mount()
+    expect(host.requests.some(docxWasm)).toBe(false)
+    await host.root.locator('[id$="file-btn"]').click()
+    const dl = page.waitForEvent('download')
+    await host.root.locator('[id$="file-menu"]').getByText('Hent som Word-dokument').click()
+    const d = await dl
+    const path = await d.path()
+    expect(entry(path, 'word/document.xml')).toContain('Kommunen har modtaget')
+    expect(host.requests.some(docxWasm)).toBe(true)
+  })
+
+  test('a DOCX keeps the parts skriv does not edit when it is saved', async ({ host, page }) => {
+    await host.open()
+    await host.mount({}, DOCX)
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.type('x')
+    await page.keyboard.press(`${MOD}+s`)
+    await expect.poll(() => host.saveCount()).toBe(1)
+    const f = await host.savedFile(0)
+    try {
+      const original = await page.evaluate(async () => {
+        const r = await fetch('/files/docx/danish-municipal-letter.docx')
+        return Array.from(new Uint8Array(await r.arrayBuffer()))
+      })
+      const { writeFileSync: w } = await import('node:fs')
+      w(`${f.path}.orig.docx`, Buffer.from(original))
+      const names = (z: string) =>
+        execFileSync('unzip', ['-Z1', z], { encoding: 'utf8' }).split('\n').filter(Boolean).sort()
+      const before = names(`${f.path}.orig.docx`)
+      const after = names(f.path)
+      expect(after).toEqual(expect.arrayContaining(before.filter((n) => !n.endsWith('/'))))
+    } finally {
+      f.done()
+    }
   })
 })

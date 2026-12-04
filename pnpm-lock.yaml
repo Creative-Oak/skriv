@@ -23,6 +23,9 @@ importers:
       '@skriv/core':
         specifier: workspace:*
         version: link:../core
+      '@skriv/docx':
+        specifier: workspace:*
+        version: link:../docx
       '@skriv/proofing':
         specifier: workspace:*
         version: link:../proofing
@@ -44,6 +47,12 @@ importers:
         version: 8.3.8(@types/node@22.20.5)
 
   packages/core:
+    devDependencies:
+      binaryen:
+        specifier: 132.0.0
+        version: 132.0.0
+
+  packages/docx:
     devDependencies:
       binaryen:
         specifier: 132.0.0

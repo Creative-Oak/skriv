@@ -29,9 +29,9 @@ function noDefaultWasm(): Plugin {
         )
         return o === code ? null : { code: o, map: null }
       }
-      if (!/skriv_(proofing_)?wasm\.js$/.test(id)) return null
+      if (!/skriv_(proofing_|docx_)?wasm\.js$/.test(id)) return null
       const out = code.replace(
-        /new URL\('skriv_(?:proofing_)?wasm_bg\.wasm', import\.meta\.url\)/g,
+        /new URL\('skriv_(?:proofing_|docx_)?wasm_bg\.wasm', import\.meta\.url\)/g,
         "(() => { throw new Error('skriv: the wasm URL must be given') })()",
       )
       return out === code ? null : { code: out, map: null }

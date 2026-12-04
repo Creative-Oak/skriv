@@ -24,6 +24,7 @@ __pycache__/
 /prototypes/view/web/results/
 /crates/layout/fonts/*.ttf
 /packages/core/pkg/
+/packages/docx/pkg/
 /packages/proofing/pkg/
 /packages/app/public/dicts/
 /packages/app/public/fonts/
