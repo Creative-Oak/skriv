@@ -93,10 +93,7 @@ pub fn odt_to_docx(odt_bytes: &[u8], original: Option<&[u8]>) -> Result<Vec<u8>,
     let orig = match original {
         Some(b) => {
             let pkg = Package::open(b)?;
-            match crate::main_part(&pkg) {
-                Some(main) => Some(Orig::new(pkg, main)),
-                None => None,
-            }
+            crate::main_part(&pkg).map(|main| Orig::new(pkg, main))
         }
         None => None,
     };

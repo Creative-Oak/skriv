@@ -542,7 +542,14 @@ impl W<'_> {
         self.doc_pr += 1;
         let id = self.doc_pr;
         let name = f.attrs.get("draw:name").unwrap_or("Picture");
-        let alt = f.alt_text().unwrap_or("");
+        let alt = f
+            .children
+            .iter()
+            .find_map(|c| match c {
+                FrameChild::Desc(t) => Some(t.text.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
         let title = f.children.iter().find_map(|c| match c {
             FrameChild::Title(t) => Some(t.text.as_str()),
             _ => None,
@@ -763,8 +770,8 @@ impl W<'_> {
                         }
                         out.push_str("<w:vMerge/></w:tcPr><w:p/></w:tc>");
                         emitted_cells += 1;
-                        for k in col..(col + span).min(ncols) {
-                            vrem[k] = (vrem[k].0.saturating_sub(1), span);
+                        for v in vrem.iter_mut().take((col + span).min(ncols)).skip(col) {
+                            *v = (v.0.saturating_sub(1), span);
                         }
                         skip_cover = span - 1;
                     }
@@ -781,12 +788,12 @@ impl W<'_> {
                 }
                 if rspan > 1 {
                     out.push_str("<w:vMerge w:val=\"restart\"/>");
-                    for k in col..(col + span).min(ncols) {
-                        vrem[k] = (rspan - 1, span);
+                    for v in vrem.iter_mut().take((col + span).min(ncols)).skip(col) {
+                        *v = (rspan - 1, span);
                     }
                 } else {
-                    for k in col..(col + span).min(ncols) {
-                        vrem[k] = (0, 1);
+                    for v in vrem.iter_mut().take((col + span).min(ncols)).skip(col) {
+                        *v = (0, 1);
                     }
                 }
                 // Borders, shading, margins, alignment.

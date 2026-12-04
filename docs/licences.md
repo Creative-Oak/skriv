@@ -18,14 +18,14 @@ permissive option.
 | `image` 0.25.10 | MIT OR Apache-2.0 | skriv-fidelity |
 | `loro` 1.18.0 | MIT | skriv-crdt (feature `loro`; Spike 3) |
 | `proptest` 1.12.0 | MIT OR Apache-2.0 | skriv-odf (dev) |
-| `quick-xml` 0.42.0 | MIT | skriv-fidelity, skriv-odf |
+| `quick-xml` 0.42.0 | MIT | skriv-docx, skriv-fidelity, skriv-odf |
 | `rayon` 1.12.0 | MIT OR Apache-2.0 | skriv-fidelity |
 | `serde` 1.0.229 | MIT OR Apache-2.0 | skriv-crdt, skriv-fidelity, skriv-model |
 | `serde_json` 1.0.154 | MIT OR Apache-2.0 | skriv-crdt, skriv-fidelity |
-| `thiserror` 2.0.21 | MIT OR Apache-2.0 | skriv-odf |
+| `thiserror` 2.0.21 | MIT OR Apache-2.0 | skriv-docx, skriv-odf |
 | `uuid` 1.29.3 | Apache-2.0 OR MIT | skriv-model |
 | `walkdir` 2.5.0 | Unlicense/MIT | skriv-fidelity |
-| `zip` 9.6.1 | MIT | skriv-fidelity, skriv-odf |
+| `zip` 9.6.1 | MIT | skriv-docx, skriv-fidelity, skriv-odf |
 
 **Transitive:** 247 third-party crates in total (2026-11-17, after Spike 3).
 They are all MIT, Apache-2.0, Zlib, Unicode-3.0, BSD-2-Clause, BSD-3-Clause,

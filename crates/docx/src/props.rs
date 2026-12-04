@@ -320,6 +320,7 @@ impl RunProps {
     }
 
     /// Read ODF text properties; `get` looks an attribute up by name.
+    #[allow(clippy::field_reassign_with_default)]
     pub fn from_odf<'a>(get: &dyn Fn(&str) -> Option<&'a str>) -> RunProps {
         let mut p = RunProps::default();
         p.font = get("style:font-name")
@@ -819,6 +820,7 @@ impl ParaProps {
     }
 
     /// Read ODF paragraph properties; `tabs` is the raw `style:tab-stops`.
+    #[allow(clippy::field_reassign_with_default)]
     pub fn from_odf<'a>(get: &dyn Fn(&str) -> Option<&'a str>, tabs: Option<&str>) -> ParaProps {
         let mut p = ParaProps::default();
         p.jc = get("fo:text-align").map(|a| {

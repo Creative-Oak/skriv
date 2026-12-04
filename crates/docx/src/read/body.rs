@@ -245,7 +245,7 @@ impl Ctx {
                 visible.then_some((id, lvl))
             }
             Some(_) => None,
-            None => linked.filter(|(n, _)| *n > 0).map(|(n, l)| (n, l)),
+            None => linked.filter(|(n, _)| *n > 0),
         };
         let outline = direct
             .outline
@@ -603,10 +603,8 @@ impl Ctx {
                     if Self::hidden(st) {
                         continue;
                     }
-                    if c.name == "w:br" && c.attr("w:type") == Some("page") {
-                        flush!();
-                        items.push(Item::Break);
-                    } else if c.name == "w:br" && c.attr("w:type") == Some("column") {
+                    // A column break ends the page here: columns are not modelled.
+                    if c.name == "w:br" && matches!(c.attr("w:type"), Some("page" | "column")) {
                         flush!();
                         items.push(Item::Break);
                     } else {

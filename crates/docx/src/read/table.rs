@@ -33,14 +33,14 @@ const SIDES: [(&str, &str); 4] = [
     ("w:right", "w:end"),
 ];
 
-fn side<'a>(n: &'a Node, i: usize) -> Option<&'a Node> {
+fn side(n: &Node, i: usize) -> Option<&Node> {
     n.child(SIDES[i].0).or_else(|| n.child(SIDES[i].1))
 }
 
 fn read_tbl_borders(n: &Node, into: &mut [Option<Border>; 6]) {
-    for i in 0..4 {
+    for (i, slot) in into.iter_mut().enumerate().take(4) {
         if let Some(b) = side(n, i) {
-            into[i] = Some(Border::from_xml(b));
+            *slot = Some(Border::from_xml(b));
         }
     }
     if let Some(b) = n.child("w:insideH") {
@@ -52,9 +52,9 @@ fn read_tbl_borders(n: &Node, into: &mut [Option<Border>; 6]) {
 }
 
 fn read_mar(n: &Node, into: &mut [Option<i64>; 4]) {
-    for i in 0..4 {
+    for (i, slot) in into.iter_mut().enumerate() {
         if let Some(c) = side(n, i) {
-            into[i] = c.int("w:w");
+            *slot = c.int("w:w");
         }
     }
 }
@@ -387,11 +387,10 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                 applies.push("lastRow");
             }
             for s in &chain {
-                if let Some(tc) = &s.tc_pr {
-                    if let Some(f) = shd_fill(tc) {
+                if let Some(tc) = &s.tc_pr
+                    && let Some(f) = shd_fill(tc) {
                         cf.shd = Some(f);
                     }
-                }
                 for kind in &applies {
                     for (k, part) in &s.parts {
                         if k == kind {
@@ -400,9 +399,9 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                                     cf.shd = Some(f);
                                 }
                                 if let Some(b) = tc.child("w:tcBorders") {
-                                    for i in 0..4 {
+                                    for (i, slot) in cf.borders.iter_mut().enumerate() {
                                         if let Some(x) = side(b, i) {
-                                            cf.borders[i] = Some(Border::from_xml(x));
+                                            *slot = Some(Border::from_xml(x));
                                         }
                                     }
                                 }
@@ -433,9 +432,9 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
             }
             let pr = cell.node.child("w:tcPr");
             if let Some(b) = pr.and_then(|p| p.child("w:tcBorders")) {
-                for i in 0..4 {
+                for (i, slot) in borders.iter_mut().enumerate() {
                     if let Some(x) = side(b, i) {
-                        borders[i] = Some(Border::from_xml(x));
+                        *slot = Some(Border::from_xml(x));
                     }
                 }
             }
@@ -450,11 +449,11 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
             }
             let mut mar = default_mar;
             if let Some(m) = pr.and_then(|p| p.child("w:tcMar")) {
-                for i in 0..4 {
+                for (i, slot) in mar.iter_mut().enumerate() {
                     if let Some(c) = side(m, i)
                         && let Some(v) = c.int("w:w")
                     {
-                        mar[i] = v;
+                        *slot = v;
                     }
                 }
             }
