@@ -805,6 +805,109 @@ impl Editor {
         })
     }
 
+    /// The placement of picture `ord` of paragraph `flat`, if skriv placed it
+    /// (a picture of a file placed by its own graphic style has none).
+    pub fn picture_placement(&self, flat: usize, ord: usize) -> Option<Placement> {
+        self.clone_frame(flat, ord).as_ref().and_then(placement_of)
+    }
+
+    /// Move picture `ord` of paragraph `flat` to `to`: its anchor character
+    /// goes there (the picture moves with the text it is anchored to). A
+    /// float or wrapped picture put in a table or list keeps to the line.
+    /// One undo step. Positions in the paragraph the picture is in are those
+    /// before it moved.
+    pub fn move_picture(&mut self, flat: usize, ord: usize, to: Pos, now: f64) -> Outcome {
+        let Some((pid, _)) = self.body_at(flat) else {
+            return self.refuse(super::LOCKED);
+        };
+        let Some((pos, mut frame)) = self.picture_object(&pid, ord) else {
+            return self.refuse("no such picture");
+        };
+        let Some((tid, tmap)) = self.body_at(to.0) else {
+            return self.refuse(super::LOCKED);
+        };
+        let to_off = to.1.min(self.para_len(to.0));
+        let target = tmap.to_pos(to_off, true, Snap::After);
+        if tid == pid && (target == pos || target == pos + 1) {
+            return self.refuse("nothing changed");
+        }
+        if !self.floats_allowed(to.0)
+            && let Some(p) = placement_of(&frame)
+            && p != Placement::Inline
+        {
+            let (room, w) = (self.picture_room(to.0).0, 0.0);
+            self.place_frame(&mut frame, Placement::Inline, (room, w));
+        }
+        frame.meta.dirty = true;
+        let json = codec::object_json(&Inline::Frame(frame));
+        let at = self.caret;
+        self.begin(Kind::Structure, at, now);
+        // Insert first, so the old position stays valid while it is used.
+        if !self.crdt.insert_text(&tid, target, &OBJ.to_string()) {
+            self.end_group();
+            return self.refuse("the document refused the picture");
+        }
+        self.textify(&tid);
+        let old = if tid == pid && target <= pos { pos + 1 } else { pos };
+        self.crdt.delete_text(&pid, old, 1);
+        self.textify(&pid);
+        // Where the character is now.
+        let at_new = if tid == pid && target > pos {
+            target - 1
+        } else {
+            target
+        };
+        if let Some(lp) = self.crdt.para(&tid) {
+            let keys: std::collections::BTreeSet<String> = lp
+                .runs
+                .iter()
+                .flat_map(|r| r.marks.keys().cloned())
+                .filter(|k| k != "obj")
+                .collect();
+            for k in keys {
+                self.crdt.mark(&tid, at_new, at_new + 1, &k, None);
+            }
+            self.crdt.mark(&tid, at_new, at_new + 1, "obj", Some(&json));
+        }
+        self.crdt.commit();
+        self.rederive(flat);
+        if tid != pid {
+            self.rederive(to.0);
+        }
+        let caret = (to.0, self.map(to.0).to_offset(at_new + 1));
+        let hint = if tid == pid {
+            EditHint::Para(flat)
+        } else {
+            EditHint::Full
+        };
+        self.finish(hint, false, caret)
+    }
+
+    /// Move a floating picture (the wrap modes) by `dx`, `dy` points from
+    /// where it is: its offset from the anchor. One undo step. Floats and
+    /// pictures in the line have no offset.
+    pub fn nudge_picture(&mut self, flat: usize, ord: usize, dx: f32, dy: f32, now: f64) -> Outcome {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return self.refuse("not a distance");
+        }
+        let pt = |a: Option<&str>| {
+            a.and_then(|v| v.strip_suffix("cm"))
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(0.0, |cm| cm / 2.54 * 72.0)
+        };
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        self.rewrite_picture(flat, ord, now, |f| {
+            if f.attrs.get("skriv:wrap").is_none() {
+                return false;
+            }
+            let x = pt(f.attrs.get("svg:x")) + dx;
+            let y = pt(f.attrs.get("svg:y")) + dy;
+            f.attrs.set("svg:x", cm(x));
+            f.attrs.set("svg:y", cm(y));
+            true
+        })
+    }
+
     fn clone_frame(&self, flat: usize, ord: usize) -> Option<Frame> {
         let (pid, _) = self.body_at(flat)?;
         self.picture_object(&pid, ord).map(|(_, f)| f)
