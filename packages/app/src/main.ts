@@ -1677,6 +1677,7 @@ function rezoom(z: number | null): void {
   proofing.refresh()
   find.refresh()
   onScroll()
+  placeOutline()
 }
 
 ui.zoomIn.addEventListener('click', () => {
@@ -1706,13 +1707,24 @@ ui.toggleOutline.addEventListener('click', () => {
   const on = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
   ui.toggleOutline.setAttribute('aria-pressed', `${on}`)
   ui.outline.hidden = !on
-  if (zoom === null) rezoom(null)
+  placeOutline()
 })
+
+/** The outline floats over the canvas without taking room from the page. It
+ *  sits bare on the grey where the page leaves at least its width free at
+ *  the left; otherwise (a narrow window, a big zoom) it gets a card
+ *  background and overlays the page's left edge. */
+function placeOutline(): void {
+  if (ui.outline.hidden) return
+  const free = ui.doc.getBoundingClientRect().left - ui.scroller.getBoundingClientRect().left
+  ui.outline.classList.toggle('over', free < ui.outline.offsetWidth + 24)
+}
 
 function buildOutline(): void {
   const doc = current
   if (!doc) return
   ui.outline.hidden = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
+  placeOutline()
   if (doc.outline.length === 0) {
     const li = document.createElement('li')
     li.className = 'empty'
@@ -1726,7 +1738,7 @@ function buildOutline(): void {
       const a = document.createElement('a')
       a.href = '#'
       a.dataset.id = h.id
-      a.style.paddingLeft = `${8 + (Math.min(h.level, 4) - 1) * 12}px`
+      a.style.paddingLeft = `${12 + (Math.min(h.level, 6) - 1) * 14}px`
       const n = document.createElement('span')
       n.className = 'num'
       n.textContent = h.label ?? ''
@@ -1769,6 +1781,7 @@ function onScroll(): void {
   if (!doc) return
   const probe = ui.scroller.scrollTop - ui.doc.offsetTop + ui.scroller.clientHeight / 3
   const page = Math.max(0, Math.min(doc.pages.length - 1, pageAt(probe)))
+  placeOutline()
   ui.stPage.textContent = `Side ${num.format(page + 1)} af ${num.format(doc.pages.length)}`
   // The outline marks the last heading above the reading line.
   let active: string | null = null
