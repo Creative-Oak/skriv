@@ -357,6 +357,15 @@ No pushing or GitHub repo creation unless asked.
   ankre); copy, cut and paste carry the picture with its bytes and rule, and
   plain text has `%fig{...}`. Two peers moving one picture at once leave one
   anchor (first in document order wins). `[hb]` stands above the page's
+  footnotes. A LibreOffice "Insert Caption" picture is drawn (its caption text
+  not yet) and saved as it was. `docs/phase1/m11-frames.md`.
+- 2026-12-04: Command palette and `%` commands (M12). One command registry
+  behind every menu, toolbar button and the picture bar; Ctrl/Cmd+/ opens a
+  palette (fuzzy over Danish and English names, parameters by keyboard,
+  disabled commands with the reason); `%dato`, `%h1`, `%fig{...}` and the like
+  run from the text, one undo step; the menus are cut to the everyday commands
+  and end in "Flere kommandoer…". Works in the embed. `docs/phase1/m12-commands.md`.
+
   footnotes. A LibreOffice "Insert Caption" picture is drawn with its caption
   and saved as it was. `docs/phase1/m11-frames.md`.
 - 2026-12-04: Text boxes and simple shapes from files (M11). ODT text boxes,

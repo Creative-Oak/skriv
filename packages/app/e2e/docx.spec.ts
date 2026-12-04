@@ -103,9 +103,8 @@ test.describe('Word documents', () => {
     // The open file is still the ODT and still counts as unchanged.
     await expect(page.locator('#st-format')).toHaveText('ODF-tekst (.odt)')
 
-    await page.locator('#file-btn').click()
     const odt = page.waitForEvent('download')
-    await page.getByRole('menuitem', { name: 'Gem som ODT' }).click()
+    await app.command('Gem som ODT')
     expect((await odt).suggestedFilename()).toBe('danish-municipal-letter.odt')
   })
 })

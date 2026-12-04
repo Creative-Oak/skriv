@@ -57,12 +57,9 @@ async function selectSign(app: App, n: number): Promise<void> {
   await app.select([SIGN, n], [SIGN, 0])
 }
 
-async function formatMenu(app: App, group: string, name: string | RegExp): Promise<void> {
-  await app.page.locator('#format-btn').click()
-  const menu = app.page.locator('#format-menu')
-  await expect(menu).toBeVisible()
-  await menu.getByRole('group', { name: group }).getByRole('menuitemradio', { name }).click()
-  await expect(menu).toBeHidden()
+/** Font, colour and highlight are palette commands: the command, then the value, by keyboard. */
+async function formatMenu(app: App, command: string, value: string): Promise<void> {
+  await app.command(command, value)
 }
 
 test.describe('strikethrough', () => {
@@ -119,7 +116,7 @@ test.describe('background colour', () => {
   test('the Formatér menu highlights the selection, and "Ingen" takes it away', async ({ app }) => {
     await app.open(LETTER)
     await selectSign(app, 5)
-    await formatMenu(app, 'Baggrund', 'Gul baggrund')
+    await formatMenu(app, 'Baggrund', 'Gul')
     await expect
       .poll(() => values(app, [SIGN, 0], [SIGN, 5]))
       .toMatchObject({ background: '#fff176', direct_background: true })
@@ -128,15 +125,15 @@ test.describe('background colour', () => {
       .poll(async () => (await drawn(app, SIGN, 'Bygge')).background)
       .toBe('rgb(255, 241, 118)')
 
-    // The menu shows what is chosen.
-    await app.page.locator('#format-btn').click()
-    await expect(
-      app.page.locator('#format-menu').getByRole('menuitemradio', { name: 'Gul baggrund' }),
-    ).toHaveAttribute('aria-checked', 'true')
+    // The palette shows what is chosen.
+    await app.page.keyboard.press(`${MOD}+/`)
+    await app.page.locator('#palette-q').fill('Baggrund')
+    await app.page.keyboard.press('Enter')
+    await expect(app.page.locator('#palette-list [data-current]')).toContainText('Gul')
     await app.page.keyboard.press('Escape')
 
     await selectSign(app, 5)
-    await formatMenu(app, 'Baggrund', 'Ingen baggrund')
+    await formatMenu(app, 'Baggrund', 'Ingen')
     await expect.poll(async () => (await values(app, [SIGN, 0], [SIGN, 5])).background).toBeNull()
     await expect
       .poll(async () => (await drawn(app, SIGN, 'Bygge')).background)
@@ -151,7 +148,7 @@ test.describe('font', () => {
     expect(before).not.toBeNull()
     const other = before === 'Liberation Sans' ? 'Liberation Serif' : 'Liberation Sans'
     await selectSign(app, 5)
-    await formatMenu(app, 'Skrifttype', new RegExp(`^${other}`))
+    await formatMenu(app, 'Skrifttype', other)
     await expect
       .poll(() => values(app, [SIGN, 0], [SIGN, 5]))
       .toMatchObject({ font: other, direct_font: true })

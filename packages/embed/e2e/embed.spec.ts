@@ -201,14 +201,24 @@ test.describe('the Filer menu', () => {
     await host.mount()
     await host.root.locator('[id$="file-btn"]').click()
     const items = host.root.locator('[id$="file-menu"] [role="menuitem"]')
+    // The everyday ones; the copy as ODT and the PDF are in the palette ("Flere kommandoer…").
     await expect(items).toHaveText([
-      'Gem',
+      /^Gem(Ctrl|Cmd)/,
       'Hent som Word-dokument (.docx)',
-      'Hent som ODT (.odt)',
-      'Udskriv…',
-      'Gem som PDF…',
+      /^Udskriv…/,
       'Tastaturgenveje',
+      /^Flere kommandoer…/,
     ])
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+/`)
+    const q = host.root.locator('[id$="palette-q"]')
+    await q.fill('ODT')
+    await expect(host.root.locator('[id$="palette-list"] [role=option]').first()).toContainText(
+      'Hent som ODT (.odt)',
+    )
+    await expect(host.root.locator('[id$="palette-list"]')).not.toContainText('Åbn')
+    await page.keyboard.press('Escape')
     expect(await page.locator('#file').count()).toBe(1) // the host's own input, untouched
   })
 
@@ -237,14 +247,17 @@ test.describe('read-only', () => {
     await expect(host.root.locator('dialog[open]')).toHaveCount(0)
     await host.root.locator('[id$="insert-btn"]').click()
     const menu = host.root.locator('[id$="insert-menu"]')
-    for (const name of [
-      /^Link…/,
-      /^Dato og klokkeslæt…/,
-      /^Specialtegn…/,
-      /^Indholdsfortegnelse$/,
-      /^Opdater indholdsfortegnelse$/,
-    ])
+    for (const name of [/^Link…/, /^Dato og klokkeslæt…/, /^Specialtegn…/, /^Indholdsfortegnelse$/])
       await expect(menu.getByRole('menuitem', { name })).toBeDisabled()
+    // What moved to the palette is off there, with the reason.
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+/`)
+    await host.root.locator('[id$="palette-q"]').fill('Opdater indholdsfortegnelse')
+    const hit = host.root.locator('[id$="palette-list"] [role=option]').first()
+    await expect(hit).toHaveAttribute('aria-disabled', 'true')
+    await expect(hit).toContainText('skrivebeskyttet')
+    await page.keyboard.press('Escape')
     expect(await host.texts()).toEqual(before)
   })
 
@@ -324,7 +337,7 @@ test.describe('read-only', () => {
     await host.root.locator('[id$="file-btn"]').click()
     await expect(host.root.locator('[id$="file-menu"]').getByText('Udskriv…')).toBeEnabled()
     await expect(
-      host.root.locator('[id$="file-menu"]').getByText('Gem', { exact: true }),
+      host.root.locator('[id$="file-menu"]').getByRole('menuitem', { name: 'Gem', exact: true }),
     ).toBeDisabled()
     await expect(host.root.locator('[id$="undo"]')).toBeDisabled()
     await expect(host.root.locator('[id$="bold"]')).toBeDisabled()
@@ -370,8 +383,10 @@ test.describe('theme', () => {
   }) => {
     await host.open()
     await host.mount({ theme: 'dark', dictionary: 'host' })
-    await host.root.locator('[id$="format-btn"]').click()
-    await host.root.getByRole('menuitem', { name: 'Personlig ordbog…' }).click()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+/`)
+    await host.root.locator('[id$="palette-q"]').fill('Personlig ordbog')
+    await page.keyboard.press('Enter')
     const dialog = host.root.locator('dialog[open]')
     await expect(dialog).toBeVisible()
     // Inside the root: the root's theme reaches it, and nothing is put in <body>.
@@ -379,6 +394,114 @@ test.describe('theme', () => {
     const bg = await dialog.evaluate((e) => getComputedStyle(e).backgroundColor)
     await page.evaluate(() => window.birk.handle?.setTheme('light'))
     expect(await dialog.evaluate((e) => getComputedStyle(e).backgroundColor)).not.toBe(bg)
+  })
+})
+
+test.describe('command palette and % commands', () => {
+  const list = (host: Host) => host.root.locator('[id$="palette-list"] [role=option]')
+
+  test('Ctrl+/ opens the palette inside the root; a command runs; Escape gives the document back', async ({
+    host,
+    page,
+  }) => {
+    await host.open()
+    await host.mount()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+Home`)
+    await page.keyboard.press(`${MOD}+/`)
+    const dialog = host.root.locator('[id$="palette-dialog"]')
+    await expect(dialog).toBeVisible()
+    // Inside the root, nothing in <body>, the ids scoped.
+    expect(await page.locator('body > dialog').count()).toBe(0)
+    expect(await page.locator('#palette-q').count()).toBe(0)
+    await expect(host.root.locator('[id$="palette-q"]')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    expect(await page.evaluate(() => !!document.activeElement?.closest('#editor .flow'))).toBe(true)
+
+    // A command by keyboard.
+    await page.keyboard.press(`${MOD}+a`)
+    await page.keyboard.press(`${MOD}+/`)
+    await host.root.locator('[id$="palette-q"]').fill('Fed')
+    await expect(list(host).first()).toContainText('Fed')
+    await page.keyboard.press('Enter')
+    await expect(dialog).toBeHidden()
+    await expect(host.root.locator('[id$="bold"]')).toHaveAttribute('aria-pressed', 'true')
+    expect(host.errors).toEqual([])
+  })
+
+  test('the toolbar button opens it, and a menu\'s "Flere kommandoer…" opens it in that group', async ({
+    host,
+  }) => {
+    await host.open()
+    await host.mount()
+    await host.root.getByRole('button', { name: 'Kommandoer (Ctrl+/)' }).click()
+    await expect(host.root.locator('[id$="palette-dialog"]')).toBeVisible()
+    await host.page.keyboard.press('Escape')
+    await host.root.locator('[id$="format-btn"]').click()
+    await host.root
+      .locator('[id$="format-menu"]')
+      .getByRole('menuitem', { name: /Flere kommandoer/ })
+      .click()
+    await expect(host.root.locator('[id$="palette-chip"]')).toContainText('Formatér')
+    await expect(host.root.locator('[id$="palette-list"]')).toContainText('Skrifttype')
+    await host.page.keyboard.press('Escape')
+  })
+
+  test('%h1 and %dato work in the embed, in one undo step', async ({ host, page }) => {
+    await host.open()
+    await host.mount()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+Home`)
+    const before = await host.texts()
+    await page.keyboard.type(' %dato')
+    const menu = host.root.locator('.pct-menu')
+    await expect(menu).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(menu).toBeHidden()
+    const dated = await host.texts()
+    expect(dated.join('\n')).not.toContain('%dato')
+    expect(dated.join('\n').length).toBeGreaterThan(before.join('\n').length)
+    await page.keyboard.press(`${MOD}+z`)
+    expect((await host.texts()).join('\n')).toContain('%dato')
+    await page.keyboard.press(`${MOD}+z`)
+    await page.keyboard.press(`${MOD}+z`)
+    expect(host.errors).toEqual([])
+  })
+
+  test('read-only: the palette opens, editing commands are off, and % does nothing', async ({
+    host,
+    page,
+  }) => {
+    await host.open()
+    await host.mount({ readOnly: true })
+    const before = await host.texts()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+/`)
+    await host.root.locator('[id$="palette-q"]').fill('Fed')
+    const hit = list(host).first()
+    await expect(hit).toHaveAttribute('aria-disabled', 'true')
+    await expect(hit).toContainText('Dokumentet er skrivebeskyttet')
+    await page.keyboard.press('Enter')
+    await expect(host.root.locator('[id$="palette-dialog"]')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.keyboard.type(' %h1')
+    await expect(host.root.locator('.pct-menu')).toBeHidden()
+    expect(await host.texts()).toEqual(before)
+  })
+
+  test('destroy takes the palette and the % menu away', async ({ host, page }) => {
+    await host.open()
+    await host.mount()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+Home`)
+    await page.keyboard.type(' %d')
+    await expect(host.root.locator('.pct-menu')).toBeVisible()
+    await page.evaluate(() => window.birk.handle?.destroy())
+    expect(await page.locator('.pct-menu, [id$="palette-dialog"]').count()).toBe(0)
+    // Ctrl+/ is not caught any more.
+    await page.keyboard.press(`${MOD}+/`)
+    expect(host.errors).toEqual([])
   })
 })
 
@@ -727,8 +850,10 @@ test.describe('dictionary', () => {
   }) => {
     await host.open()
     await host.mount({ dictionary: 'host' })
-    await host.root.locator('[id$="format-btn"]').click()
-    await host.root.getByRole('menuitem', { name: 'Personlig ordbog…' }).click()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+/`)
+    await host.root.locator('[id$="palette-q"]').fill('Personlig ordbog')
+    await page.keyboard.press('Enter')
     const dialog = host.root.locator('dialog[open]')
     await expect(dialog.getByText('skrivfejlx', { exact: true })).toBeVisible()
     await dialog.getByLabel('Nyt ord').fill('nytord')

@@ -22,8 +22,9 @@ import type {
   EditorContext,
   StartCollab,
 } from './collab-api'
+import { MENUS } from './command-set'
+import { type Actions, type Command, type Ctx, nameOf, registry } from './commands'
 import {
-  type Align,
   type Core,
   Doc,
   type Omissions,
@@ -33,7 +34,7 @@ import {
   start,
 } from './core'
 import { dateDialog } from './datedialog'
-import { Editing, type TableOp } from './editing'
+import { Editing } from './editing'
 import { Find } from './find'
 import { Flow } from './flow'
 import {
@@ -52,18 +53,21 @@ import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { linkDialog } from './linkdialog'
 import { Local, type LocalState } from './local'
 import { mountMarkup } from './markup'
+import { focusFirst, menuItems, menuKeys } from './menus'
 import { pageSetupDialog } from './pagesetup'
+import { type Palette, palette, rememberCommand } from './palette'
 import { paragraphDialog } from './paragraph'
+import { percentMenu } from './percent'
 import { isPictureFile, MAX_PICTURE_BYTES, PICTURE_TYPES } from './pictures'
 import * as print from './print'
 import { Proofing } from './proofing'
-import { LANGUAGE_CHOICES, languageLabel, ticked } from './proofing/language'
+import { languageLabel } from './proofing/language'
 import { fromHost } from './proofing/personal'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
 import { toBase64 } from './replica'
 import { rotationDialog } from './rotdialog'
 import { Scope } from './scope'
-import { fillShortcuts, label as shortcutLabel } from './shortcuts'
+import { fillShortcuts, matches, label as shortcutLabel } from './shortcuts'
 import { type Stored, sha256 } from './store'
 import { startTabs, type Tabs } from './tabs'
 
@@ -176,11 +180,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       save: $<HTMLButtonElement>('save'),
       welcomeOpen: $<HTMLButtonElement>('welcome-open'),
       file: $<HTMLInputElement>('file'),
-      undo: $<HTMLButtonElement>('undo'),
-      redo: $<HTMLButtonElement>('redo'),
-      zoomOut: $<HTMLButtonElement>('zoom-out'),
       zoomFit: $<HTMLButtonElement>('zoom-fit'),
-      zoomIn: $<HTMLButtonElement>('zoom-in'),
       toggleOutline: $<HTMLButtonElement>('toggle-outline'),
       toggleAnchors: $<HTMLButtonElement>('toggle-anchors'),
       outline: $('outline'),
@@ -214,14 +214,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       styleName: $('style-name'),
       styleDirect: $('style-direct'),
       styleMenu: $('style-menu'),
-      bold: $<HTMLButtonElement>('bold'),
-      italic: $<HTMLButtonElement>('italic'),
-      underline: $<HTMLButtonElement>('underline'),
-      strike: $<HTMLButtonElement>('strike'),
       formatBtn: $<HTMLButtonElement>('format-btn'),
       formatMenu: $('format-menu'),
       fileBtn: $<HTMLButtonElement>('file-btn'),
       fileMenu: $('file-menu'),
+      paletteBtn: $<HTMLButtonElement>('palette-btn'),
       tableBtn: $<HTMLButtonElement>('table-btn'),
       tableMenu: $('table-menu'),
       insertBtn: $<HTMLButtonElement>('insert-btn'),
@@ -234,8 +231,6 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       picH: $<HTMLInputElement>('pic-h'),
       picKeep: $<HTMLInputElement>('pic-keep'),
       pictureInput: $<HTMLInputElement>('picture-input'),
-      bullets: $<HTMLButtonElement>('bullets'),
-      numbers: $<HTMLButtonElement>('numbers'),
     }
     const pagesEl = ui.doc.querySelector('.pages') as HTMLElement
     const flowEl = ui.doc.querySelector('.flow') as HTMLElement
@@ -264,7 +259,6 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     let zoom: number | null = null
     const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 
-    setViewControls(false)
     const core = await start(assets, opts.wasm, opts.docxWasm).catch((e: unknown) => {
       showError(`skriv kunne ikke starte: ${String(e)}`)
       throw e
@@ -408,10 +402,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       ui.pill.hidden = false
       ui.formatBtn.disabled = false
       closeMenu(false)
-      closeFormat(false)
-      closeTable(false)
-      closeFile(false)
-      closeInsert(false)
+      closeNav()
       closeAltEditor(false)
       ui.tableBtn.disabled = false
       ui.insertBtn.disabled = false
@@ -623,12 +614,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
             ? 'Stavekontrol: henter ordbøger…'
             : 'Stavekontrol: dansk og engelsk'
     }
-    ui.stProofing.addEventListener('click', () => {
+    function toggleProofing(): void {
       proofing.setEnabled(!proofing.on)
       showProofing()
-      editing?.focus()
-    })
-    ui.stProofing.addEventListener('mousedown', (e) => e.preventDefault())
+    }
     ui.scroller.addEventListener('scroll', () => proofing.schedule(120), { passive: true })
     ui.scroller.addEventListener('scroll', () => find.schedule(), { passive: true })
     showProofing()
@@ -658,6 +647,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     let wordsTimer = 0
     /** When the document last changed (spelling is not announced while typing). */
     let lastEdit = 0
+    /** The text changed since the `%` menu last looked (see `selection` below). */
+    let percentEdited = false
     function host() {
       return {
         scope,
@@ -671,6 +662,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         scroller: ui.scroller,
         changed(out: Outcome, touched: Set<string>) {
           lastEdit = performance.now()
+          percentEdited = true
           if (embed) edited()
           else setSaved(false)
           local.edited()
@@ -702,7 +694,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         selection: () => {
           schedulePill()
           for (const f of [...selectionSubs]) f()
+          // The `%` menu follows what was typed; it opens only on typing.
+          const edited = percentEdited
+          percentEdited = false
+          pct.sync(edited)
         },
+        preKey: (e: KeyboardEvent) => pct.key(e),
         announce,
         insertLink: () => links.open(),
         pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
@@ -758,16 +755,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         'aria-label',
         `Typografi: ${st?.display || 'ingen'}${direct.length ? `, direkte formatering: ${direct.join(', ')}` : ''}`,
       )
-      const s = editing.state()
-      ui.bold.setAttribute('aria-pressed', `${s.bold}`)
-      ui.italic.setAttribute('aria-pressed', `${s.italic}`)
-      ui.underline.setAttribute('aria-pressed', `${s.underline}`)
-      ui.strike.setAttribute('aria-pressed', `${s.strike}`)
       ui.stLang.hidden = false
       ui.stLang.textContent = languageLabel(editing.language())
-      const list = current.listKind(editing.head[0])
-      ui.bullets.setAttribute('aria-pressed', `${list === 'bullet'}`)
-      ui.numbers.setAttribute('aria-pressed', `${list === 'number'}`)
+      syncButtons()
       announceCaret(current, editing)
     }
 
@@ -809,25 +799,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     }
 
     // The pill's buttons act on the document without taking focus from it.
-    for (const b of [
-      ui.bold,
-      ui.italic,
-      ui.underline,
-      ui.strike,
-      ui.bullets,
-      ui.numbers,
-      ui.styleBtn,
-      ui.formatBtn,
-      ui.tableBtn,
-      ui.insertBtn,
-    ])
+    for (const b of [ui.styleBtn, ui.formatBtn, ui.tableBtn, ui.insertBtn, ui.fileBtn])
       b.addEventListener('mousedown', (e) => e.preventDefault())
-    ui.bold.addEventListener('click', () => editing?.toggle('bold', performance.now()))
-    ui.italic.addEventListener('click', () => editing?.toggle('italic', performance.now()))
-    ui.underline.addEventListener('click', () => editing?.toggle('underline', performance.now()))
-    ui.strike.addEventListener('click', () => editing?.toggle('strike', performance.now()))
-    ui.bullets.addEventListener('click', () => editing?.toggleList(false, performance.now()))
-    ui.numbers.addEventListener('click', () => editing?.toggleList(true, performance.now()))
 
     ui.styleBtn.addEventListener('click', () => {
       if (ui.styleMenu.hidden) openMenu()
@@ -836,10 +809,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     function openMenu(): void {
       if (!current || !editing) return
-      closeFile(false)
-      closeInsert(false)
-      closeFormat(false)
-      closeTable(false)
+      closeNav()
       const st = current.paraStyle(editing.head[0])
       const items: HTMLElement[] = []
       const direct = [...new Set((st?.direct ?? []).map(propName))]
@@ -849,29 +819,29 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         note.textContent = `${st?.display || 'Afsnittet'} med direkte formatering: ${direct.join(', ')}.`
         items.push(note)
       }
-      for (const s of current.styles()) {
+      const style = registry.get('style')
+      for (const s of style?.param?.kind === 'choice' ? style.param.choices(cmdCtx()) : []) {
         const b = document.createElement('button')
         b.type = 'button'
         b.setAttribute('role', 'menuitemradio')
-        b.setAttribute('aria-checked', `${s.name === st?.name}`)
+        b.setAttribute('aria-checked', `${!!s.on}`)
         const label = document.createElement('span')
-        label.textContent = s.display
+        label.textContent = s.label
         b.append(label)
-        if (s.level) {
+        if (s.hint) {
           const lvl = document.createElement('span')
           lvl.className = 'lvl'
-          lvl.textContent = `Niveau ${s.level}`
+          lvl.textContent = s.hint
           b.append(lvl)
         }
         b.addEventListener('click', () => {
           closeMenu(false)
-          editing?.setStyle(s.name, performance.now())
+          runById('style', s.value)
           editing?.focus()
         })
         items.push(b)
       }
       ui.styleMenu.replaceChildren(...items)
-      lock(ui.styleMenu)
       ui.styleMenu.hidden = false
       ui.styleBtn.setAttribute('aria-expanded', 'true')
       const checked = ui.styleMenu.querySelector<HTMLElement>(
@@ -909,502 +879,227 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     })
     scope.on(window, 'pointerdown', (e) => {
       if (!ui.pill.contains(e.target as Node)) closeMenu(false)
-      if (!ui.formatBtn.parentElement?.contains(e.target as Node)) closeFormat(false)
-      if (!ui.tableBtn.parentElement?.contains(e.target as Node)) closeTable(false)
-      if (!ui.insertBtn.parentElement?.contains(e.target as Node)) closeInsert(false)
+      for (const m of Object.values(nav))
+        if (!m.btn.parentElement?.contains(e.target as Node)) closeNav(false, m)
     })
 
-    // ------------------------------------------------------------- Formatér menu
+    // ------------------------------------------------------------- commands and menus
 
-    const SIZES = [9, 10, 11, 12, 14, 16, 18, 24, 28, 36]
-    /** Dark enough for 4.5:1 or better on white. */
-    const COLOURS: [string, string][] = [
-      ['Rød', '#c9211e'],
-      ['Orange', '#a64b00'],
-      ['Gul', '#7a5a00'],
-      ['Grøn', '#1d7a3a'],
-      ['Blågrøn', '#0b6e75'],
-      ['Blå', '#1f4f7a'],
-      ['Violet', '#6b3fa0'],
-      ['Grå', '#5a6270'],
-    ]
-    /** Highlights light enough for black text at 4.5:1 or better. */
-    const BACKGROUNDS: [string, string][] = [
-      ['Gul', '#fff176'],
-      ['Grøn', '#c5e8b7'],
-      ['Blå', '#bfdcf5'],
-      ['Lyserød', '#f8c8dc'],
-      ['Grå', '#dde1e6'],
-    ]
-    /** The families skriv can draw; other fonts in a file show as the nearest of these. */
-    const FONTS: [string, string][] = [
-      ['Liberation Serif', 'Med fødder (serif)'],
-      ['Liberation Sans', 'Uden fødder (sans)'],
-    ]
-    const ALIGNS: [Align, string][] = [
-      ['start', 'Venstre'],
-      ['center', 'Centreret'],
-      ['end', 'Højre'],
-      ['justify', 'Lige margener'],
-    ]
-    /** Line spacing in the Formatér menu: more (exact, at least) is in the Afsnit dialog. */
-    const LINE_SPACINGS: [string, number][] = [
-      ['Enkelt', 100],
-      ['1,15', 115],
-      ['1,5', 150],
-      ['Dobbelt', 200],
-    ]
-    const CHEVRON =
-      '<svg class="chev" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>'
-    const TICK =
-      '<svg class="tick" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>'
+    // Every action is a command of the registry (`commands.ts`, `command-set.ts`):
+    // the menus below, the toolbar's buttons (`data-command`), the palette and
+    // the `%` menu all run them through `runCommand`.
 
-    ui.formatBtn.addEventListener('click', () => {
-      if (ui.formatMenu.hidden) openFormat()
-      else closeFormat(true)
-    })
-
-    function openFormat(): void {
-      if (!editing) return
-      closeFile(false)
-      closeInsert(false)
-      closeMenu(false)
-      closeTable(false)
-      const s = editing.state()
-      const ed = editing
-      const apply = (f: () => void) => () => {
-        closeFormat(false)
-        f()
-        ed.focus()
-      }
-      const item = (checked: boolean, cls: string, click: () => void) => {
-        const b = document.createElement('button')
-        b.type = 'button'
-        b.className = cls
-        b.setAttribute('role', 'menuitemradio')
-        b.setAttribute('aria-checked', `${checked}`)
-        b.addEventListener('click', apply(click))
-        return b
-      }
-      const group = (name: string, id: string, items: HTMLElement[], row = false) => {
-        const g = document.createElement('div')
-        g.className = 'group'
-        g.setAttribute('role', 'group')
-        g.setAttribute('aria-labelledby', scope.id(id))
-        const h = document.createElement('div')
-        h.className = 'heading'
-        h.id = scope.id(id)
-        h.textContent = name
-        const box = document.createElement('div')
-        if (row) box.className = 'items'
-        box.append(...items)
-        g.append(h, box)
-        return g
-      }
-
-      const sizes = SIZES.map((n) => {
-        const b = item(s.direct_size && !s.mixed_size && s.size === n, 'size', () =>
-          ed.setValue('size', n, performance.now()),
-        )
-        b.append(`${n}`)
-        b.setAttribute('aria-label', `${n} punkt`)
-        return b
-      })
-      const asStyle = item(!s.direct_size, '', () => ed.setValue('size', null, performance.now()))
-      asStyle.append('Som typografien')
-      asStyle.insertAdjacentHTML('beforeend', TICK)
-
-      const colours = [
-        ['Automatisk', null] as [string, string | null],
-        ...COLOURS.map(([n, c]) => [n, c] as [string, string | null]),
-      ].map(([name, c]) => {
-        const on = c === null ? !s.direct_color : s.direct_color && !s.mixed_color && s.color === c
-        const b = item(on, '', () => ed.setValue('color', c, performance.now()))
-        const sw = document.createElement('span')
-        sw.className = c === null ? 'swatch auto' : 'swatch'
-        if (c) sw.style.setProperty('--c', c)
-        sw.setAttribute('aria-hidden', 'true')
-        b.append(sw, name)
-        b.insertAdjacentHTML('beforeend', TICK)
-        return b
-      })
-
-      const fontAsStyle = item(!s.direct_font, '', () =>
-        ed.setValue('font', null, performance.now()),
-      )
-      fontAsStyle.append('Som typografien')
-      fontAsStyle.insertAdjacentHTML('beforeend', TICK)
-      const fonts = FONTS.map(([family, hint]) => {
-        const b = item(s.direct_font && !s.mixed_font && s.font === family, '', () =>
-          ed.setValue('font', family, performance.now()),
-        )
-        const name = document.createElement('span')
-        name.className = 'font-name'
-        name.style.fontFamily = `"${family}"`
-        name.textContent = family
-        b.append(name)
-        b.setAttribute('aria-label', `${family}, ${hint.toLowerCase()}`)
-        b.insertAdjacentHTML('beforeend', TICK)
-        return b
-      })
-
-      const backgrounds = [
-        ['Ingen', null] as [string, string | null],
-        ...BACKGROUNDS.map(([n, c]) => [n, c] as [string, string | null]),
-      ].map(([name, c]) => {
-        const on =
-          c === null
-            ? !s.direct_background && !s.background
-            : !s.mixed_background && s.background === c
-        const b = item(on, 'size highlight', () => ed.setValue('background', c, performance.now()))
-        const sw = document.createElement('span')
-        sw.className = c === null ? 'swatch none' : 'swatch'
-        if (c) sw.style.setProperty('--c', c)
-        sw.setAttribute('aria-hidden', 'true')
-        b.append(sw)
-        b.setAttribute('aria-label', c === null ? 'Ingen baggrund' : `${name} baggrund`)
-        b.title = name
-        return b
-      })
-
-      const aligns = ALIGNS.map(([a, name]) => {
-        const b = item(s.align === a, '', () => ed.align(a, performance.now()))
-        b.append(name)
-        b.insertAdjacentHTML('beforeend', TICK)
-        return b
-      })
-
-      // Raised and lowered text: on and off, each its own choice.
-      const check = (label: string, on: boolean, click: () => void) => {
-        const b = document.createElement('button')
-        b.type = 'button'
-        b.setAttribute('role', 'menuitemcheckbox')
-        b.setAttribute('aria-checked', `${on}`)
-        b.addEventListener('click', apply(click))
-        b.append(label)
-        b.insertAdjacentHTML('beforeend', TICK)
-        return b
-      }
-      const scripts = [
-        check('Hævet skrift', s.superscript, () => ed.toggle('superscript', performance.now())),
-        check('Sænket skrift', s.subscript, () => ed.toggle('subscript', performance.now())),
-      ]
-
-      // Paragraph layout: a line spacing submenu, indents, space before and after.
-      const pv = ed.paraValues()
-      const action = (label: string, click: () => void) => {
-        const b = document.createElement('button')
-        b.type = 'button'
-        b.setAttribute('role', 'menuitem')
-        b.textContent = label
-        b.addEventListener('click', apply(click))
-        return b
-      }
-      const lineBtn = document.createElement('button')
-      lineBtn.type = 'button'
-      lineBtn.id = scope.id('fmt-line-btn')
-      lineBtn.setAttribute('role', 'menuitem')
-      lineBtn.setAttribute('aria-haspopup', 'menu')
-      lineBtn.setAttribute('aria-expanded', 'false')
-      lineBtn.setAttribute('aria-controls', scope.id('fmt-line-menu'))
-      lineBtn.append('Linjeafstand')
-      lineBtn.insertAdjacentHTML('beforeend', CHEVRON)
-      const lineMenu = document.createElement('div')
-      lineMenu.id = scope.id('fmt-line-menu')
-      lineMenu.className = 'sub'
-      lineMenu.setAttribute('role', 'menu')
-      lineMenu.setAttribute('aria-label', 'Linjeafstand')
-      lineMenu.hidden = true
-      for (const [name, value] of LINE_SPACINGS) {
-        const on = pv?.line_kind === 'percent' && Math.abs(pv.line_value - value) < 0.5
-        const b = item(on, '', () => ed.lineSpacing({ kind: 'percent', value }, performance.now()))
-        b.setAttribute('role', 'menuitemradio')
-        b.append(name)
-        b.insertAdjacentHTML('beforeend', TICK)
-        lineMenu.append(b)
-      }
-      lineBtn.addEventListener('click', () => {
-        const open = lineMenu.hidden
-        lineMenu.hidden = !open
-        lineBtn.setAttribute('aria-expanded', `${open}`)
-        if (open)
-          (
-            lineMenu.querySelector<HTMLElement>('[aria-checked="true"]') ??
-            lineMenu.querySelector<HTMLElement>('button')
-          )?.focus()
-      })
-      const layout = [
-        lineBtn,
-        lineMenu,
-        action('Forøg indrykning', () => ed.indentBy(true, performance.now())),
-        action('Formindsk indrykning', () => ed.indentBy(false, performance.now())),
-        action(`${pv && pv.before > 0 ? 'Fjern' : 'Tilføj'} afstand før afsnit`, () =>
-          ed.spaceAround(true, performance.now()),
-        ),
-        action(`${pv && pv.after > 0 ? 'Fjern' : 'Tilføj'} afstand efter afsnit`, () =>
-          ed.spaceAround(false, performance.now()),
-        ),
-        action('Afsnit…', () => para.open()),
-      ]
-      const page = [action('Sideopsætning…', () => pageSetup.open())]
-
-      const lang = ed.language()
-      const languages = LANGUAGE_CHOICES.map(([choice, name]) => {
-        const b = item(ticked(lang, choice), '', () => ed.setLanguage(choice, performance.now()))
-        b.append(name)
-        b.insertAdjacentHTML('beforeend', TICK)
-        return b
-      })
-      const dictionary = document.createElement('button')
-      dictionary.type = 'button'
-      dictionary.dataset.always = ''
-      dictionary.setAttribute('role', 'menuitem')
-      dictionary.textContent = 'Personlig ordbog…'
-      dictionary.addEventListener('click', () => {
-        closeFormat(false)
-        proofing.openDictionary(() => ed.focus())
-      })
-
-      ui.formatMenu.replaceChildren(
-        group('Skrifttype', 'fmt-font', [fontAsStyle, ...fonts]),
-        group('Skriftstørrelse', 'fmt-size', [...sizes, asStyle], true),
-        group('Farve', 'fmt-color', colours),
-        group('Baggrund', 'fmt-background', backgrounds, true),
-        group('Skrift', 'fmt-script', scripts),
-        group('Justering', 'fmt-align', aligns),
-        group('Afsnit', 'fmt-para', layout),
-        group('Sprog', 'fmt-lang', [...languages, dictionary]),
-        group('Side', 'fmt-page', page),
-      )
-      lock(ui.formatMenu)
-      ui.formatMenu.hidden = false
-      ui.formatBtn.setAttribute('aria-expanded', 'true')
-      const checked = ui.formatMenu.querySelector<HTMLElement>(
-        '[aria-checked="true"]:not(:disabled)',
-      )
-      const first = ui.formatMenu.querySelector<HTMLElement>('button:not(:disabled)')
-      ;(checked ?? first ?? ui.formatBtn).focus()
+    /** What only this editor can do for a command: files, dialogs, the view. */
+    const actions: Actions = {
+      open: () => void pick(),
+      save: () => void save(),
+      saveAs: (f) => void saveAs(f),
+      print: (pdf) => void printDocument(pdf),
+      keys: () => keys.open(),
+      versions: () => collab?.openVersions?.(),
+      paragraph: () => para.open(),
+      pageSetup: () => pageSetup.open(),
+      link: () => links.open(),
+      date: () => dates.open(),
+      chars: () => chars.open(),
+      dictionary: () => proofing.openDictionary(() => editing?.focus()),
+      pickPicture: () => ui.pictureInput.click(),
+      altEditor: (size) => openAltEditor(size),
+      toggleOutline: () => toggleOutline(),
+      toggleAnchors: () => toggleAnchors(),
+      zoom: (z) => (z === 'in' || z === 'out' ? zoomBy(z) : rezoom(z === 'fit' ? null : z / 100)),
+      find: (replace) => find.show(replace),
+      toggleProofing: () => toggleProofing(),
+      get outlineShown() {
+        return ui.toggleOutline.getAttribute('aria-pressed') === 'true'
+      },
+      get anchorsShown() {
+        return ui.toggleAnchors.getAttribute('aria-pressed') === 'true'
+      },
+      get proofingOn() {
+        return proofing.on
+      },
     }
 
-    function closeFormat(refocus: boolean): void {
-      if (ui.formatMenu.hidden) return
-      ui.formatMenu.hidden = true
-      ui.formatBtn.setAttribute('aria-expanded', 'false')
-      if (refocus) ui.formatBtn.focus()
+    /** What a command is given to work with, as things are now. */
+    function cmdCtx(): Ctx {
+      return {
+        ed: current ? editing : null,
+        doc: current,
+        readOnly,
+        embed: !!embed,
+        versions: !!collab?.openVersions,
+        app: actions,
+        say: note,
+      }
     }
 
-    ui.formatMenu.addEventListener('keydown', (e) => {
-      // What is shown: the line spacing submenu is out of reach while it is closed.
-      const buttons = [
-        ...ui.formatMenu.querySelectorAll<HTMLElement>('button:not(:disabled)'),
-      ].filter((b) => !b.closest('[hidden]'))
-      const here = document.activeElement as HTMLElement | null
-      const i = buttons.indexOf(here as HTMLElement)
-      const n = buttons.length
-      // The submenu: Right opens it, Left goes back to its button.
-      if (e.key === 'ArrowRight' && here?.getAttribute('aria-haspopup') === 'menu') {
-        e.preventDefault()
-        if (here.getAttribute('aria-expanded') === 'false') here.click()
+    /** Run a command if it can run here (a disabled one says why); it counts as used. */
+    function runCommand(cmd: Command, arg?: string): void {
+      const c = cmdCtx()
+      const why = cmd.enabled(c)
+      if (why !== true) {
+        note(`${nameOf(cmd, c)}: ${why}`)
         return
       }
-      const sub = here?.closest<HTMLElement>('.sub')
-      if (e.key === 'ArrowLeft' && sub) {
-        e.preventDefault()
-        sub.hidden = true
-        const owner = ui.formatMenu.querySelector<HTMLElement>(`[aria-controls="${sub.id}"]`)
-        owner?.setAttribute('aria-expanded', 'false')
-        owner?.focus()
-        return
+      rememberCommand(cmd.id)
+      const failed = (e: unknown) =>
+        note(`Kunne ikke køre «${nameOf(cmd, c)}»: ${e instanceof Error ? e.message : String(e)}`)
+      try {
+        const r = cmd.run(c, arg)
+        if (r instanceof Promise) r.catch(failed)
+      } catch (e) {
+        failed(e)
       }
-      const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
-      if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-        e.preventDefault()
-        buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
-      } else if (e.key === 'Home' || e.key === 'End') {
-        e.preventDefault()
-        buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        closeFormat(false)
-        editing?.focus()
-      } else if (e.key === 'Tab') {
-        closeFormat(false)
+    }
+
+    function runById(id: string, arg?: string): void {
+      const cmd = registry.get(id)
+      if (cmd) runCommand(cmd, arg)
+    }
+
+    // The toolbar's buttons are commands: they are on, pressed and disabled as the command is.
+    const toolbar = scope.queryAll<HTMLButtonElement>('[data-command]')
+    for (const b of toolbar) {
+      const cmd = registry.get(b.dataset.command ?? '')
+      if (!cmd) continue
+      // A button that edits acts on the document without taking focus from it.
+      if (cmd.edits) b.addEventListener('mousedown', (e) => e.preventDefault())
+      b.addEventListener('click', () => {
+        runCommand(cmd)
+        if (cmd.edits) editing?.focus()
+      })
+    }
+
+    /** Bring the toolbar's buttons in step with their commands. */
+    function syncButtons(): void {
+      const c = cmdCtx()
+      for (const b of toolbar) {
+        const cmd = registry.get(b.dataset.command ?? '')
+        if (!cmd) continue
+        b.disabled = cmd.enabled(c) !== true
+        if (cmd.check) b.setAttribute('aria-pressed', `${cmd.check.on(c)}`)
       }
+    }
+
+    // The palette (Ctrl+/, the toolbar's button and each menu's "Flere kommandoer…").
+    const pal: Palette = palette({
+      scope,
+      registry,
+      ctx: cmdCtx,
+      announce,
+      run: (cmd, arg) => runCommand(cmd, arg),
+      focusDocument() {
+        if (current && editing) editing.focus()
+        else ui.fileBtn.focus()
+      },
+    })
+    ui.paletteBtn.setAttribute('aria-label', `Kommandoer (${shortcutLabel('palette')})`)
+    ui.paletteBtn.title = `Kommandoer (${shortcutLabel('palette')})`
+    ui.paletteBtn.addEventListener('click', () => pal.open())
+    // Ctrl/Cmd+/ (on a Danish keyboard Ctrl+Shift+7): where the focus is inside the editor, or anywhere in the standalone page.
+    scope.on(
+      window,
+      'keydown',
+      (e) => {
+        if (!matches(e, 'palette') || !scope.owns(e)) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (pal.isOpen) pal.close()
+        else if (!scope.root.querySelector('dialog[open]')) {
+          closeMenu(false)
+          closeNav()
+          pct.close()
+          pal.open()
+        }
+      },
+      true,
+    )
+
+    // The `%` commands in the text.
+    const pct = percentMenu({
+      scope,
+      registry,
+      ctx: cmdCtx,
+      announce,
+      editing: () => (current ? editing : null),
+      run: (cmd, arg) => runCommand(cmd, arg),
     })
 
-    // ------------------------------------------------------------- Tabel menu
+    // The four menus under the toolbar: Filer, Formatér, Tabel, Indsæt.
+    type NavId = keyof typeof MENUS
+    interface Nav {
+      btn: HTMLButtonElement
+      el: HTMLElement
+    }
+    const nav: Record<NavId, Nav> = {
+      file: { btn: ui.fileBtn, el: ui.fileMenu },
+      format: { btn: ui.formatBtn, el: ui.formatMenu },
+      table: { btn: ui.tableBtn, el: ui.tableMenu },
+      insert: { btn: ui.insertBtn, el: ui.insertMenu },
+    }
 
-    const TABLE_ITEMS: [op: TableOp, label: string, needsTable: boolean][] = [
-      ['insert', 'Indsæt tabel', false],
-      ['row-above', 'Indsæt række over', true],
-      ['row-below', 'Indsæt række under', true],
-      ['delete-row', 'Slet række', true],
-      ['col-left', 'Indsæt kolonne til venstre', true],
-      ['col-right', 'Indsæt kolonne til højre', true],
-      ['delete-col', 'Slet kolonne', true],
-    ]
+    /** Close the open menu (`only`: that one). */
+    function closeNav(refocus = false, only?: Nav): void {
+      for (const m of Object.values(nav)) {
+        if ((only && only !== m) || m.el.hidden) continue
+        m.el.hidden = true
+        m.btn.setAttribute('aria-expanded', 'false')
+        if (refocus) m.btn.focus()
+      }
+    }
 
-    ui.tableBtn.addEventListener('mousedown', (e) => e.preventDefault())
-    ui.tableBtn.addEventListener('click', () => {
-      if (ui.tableMenu.hidden) openTable()
-      else closeTable(true)
-    })
-
-    function openTable(): void {
-      if (!editing || !current) return
-      closeFile(false)
-      closeInsert(false)
+    function openNav(id: NavId): void {
+      if (id !== 'file' && !editing) return
       closeMenu(false)
-      closeFormat(false)
-      const ed = editing
-      const inTable = current.inTable(ed.head[0])
-      ui.tableMenu.replaceChildren(
-        ...TABLE_ITEMS.map(([op, label, needsTable]) => {
-          const b = document.createElement('button')
-          b.type = 'button'
-          b.setAttribute('role', 'menuitem')
-          b.dataset.op = op
-          b.textContent = label
-          b.disabled = needsTable && !inTable
-          b.addEventListener('click', () => {
-            closeTable(false)
-            ed.tableEdit(op, performance.now())
-            ed.focus()
-          })
-          return b
+      closeNav()
+      pct.close()
+      const m = nav[id]
+      m.el.replaceChildren(
+        ...menuItems(MENUS[id], {
+          scope,
+          registry,
+          ctx: cmdCtx(),
+          pick(cmd) {
+            closeNav()
+            // Focus goes back to the text first, so a dialog the command opens gives it back there.
+            editing?.focus()
+            runCommand(cmd)
+          },
+          more() {
+            closeNav()
+            pal.open(MENUS[id].group)
+          },
         }),
       )
-      lock(ui.tableMenu)
-      ui.tableMenu.hidden = false
-      ui.tableBtn.setAttribute('aria-expanded', 'true')
-      ;(ui.tableMenu.querySelector<HTMLElement>('button:not(:disabled)') ?? ui.tableBtn).focus()
+      m.el.hidden = false
+      m.btn.setAttribute('aria-expanded', 'true')
+      focusFirst(m.el, m.btn)
     }
 
-    function closeTable(refocus: boolean): void {
-      if (ui.tableMenu.hidden) return
-      ui.tableMenu.hidden = true
-      ui.tableBtn.setAttribute('aria-expanded', 'false')
-      if (refocus) ui.tableBtn.focus()
+    for (const id of Object.keys(nav) as NavId[]) {
+      const m = nav[id]
+      m.btn.addEventListener('click', () => {
+        if (m.el.hidden) openNav(id)
+        else closeNav(true, m)
+      })
+      m.el.addEventListener(
+        'keydown',
+        menuKeys(m.el, scope, (byEscape) => {
+          // Escape from Filer goes back to its button; from the others, to the text.
+          if (byEscape && id === 'file') closeNav(true, m)
+          else {
+            closeNav(false, m)
+            if (byEscape) editing?.focus()
+          }
+        }),
+      )
     }
 
-    ui.tableMenu.addEventListener('keydown', (e) => {
-      const buttons = [...ui.tableMenu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
-      const i = buttons.indexOf(document.activeElement as HTMLElement)
-      const n = buttons.length
-      const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
-      if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-        e.preventDefault()
-        buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
-      } else if (e.key === 'Home' || e.key === 'End') {
-        e.preventDefault()
-        buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        closeTable(false)
-        editing?.focus()
-      } else if (e.key === 'Tab') {
-        closeTable(false)
-      }
-    })
-
-    // ------------------------------------------------------------- Filer menu and printing
-
-    const FILE_ITEMS: [id: string, label: string, needsDoc: boolean][] = embed
-      ? [
-          // The host has the file: no opening, and saving is delivering it. Downloads are copies.
-          ['save', 'Gem', true],
-          ['docx', 'Hent som Word-dokument (.docx)', true],
-          ['odt', 'Hent som ODT (.odt)', true],
-          ['versions', 'Versionshistorik…', true],
-          ['print', 'Udskriv…', true],
-          ['pdf', 'Gem som PDF…', true],
-          ['keys', 'Tastaturgenveje', false],
-        ]
-      : [
-          ['open', 'Åbn…', false],
-          ['save', 'Gem', true],
-          ['docx', 'Gem som Word-dokument (.docx)', true],
-          ['odt', 'Gem som ODT', true],
-          ['versions', 'Versionshistorik…', true],
-          ['print', 'Udskriv…', true],
-          ['pdf', 'Gem som PDF…', true],
-          ['keys', 'Tastaturgenveje', false],
-        ]
+    // ------------------------------------------------------------- printing
 
     /** What the last print preparation did (for measuring; also on `window.skriv` in development). */
     const printStats = { pages: 0, sizes: [] as [number, number][], ms: 0, prints: 0 }
-
-    ui.fileBtn.addEventListener('mousedown', (e) => e.preventDefault())
-    ui.fileBtn.addEventListener('click', () => {
-      if (ui.fileMenu.hidden) openFileMenu()
-      else closeFile(true)
-    })
-
-    function openFileMenu(): void {
-      closeInsert(false)
-      closeMenu(false)
-      closeFormat(false)
-      closeTable(false)
-      ui.fileMenu.replaceChildren(
-        ...FILE_ITEMS.filter(([id]) => id !== 'versions' || collab?.openVersions).map(
-          ([id, label, needsDoc]) => {
-            const b = document.createElement('button')
-            b.type = 'button'
-            b.setAttribute('role', 'menuitem')
-            b.dataset.op = id
-            b.textContent = label
-            b.disabled = (needsDoc && !current) || (id === 'save' && readOnly)
-            b.addEventListener('click', () => {
-              closeFile(false)
-              if (id === 'keys') {
-                keys.open()
-                return
-              }
-              if (id === 'versions') collab?.openVersions?.()
-              else if (id === 'open') void pick()
-              else if (id === 'save') void save()
-              else if (id === 'docx' || id === 'odt') void saveAs(id)
-              else void printDocument(id === 'pdf')
-              if (id !== 'open') editing?.focus()
-            })
-            return b
-          },
-        ),
-      )
-      ui.fileMenu.hidden = false
-      ui.fileBtn.setAttribute('aria-expanded', 'true')
-      ui.fileMenu.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
-    }
-
-    function closeFile(refocus: boolean): void {
-      if (ui.fileMenu.hidden) return
-      ui.fileMenu.hidden = true
-      ui.fileBtn.setAttribute('aria-expanded', 'false')
-      if (refocus) ui.fileBtn.focus()
-    }
-
-    ui.fileMenu.addEventListener('keydown', (e) => {
-      const buttons = [...ui.fileMenu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
-      const i = buttons.indexOf(document.activeElement as HTMLElement)
-      const n = buttons.length
-      const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
-      if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-        e.preventDefault()
-        buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
-      } else if (e.key === 'Home' || e.key === 'End') {
-        e.preventDefault()
-        buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        closeFile(true)
-      } else if (e.key === 'Tab') {
-        closeFile(false)
-      }
-    })
-    scope.on(document, 'mousedown', (e) => {
-      if (!ui.fileMenu.hidden && !ui.fileMenu.parentElement?.contains(e.target as Node))
-        closeFile(false)
-    })
 
     /** Build the print container and keep what it cost. */
     function preparePrint(doc: Doc): print.Prepared {
@@ -1449,174 +1144,6 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       },
       true,
     )
-
-    // ------------------------------------------------------------- Indsæt menu
-
-    type InsertOp =
-      | 'link'
-      | 'date'
-      | 'chars'
-      | 'toc'
-      | 'toc-update'
-      | 'footnote'
-      | 'page-break'
-      | 'page-number'
-      | 'page-count'
-      | 'endnote'
-      | 'go-note'
-      | 'picture'
-      | 'alt-text'
-      | 'pic-size'
-
-    /**
-     * The menu's items. "Gå til noten" goes from a citation to its note's text;
-     * with the caret in a note it says "Tilbage til teksten" and goes back to
-     * just after the citation.
-     */
-    const INSERT_ITEMS: [op: InsertOp, label: string][] = [
-      ['link', 'Link…'],
-      ['date', 'Dato og klokkeslæt…'],
-      ['chars', 'Specialtegn…'],
-      ['toc', 'Indholdsfortegnelse'],
-      ['toc-update', 'Opdater indholdsfortegnelse'],
-      ['footnote', 'Fodnote'],
-      ['endnote', 'Slutnote'],
-      ['page-break', 'Sideskift'],
-      ['page-number', 'Sidetal'],
-      ['page-count', 'Antal sider'],
-      ['go-note', 'Gå til noten'],
-      ['picture', 'Billede…'],
-      ['alt-text', 'Alternativ tekst…'],
-      ['pic-size', 'Billedstørrelse…'],
-    ]
-
-    ui.insertBtn.addEventListener('click', () => {
-      if (ui.insertMenu.hidden) openInsert()
-      else closeInsert(true)
-    })
-
-    function openInsert(): void {
-      if (!editing || !current) return
-      closeFile(false)
-      closeMenu(false)
-      closeFormat(false)
-      closeTable(false)
-      const ed = editing
-      const doc = current
-      const inNote = doc.noteOf(ed.head[0])
-      const inHf = ed.inHeaderFooter()
-      const cited = ed.citedNote()
-      ui.insertMenu.replaceChildren(
-        ...INSERT_ITEMS.map(([op, label]) => {
-          const b = document.createElement('button')
-          b.type = 'button'
-          b.setAttribute('role', 'menuitem')
-          b.dataset.op = op
-          b.textContent = op === 'go-note' && inNote ? 'Tilbage til teksten' : label
-          if (op === 'link') {
-            const k = document.createElement('span')
-            k.className = 'shortcut'
-            k.textContent = shortcutLabel('link')
-            b.append(k)
-          }
-          b.disabled =
-            ((op === 'link' || op === 'date' || op === 'chars' || op === 'toc') &&
-              !ed.canEditHere()) ||
-            (op === 'toc' && (!!inNote || inHf)) ||
-            (op === 'toc-update' && (readOnly || !doc.hasToc())) ||
-            (op === 'go-note' && !inNote && !cited) ||
-            ((op === 'alt-text' || op === 'pic-size') && !ed.selectedPicture()) ||
-            // A note can't hold a note.
-            ((op === 'footnote' || op === 'endnote') && (!!inNote || inHf)) ||
-            // A page break goes between paragraphs of the body, not in a table, a note, a header or a footer.
-            (op === 'page-break' && (!!inNote || inHf || doc.inTable(ed.head[0]))) ||
-            // Only a header or footer is drawn per page; in the body the field would show a stale number.
-            ((op === 'page-number' || op === 'page-count') && !inHf)
-          if ((op === 'page-number' || op === 'page-count') && !inHf)
-            b.title =
-              'Kun i sidehoved eller sidefod: i selve teksten kan sidetallet ikke vises rigtigt'
-          b.addEventListener('click', () => {
-            closeInsert(false)
-            if (op === 'link') {
-              links.open()
-              return
-            }
-            if (op === 'date') {
-              dates.open()
-              return
-            }
-            if (op === 'chars') {
-              chars.open()
-              return
-            }
-            if (op === 'toc' || op === 'toc-update') {
-              if (op === 'toc') ed.insertToc(performance.now())
-              else ed.updateToc(performance.now())
-              ed.focus()
-              return
-            }
-            if (op === 'page-break') {
-              ed.pageBreak(performance.now())
-              ed.focus()
-              return
-            }
-            if (op === 'page-number' || op === 'page-count') {
-              ed.pageField(op === 'page-count', performance.now())
-              ed.focus()
-              return
-            }
-            if (op === 'go-note') {
-              if (inNote) ed.backToCitation()
-              else if (cited) ed.goToNote(cited)
-              return
-            }
-            if (op === 'picture') {
-              ui.pictureInput.click()
-              return
-            }
-            if (op === 'alt-text' || op === 'pic-size') {
-              openAltEditor(op === 'pic-size')
-              return
-            }
-            // The caret goes into the new, empty note: its text is typed there.
-            ed.insertNote(op === 'endnote', performance.now())
-            ed.focus()
-          })
-          return b
-        }),
-      )
-      lock(ui.insertMenu)
-      ui.insertMenu.hidden = false
-      ui.insertBtn.setAttribute('aria-expanded', 'true')
-      ;(ui.insertMenu.querySelector<HTMLElement>('button:not(:disabled)') ?? ui.insertBtn).focus()
-    }
-
-    function closeInsert(refocus: boolean): void {
-      if (ui.insertMenu.hidden) return
-      ui.insertMenu.hidden = true
-      ui.insertBtn.setAttribute('aria-expanded', 'false')
-      if (refocus) ui.insertBtn.focus()
-    }
-
-    ui.insertMenu.addEventListener('keydown', (e) => {
-      const buttons = [...ui.insertMenu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
-      const i = buttons.indexOf(document.activeElement as HTMLElement)
-      const n = buttons.length
-      const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
-      if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-        e.preventDefault()
-        buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
-      } else if (e.key === 'Home' || e.key === 'End') {
-        e.preventDefault()
-        buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        closeInsert(false)
-        editing?.focus()
-      } else if (e.key === 'Tab') {
-        closeInsert(false)
-      }
-    })
 
     // ------------------------------------------------------------- pictures
 
@@ -1668,11 +1195,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     function openAltEditor(size = false): void {
       const pic = editing?.selectedPicture()
       if (!pic || readOnly) return
-      closeFile(false)
       closeMenu(false)
-      closeFormat(false)
-      closeTable(false)
-      closeInsert(false)
+      closeNav()
       altTarget = pic.im
       ui.altText.value = pic.im.alt
       ui.picW.value = cm(pic.im.w)
@@ -1748,31 +1272,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       }
     })
 
-    ui.undo.addEventListener('click', () => {
-      editing?.undo()
-      editing?.focus()
-    })
-    ui.redo.addEventListener('click', () => {
-      editing?.redo()
-      editing?.focus()
-    })
-
     function updateUndo(): void {
-      ui.undo.disabled = readOnly || !session.can_undo()
-      ui.redo.disabled = readOnly || !session.can_redo()
+      syncButtons()
     }
 
     // ------------------------------------------------------------- read-only
-
-    /** In a read-only document the menus are there, with what changes the document switched off. */
-    function lock(menu: HTMLElement): void {
-      if (!readOnly) return
-      for (const b of menu.querySelectorAll<HTMLButtonElement>('button')) {
-        if ('always' in b.dataset) continue
-        b.disabled = true
-        b.setAttribute('aria-disabled', 'true')
-      }
-    }
 
     /**
      * Bring everything in step with `readOnly`: the document refuses edits, the
@@ -1781,31 +1285,20 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     function applyReadOnly(): void {
       if (readOnly) root.dataset.readonly = ''
       else delete root.dataset.readonly
-      for (const b of [
-        ui.bold,
-        ui.italic,
-        ui.underline,
-        ui.strike,
-        ui.bullets,
-        ui.numbers,
-        ui.styleBtn,
-      ])
-        b.disabled = readOnly
+      ui.styleBtn.disabled = readOnly
       ui.stMode.hidden = !readOnly
       const label = [...ui.mode.childNodes].reverse().find((n) => n.nodeType === Node.TEXT_NODE)
       if (label) label.textContent = readOnly ? ' Skrivebeskyttet ' : ' Redigerer '
       closeMenu(false)
-      closeFormat(false)
-      closeTable(false)
-      closeFile(false)
-      closeInsert(false)
+      closeNav()
+      pct.close()
       closeAltEditor(false)
       if (current) current.readOnly = readOnly
       editing?.setReadOnly()
       proofing.disabledChanged()
       ui.stProofing.hidden = readOnly || !current
       showProofing()
-      updateUndo()
+      syncButtons()
     }
 
     function setReadOnly(on: boolean): void {
@@ -2119,15 +1612,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       placeOutline()
     }
 
-    ui.zoomIn.addEventListener('click', () => {
+    function zoomBy(dir: 'in' | 'out'): void {
       const now = PX / PX_100
-      rezoom(ZOOMS.find((z) => z > now + 0.01) ?? (ZOOMS[ZOOMS.length - 1] as number))
-    })
-    ui.zoomOut.addEventListener('click', () => {
-      const now = PX / PX_100
-      rezoom([...ZOOMS].reverse().find((z) => z < now - 0.01) ?? (ZOOMS[0] as number))
-    })
-    ui.zoomFit.addEventListener('click', () => rezoom(null))
+      if (dir === 'in')
+        rezoom(ZOOMS.find((z) => z > now + 0.01) ?? (ZOOMS[ZOOMS.length - 1] as number))
+      else rezoom([...ZOOMS].reverse().find((z) => z < now - 0.01) ?? (ZOOMS[0] as number))
+    }
 
     let resizeTimer = 0
     scope.on(window, 'resize', () => {
@@ -2136,29 +1626,28 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       resizeTimer = setTimeout(() => rezoom(null), 120) as unknown as number
     })
 
-    function setViewControls(on: boolean): void {
-      for (const b of [ui.zoomIn, ui.zoomOut, ui.zoomFit, ui.toggleOutline, ui.toggleAnchors])
-        b.disabled = !on
+    function setViewControls(_on: boolean): void {
+      syncButtons()
     }
 
     // ------------------------------------------------------------- anchors
 
     // "Vis ankre": the chips of floating pictures, on screen only (on by default).
-    ui.toggleAnchors.addEventListener('click', () => {
+    function toggleAnchors(): void {
       const on = ui.toggleAnchors.getAttribute('aria-pressed') !== 'true'
       ui.toggleAnchors.setAttribute('aria-pressed', `${on}`)
       if (on) delete ui.doc.dataset.anchors
       else ui.doc.dataset.anchors = 'off'
-    })
+    }
 
     // ------------------------------------------------------------- outline
 
-    ui.toggleOutline.addEventListener('click', () => {
+    function toggleOutline(): void {
       const on = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
       ui.toggleOutline.setAttribute('aria-pressed', `${on}`)
       ui.outline.hidden = !on
       placeOutline()
-    })
+    }
 
     /**
      * The outline floats over the canvas without taking room from the page. It
@@ -2373,10 +1862,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       },
       closeMenus() {
         closeMenu(false)
-        closeFormat(false)
-        closeTable(false)
-        closeFile(false)
-        closeInsert(false)
+        closeNav()
+        pct.close()
       },
     })
     $('skip').addEventListener('click', (e) => {

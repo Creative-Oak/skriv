@@ -156,22 +156,17 @@ test.describe('Formatér menu', () => {
     const flat = await plain(app)
     await app.caretAtEnd(flat)
 
-    await page.locator('#format-btn').click()
-    const menu = page.locator('#format-menu')
-    await menu.getByRole('menuitem', { name: 'Linjeafstand' }).click()
-    await menu.getByRole('menuitemradio', { name: 'Dobbelt' }).click()
+    await app.command('Linjeafstand', 'Dobbelt')
     await expect.poll(async () => (await values(app, flat)).line_value).toBeCloseTo(200, 1)
 
-    await page.locator('#format-btn').click()
-    await menu.getByRole('menuitem', { name: 'Forøg indrykning' }).click()
+    await app.command('Forøg indrykning')
     await expect.poll(async () => (await values(app, flat)).left).toBeCloseTo(1.25, 2)
 
-    await page.locator('#format-btn').click()
-    await menu.getByRole('menuitem', { name: 'Tilføj afstand før afsnit' }).click()
+    await app.command('Tilføj afstand før afsnit')
     await expect.poll(async () => (await values(app, flat)).before).toBeGreaterThan(0)
 
-    await page.locator('#format-btn').click()
-    await expect(menu.getByRole('menuitem', { name: 'Fjern afstand før afsnit' })).toBeVisible()
+    const remove = await app.paletteHit('afstand før afsnit')
+    await expect(remove).toContainText('Fjern afstand før afsnit')
     const r = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
       .analyze()

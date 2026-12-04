@@ -27,11 +27,7 @@ async function ready(app: App): Promise<number> {
 }
 
 async function sprog(app: App, name: string): Promise<void> {
-  await app.page.locator('#format-btn').click()
-  const menu = app.page.locator('#format-menu')
-  await expect(menu).toBeVisible()
-  await menu.getByRole('group', { name: 'Sprog' }).getByRole('menuitemradio', { name }).click()
-  await expect(menu).toBeHidden()
+  await app.command('Sprog', name)
 }
 
 const runs = (app: App, flat: number) =>
@@ -179,8 +175,7 @@ test.describe('grammar', () => {
 
 test.describe('the personal dictionary', () => {
   async function dialog(app: App) {
-    await app.page.locator('#format-btn').click()
-    await app.page.getByRole('menuitem', { name: 'Personlig ordbog…' }).click()
+    await app.command('Personlig ordbog')
     const d = app.page.locator('#dict-dialog')
     await expect(d).toBeVisible()
     return d
