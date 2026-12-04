@@ -1,0 +1,29 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* A host page may carry a reset (Tailwind's preflight, normalize, a UI
+   kit's): rules on `a`, `button`, `input`, `legend` that were written for
+   the host's own markup. style.css is written against the browser's own
+   defaults, so where a reset would change what those defaults give skriv's
+   controls, they are given back: `revert` rolls a property back to the
+   browser's value, whatever the host's author styles said. The selectors are
+   one class and one element, which beats a reset's bare element selectors,
+   and this file comes first, so anything style.css says wins over it. */
+.skriv-root a {
+  color: revert;
+  text-decoration: revert;
+}
+.skriv-root :is(button, input, select, textarea, optgroup) {
+  font: revert;
+  letter-spacing: revert;
+  color: revert;
+  margin: revert;
+  padding: revert;
+  text-transform: revert;
+  background-color: revert;
+  background-image: revert;
+}
+.skriv-root legend {
+  padding: revert;
+}

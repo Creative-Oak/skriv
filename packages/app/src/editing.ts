@@ -1491,6 +1491,7 @@ class EditContextSurface implements Surface {
     flowEl.setAttribute('role', 'textbox')
     flowEl.setAttribute('aria-multiline', 'true')
     flowEl.setAttribute('aria-label', 'Dokumenttekst')
+    flowEl.addEventListener('focus', () => this.mirror())
     this.ec.addEventListener('textupdate', (e) => this.onText(e as TextUpdateEvent))
     this.ec.addEventListener('textformatupdate', (e) => {
       const fs = (e as TextFormatUpdateEvent).getTextFormats()
@@ -1603,6 +1604,12 @@ class EditContextSurface implements Surface {
   }
 
   mirror(): void {
+    // Setting the selection inside an editing host moves the focus there:
+    // an editor that has not been given the focus (an embedded one, mounted
+    // into a host's page) must not take it. `focus` mirrors it.
+    const flowEl = this.ed.host.flowEl
+    if (flowEl.getRootNode() instanceof Document && flowEl.ownerDocument.activeElement !== flowEl)
+      return
     const a = domPoint(this.ed, this.ed.anchor)
     const h = domPoint(this.ed, this.ed.head)
     if (!a || !h) return

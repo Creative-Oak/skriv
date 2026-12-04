@@ -7,5 +7,6 @@
 // `skriv.css`. All of them are scoped to `.skriv-root` when built
 // (`scripts/css-scope.mjs`).
 
+import './reset.css'
 import './style.css'
 import './root.css'
