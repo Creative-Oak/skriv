@@ -32,6 +32,7 @@ export class Flow {
   private queue = new Set<string>()
   private cellQueue = new Set<number>()
   private idle = 0
+  private disposed = false
   /** Pictures fixed to pages: above the paper, below the text. */
   private layer: HTMLElement
   private layerVersion = -1
@@ -412,9 +413,11 @@ export class Flow {
 
   /** Pages (indices) currently on screen, plus one either side. */
   visiblePages(): [number, number] {
-    const top = -this.docEl.getBoundingClientRect().top
+    // The scroller is what shows the pages (not the window: an embedded editor is somewhere in a page).
+    const s = this.docEl.parentElement
+    const top = (s ? s.getBoundingClientRect().top : 0) - this.docEl.getBoundingClientRect().top
     const a = Math.max(0, pageAt(top) - 1)
-    const b = pageAt(top + window.innerHeight) + 1
+    const b = pageAt(top + (s?.clientHeight || window.innerHeight)) + 1
     return [a, b]
   }
 
@@ -468,9 +471,21 @@ export class Flow {
     svg.innerHTML = cellsSvg(cells)
   }
 
+  /** Stop drawing in idle time (the editor is destroyed). */
+  dispose(): void {
+    this.disposed = true
+    if (this.idle) {
+      if ('cancelIdleCallback' in window) cancelIdleCallback(this.idle)
+      clearTimeout(this.idle)
+    }
+    this.idle = 0
+  }
+
   private scheduleIdle(): void {
+    if (this.disposed) return
     const run = (deadline?: IdleDeadline) => {
       this.idle = 0
+      if (this.disposed) return
       const until = performance.now() + 8
       const out = () => (deadline ? deadline.timeRemaining() < 1 : performance.now() > until)
       for (const i of this.cellQueue) {

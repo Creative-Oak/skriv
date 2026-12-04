@@ -373,7 +373,22 @@ export class Fonts {
   /** The document was laid out again because a face it needed arrived late. */
   onRelayout: () => void = () => {}
 
-  constructor(private readonly session: Session) {}
+  /** The faces this instance put in the page, taken out again by `dispose`. */
+  private faces: FontFace[] = []
+  private disposed = false
+
+  /** `base`: the URL the `fonts/` folder is under (ends with a slash). */
+  constructor(
+    private readonly session: Session,
+    private readonly base: string,
+  ) {}
+
+  /** Take the faces out of the page: they were added to `document.fonts`, which is the host's too. */
+  dispose(): void {
+    this.disposed = true
+    for (const f of this.faces) document.fonts.delete(f)
+    this.faces = []
+  }
 
   /** Every face is in. */
   get complete(): boolean {
@@ -392,12 +407,17 @@ export class Fonts {
       const face = FONTS.find((f) => f[0] === file)
       if (!face) return Promise.reject(new Error(`unknown font ${file}`))
       p = (async () => {
-        const r = await fetch(`${import.meta.env.BASE_URL}fonts/${file}`)
+        const r = await fetch(`${this.base}fonts/${file}`)
         if (!r.ok) throw new Error(`font ${file}: ${r.status}`)
         const buf = await r.arrayBuffer()
+        // Destroyed while it was coming: the session is gone with it.
+        if (this.disposed) return
         if (this.session.add_face(file, new Uint8Array(buf))) this.onRelayout()
         const f = new FontFace(face[1], buf, { weight: face[2], style: face[3] })
-        document.fonts.add(await f.load())
+        const loaded = await f.load()
+        if (this.disposed) return
+        document.fonts.add(loaded)
+        this.faces.push(loaded)
         this.done.add(file)
       })()
       // A failed fetch can be tried again.
@@ -435,13 +455,27 @@ export class Fonts {
 export interface Core {
   session: Session
   fonts: Fonts
+  /** Free the session's memory and take the faces out of the page. The core is not used after this. */
+  dispose(): void
 }
 
-/** Start the core (the wasm; the fonts come with the first document). */
-export async function start(): Promise<Core> {
-  await init()
+/**
+ * Start the core (the wasm; the fonts come with the first document).
+ * `assets`: the URL of the folder holding `fonts/` (ends with a slash);
+ * `wasm`: the core's wasm, where the bundler didn't put it beside the code.
+ */
+export async function start(assets: string, wasm?: string | URL): Promise<Core> {
+  await (wasm ? init({ module_or_path: wasm }) : init())
   const session = new Session()
-  return { session, fonts: new Fonts(session) }
+  const fonts = new Fonts(session, assets)
+  return {
+    session,
+    fonts,
+    dispose() {
+      fonts.dispose()
+      session.free()
+    },
+  }
 }
 
 /** An open document: what the view reads, kept in step with each edit. */
@@ -861,13 +895,33 @@ export class Doc {
     return JSON.parse(this.s.page_setup(style))
   }
 
+  /**
+   * A read-only document refuses every edit here, whatever asked for it: the
+   * session is never reached. (The interface hides what edits; this is the
+   * floor under it.)
+   */
+  readOnly = false
+
+  private refused(): Outcome {
+    return {
+      ok: false,
+      error: 'read-only',
+      pages: this.pages.length,
+      dirty: [],
+      structural: false,
+      caret: [0, 0],
+    }
+  }
+
   /** Change a page style's setup: one undo step. */
   setPageSetup(style: string, setup: PageSetup, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_page_setup(style, JSON.stringify(setup), now))
   }
 
   /** A page number (or, `count`, the page count) at the caret. */
   insertPageField(at: Pos, count: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_page_field(at[0], at[1], count, now))
   }
 
@@ -888,6 +942,7 @@ export class Doc {
 
   // Edits: `now` groups typing into undo steps (ms).
   insert(at: Pos, text: string, now: number, pending: Pending = {}): Outcome {
+    if (this.readOnly) return this.refused()
     if (Object.keys(pending).length === 0) return JSON.parse(this.s.insert(at[0], at[1], text, now))
     return JSON.parse(this.s.insert_formatted(at[0], at[1], text, JSON.stringify(pending), now))
   }
@@ -899,6 +954,7 @@ export class Doc {
 
   /** Replace the range with clipboard blocks: one undo step. */
   pasteBlocks(a: Pos, b: Pos, blocks: Block[], now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.paste_blocks(a[0], a[1], b[0], b[1], JSON.stringify(blocks), now))
   }
 
@@ -907,6 +963,7 @@ export class Doc {
    * subscript (5) on or off over a range.
    */
   format(a: Pos, b: Pos, prop: 0 | 1 | 2 | 3 | 4 | 5, on: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.format(a[0], a[1], b[0], b[1], prop, on, now))
   }
 
@@ -921,12 +978,14 @@ export class Doc {
     value: number | string | null,
     now: number,
   ): Outcome {
+    if (this.readOnly) return this.refused()
     const v = value === null ? '' : `${value}`
     return JSON.parse(this.s.format_value(a[0], a[1], b[0], b[1], prop, v, now))
   }
 
   /** Align paragraphs `a` to `b`. */
   setAlign(a: number, b: number, align: Align, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_align(a, b, align, now))
   }
 
@@ -937,43 +996,52 @@ export class Doc {
 
   /** Change the layout of paragraphs `a` to `b`: one undo step. */
   setParagraph(a: number, b: number, change: ParaChange, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_paragraph(a, b, JSON.stringify(change), now))
   }
 
   /** Move paragraphs by `delta` cm (Increase and Decrease indent). */
   changeIndent(a: number, b: number, delta: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.change_indent(a, b, delta, now))
   }
 
   /** 12 pt of space before (or after) the paragraphs, or none where there is some. */
   toggleSpace(a: number, b: number, before: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.toggle_space(a, b, before, now))
   }
 
   setTabStop(a: number, b: number, pos: number, kind: TabKind, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_tab_stop(a, b, pos, kind, now))
   }
 
   clearTabStop(a: number, b: number, pos: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.clear_tab_stop(a, b, pos, now))
   }
 
   clearTabStops(a: number, b: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.clear_tab_stops(a, b, now))
   }
 
   /** A page break at the caret: the text after it starts a new page. */
   insertPageBreak(at: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_page_break(at[0], at[1], now))
   }
 
   /** A tab at the caret. */
   insertTab(at: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_tab(at[0], at[1], now))
   }
 
   /** Give a range a language; at a caret, the whole paragraph. One undo step. */
   setLanguage(a: Pos, b: Pos, lang: LangChoice, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_language(a[0], a[1], b[0], b[1], lang, now))
   }
 
@@ -1002,11 +1070,13 @@ export class Doc {
 
   /** Bulleted or numbered list on paragraphs `a` to `b` (on, switch, or off). */
   toggleList(a: number, b: number, numbered: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.toggle_list(a, b, numbered, now))
   }
 
   /** Tab (`deeper`) or Shift+Tab in a list item. */
   indent(flat: number, deeper: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.indent(flat, deeper, now))
   }
 
@@ -1022,23 +1092,28 @@ export class Doc {
 
   /** A table of `rows` by `cols` after the block holding paragraph `flat`. */
   insertTable(flat: number, rows: number, cols: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_table(flat, rows, cols, now))
   }
 
   /** A picture (the bytes of an image file) at `at`, in the line; the caret ends after it. */
   insertPicture(at: Pos, bytes: Uint8Array, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_picture(at[0], at[1], bytes, now))
   }
 
   resizePicture(flat: number, ord: number, w: number, h: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.resize_picture(flat, ord, w, h, now))
   }
 
   setPictureAlt(flat: number, ord: number, text: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_picture_alt(flat, ord, text, now))
   }
 
   removePicture(flat: number, ord: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.remove_picture(flat, ord, now))
   }
 
@@ -1063,6 +1138,7 @@ export class Doc {
 
   /** A new, empty footnote (or endnote) at `at`; the caret ends after its citation. */
   insertNote(at: Pos, endnote: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_note(at[0], at[1], endnote, now))
   }
 
@@ -1072,18 +1148,22 @@ export class Doc {
   }
 
   insertRow(flat: number, below: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_row(flat, below, now))
   }
 
   deleteRow(flat: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.delete_row(flat, now))
   }
 
   insertCol(flat: number, right: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_col(flat, right, now))
   }
 
   deleteCol(flat: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.delete_col(flat, now))
   }
 
@@ -1093,19 +1173,23 @@ export class Doc {
    * `ok` is false outside tables.
    */
   tableTab(flat: number, back: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.table_tab(flat, back, now))
   }
 
   setStyle(a: number, b: number, name: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_style(a, b, name, now))
   }
 
   delete(a: Pos, b: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.delete(a[0], a[1], b[0], b[1], now))
   }
 
   /** Replace characters `a` to `b` of paragraph `flat` with `text`: one undo step. */
   replace(flat: number, a: number, b: number, text: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.replace(flat, a, b, text, now))
   }
 
@@ -1132,6 +1216,7 @@ export class Doc {
    * expressions: `$1` and the like): `texts[i]` replaces `ranges[i]`.
    */
   replaceEach(ranges: [number, number, number][], texts: string[], now: number): ReplaceOutcome {
+    if (this.readOnly) return { ...this.refused(), replaced: 0, skipped: 0 }
     const flat = new Uint32Array(ranges.length * 3)
     ranges.forEach((r, i) => {
       flat.set(r, i * 3)
@@ -1145,6 +1230,7 @@ export class Doc {
    * paragraphs that can't be edited are skipped.
    */
   replaceAll(ranges: [number, number, number][], text: string, now: number): ReplaceOutcome {
+    if (this.readOnly) return { ...this.refused(), replaced: 0, skipped: 0 }
     const flat = new Uint32Array(ranges.length * 3)
     ranges.forEach((r, i) => {
       flat.set(r, i * 3)
@@ -1153,14 +1239,17 @@ export class Doc {
   }
 
   split(at: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.split(at[0], at[1], now))
   }
 
   undo(): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.undo())
   }
 
   redo(): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.redo())
   }
 }

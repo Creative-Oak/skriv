@@ -30,6 +30,31 @@ export interface LoadTimes {
 
 const SUGGEST_TIMEOUT_MS = 4000
 
+/** Where the worker and its files come from. */
+export interface WorkerSource {
+  /** The folder `dicts/` is under (ends with a slash). */
+  base: string
+  /** The worker's script, where the bundler did not make it (the embed bundle). */
+  script?: string
+  /** The proofing wasm, where the bundler did not put it beside the worker. */
+  wasm?: string
+}
+
+/**
+ * A module worker from a script that may be on another origin than the
+ * page (a CDN, an `assetBase` on another host): those can't be started
+ * directly, so a same-origin blob imports the script.
+ */
+function workerFrom(script: string): Worker {
+  const url = new URL(script, location.href)
+  if (url.origin === location.origin) return new Worker(url, { type: 'module' })
+  const blob = new Blob([`import ${JSON.stringify(url.href)}`], { type: 'text/javascript' })
+  const boot = URL.createObjectURL(blob)
+  const w = new Worker(boot, { type: 'module' })
+  setTimeout(() => URL.revokeObjectURL(boot), 10_000)
+  return w
+}
+
 export class ProofingWorker {
   private worker: Worker | null = null
   private next = 1
@@ -42,10 +67,21 @@ export class ProofingWorker {
   /** The personal dictionary, sent again to a replacement worker. */
   private personal: string[] = []
 
+  constructor(private readonly src: WorkerSource) {}
+
+  /** Stop the worker: its dictionaries and the wasm go with it. */
+  terminate(): void {
+    this.worker?.terminate()
+    this.worker = null
+    this.waiting.clear()
+  }
+
   /** Start the worker (once); resolves true when the dictionaries are loaded. */
   start(): Promise<boolean> {
     this.ready ??= new Promise<boolean>((resolve) => {
-      const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+      const w = this.src.script
+        ? workerFrom(this.src.script)
+        : new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
       this.worker = w
       w.onmessage = (e: MessageEvent<FromWorker>) => {
         const m = e.data
@@ -61,7 +97,11 @@ export class ProofingWorker {
         }
       }
       w.onerror = () => resolve(false)
-      this.post({ t: 'init', base: import.meta.env.BASE_URL })
+      this.post({
+        t: 'init',
+        base: this.src.base,
+        ...(this.src.wasm ? { wasm: this.src.wasm } : {}),
+      })
       this.post({ t: 'words', words: this.personal })
     })
     return this.ready

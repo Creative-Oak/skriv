@@ -8,9 +8,10 @@
 // A modal <dialog>: the rest of the page is inert while it is open, Tab stays
 // inside it, Escape closes it, and focus goes back to the document.
 
-import { announce } from './a11y'
+import type { Announce } from './a11y'
 import type { PageSetup } from './core'
 import type { Editing } from './editing'
+import type { Scope } from './scope'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled)'
 
@@ -29,10 +30,12 @@ const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.06
 const cm = (v: number): string => `${Math.round(v * 1000) / 1000}`.replace('.', ',')
 
 export function pageSetupDialog(
+  scope: Scope,
+  announce: Announce,
   getEditing: () => Editing | null,
   fallback: () => void,
 ): { open(): void } {
-  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
   const dlg = $<HTMLDialogElement>('page-dialog')
   const form = $<HTMLFormElement>('page-form')
   const error = $('ps-error')
@@ -161,7 +164,7 @@ export function pageSetupDialog(
     const first = items[0]
     const last = items[items.length - 1]
     if (!first || !last) return
-    const at = document.activeElement
+    const at = scope.document.activeElement
     if (e.shiftKey && (at === first || !dlg.contains(at))) {
       e.preventDefault()
       last.focus()
@@ -188,7 +191,7 @@ export function pageSetupDialog(
       if (!ed || dlg.open) return
       const v = ed.pageSetup()
       if (!v) return
-      opener = document.activeElement as HTMLElement | null
+      opener = scope.document.activeElement as HTMLElement | null
       start = v
       fill(v)
       dlg.showModal()

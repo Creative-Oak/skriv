@@ -52,6 +52,21 @@ importers:
         specifier: 132.0.0
         version: 132.0.0
 
+  packages/embed:
+    devDependencies:
+      '@playwright/test':
+        specifier: 1.56.1
+        version: 1.56.1
+      '@types/node':
+        specifier: ^22.20.5
+        version: 22.20.5
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8(@types/node@22.20.5)
+
   packages/proofing: {}
 
 packages:

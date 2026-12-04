@@ -7,9 +7,10 @@
 // rest of the page is inert while it is open, Tab stays inside it, Escape
 // closes it, and focus goes back to the document.
 
-import { announce } from './a11y'
+import type { Announce } from './a11y'
 import type { LineSpec, ParaChange, ParaValues, TabKind } from './core'
 import type { Editing } from './editing'
+import type { Scope } from './scope'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled)'
 
@@ -30,10 +31,12 @@ const same = (a: number, b: number): boolean => Math.abs(a - b) < 0.0005
 type Stop = { pos: number; kind: TabKind }
 
 export function paragraphDialog(
+  scope: Scope,
+  announce: Announce,
   getEditing: () => Editing | null,
   fallback: () => void,
 ): { open(): void } {
-  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
   const dlg = $<HTMLDialogElement>('para-dialog')
   const form = $<HTMLFormElement>('para-form')
   const error = $('para-error')
@@ -230,7 +233,7 @@ export function paragraphDialog(
     const first = items[0]
     const last = items[items.length - 1]
     if (!first || !last) return
-    const at = document.activeElement
+    const at = scope.document.activeElement
     if (e.shiftKey && (at === first || !dlg.contains(at))) {
       e.preventDefault()
       last.focus()
@@ -259,7 +262,7 @@ export function paragraphDialog(
       if (!ed || dlg.open) return
       const v = ed.paraValues()
       if (!v) return
-      opener = document.activeElement as HTMLElement | null
+      opener = scope.document.activeElement as HTMLElement | null
       start = v
       fill(v)
       dlg.showModal()

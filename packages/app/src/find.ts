@@ -23,10 +23,11 @@
 // highlighted where they are drawn, but they are not a stop for next and
 // previous (they can't be selected) and are not replaced.
 
-import { announce } from './a11y'
+import type { Announce } from './a11y'
 import type { Doc, Pos } from './core'
 import type { Editing } from './editing'
 import { GAP, PX, pageTop } from './geometry'
+import type { Scope } from './scope'
 import { expand, type Found, find as findIn, type Match, type Template, template } from './search'
 
 const DEBOUNCE_MS = 90
@@ -46,6 +47,10 @@ interface HfHit {
 }
 
 export interface FindHost {
+  scope: Scope
+  announce: Announce
+  /** Search only: no replace row, no replacing (a read-only document). */
+  readOnly?: boolean
   overlay: HTMLElement
   scroller: HTMLElement
   docEl: HTMLElement
@@ -54,8 +59,6 @@ export interface FindHost {
   /** The bar appeared or went away: the scroller moved. */
   layout(): void
 }
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
 export class Find {
   /** For measuring: the last search and the last replace-all, in milliseconds. */
@@ -80,43 +83,64 @@ export class Find {
   private found: Found | null = null
   private tpl: Template | null = null
   private lastError = ''
-  private readonly bar = $('find')
-  private readonly q = $<HTMLInputElement>('find-q')
-  private readonly r = $<HTMLInputElement>('find-r')
-  private readonly count = $('find-count')
-  private readonly caseBox = $<HTMLInputElement>('find-case')
-  private readonly wordBox = $<HTMLInputElement>('find-word')
-  private readonly regexBox = $<HTMLInputElement>('find-regex')
-  private readonly qError = $('find-q-error')
-  private readonly rError = $('find-r-error')
-  private readonly toggle = $<HTMLButtonElement>('find-toggle')
-  private readonly row = $('find-replace-row')
+  private readonly $: <T extends HTMLElement = HTMLElement>(id: string) => T
+  private readonly bar: HTMLElement
+  private readonly q: HTMLInputElement
+  private readonly r: HTMLInputElement
+  private readonly count: HTMLElement
+  private readonly caseBox: HTMLInputElement
+  private readonly wordBox: HTMLInputElement
+  private readonly regexBox: HTMLInputElement
+  private readonly qError: HTMLElement
+  private readonly rError: HTMLElement
+  private readonly toggle: HTMLButtonElement
+  private readonly row: HTMLElement
   private readonly layer = document.createElement('div')
   private searchTimer = 0
   private drawTimer = 0
 
   constructor(private readonly h: FindHost) {
+    const sc = h.scope
+    this.$ = (id) => sc.$(id)
+    this.bar = this.$('find')
+    this.q = this.$('find-q')
+    this.r = this.$('find-r')
+    this.count = this.$('find-count')
+    this.caseBox = this.$('find-case')
+    this.wordBox = this.$('find-word')
+    this.regexBox = this.$('find-regex')
+    this.qError = this.$('find-q-error')
+    this.rError = this.$('find-r-error')
+    this.toggle = this.$('find-toggle')
+    this.row = this.$('find-replace-row')
+    if (h.readOnly) this.toggle.hidden = true
     this.layer.className = 'finds'
     this.layer.setAttribute('aria-hidden', 'true')
     this.q.addEventListener('input', () => this.later(DEBOUNCE_MS, true, true))
     for (const box of [this.caseBox, this.wordBox, this.regexBox])
       box.addEventListener('change', () => this.run({ select: true, say: true }))
     this.r.addEventListener('input', () => this.checkReplacement())
-    $('find-next').addEventListener('click', () => this.step(1))
-    $('find-prev').addEventListener('click', () => this.step(-1))
-    $('find-close').addEventListener('click', () => this.close(true))
-    $('find-replace-one').addEventListener('click', () => this.replaceOne())
-    $('find-replace-all').addEventListener('click', () => this.replaceAll())
+    this.$('find-next').addEventListener('click', () => this.step(1))
+    this.$('find-prev').addEventListener('click', () => this.step(-1))
+    this.$('find-close').addEventListener('click', () => this.close(true))
+    this.$('find-replace-one').addEventListener('click', () => this.replaceOne())
+    this.$('find-replace-all').addEventListener('click', () => this.replaceAll())
     this.toggle.addEventListener('click', () => this.showReplace(this.row.hasAttribute('hidden')))
     // Buttons act without taking focus away from the field being typed in.
     for (const b of this.bar.querySelectorAll('button'))
       b.addEventListener('mousedown', (e) => e.preventDefault())
     this.bar.addEventListener('keydown', (e) => this.onBarKey(e))
-    addEventListener('keydown', (e) => this.onKey(e), true)
+    sc.on(sc.window, 'keydown', (e) => this.onKey(e), true)
   }
 
   get open(): boolean {
     return this.isOpen
+  }
+
+  /** The editor is destroyed: no search or drawing is still waiting. */
+  dispose(): void {
+    clearTimeout(this.searchTimer)
+    clearTimeout(this.drawTimer)
   }
 
   /** A document is open (or opened again): no search carries over. */
@@ -142,7 +166,7 @@ export class Find {
       this.h.overlay.prepend(this.layer)
       this.origin = ed.ordered()[0]
     }
-    if (replace) this.showReplace(true)
+    if (replace && !this.h.readOnly) this.showReplace(true)
     // A short selection in one paragraph is what to look for.
     const [a, b] = ed.ordered()
     if (a[0] === b[0] && b[1] > a[1] && b[1] - a[1] <= PREFILL_MAX) {
@@ -155,6 +179,7 @@ export class Find {
   }
 
   private showReplace(on: boolean): void {
+    if (this.h.readOnly) on = false
     this.row.hidden = !on
     this.toggle.setAttribute('aria-expanded', `${on}`)
     this.toggle.setAttribute('aria-label', on ? 'Skjul erstat' : 'Vis erstat')
@@ -199,7 +224,8 @@ export class Find {
   /** The shortcuts that work anywhere in the page while a document is open. */
   private onKey(e: KeyboardEvent): void {
     if (e.isComposing || !this.doc || !this.ed || e.altKey) return
-    if (document.querySelector('dialog[open]')) return
+    if (!this.h.scope.owns(e)) return
+    if (this.h.scope.query('dialog[open]')) return
     const mod = e.ctrlKey || e.metaKey
     const k = e.key.toLowerCase()
     if (mod && !e.shiftKey && k === 'f') {
@@ -350,7 +376,7 @@ export class Find {
   /** The search pattern is wrong: say so, in words, on the field. */
   private showError(msg: string, say: boolean): void {
     this.mark(this.q, this.qError, msg)
-    if (msg && say && msg !== this.lastError) announce(msg)
+    if (msg && say && msg !== this.lastError) this.h.announce(msg)
     this.lastError = msg
   }
 
@@ -412,10 +438,14 @@ export class Find {
     const m = this.matches[k] as Match
     this.current = k
     this.origin = [m.flat, m.a]
-    const had = document.activeElement
+    const had = this.h.scope.document.activeElement
     ed.select([m.flat, m.a], [m.flat, m.b])
     // Selecting must not take the cursor out of the field being typed in.
-    if (had instanceof HTMLElement && had !== document.activeElement && this.bar.contains(had))
+    if (
+      had instanceof HTMLElement &&
+      had !== this.h.scope.document.activeElement &&
+      this.bar.contains(had)
+    )
       had.focus({ preventScroll: true })
     this.showCount(say)
     this.draw()
@@ -466,7 +496,7 @@ export class Find {
       text = parts.join(', ')
     }
     this.count.textContent = text
-    if (say && text) announce(text)
+    if (say && text) this.h.announce(text)
   }
 
   // ------------------------------------------------------------- replacing
@@ -501,7 +531,7 @@ export class Find {
   private replaceOne(): void {
     const ed = this.ed
     const doc = this.doc
-    if (!ed || !doc) return
+    if (!ed || !doc || this.h.readOnly) return
     this.flush()
     const on = this.onSelection()
     if (on < 0) {
@@ -536,7 +566,7 @@ export class Find {
   private replaceAll(): void {
     const ed = this.ed
     const doc = this.doc
-    if (!ed || !doc) return
+    if (!ed || !doc || this.h.readOnly) return
     this.flush()
     const all = [...this.matches, ...this.hfMatches]
     const todo = all.filter((m) => !this.locked(m.flat))

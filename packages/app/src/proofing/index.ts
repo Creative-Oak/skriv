@@ -14,8 +14,9 @@
 import type { Doc, Pos } from '../core'
 import type { Editing } from '../editing'
 import { GAP, PX, pageTop } from '../geometry'
+import type { Scope } from '../scope'
 import './proofing.css'
-import { type Checked, type Item, ProofingWorker } from './client'
+import { type Checked, type Item, ProofingWorker, type WorkerSource } from './client'
 import { DictionaryDialog } from './dictionary'
 import { SpellMenu } from './menu'
 import { LocalDictionary, type PersonalDictionary } from './personal'
@@ -34,6 +35,11 @@ const BULK_CHUNK = 40
 export type ProofingState = 'off' | 'loading' | 'ready' | 'failed'
 
 export interface ProofingHost {
+  scope: Scope
+  /** Where the worker and the files it loads are (see `WorkerSource`). */
+  source: WorkerSource
+  /** Never on: no squiggles, no worker, no menu (a read-only document is not corrected). */
+  disabled?: boolean
   overlay: HTMLElement
   scroller: HTMLElement
   docEl: HTMLElement
@@ -87,11 +93,17 @@ const idle = (f: () => void): void => {
 }
 
 export class Proofing {
-  readonly worker = new ProofingWorker()
+  readonly worker: ProofingWorker
   state: ProofingState
   /** For measuring: paragraphs checked, and how long the whole document took. */
   stats = { checked: 0, bulkMs: null as number | null }
-  private enabled: boolean
+  /** The person's choice (the status row's button), kept in the browser. */
+  private pref: boolean
+
+  /** Checking is on: chosen, and the document is one that is corrected (not a read-only one). */
+  private get enabled(): boolean {
+    return this.pref && !this.h.disabled
+  }
   private doc: Doc | null = null
   private ed: Editing | null = null
   private cache = new Map<string, Checked>()
@@ -115,10 +127,13 @@ export class Proofing {
   }
   private readonly menu: SpellMenu
 
+  private disposed = false
+
   constructor(private readonly h: ProofingHost) {
-    this.enabled = store(() => localStorage.getItem(KEY_ENABLED) !== 'off', true)
+    this.worker = new ProofingWorker(h.source)
+    this.pref = store(() => localStorage.getItem(KEY_ENABLED) !== 'off', true)
     this.store = h.dictionary ?? new LocalDictionary()
-    this.dialog = new DictionaryDialog({
+    this.dialog = new DictionaryDialog(h.scope, {
       list: () => this.words,
       add: (w) => this.addWord(w),
       remove: (w) => this.removeWord(w),
@@ -127,10 +142,17 @@ export class Proofing {
     this.state = this.enabled ? 'loading' : 'off'
     this.layer.className = 'squiggles'
     this.layer.setAttribute('aria-hidden', 'true')
-    this.menu = new SpellMenu()
+    this.menu = new SpellMenu(h.scope)
     const el = h.docEl
     el.addEventListener('contextmenu', (e) => this.onContextMenu(e))
     el.addEventListener('keydown', (e) => this.onKey(e))
+  }
+
+  /** Stop: the timers, the worker and its dictionaries. The squiggles go with the page's DOM. */
+  dispose(): void {
+    this.disposed = true
+    clearTimeout(this.timer)
+    this.worker.terminate()
   }
 
   get on(): boolean {
@@ -149,8 +171,20 @@ export class Proofing {
     if (this.enabled) this.begin()
   }
 
+  /** The document became read-only or editable again: checking stops or starts. */
+  disabledChanged(): void {
+    this.menu.close(false)
+    if (this.enabled) this.begin()
+    else {
+      clearTimeout(this.timer)
+      this.clear()
+      this.setState('off')
+    }
+  }
+
   setEnabled(on: boolean): void {
-    this.enabled = on
+    if (this.h.disabled) return
+    this.pref = on
     store(() => localStorage.setItem(KEY_ENABLED, on ? 'on' : 'off'), undefined)
     this.menu.close(false)
     if (on) this.begin()
@@ -171,7 +205,7 @@ export class Proofing {
     void this.h.after
       .then(() => this.worker.start())
       .then((ok) => {
-        if (!this.enabled) return
+        if (!this.enabled || this.disposed) return
         this.setState(ok ? 'ready' : 'failed')
         if (ok) this.schedule(0)
       })
@@ -240,7 +274,7 @@ export class Proofing {
 
   private render(): void {
     const doc = this.doc
-    if (!doc || !this.enabled || !this.worker.loaded) return
+    if (this.disposed || !doc || !this.enabled || !this.worker.loaded) return
     const want = new Map<string, Item>()
     const seen = new Set<string>()
     for (const [id, flat] of this.visible()) {
@@ -284,7 +318,7 @@ export class Proofing {
     if (b.cursor === 0) b.start = performance.now()
     const step = () => {
       const doc = this.doc
-      if (!doc || !this.enabled) {
+      if (this.disposed || !doc || !this.enabled) {
         b.running = false
         return
       }

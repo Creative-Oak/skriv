@@ -1016,7 +1016,7 @@ button.chip:hover {
 .find-btn:hover {
   background: var(--sep);
 }
-.find #find-replace-row {
+.find [id$="find-replace-row"] {
   padding-left: 34px;
 }
 .find-error,
@@ -1143,7 +1143,7 @@ button.chip:hover {
   background: var(--chip);
   color: var(--ink);
 }
-.note-editor .row #alt-save {
+.note-editor .row [id$="alt-save"] {
   background: var(--accent);
   color: var(--on-accent);
 }
@@ -1617,65 +1617,6 @@ button.chip:hover {
   }
 }
 
-/* Print and save as PDF: the pages are drawn again into #print-root (print.ts),
-   one box per page at its own size; nothing of the app is printed. */
-#print-root {
-  display: none;
-}
-.print-page {
-  position: relative;
-  overflow: hidden;
-  margin: 0;
-  background: #fff;
-  color: var(--doc-ink);
-  break-after: page;
-  break-inside: avoid;
-  -webkit-print-color-adjust: exact;
-  print-color-adjust: exact;
-}
-.print-page:last-child {
-  break-after: auto;
-}
-#print-root .r,
-#print-root .lbl {
-  position: absolute;
-  white-space: pre;
-  line-height: 1;
-}
-#print-root .lbl {
-  text-align: right;
-}
-#print-root .note-rule {
-  position: absolute;
-  background: var(--doc-ink);
-}
-#print-root img {
-  position: absolute;
-  max-width: none;
-}
-#print-root > .print-page > svg.cells {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-@media print {
-  html,
-  body {
-    height: auto;
-    overflow: visible;
-    background: #fff;
-  }
-  .app,
-  .drop,
-  .skip {
-    display: none;
-  }
-  #print-root {
-    display: block;
-  }
-}
 .fmt-menu.file-menu {
   width: 180px;
 }

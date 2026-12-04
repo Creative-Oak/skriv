@@ -51,8 +51,14 @@ import type {
 import type { Flow } from './flow'
 import { PX, pageTop } from './geometry'
 import { isPictureFile, PictureFrame } from './pictures'
+import type { Scope } from './scope'
 
 export interface Host {
+  scope: Scope
+  /** No edit of any kind: the caret, selection, copy and the shortcuts that only move or search work. */
+  readOnly: boolean
+  /** `textarea`: the hidden-textarea input path even where EditContext exists. */
+  input?: 'textarea'
   docEl: HTMLElement
   flowEl: HTMLElement
   overlay: HTMLElement
@@ -142,17 +148,18 @@ export class Editing {
     this.doc = doc
     this.view = view
     this.caretEl.className = 'caret'
-    this.picFrame = new PictureFrame(host.overlay, (im, w, h) =>
-      this.resizePicture(im, w, h, performance.now()),
+    this.picFrame = new PictureFrame(
+      host.overlay,
+      (im, w, h) => this.resizePicture(im, w, h, performance.now()),
+      !host.readOnly,
     )
-    const params = new URLSearchParams(location.search)
-    this.useEC = 'EditContext' in window && params.get('input') !== 'textarea'
+    this.useEC = 'EditContext' in window && host.input !== 'textarea'
     this.surface = this.useEC ? new EditContextSurface(this) : new TextareaSurface(this)
-    document.documentElement.dataset.input = this.surface.name
+    host.scope.root.dataset.input = this.surface.name
     if (this.useEC) host.flowEl.addEventListener('keydown', (e) => this.onKey(e))
     this.mouse()
     this.clipboard()
-    addEventListener('resize', () => this.measure())
+    host.scope.on(host.scope.window, 'resize', () => this.measure())
     host.scroller.addEventListener('scroll', () => this.measure(), { passive: true })
     this.measure()
   }
@@ -180,6 +187,22 @@ export class Editing {
     this.frame.top = r.top + this.host.scroller.clientTop - this.host.scroller.scrollTop
     this.frame.docLeft = this.host.docEl.offsetLeft
     this.frame.docTop = this.host.docEl.offsetTop
+  }
+
+  get readOnly(): boolean {
+    return this.host.readOnly
+  }
+
+  /** `host.readOnly` changed: the surface takes text again, or stops taking it. */
+  setReadOnly(): void {
+    this.surface.setEditable(!this.readOnly)
+    this.picFrame.setHandles(!this.readOnly)
+    this.draw(false)
+  }
+
+  /** The editor is destroyed: no timers left. */
+  dispose(): void {
+    clearTimeout(this.blinkTimer)
   }
 
   collapsed(): boolean {
@@ -986,7 +1009,7 @@ export class Editing {
     // A selected picture: Delete and Backspace take it out, Escape leaves it,
     // Enter goes on below it (the arrow keys move off it as over any selection).
     const pic = this.selectedPicture()
-    if (pic && !mod && !e.altKey) {
+    if (pic && !mod && !e.altKey && !this.readOnly) {
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
         return this.deletePicture(pic, now)
@@ -1033,6 +1056,7 @@ export class Editing {
         return move([this.head[0], this.lineEnds(this.head)[1]])
       }
       case 'Enter':
+        if (this.readOnly) return
         e.preventDefault()
         // Ctrl/Cmd+Enter: a page break, as in LibreOffice and Word.
         if (mod && !e.altKey && !e.shiftKey) return this.pageBreak(now)
@@ -1043,6 +1067,7 @@ export class Editing {
       // of a textarea, so the textarea path needs this too.
       case 'Backspace':
       case 'Delete': {
+        if (this.readOnly) return
         const back = e.key === 'Backspace'
         const atEdge = back ? this.head[1] === 0 : this.head[1] === this.doc.length(this.head[0])
         const across = !this.collapsed() && this.anchor[0] !== this.head[0]
@@ -1057,7 +1082,7 @@ export class Editing {
         // In a list item: a level in or out. In a table cell: the next
         // (Shift+Tab: previous) cell. Elsewhere in the text: a tab character
         // (F6 leaves the document by keyboard; Shift+Tab does too).
-        if (mod || e.altKey) return
+        if (mod || e.altKey || this.readOnly) return
         const at = this.head
         if (this.doc.listKind(at[0]) === 'none') {
           if (!this.doc.inTable(at[0])) {
@@ -1077,6 +1102,15 @@ export class Editing {
         if (this.edit(() => this.doc.indent(at[0], !e.shiftKey, now))) return
         return
       }
+    }
+    if (this.readOnly) {
+      // Nothing below changes the document but "select all" (and Ctrl+S, which a read-only one ignores).
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        const last = this.lastShown()
+        this.select([this.firstShown(), 0], [last, this.doc.length(last)], false, false)
+      }
+      return
     }
     // Ctrl+Alt+1 to 6: headings (by code: Alt changes the character on a Mac).
     const digit = /^Digit([1-6])$/.exec(e.code)
@@ -1331,20 +1365,23 @@ export class Editing {
         // A browser that takes only standard types: the HTML carries them.
       }
     }
-    document.addEventListener('copy', (e) => {
+    const sc = this.host.scope
+    sc.on(sc.document, 'copy', (e) => {
       if (!inside(e) || this.collapsed()) return
       e.preventDefault()
       put(e)
     })
-    document.addEventListener('cut', (e) => {
+    sc.on(sc.document, 'cut', (e) => {
       if (!inside(e) || this.collapsed()) return
       e.preventDefault()
       put(e)
+      if (this.readOnly) return
       this.deleteSelection(e.timeStamp)
     })
-    document.addEventListener('paste', (e) => {
+    sc.on(sc.document, 'paste', (e) => {
       if (!inside(e)) return
       e.preventDefault()
+      if (this.readOnly) return
       const dt = e.clipboardData
       if (!dt) return
       // An image on the clipboard (a screenshot, a copied picture) goes in as a picture.
@@ -1414,6 +1451,8 @@ interface Surface {
   place(caret: DOMRect): void
   /** Mirror our selection into the DOM (for assistive technology). */
   mirror(): void
+  /** Take text, or stop taking it (a read-only document). */
+  setEditable(on: boolean): void
 }
 
 function domPoint(ed: Editing, pos: Pos): [Node, number] | null {
@@ -1442,7 +1481,10 @@ class EditContextSurface implements Surface {
   constructor(readonly ed: Editing) {
     const flowEl = ed.host.flowEl
     this.ec = new EditContext()
-    flowEl.editContext = this.ec
+    // A read-only document takes no text: with no EditContext the element
+    // is only focusable, and keys reach `onKey` as they do anyway.
+    flowEl.editContext = ed.host.readOnly ? null : this.ec
+    if (ed.host.readOnly) flowEl.setAttribute('aria-readonly', 'true')
     flowEl.tabIndex = 0
     // The editing host is an editable, multi-line text area to assistive
     // technology; the headings, lists and tables inside it keep their roles.
@@ -1481,6 +1523,17 @@ class EditContextSurface implements Surface {
       }
       this.ec.updateCharacterBounds(ev.rangeStart, rects)
     })
+  }
+
+  setEditable(on: boolean): void {
+    const flowEl = this.ed.host.flowEl
+    flowEl.editContext = on ? this.ec : null
+    if (on) flowEl.removeAttribute('aria-readonly')
+    else flowEl.setAttribute('aria-readonly', 'true')
+    if (on) {
+      this.para = -1
+      this.sync()
+    }
   }
 
   onText(e: TextUpdateEvent): void {
@@ -1574,6 +1627,7 @@ class TextareaSurface implements Surface {
     ed.host.flowEl.setAttribute('role', 'document')
     ed.host.flowEl.setAttribute('aria-label', 'Dokumentets tekst')
     ta.spellcheck = false
+    ta.readOnly = ed.host.readOnly
     ed.host.docEl.append(ta)
     ta.addEventListener('beforeinput', (e) => this.onBeforeInput(e))
     ta.addEventListener('input', (e) => this.onInput(e as InputEvent))
@@ -1660,6 +1714,11 @@ class TextareaSurface implements Surface {
       this.para = -1
       this.sync()
     }
+  }
+
+  setEditable(on: boolean): void {
+    this.ta.readOnly = !on
+    if (on) this.sync()
   }
 
   selectFromTextarea(): void {

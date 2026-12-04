@@ -18,7 +18,7 @@ let proofer: Proofer | null = null
 /** The personal dictionary, kept for when the dictionaries have loaded. */
 let personal: string[] = []
 
-async function load(base: string): Promise<void> {
+async function load(base: string, wasm?: string): Promise<void> {
   const t0 = performance.now()
   const get = async (file: string) => {
     const r = await fetch(`${base}dicts/${file}`)
@@ -26,7 +26,7 @@ async function load(base: string): Promise<void> {
     return new Uint8Array(await r.arrayBuffer())
   }
   const [, daAff, daDic, enAff, enDic] = await Promise.all([
-    init(),
+    wasm ? init({ module_or_path: wasm }) : init(),
     get('da_DK.aff'),
     get('da_DK.dic'),
     get('en_US.aff'),
@@ -45,7 +45,9 @@ async function load(base: string): Promise<void> {
 scope.onmessage = (e) => {
   const m = e.data
   if (m.t === 'init') {
-    load(m.base).catch((err: unknown) => scope.postMessage({ t: 'failed', error: String(err) }))
+    load(m.base, m.wasm).catch((err: unknown) =>
+      scope.postMessage({ t: 'failed', error: String(err) }),
+    )
   } else if (m.t === 'words') {
     personal = m.words
     proofer?.set_personal(personal)

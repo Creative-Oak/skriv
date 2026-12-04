@@ -16,6 +16,7 @@
 // mode) becomes a quiet note while editing carries on.
 
 import type { Session } from '@skriv/core'
+import type { Scope } from './scope'
 import { type Meta, Store, type Stored, sha256 } from './store'
 
 /** `off`: no store at all; `failed`: the last write failed; `stored`: the last write succeeded. */
@@ -37,6 +38,22 @@ export interface Opened {
   handle: unknown
   /** Set when it was restored from the store: its record is kept. */
   restored?: Stored | undefined
+  /** Keyed mode: SHA-256 of the file the host gave (recovery only applies to that very file). */
+  origin?: string
+}
+
+export interface LocalOptions {
+  scope: Scope
+  /**
+   * Keyed mode, for a host that gives the document an id: one record, under
+   * that id, and only while there is something to recover: no list of
+   * documents, no copy of a document nobody has edited, and the record goes
+   * when the host has the saved file. Without an id there is no recovery in
+   * an embed at all (the caller doesn't make a `Local`).
+   */
+  id?: string
+  /** No browser copy at all, and nothing said about it (an embed without a document id). */
+  disabled?: boolean
 }
 
 /** The document in the session: its record, and the bytes its snapshot belongs to. */
@@ -62,20 +79,58 @@ export class Local {
   private asked = false
   private noted = false
 
+  private readonly key: string | undefined
+  private closed = false
+  private flushing = false
+
   private constructor(
     private readonly store: Store | null,
     private readonly session: Session,
     private readonly hooks: Hooks,
+    private readonly opts: LocalOptions,
   ) {
+    this.key = opts.id
     if (!store) this.state = 'off'
-    addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') this.flush()
+    const { scope } = opts
+    scope.on(scope.document, 'visibilitychange', () => {
+      if (scope.document.visibilityState === 'hidden') this.flush()
     })
-    addEventListener('pagehide', () => this.flush())
+    scope.on(scope.window, 'pagehide', () => this.flush())
+    scope.onDispose(() => this.close())
   }
 
-  static async create(session: Session, hooks: Hooks): Promise<Local> {
-    return new Local(await Store.open(), session, hooks)
+  static async create(session: Session, hooks: Hooks, opts: LocalOptions): Promise<Local> {
+    return new Local(opts.disabled ? null : await Store.open(), session, hooks, opts)
+  }
+
+  /**
+   * The editor is being destroyed: what is pending is written, then the
+   * database is let go of. Nothing is written after this.
+   */
+  private close(): void {
+    if (this.closed) return
+    this.flush()
+    this.closed = true
+    this.cancel()
+    // Writes already started finish first; the connection closes behind them.
+    const store = this.store
+    void this.chain.then(() => store?.close())
+  }
+
+  /**
+   * Keyed mode: the edits a crash or a closed tab left, if they belong to
+   * this very file (`file`: the bytes the host gave now). A record made
+   * from another version of the file is stale: it is dropped.
+   */
+  async recover(file: Uint8Array): Promise<Stored | null> {
+    const id = this.key
+    if (!id || !this.store) return null
+    const stored = await this.load(id)
+    if (!stored) return null
+    const origin = await sha256(file)
+    if (stored.meta.origin === origin && (stored.snapshot || stored.meta.unsaved)) return stored
+    await this.remove(id)
+    return null
   }
 
   /** Whether edits are being kept in the browser (so leaving loses nothing). */
@@ -122,6 +177,26 @@ export class Local {
     this.noted = false
     const now = Date.now()
     const store = this.store
+    if (this.key) {
+      // Nothing is written until the first edit: then the base and the snapshot.
+      const meta: Meta = o.restored
+        ? { ...o.restored.meta, openedAt: now }
+        : {
+            id: this.key,
+            name: o.name,
+            title: o.title,
+            openedAt: now,
+            editedAt: null,
+            savedAt: null,
+            unsaved: false,
+            hash: '',
+            size: o.odt.length,
+            ...(o.origin ? { origin: o.origin } : {}),
+          }
+      this.rec = { meta, base: o.odt, storedIsBase: !!o.restored }
+      this.set(store ? (o.restored ? 'stored' : 'idle') : 'off')
+      return
+    }
     if (o.restored) {
       const meta: Meta = { ...o.restored.meta, openedAt: now }
       if (o.handle) meta.handle = o.handle
@@ -187,7 +262,13 @@ export class Local {
 
   /** Write what is pending now (the tab is hidden, the page is going away, another document opens). */
   flush(): void {
-    if (this.dirty) this.snapshotNow()
+    if (!this.dirty) return
+    this.flushing = true
+    try {
+      this.snapshotNow()
+    } finally {
+      this.flushing = false
+    }
   }
 
   /**
@@ -226,6 +307,56 @@ export class Local {
     })
   }
 
+  /**
+   * Keyed mode: the core has just made `odt` (a save, which may not reach
+   * the host): if it adopted them as its baseline (`rebased`), the next
+   * snapshot belongs to them, whether the host takes the file or not.
+   */
+  rebase(odt: Uint8Array, rebased: boolean): void {
+    const rec = this.rec
+    if (!rec || !rebased) return
+    rec.base = odt
+    rec.storedIsBase = false
+  }
+
+  /**
+   * Keyed mode: the host has the saved file (`origin`: its SHA-256). Nothing
+   * is left to recover, so the record goes; a later edit writes a new one.
+   */
+  delivered(origin: string): void {
+    const rec = this.rec
+    const store = this.store
+    const id = this.key
+    if (!rec || !store || !id) return
+    this.cancel()
+    this.dirty = false
+    rec.storedIsBase = false
+    rec.meta = { ...rec.meta, origin, unsaved: false, savedAt: Date.now(), editedAt: null }
+    this.set('idle')
+    void this.run(() => store.remove(id))
+  }
+
+  /**
+   * Keyed mode: a save could not reach the host. The document as it was
+   * saved (the base, and edits since go on top as snapshots) is kept, so a
+   * crash now does not lose what the person has but the host does not.
+   */
+  undelivered(): void {
+    const rec = this.rec
+    const store = this.store
+    if (!rec || !store) return
+    const now = Date.now()
+    rec.storedIsBase = true
+    const snapshot = this.dirty && this.session.edited() ? this.session.snapshot() : null
+    this.dirty = false
+    rec.meta = { ...rec.meta, editedAt: now, unsaved: true, size: rec.base.length }
+    const meta = rec.meta
+    const base = rec.base
+    void this.run(() => store.put({ meta, odt: base, snapshot })).then((ok) => {
+      if (ok) this.set('stored')
+    })
+  }
+
   // ---------------------------------------------------------- internals
 
   private cancel(): void {
@@ -247,6 +378,7 @@ export class Local {
     this.cancel()
     const rec = this.rec
     const store = this.store
+    if (this.closed && !this.flushing) return
     if (!rec || !store || !this.dirty || !this.session.edited()) {
       this.dirty = false
       return
@@ -309,6 +441,7 @@ export class Local {
 
   private note(): void {
     this.noted = true
+    if (this.opts.disabled) return
     this.hooks.note('Browseren kan ikke gemme her. Gem filen, så ændringerne ikke går tabt.')
   }
 
