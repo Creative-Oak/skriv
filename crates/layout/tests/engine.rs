@@ -442,6 +442,8 @@ mod images {
             ord: 0,
             float: None,
             chip: false,
+            key: String::new(),
+            hidden: false,
             front: false,
         }
     }
@@ -1433,6 +1435,8 @@ mod split_and_wrap {
             ord: 0,
             float: None,
             chip: false,
+            key: String::new(),
+            hidden: false,
             front: false,
         });
         doc
@@ -1800,6 +1804,8 @@ mod floats {
             ord,
             float: Some(rule),
             chip: false,
+            key: String::new(),
+            hidden: false,
             front: false,
         }
     }
@@ -1928,6 +1934,40 @@ mod floats {
         for l in &pages.pages[1].lines {
             assert!(l.y + l.height <= im.y + 0.01, "{} over the picture", l.y);
         }
+    }
+
+    #[test]
+    fn hb_stands_above_the_footnotes_of_its_page() {
+        let mut doc = small(40, false);
+        let plain = lay(&doc);
+        let (b, room) = low_para(&doc, &plain);
+        para_mut(&mut doc, b).images.push(float(Float::Hb, 100.0, room + 30.0, 0));
+        // A footnote cited in a line of page 1.
+        let without = lay(&doc);
+        let line = without.pages[1].lines.first().expect("a line on page 1").clone();
+        doc.para_mut(line.para)
+            .expect("paragraph")
+            .notes
+            .push(skriv_layout::testdoc::note("n1", "1", line.range.start, 14));
+        let pages = lay(&doc);
+        let (pg, im) = images(&pages)[0].clone();
+        assert_eq!(pg, 1);
+        assert_eq!(im.float.unwrap().edge, FloatEdge::Bottom);
+        let rule = pages.pages[1].notes.rule.as_ref().expect("the notes of page 1");
+        assert!(
+            im.y + im.h <= rule.y + 0.01,
+            "the float ends at {} but the footnote rule is at {}",
+            im.y + im.h,
+            rule.y
+        );
+        // And no note line or text line is under it.
+        for l in pages.pages[1].notes.lines.iter() {
+            assert!(l.y >= im.y + im.h - 0.01 || l.y + l.height <= im.y + 0.01);
+        }
+        // Without notes it still stands on the body's foot.
+        let bottom = doc.page.body_top() + doc.page.body_height();
+        let (_, solo) = images(&without)[0].clone();
+        assert!((solo.y + solo.h - bottom).abs() < 0.01);
     }
 
     #[test]

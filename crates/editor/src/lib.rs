@@ -322,6 +322,9 @@ pub struct Editor {
     /// How often the document was derived in pieces ([`Editor::sync`]) and
     /// whole, since opening (diagnosis and tests).
     derivations: (usize, usize),
+    /// A second anchor of a picture was hidden or shown again outside the
+    /// paragraph the edit was in: the layout starts over (see `fix_dups`).
+    dups_flipped: bool,
     /// Compare every edit's result with a fresh derivation (see
     /// [`Editor::check_derived`]).
     #[cfg(debug_assertions)]
@@ -513,7 +516,8 @@ fn derive(
     let l = crdt.read();
     let places = Places::of(&l);
     let ex = codec::export(&l, base);
-    let (input, omitted) = from_model::build_with(&ex.doc, masters);
+    let (mut input, omitted) = from_model::build_with(&ex.doc, masters);
+    input.hide_duplicate_pictures();
     (places, ex.doc.styles, input, omitted)
 }
 
@@ -821,6 +825,7 @@ impl Editor {
             tops: Vec::new(),
             shell_omitted: Omissions::default(),
             derivations: (0, 0),
+            dups_flipped: false,
             note_sigs: HashMap::new(),
             notes_shifted: false,
             numbering,
@@ -2222,6 +2227,87 @@ impl Editor {
 
     /// Re-derive paragraph `flat` from the CRDT (after an edit inside it).
     fn rederive(&mut self, flat: usize) {
+        self.rederive_raw(flat);
+        self.fix_dups(Some(flat));
+    }
+
+    /// A picture anchored more than once counts once: the first anchor in
+    /// document order is the picture, the others are hidden until a local
+    /// edit takes them out (see `prune_dups`). Brings the hiding in line
+    /// with the document after a derivation. `own` is the paragraph the edit
+    /// was in: a change anywhere else needs the layout to start over.
+    fn fix_dups(&mut self, own: Option<usize>) {
+        for _ in 0..4 {
+            let (mut hide, mut show) = (Vec::new(), Vec::new());
+            let mut seen = HashSet::new();
+            for (flat, p) in self.input.paras().into_iter().enumerate() {
+                for (k, im) in p.images.iter().enumerate() {
+                    if im.key.is_empty() {
+                        continue;
+                    }
+                    let first = seen.insert(im.key.as_str());
+                    if first && im.hidden {
+                        show.push(flat);
+                    } else if !first && !im.hidden {
+                        hide.push((flat, k));
+                    }
+                }
+            }
+            if hide.is_empty() && show.is_empty() {
+                return;
+            }
+            if hide.iter().map(|h| h.0).chain(show.iter().copied()).any(|f| Some(f) != own) {
+                self.dups_flipped = true;
+            }
+            for (flat, k) in hide {
+                if let Some(im) = self.input.para_mut(flat).and_then(|p| p.images.get_mut(k)) {
+                    im.hide();
+                }
+            }
+            show.dedup();
+            for flat in show {
+                self.rederive_raw(flat);
+            }
+        }
+    }
+
+    /// Take the hidden second anchors out of the CRDT, in the edit that is
+    /// open (so undo brings them back, hidden again by the rule). The caret
+    /// follows the text.
+    fn prune_dups(&mut self, caret: &mut Pos) {
+        let mut hidden: Vec<(usize, usize)> = Vec::new();
+        for (flat, p) in self.input.paras().into_iter().enumerate() {
+            hidden.extend(p.images.iter().filter(|i| i.hidden).map(|i| (flat, i.at)));
+        }
+        if hidden.is_empty() {
+            return;
+        }
+        // Later characters first, so earlier offsets stay good.
+        hidden.sort_by(|a, b| b.cmp(a));
+        let mut flats = Vec::new();
+        for (flat, at) in hidden {
+            let Some((pid, map)) = self.para_at(flat) else { continue };
+            let pos = map.to_pos(at, true, Snap::Before);
+            let is_obj = self
+                .crdt
+                .para(&pid)
+                .is_some_and(|lp| lp.text().chars().nth(pos) == Some(skriv_crdt::logical::OBJ));
+            if is_obj && self.crdt.delete_text(&pid, pos, 1) {
+                if caret.0 == flat && caret.1 > at {
+                    caret.1 -= 1;
+                }
+                flats.push(flat);
+            }
+        }
+        flats.sort_unstable();
+        flats.dedup();
+        self.dups_flipped |= !flats.is_empty();
+        for flat in flats {
+            self.rederive_raw(flat);
+        }
+    }
+
+    fn rederive_raw(&mut self, flat: usize) {
         // A header's or footer's paragraph: the master pages are derived
         // again (the paragraph is on every page that has the header).
         if self.input.hf_at(flat).is_some() {
@@ -2518,10 +2604,17 @@ impl Editor {
             && let Some(hint) = self.resync(&touched.roots)
         {
             self.derivations.0 += 1;
-            return hint;
+            self.fix_dups(None);
+            return if std::mem::take(&mut self.dups_flipped) {
+                EditHint::Full
+            } else {
+                hint
+            };
         }
         self.derivations.1 += 1;
         self.rebuild();
+        self.fix_dups(None);
+        self.dups_flipped = false;
         EditHint::Full
     }
 
@@ -2775,6 +2868,16 @@ impl Editor {
         // events about them are settled.
         self.crdt.take_touched();
         self.notes_shifted = false;
+        let mut caret = caret;
+        // A local edit takes out the second anchors of pictures anchored twice.
+        if self.group.is_some() {
+            self.prune_dups(&mut caret);
+        }
+        let hint = if std::mem::take(&mut self.dups_flipped) {
+            EditHint::Full
+        } else {
+            hint
+        };
         // A note inserted, deleted or moved: the ones after it show new
         // numbers, so their pages are laid out again.
         let hint = if self.renumber_notes() {

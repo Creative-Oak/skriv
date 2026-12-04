@@ -1720,6 +1720,11 @@ impl Builder<'_> {
                 .get("text:anchor-page-number")
                 .and_then(|n| n.parse::<usize>().ok())
                 .and_then(|n| n.checked_sub(1)),
+            key: match f.attrs.get("skriv:id") {
+                Some(id) => id.to_owned(),
+                None => format!("{href}|{}", f.attrs.get("draw:name").unwrap_or("")),
+            },
+            hidden: false,
             href: href.to_owned(),
             alt: f.alt_text().unwrap_or("").to_owned(),
             ord: 0,

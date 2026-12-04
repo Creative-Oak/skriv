@@ -351,10 +351,31 @@ fn two_peers_moving_the_same_picture_converge() {
     }
     assert_eq!(texts(&a), texts(&b));
     assert_eq!(a.pages(), b.pages());
-    assert_eq!(a.save().unwrap().bytes, b.save().unwrap().bytes);
     // Loro has no move of text: both moves insert the picture and both remove
-    // the old one, so the two anchors that result are both there.
-    assert_eq!(a.input().paras()[f].images.len(), 2);
+    // the old one, so two anchors of one picture result. One counts: the
+    // first in document order. The other draws as nothing.
+    for ed in [&a, &b] {
+        let imgs = &ed.input().paras()[f].images;
+        assert_eq!(imgs.len(), 2, "both anchors are still in the text");
+        assert_eq!(imgs.iter().filter(|i| i.hidden).count(), 1);
+        assert_eq!(imgs.iter().filter(|i| !i.hidden).count(), 1);
+        assert!(!imgs[0].hidden && imgs[1].hidden, "the first anchor wins");
+        assert_eq!(all_images(ed).iter().filter(|(_, i)| i.w > 0.0).count(), 1, "one picture on the pages");
+    }
+    // The save has one picture, whichever peer saves (b still has both anchors).
+    let saved = b.save().unwrap();
+    assert_eq!(saved.content_xml.matches("<draw:frame").count(), 1);
+    // The next local edit takes the extra anchor out, and the peer follows.
+    let o = a.replace((f, 0), (f, 1), "x", 20.0);
+    assert!(o.ok, "{:?}", o.error);
+    assert_eq!(a.input().paras()[f].images.len(), 1);
+    for u in a.sync_take() {
+        b.sync_import(&u).unwrap();
+    }
+    assert_eq!(b.input().paras()[f].images.len(), 1);
+    assert_eq!(a.pages(), b.pages());
+    assert_eq!(all_images(&b).iter().filter(|(_, i)| i.w > 0.0).count(), 1);
+    assert_eq!(a.save().unwrap().bytes, b.save().unwrap().bytes);
     a.check_derived().unwrap();
     b.check_derived().unwrap();
 }

@@ -1861,6 +1861,14 @@ impl Paginator {
                 }
             }
             if !notes.is_empty() {
+                // The footnotes end at the foot of the body: a float put at
+                // the foot stands above them (the text was fitted with both).
+                let area = self.notes_extent(spec, &notes);
+                for im in &mut self.pages.pages[i].images {
+                    if im.float.is_some_and(|f| f.edge == FloatEdge::Bottom) {
+                        im.y -= area;
+                    }
+                }
                 self.pages.pages[i].notes = self.page_notes(spec, &notes);
             }
         }
@@ -2575,6 +2583,16 @@ impl Paginator {
                 y += it.bx.space_after;
             }
         }
+    }
+
+    /// The height the footnotes of a page take at its foot, with the room
+    /// above them for the rule.
+    fn notes_extent(&mut self, spec: &PageSpec, notes: &[NoteRef]) -> f32 {
+        let height: f32 = notes
+            .iter()
+            .map(|&(_, _, n)| self.note_height(n, spec.body_width()))
+            .sum();
+        height + NOTE_SEPARATOR
     }
 
     /// The footnotes of a page: the rule and the notes, ending at the

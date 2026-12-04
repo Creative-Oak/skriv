@@ -494,12 +494,37 @@ pub struct Img {
     /// Drawn over the text (`style:run-through="foreground"`), not under it.
     #[serde(default)]
     pub front: bool,
+    /// What names the picture across the document: the frame's `skriv:id`,
+    /// or (a picture of a file) its part and name. Two anchors with one key
+    /// are one picture (see [`Img::hide`]).
+    #[serde(default)]
+    pub key: String,
+    /// A second anchor of a picture that is anchored more than once (two
+    /// co-editors moved it at once): drawn as nothing.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl Img {
     /// The picture is one character of the paragraph's text, at `at`.
     pub fn in_text(&self) -> bool {
         self.anchor == ImgAnchor::AsChar || self.chip
+    }
+
+    /// Make this anchor draw as nothing: a zero-width character in the text
+    /// that takes no room and shows no picture. Its character stays in the
+    /// text, so offsets and the CRDT positions behind them do not move.
+    pub fn hide(&mut self) {
+        self.anchor = ImgAnchor::Para;
+        self.chip = true;
+        self.float = None;
+        self.reserve = false;
+        self.wrap = Wrap::RunThrough;
+        self.front = false;
+        self.w = 0.0;
+        self.h = 0.0;
+        self.margin = [0.0; 4];
+        self.hidden = true;
     }
 }
 
@@ -924,6 +949,33 @@ impl Block {
 }
 
 impl Doc {
+    /// A picture that has more than one anchor in the body (two co-editors
+    /// moved it at once) is the first anchor in document order: the later
+    /// ones are hidden (see [`Img::hide`]). Every peer computes the same.
+    pub fn hide_duplicate_pictures(&mut self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut any = false;
+        let mut one = |p: &mut Para| {
+            for i in &mut p.images {
+                if !i.key.is_empty() && !seen.insert(i.key.clone()) && !i.hidden {
+                    i.hide();
+                    any = true;
+                }
+            }
+        };
+        for b in &mut self.blocks {
+            match b {
+                Block::Para(p) => one(p),
+                Block::Table(t) => {
+                    for c in t.rows.iter_mut().flatten() {
+                        c.paras.iter_mut().for_each(&mut one);
+                    }
+                }
+            }
+        }
+        any
+    }
+
     /// The index of the page format with this name, if there is one.
     pub fn format_named(&self, name: Option<&str>) -> Option<usize> {
         let n = name?;

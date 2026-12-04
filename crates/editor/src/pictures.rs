@@ -452,6 +452,8 @@ impl Editor {
         } else {
             Placement::Inline
         };
+        // What names this picture across the document (and co-editors).
+        frame.attrs.set("skriv:id", skriv_model::NodeId::mint().0);
         self.place_frame(&mut frame, placement, (mw, w));
         let json = codec::object_json(&Inline::Frame(frame));
         self.begin(Kind::Structure, at, now);
@@ -988,6 +990,12 @@ impl Editor {
         for b in &mut doc.body {
             resolve_block(b, &seen, &mut wanted);
         }
+        // A picture anchored twice (two co-editors moved it at once) is
+        // saved once: the first anchor in document order.
+        let mut keys = std::collections::HashSet::new();
+        for b in &mut doc.body {
+            drop_duplicate_frames(b, &mut keys);
+        }
         let mut added = false;
         for e in wanted {
             let StyleEntry::Style(s) = &e else { continue };
@@ -1150,5 +1158,46 @@ fn standard_form(
             }
             (name, anchor, page, props)
         }
+    }
+}
+
+/// What names a picture frame across the document: its `skriv:id`, or (a
+/// picture of a file) its part and name. As `skriv_layout::input::Img::key`.
+fn frame_key(f: &Frame) -> Option<String> {
+    let href = f.children.iter().find_map(|c| match c {
+        FrameChild::Image(i) => i.href(),
+        _ => None,
+    })?;
+    Some(match f.attrs.get("skriv:id") {
+        Some(id) => id.to_owned(),
+        None => format!(
+            "{}|{}",
+            href.strip_prefix("./").unwrap_or(href),
+            f.attrs.get("draw:name").unwrap_or("")
+        ),
+    })
+}
+
+fn drop_duplicate_frames(b: &mut MBlock, seen: &mut std::collections::HashSet<String>) {
+    match b {
+        MBlock::Paragraph(p) => p.content.retain(|i| match i {
+            Inline::Frame(f) => frame_key(f).is_none_or(|k| seen.insert(k)),
+            _ => true,
+        }),
+        MBlock::List(l) => {
+            for c in &mut l.children {
+                if let ListChild::Item(i) = c {
+                    for b in &mut i.blocks {
+                        drop_duplicate_frames(b, seen);
+                    }
+                }
+            }
+        }
+        MBlock::Section(s) => {
+            for b in &mut s.blocks {
+                drop_duplicate_frames(b, seen);
+            }
+        }
+        _ => {}
     }
 }
