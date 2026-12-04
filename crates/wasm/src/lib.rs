@@ -1224,6 +1224,43 @@ mod tests {
         assert!(again.para_text(flat).starts_with("Hej "));
     }
 
+    /// Opening a reviewed Word file and typing in it must not accept the
+    /// reviewer's changes: they come back out of Gem as .docx.
+    #[test]
+    fn typing_in_a_reviewed_docx_keeps_its_tracked_changes() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docx/tests/fixtures/tracked-changes-two-authors.docx"
+        );
+        let summary: serde_json::Value =
+            serde_json::from_str(&s.open(std::fs::read(path).unwrap()).unwrap()).unwrap();
+        // The app lists them under "Ikke vist".
+        assert_eq!(summary["omitted"]["tracked_changes"], true, "{summary}");
+        let plain = (0..s.para_count())
+            .find(|f| s.para_text(*f).starts_with("Uændret"))
+            .unwrap();
+        let tracked = (0..s.para_count())
+            .find(|f| s.para_text(*f).starts_with("Kommunen"))
+            .unwrap();
+        for f in [plain, tracked] {
+            let out: serde_json::Value = serde_json::from_str(&s.insert(f, 0, "Nyt ", 0.0)).unwrap();
+            assert_eq!(out["ok"], true);
+        }
+        let docx = s.save_docx().unwrap();
+        let pkg = skriv_docx::pkg::Package::open(&docx).unwrap();
+        let d = pkg.get_str("word/document.xml").unwrap();
+        assert_eq!(d.matches("<w:ins ").count(), 3, "{d}");
+        assert_eq!(d.matches("<w:del ").count(), 3, "{d}");
+        assert!(d.contains("Nyt "));
+        assert!(d.contains("w:author=\"Anna Madsen\"") && d.contains("w:author=\"Bo Jensen\""));
+        // Reopened, still pending.
+        let mut again = session();
+        let summary: serde_json::Value =
+            serde_json::from_str(&again.open(docx).unwrap()).unwrap();
+        assert_eq!(summary["omitted"]["tracked_changes"], true);
+    }
+
     /// A note paragraph is a place the caret can be: its lines carry its
     /// flat index, each line's runs hold only that line's text (a long note
     /// wraps), `locate` says it is a note line, and a selection from the

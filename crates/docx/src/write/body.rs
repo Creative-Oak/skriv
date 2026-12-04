@@ -17,18 +17,37 @@ pub(crate) struct RunCtx {
     pub props: RunProps,
 }
 
+/// A tracked change from `text:tracked-changes`.
+#[derive(Clone)]
+pub(crate) struct Region {
+    pub kind: ChangeKind,
+    pub author: String,
+    pub date: Option<String>,
+    pub blocks: Vec<Block>,
+}
+
+/// An ODF date-time has no zone; Word's are UTC with a `Z`.
+fn word_date(d: &str) -> String {
+    let zoned = d.ends_with('Z')
+        || d.split_once('T').is_some_and(|(_, t)| t.contains('+') || t.contains('-'));
+    if zoned { d.to_owned() } else { format!("{d}Z") }
+}
+
 #[derive(Default)]
 struct RunAcc {
     xml: String,
     text: String,
+    /// The text is deleted text: `w:delText`.
+    del: bool,
 }
 
 impl RunAcc {
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
-            self.xml.push_str("<w:t xml:space=\"preserve\">");
+            let tag = if self.del { "w:delText" } else { "w:t" };
+            self.xml.push_str(&format!("<{tag} xml:space=\"preserve\">"));
             dom::esc_text(&self.text, &mut self.xml);
-            self.xml.push_str("</w:t>");
+            self.xml.push_str(&format!("</{tag}>"));
             self.text.clear();
         }
     }
@@ -183,9 +202,8 @@ impl W<'_> {
             Block::List(l) => self.list(l, 0, None, None, out)?,
             Block::Table(t) => self.table(t, out)?,
             Block::Section(s) => self.blocks(&s.blocks, out)?,
-            Block::TrackedChanges(_) => {
-                self.note("tracked changes: change records are not written; deleted text is gone and inserted text is plain")
-            }
+            // The records are written where their marks stand.
+            Block::TrackedChanges(_) => {}
             Block::Opaque(_) => self.note("unknown block elements are not written"),
         }
         Ok(())
@@ -326,6 +344,14 @@ impl W<'_> {
         if content.is_empty() {
             return;
         }
+        let ins = if self.in_del {
+            None
+        } else {
+            self.active_ins.last().and_then(|id| self.regions.get(id)).cloned()
+        };
+        if let Some(r) = &ins {
+            out.push_str(&self.change_open("w:ins", r));
+        }
         out.push_str("<w:r>");
         let mut o = Out::new();
         rs.props.write_children(rs.rstyle.as_deref(), &mut o);
@@ -336,10 +362,85 @@ impl W<'_> {
         }
         out.push_str(content);
         out.push_str("</w:r>");
+        if ins.is_some() {
+            out.push_str("</w:ins>");
+        }
+    }
+
+    /// The opening tag of a `w:ins` or `w:del` with a fresh id.
+    fn change_open(&mut self, tag: &str, r: &Region) -> String {
+        // Clear of the ids bookmarks and comments use.
+        let id = 100_000 + self.next_change;
+        self.next_change += 1;
+        let mut s = format!("<{tag} w:id=\"{id}\" w:author=\"{}\"", dom::attr(&r.author));
+        if let Some(d) = &r.date {
+            s.push_str(&format!(" w:date=\"{}\"", dom::attr(&word_date(d))));
+        }
+        s.push('>');
+        s
+    }
+
+    pub(super) fn collect_regions(&mut self, v: &[Block]) {
+        for b in v {
+            match b {
+                Block::TrackedChanges(t) => {
+                    for c in &t.children {
+                        let RegionChild::Region(r) = c else { continue };
+                        let Some(id) = r.change_id() else { continue };
+                        if r.change.kind == ChangeKind::FormatChange {
+                            self.note("tracked changes: formatting changes are not written");
+                            continue;
+                        }
+                        self.regions.insert(
+                            id.to_owned(),
+                            Region {
+                                kind: r.change.kind,
+                                author: r.change.info.author.clone().unwrap_or_else(|| "Unknown".into()),
+                                date: r.change.info.date.clone(),
+                                blocks: r.change.blocks.clone(),
+                            },
+                        );
+                    }
+                }
+                Block::Section(s) => self.collect_regions(&s.blocks),
+                _ => {}
+            }
+        }
+    }
+
+    fn change_mark(&mut self, m: &Mark, rs: &RunCtx, out: &mut String) {
+        let Some(id) = m.mark_name() else { return };
+        let Some(r) = self.regions.get(id).cloned() else { return };
+        match (r.kind, m.kind) {
+            (ChangeKind::Insertion, MarkKind::Start) => self.active_ins.push(id.to_owned()),
+            (ChangeKind::Insertion, MarkKind::End) => self.active_ins.retain(|x| x != id),
+            (ChangeKind::Deletion, MarkKind::Point | MarkKind::Start) => {
+                let saved = std::mem::replace(&mut self.in_del, true);
+                let mut inner = String::new();
+                for (k, b) in r.blocks.iter().enumerate() {
+                    if let Block::Paragraph(p) = b {
+                        if k > 0 {
+                            inner.push_str("<w:r><w:br/></w:r>");
+                        }
+                        self.inlines(&p.content, rs, &mut inner);
+                    }
+                }
+                self.in_del = saved;
+                if !inner.is_empty() {
+                    out.push_str(&self.change_open("w:del", &r));
+                    out.push_str(&inner);
+                    out.push_str("</w:del>");
+                }
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn inlines(&mut self, v: &[Inline], rs: &RunCtx, out: &mut String) {
-        let mut acc = RunAcc::default();
+        let mut acc = RunAcc {
+            del: self.in_del,
+            ..Default::default()
+        };
         macro_rules! flush {
             () => {{
                 let x = acc.take();
@@ -462,7 +563,11 @@ impl W<'_> {
                         self.run(rs, &x, out);
                     }
                 }
-                Inline::ChangeMark(_) | Inline::Opaque(_) => {}
+                Inline::ChangeMark(m) => {
+                    flush!();
+                    self.change_mark(m, rs, out);
+                }
+                Inline::Opaque(_) => {}
             }
         }
         flush!();

@@ -71,6 +71,8 @@ pub(crate) struct Ctx {
     /// The sections of the body: master page name for each, in order.
     pub sections: Vec<page::Section>,
     pub next_section: usize,
+    /// `text:changed-region`s of the tracked changes met so far.
+    pub changes: Vec<String>,
 }
 
 impl Ctx {
@@ -268,6 +270,7 @@ pub fn docx_to_odt(bytes: &[u8]) -> Result<Converted, Error> {
         even_odd,
         sections: Vec::new(),
         next_section: 0,
+        changes: Vec::new(),
     };
 
     // The sections first: a paragraph that ends one names the page style
@@ -330,6 +333,13 @@ pub fn docx_to_odt(bytes: &[u8]) -> Result<Converted, Error> {
         content.push_str(x);
     }
     content.push_str("</office:automatic-styles><office:body><office:text>");
+    if !cx.changes.is_empty() {
+        content.push_str("<text:tracked-changes>");
+        for r in &cx.changes {
+            content.push_str(r);
+        }
+        content.push_str("</text:tracked-changes>");
+    }
     content.push_str(&text);
     content.push_str("</office:text></office:body></office:document-content>");
 

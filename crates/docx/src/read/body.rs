@@ -116,6 +116,24 @@ fn split_segments(items: Vec<Item>, taken: bool) -> (Vec<Vec<Item>>, Vec<bool>, 
     (segs, before, pending)
 }
 
+/// `office:change-info` from a `w:ins` / `w:del`'s author and date.
+fn change_info(c: &Node) -> String {
+    let mut o = Out::new();
+    o.start("office:change-info", &[]);
+    if let Some(a) = c.attr("w:author") {
+        o.start("dc:creator", &[]);
+        o.text(a);
+        o.end("dc:creator");
+    }
+    if let Some(d) = c.attr("w:date") {
+        o.start("dc:date", &[]);
+        o.text(d.trim_end_matches('Z'));
+        o.end("dc:date");
+    }
+    o.end("office:change-info");
+    o.s
+}
+
 fn instr_kind(instr: &str) -> &str {
     instr.split_whitespace().next().unwrap_or("")
 }
@@ -289,6 +307,14 @@ impl Ctx {
             props.ind_first = Some(eff_first.unwrap_or(lf) - lf);
         }
 
+        if let Some(pp) = ppr {
+            if pp.child("w:pPrChange").is_some() {
+                self.note("tracked changes: formatting changes are not tracked; the formatting is shown as it stands");
+            }
+            if pp.child("w:rPr").is_some_and(|r| r.child("w:ins").is_some() || r.child("w:del").is_some()) {
+                self.note("tracked changes: inserted or deleted paragraph marks are not tracked");
+            }
+        }
         st.prev_space = true;
         let mut items: Vec<Item> = Vec::new();
         let rbase = run_base;
@@ -361,6 +387,10 @@ impl Ctx {
 
     // ------------------------------------------------------ paragraph content
 
+    fn change_id(&mut self) -> String {
+        format!("ct{}", self.next("ct"))
+    }
+
     fn run_style(&mut self, rpr: Option<&Node>, base: &RunProps) -> Option<String> {
         let rstyle = rpr
             .and_then(|r| r.child_val("w:rStyle"))
@@ -429,9 +459,43 @@ impl Ctx {
                         _ => self.items(st, c, items, base),
                     }
                 }
+                "w:ins" | "w:moveTo" if self.scope == 0 => {
+                    let mut inner = Vec::new();
+                    self.items(st, c, &mut inner, base);
+                    if inner.is_empty() {
+                        continue;
+                    }
+                    let id = self.change_id();
+                    let info = change_info(c);
+                    self.changes.push(format!(
+                        "<text:changed-region text:id=\"{id}\" xml:id=\"{id}\"><text:insertion>{info}</text:insertion></text:changed-region>"
+                    ));
+                    items.push(Item::Raw(format!("<text:change-start text:change-id=\"{id}\"/>")));
+                    items.extend(inner);
+                    items.push(Item::Raw(format!("<text:change-end text:change-id=\"{id}\"/>")));
+                }
+                "w:del" | "w:moveFrom" if self.scope == 0 => {
+                    // The deleted text lives inside the change record, as
+                    // ODF has it; the flow keeps a point mark where it was.
+                    let saved = st.prev_space;
+                    st.prev_space = true;
+                    let mut inner = Vec::new();
+                    self.items(st, c, &mut inner, base);
+                    st.prev_space = saved;
+                    if inner.is_empty() {
+                        continue;
+                    }
+                    let id = self.change_id();
+                    let info = change_info(c);
+                    let body = coalesce(inner);
+                    self.changes.push(format!(
+                        "<text:changed-region text:id=\"{id}\" xml:id=\"{id}\"><text:deletion>{info}<text:p>{body}</text:p></text:deletion></text:changed-region>"
+                    ));
+                    items.push(Item::Raw(format!("<text:change text:change-id=\"{id}\"/>")));
+                }
                 "w:ins" | "w:moveTo" | "w:smartTag" | "w:customXml" | "w:sdtContent" => {
                     if c.name == "w:ins" {
-                        self.note("tracked changes: insertions are shown as ordinary text");
+                        self.note("tracked changes: insertions in headers and footers are shown as ordinary text");
                     }
                     self.items(st, c, items, base)
                 }
@@ -441,7 +505,7 @@ impl Ctx {
                     }
                 }
                 "w:del" | "w:moveFrom" => {
-                    self.note("tracked changes: deletions are dropped");
+                    self.note("tracked changes: deletions in headers and footers are dropped");
                 }
                 "w:bookmarkStart" => {
                     if let (Some(id), Some(name)) = (c.attr("w:id"), c.attr("w:name"))
@@ -569,6 +633,9 @@ impl Ctx {
     }
 
     fn run(&mut self, st: &mut St, r: &Node, items: &mut Vec<Item>, base: &RunProps) {
+        if r.child("w:rPr").is_some_and(|x| x.child("w:rPrChange").is_some()) {
+            self.note("tracked changes: formatting changes are not tracked; the formatting is shown as it stands");
+        }
         let style = self.run_style(r.child("w:rPr"), base);
         let mut buf = String::new();
         macro_rules! flush {
@@ -580,7 +647,7 @@ impl Ctx {
         }
         for c in &r.children {
             match c.name.as_str() {
-                "w:t" => {
+                "w:t" | "w:delText" => {
                     if !Self::hidden(st) {
                         let t = c.all_text();
                         self.text(st, &t, &mut buf);

@@ -201,9 +201,40 @@ fn inline_sig(doc: &Document, v: &[Inline], o: &mut String) {
                     f.alt_text()
                 ));
             }
-            Inline::ChangeMark(_) | Inline::Opaque(_) => {}
+            Inline::ChangeMark(m) => {
+                o.push_str(&format!("<chg {:?} {}>", m.kind, region_sig(doc, m.mark_name().unwrap_or(""))))
+            }
+            Inline::Opaque(_) => {}
         }
     }
+}
+
+/// A tracked change by what it is, not by the id the producer gave it.
+pub fn region_sig(doc: &Document, id: &str) -> String {
+    for b in &doc.body {
+        if let Block::TrackedChanges(t) = b {
+            for c in &t.children {
+                if let RegionChild::Region(r) = c
+                    && r.change_id() == Some(id)
+                {
+                    let mut text = String::new();
+                    for b in &r.change.blocks {
+                        if let Block::Paragraph(p) = b {
+                            text.push_str(&p.plain_text());
+                        }
+                    }
+                    return format!(
+                        "{:?} by {} on {} [{}]",
+                        r.change.kind,
+                        r.change.info.author.as_deref().unwrap_or(""),
+                        r.change.info.date.as_deref().unwrap_or(""),
+                        text
+                    );
+                }
+            }
+        }
+    }
+    format!("unknown({id})")
 }
 
 fn blocks_sig(doc: &Document, v: &[Block], o: &mut String) {

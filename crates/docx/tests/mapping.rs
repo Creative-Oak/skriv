@@ -287,13 +287,30 @@ fn sections_headers_footers_and_page_setup() {
 }
 
 #[test]
-fn tracked_changes_are_accepted_and_reported() {
-    let body = p("<w:r><w:t xml:space=\"preserve\">Før </w:t></w:r><w:ins w:id=\"1\" w:author=\"A\" w:date=\"2024-01-01T00:00:00Z\"><w:r><w:t>ind</w:t></w:r></w:ins><w:del w:id=\"2\" w:author=\"A\" w:date=\"2024-01-01T00:00:00Z\"><w:r><w:delText>ud</w:delText></w:r></w:del><w:r><w:t xml:space=\"preserve\"> efter</w:t></w:r>");
+fn tracked_changes_become_odf_change_records_and_are_not_accepted() {
+    let body = p("<w:r><w:t xml:space=\"preserve\">Før </w:t></w:r><w:ins w:id=\"1\" w:author=\"A\" w:date=\"2024-01-01T00:00:00Z\"><w:r><w:t>ind</w:t></w:r></w:ins><w:del w:id=\"2\" w:author=\"B\" w:date=\"2024-01-02T10:00:00Z\"><w:r><w:delText>ud</w:delText></w:r></w:del><w:r><w:t xml:space=\"preserve\"> efter</w:t></w:r>");
     let bytes = docx(&body, HEADINGS, &[], &[]);
     let c = docx_to_odt(&bytes).unwrap();
-    assert!(c.notes.iter().any(|n| n.contains("tracked changes")), "{:?}", c.notes);
+    assert!(c.notes.is_empty(), "{:?}", c.notes);
     let m = model(&bytes);
+    // The deleted text is in the record, not in the flow.
     assert_eq!(paras(&m.doc.body)[0].plain_text(), "Før ind efter");
+    let regions: Vec<_> = m
+        .doc
+        .body
+        .iter()
+        .filter_map(|b| if let Block::TrackedChanges(t) = b { Some(t) } else { None })
+        .flat_map(|t| t.children.iter())
+        .filter_map(|c| if let RegionChild::Region(r) = c { Some(r) } else { None })
+        .collect();
+    assert_eq!(regions.len(), 2);
+    assert_eq!(regions[0].change.kind, ChangeKind::Insertion);
+    assert_eq!(regions[0].change.info.author.as_deref(), Some("A"));
+    assert_eq!(regions[0].change.info.date.as_deref(), Some("2024-01-01T00:00:00"));
+    assert_eq!(regions[1].change.kind, ChangeKind::Deletion);
+    assert_eq!(regions[1].change.info.author.as_deref(), Some("B"));
+    let Block::Paragraph(del) = &regions[1].change.blocks[0] else { panic!() };
+    assert_eq!(del.plain_text(), "ud");
 }
 
 #[test]

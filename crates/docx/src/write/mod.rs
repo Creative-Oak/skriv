@@ -85,6 +85,13 @@ pub(crate) struct W<'a> {
     pub note_ref_run: Option<String>,
     pub pending_break: bool,
     pub sect_cache: HashMap<String, String>,
+    /// The tracked changes the document carries, by the id its marks use.
+    pub regions: HashMap<String, body::Region>,
+    /// Insertions whose range is open: runs written now belong to them.
+    pub active_ins: Vec<String>,
+    /// Writing the text of a deletion.
+    pub in_del: bool,
+    pub next_change: u32,
 }
 
 pub fn odt_to_docx(odt_bytes: &[u8], original: Option<&[u8]>) -> Result<Vec<u8>, Error> {
@@ -128,6 +135,10 @@ pub fn odt_to_docx(odt_bytes: &[u8], original: Option<&[u8]>) -> Result<Vec<u8>,
         note_ref_run: None,
         pending_break: false,
         sect_cache: HashMap::new(),
+        regions: HashMap::new(),
+        active_ins: Vec::new(),
+        in_del: false,
+        next_change: 0,
     };
     w.assemble()
 }
@@ -288,6 +299,7 @@ impl W<'_> {
         let mut seen = BTreeSet::new();
         ends(&doc.body, &mut seen);
         self.ends_seen = seen;
+        self.collect_regions(&doc.body);
 
         // The body, then the sections' own parts.
         let main_rels_start = self.main_rels_start();
