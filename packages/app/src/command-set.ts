@@ -1035,6 +1035,64 @@ export const COMMANDS: CommandDef[] = [
     },
   },
   {
+    id: 'crop',
+    da: 'Beskær',
+    en: 'Crop',
+    synonyms: ['beskæring', 'trim', 'klip billede', 'crop picture'],
+    group: 'insert',
+    edits: true,
+    enabled: (ctx) => {
+      const look = ctx.ed?.pictureLookState()
+      if (!look) return NEEDS_PICTURE
+      return look.turned ? 'Sæt rotationen til 0° for at beskære' : true
+    },
+    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('crop')),
+  },
+  {
+    id: 'reset-crop',
+    da: 'Nulstil beskæring',
+    en: 'Reset crop',
+    synonyms: ['fjern beskæring', 'uncrop', 'undo crop'],
+    group: 'insert',
+    edits: true,
+    enabled: (ctx) => {
+      const look = ctx.ed?.pictureLookState()
+      if (!look) return NEEDS_PICTURE
+      return look.cropped ? true : 'Billedet er ikke beskåret'
+    },
+    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('reset-crop')),
+  },
+  {
+    id: 'rotate-left',
+    da: 'Rotér 90° til venstre',
+    en: 'Rotate 90° left',
+    synonyms: ['drej', 'vend', 'rotate', 'counterclockwise', 'mod uret'],
+    group: 'insert',
+    edits: true,
+    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
+    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('rotate-left')),
+  },
+  {
+    id: 'rotate-right',
+    da: 'Rotér 90° til højre',
+    en: 'Rotate 90° right',
+    synonyms: ['drej', 'vend', 'rotate', 'clockwise', 'med uret'],
+    group: 'insert',
+    edits: true,
+    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
+    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('rotate-right')),
+  },
+  {
+    id: 'rotation',
+    da: 'Rotation…',
+    en: 'Rotation',
+    synonyms: ['vinkel', 'grader', 'angle', 'degrees', 'rotér billede'],
+    group: 'insert',
+    edits: true,
+    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
+    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('rotation')),
+  },
+  {
     id: 'picture-placement',
     da: 'Billedplacering',
     en: 'Picture placement',

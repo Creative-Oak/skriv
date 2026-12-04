@@ -2537,6 +2537,7 @@ button:disabled {
   min-width: 64px;
   color: var(--sk-ink);
   font-weight: 500;
+}
 
 /* Crop mode: the whole picture with a window on the part that stays, and a
    handle on each edge of the window. In the document (not the hidden overlay),

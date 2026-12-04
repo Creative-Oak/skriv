@@ -27,6 +27,7 @@ function ctx(over: Partial<Ctx> = {}, open = true): Ctx {
         inHeaderFooter: () => false,
         head: [0, 0],
         selectedPicture: () => null,
+        pictureLookState: () => null,
         state: () => ({}),
         paraValues: () => null,
         language: () => ({ direct: false, mixed: false, lang: null }),
@@ -279,5 +280,40 @@ describe('arguments', () => {
 
   it('are not a thing for a command without a parameter', () => {
     expect(resolveArg(get('toc'), c, 'x')).toBeNull()
+  })
+})
+
+describe('picture commands', () => {
+  const c = ctx()
+  it('crop and rotate are registered in the palette group and wait for a picture', () => {
+    for (const id of ['crop', 'reset-crop', 'rotate-left', 'rotate-right', 'rotation']) {
+      const cmd = registry.get(id)
+      expect(cmd, id).toBeDefined()
+      expect(cmd?.enabled(c), id).toBe('Markér et billede først')
+      expect(cmd?.enabled(ctx({ readOnly: true })), id).toBe(READ_ONLY)
+    }
+  })
+
+  it('are found by their Danish and English names', () => {
+    expect(registry.search('beskær', c)[0]?.id).toBe('crop')
+    expect(registry.search('rotate left', c)[0]?.id).toBe('rotate-left')
+    expect(registry.search('rotér højre', c)[0]?.id).toBe('rotate-right')
+  })
+
+  it('crop is off while the picture is turned, reset only when it is cropped', () => {
+    const look = (cropped: boolean, turned: boolean) =>
+      ctx({
+        ed: {
+          ...(c.ed as object),
+          selectedPicture: () => ({}),
+          pictureLookState: () => ({ cropped, turned }),
+        } as unknown as Editing,
+      })
+    expect(registry.get('crop')?.enabled(look(false, true))).toContain('rotationen til 0°')
+    expect(registry.get('crop')?.enabled(look(false, false))).toBe(true)
+    expect(registry.get('reset-crop')?.enabled(look(false, false))).toBe(
+      'Billedet er ikke beskåret',
+    )
+    expect(registry.get('reset-crop')?.enabled(look(true, false))).toBe(true)
   })
 })

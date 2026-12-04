@@ -10,6 +10,7 @@
 import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { type App, expect, MOD, test } from './fixtures'
+import { FILE, insertFile } from './pics'
 
 const LETTER = 'danish-municipal-letter.odt'
 const TABLES = 'tables-widths-merged.odt'
@@ -225,6 +226,61 @@ test.describe('the palette: commands', () => {
     const hit = await app.paletteHit('Slet række')
     await expect(hit).not.toHaveAttribute('aria-disabled', 'true')
     await page.keyboard.press('Escape')
+  })
+})
+
+test.describe('the picture commands in the palette', () => {
+  const BODY = 3
+  const rotation = (page: Page) =>
+    page.evaluate(
+      (f) =>
+        (
+          window.skriv as unknown as {
+            doc: { pictureLook(f: number, o: number): { rotation: number } }
+          }
+        ).doc.pictureLook(f, 0).rotation,
+      BODY,
+    )
+
+  test('Beskær, Nulstil beskæring and the rotations are off with no picture selected', async ({
+    app,
+    page,
+  }) => {
+    await atSign(app)
+    for (const name of ['Beskær', 'Nulstil beskæring', 'Rotér 90° til venstre', 'Rotation']) {
+      const hit = await app.paletteHit(name)
+      await expect(hit, name).toHaveAttribute('aria-disabled', 'true')
+      await expect(hit, name).toContainText('Markér et billede først')
+      await page.keyboard.press('Escape')
+    }
+  })
+
+  test('with a picture selected: rotate right by palette, one undo step; reset crop is off until cropped', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await app.select([BODY, 10])
+    await insertFile(page, FILE, 'Et billede')
+    const img = page.locator('#doc .flow img, #doc .page-images img').first()
+    await expect(img).toBeVisible()
+    const b = await img.boundingBox()
+    if (!b) throw new Error('not drawn')
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+    await expect(page.locator('.pic-bar')).toBeVisible()
+    const reset = await app.paletteHit('Nulstil beskæring')
+    await expect(reset).toHaveAttribute('aria-disabled', 'true')
+    await expect(reset).toContainText('ikke beskåret')
+    await page.keyboard.press('Escape')
+    await app.command('Rotér 90° til højre')
+    await expect.poll(() => rotation(page)).toBe(90)
+    // Turned: Beskær waits until it is not.
+    const crop = await app.paletteHit('Beskær')
+    await expect(crop).toHaveAttribute('aria-disabled', 'true')
+    await expect(crop).toContainText('rotationen til 0°')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => rotation(page)).toBe(0)
   })
 })
 

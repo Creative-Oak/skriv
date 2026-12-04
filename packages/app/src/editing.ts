@@ -518,6 +518,14 @@ export class Editing {
     }
   }
 
+  /** Whether the selected picture is cropped or turned (null: no picture is selected). */
+  pictureLookState(): { cropped: boolean; turned: boolean } | null {
+    const pic = this.selectedPicture()
+    if (!pic) return null
+    const { cropped, turned } = this.pictureState(pic)
+    return { cropped, turned }
+  }
+
   /** Crop, reset the crop, turn: the picture menu's other entries. One undo step each. */
   pictureAction(a: PictureAction): void {
     const pic = this.selectedPicture()
