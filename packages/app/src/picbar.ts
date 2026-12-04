@@ -103,7 +103,7 @@ export class PictureBar {
       else this.closeMenu(true)
     })
     this.cropButton.type = 'button'
-    this.cropButton.className = 'pic-place pic-crop'
+    this.cropButton.className = 'pic-crop'
     this.cropButton.textContent = 'Beskær'
     this.cropButton.addEventListener('pointerdown', (e) => e.stopPropagation())
     this.cropButton.addEventListener('click', () => {

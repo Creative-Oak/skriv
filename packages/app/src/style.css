@@ -2288,7 +2288,8 @@ button:disabled {
 .pic-bar[hidden] {
   display: none;
 }
-.pic-place {
+.pic-place,
+.pic-crop {
   min-height: 28px;
   padding: 2px 10px;
   border: 0;
@@ -2300,7 +2301,9 @@ button:disabled {
   cursor: pointer;
 }
 .pic-place:hover,
+.pic-crop:hover,
 .pic-place:focus-visible,
+.pic-crop:focus-visible,
 .pic-place[aria-expanded="true"] {
   background: var(--sk-sunken);
 }

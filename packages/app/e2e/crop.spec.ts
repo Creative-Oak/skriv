@@ -43,7 +43,7 @@ async function withPicture(app: App): Promise<void> {
 }
 
 const menu = async (page: Page, label: string) => {
-  await page.locator('.pic-bar .pic-place').first().click()
+  await page.locator('.pic-bar .pic-place').click()
   await page.locator('.pic-menu').getByRole('menuitem', { name: label, exact: true }).click()
 }
 
@@ -125,7 +125,7 @@ test.describe('crop', () => {
 
   test('"Nulstil beskæring" is off while nothing is cropped', async ({ app, page }) => {
     await withPicture(app)
-    await page.locator('.pic-bar .pic-place').first().click()
+    await page.locator('.pic-bar .pic-place').click()
     await expect(
       page.locator('.pic-menu').getByRole('menuitem', { name: 'Nulstil beskæring' }),
     ).toBeDisabled()
