@@ -26,7 +26,10 @@ fn main() {
                 .collect();
             let (a, b, c) = (body[0], body[1], body[2]);
             assert!(ed.set_language((a, 0), (a, 0), LangChoice::English, 0.0).ok);
-            assert!(ed.set_language((b, 0), (b, 5), LangChoice::English, 5000.0).ok);
+            assert!(
+                ed.set_language((b, 0), (b, 5), LangChoice::English, 5000.0)
+                    .ok
+            );
             assert!(ed.set_language((c, 0), (c, 0), LangChoice::None, 9000.0).ok);
             std::fs::write(&args[3], ed.save().expect("saves").bytes).expect("writable");
             println!("paragraphs {a} (en), {b} chars 0..5 (en), {c} (zxx)");
