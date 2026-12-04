@@ -37,8 +37,9 @@ test.describe('text boxes and shapes', () => {
     await app.open(FILE)
     await page.keyboard.press('Control+f')
     await page.locator('#find-q').fill('findable')
-    await expect(page.locator('#find-count')).toContainText('1 i tekstbokse')
-    await expect(page.locator('#doc .find-hit.hf')).not.toHaveCount(0)
+    // The box's text is in the flat paragraphs now: Find steps into it like any text.
+    await expect(page.locator('#find-count')).toContainText('1 af 1')
+    await expect(page.locator('#doc .find-hit')).not.toHaveCount(0)
   })
 
   test('a screen reader reaches the box text where the box sits in its paragraph', async ({
@@ -47,7 +48,7 @@ test.describe('text boxes and shapes', () => {
   }) => {
     await app.open(FILE)
     const p = page.locator('#doc .flow p').first()
-    await expect(p.locator('.shape-box[role="group"]')).toHaveAccessibleName('Tekstboks')
+    await expect(p.locator('.shape-box[role="group"]')).toHaveAccessibleName('Tekstboks 1')
     // The shapes without text are pictures with a name; the box comes inside the paragraph.
     await expect(page.locator('#doc .shape-box[role="img"]').first()).toHaveAccessibleName(
       'Tegning',
