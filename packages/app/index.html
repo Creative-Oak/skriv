@@ -106,16 +106,20 @@
             </button>
             <label class="find-opt"><input type="checkbox" id="find-case" /> <span>Forskel på store og små bogstaver</span></label>
             <label class="find-opt"><input type="checkbox" id="find-word" /> <span>Hele ord</span></label>
+            <label class="find-opt"><input type="checkbox" id="find-regex" /> <span>Regulære udtryk</span></label>
             <span class="grow"></span>
             <button type="button" class="find-icon" id="find-close" aria-label="Luk søgning" title="Luk (Esc)">
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
             </button>
           </div>
+          <p class="find-error" id="find-q-error" hidden></p>
           <div class="find-row" id="find-replace-row" hidden>
             <input type="text" class="find-input" id="find-r" aria-label="Erstat med" placeholder="Erstat med" autocomplete="off" autocapitalize="off" spellcheck="false" />
             <button type="button" class="find-btn" id="find-replace-one">Erstat</button>
             <button type="button" class="find-btn" id="find-replace-all">Erstat alle</button>
+            <span class="find-note" id="find-hf-note" hidden>Sidehoveder og -fødder erstattes ikke endnu</span>
           </div>
+          <p class="find-error" id="find-r-error" hidden></p>
         </search>
         <main class="scroller" id="scroller" aria-label="Dokument" data-region="document">
           <section class="welcome" id="welcome" aria-labelledby="welcome-h">

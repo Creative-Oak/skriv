@@ -323,3 +323,9 @@ No pushing or GitHub repo creation unless asked.
     (skriv to skriv) and saved ODT; the "Afsnit…" dialog and Formatér / Indsæt
     items. LibreOffice reads the saved properties back (m3-formatting).
   - Tab in body text now types a tab; F6 and Shift+Tab leave the text.
+- 2026-12-04: Find and replace (m9) gains regular expressions (JavaScript
+  `RegExp`, `$1`/`${name}`/`$$`, invalid and runaway patterns refused in
+  Danish), search in footnotes and endnotes (replace works there, one undo
+  step; reading order: a footnote after the paragraph citing it), and
+  matches in headers and footers (counted once, highlighted where drawn, not
+  replaced yet). +2.8 KB gzipped wasm.

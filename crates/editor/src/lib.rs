@@ -907,26 +907,52 @@ impl Editor {
     /// overlap an earlier one are skipped; the caret goes after the last
     /// replacement made.
     pub fn replace_all(&mut self, ranges: &[(Pos, Pos)], text: &str, now: f64) -> Replaced {
+        let items: Vec<_> = ranges.iter().map(|&(a, b)| (a, b, 0)).collect();
+        self.replace_with(&items, &[text], now)
+    }
+
+    /// As [`Editor::replace_all`], with a replacement of its own for each
+    /// range (regular-expression replacement: `$1` and the like): `each`
+    /// holds one text per range, in the order of `ranges`. Still one undo
+    /// step and one derivation.
+    pub fn replace_each(&mut self, ranges: &[(Pos, Pos)], each: &[&str], now: f64) -> Replaced {
+        if each.len() != ranges.len() {
+            return Replaced {
+                outcome: self.refuse("can't replace this"),
+                replaced: 0,
+                skipped: ranges.len(),
+            };
+        }
+        let items: Vec<_> = ranges
+            .iter()
+            .enumerate()
+            .map(|(i, &(a, b))| (a, b, i))
+            .collect();
+        self.replace_with(&items, each, now)
+    }
+
+    /// Ranges with the index of their text in `texts`.
+    fn replace_with(&mut self, ranges: &[(Pos, Pos, usize)], texts: &[&str], now: f64) -> Replaced {
         let fail = |ed: &Editor, why: &str| Replaced {
             outcome: ed.refuse(why),
             replaced: 0,
             skipped: ranges.len(),
         };
-        if text.chars().any(char::is_control) {
+        if texts.iter().any(|t| t.chars().any(char::is_control)) {
             return fail(self, "can't replace this");
         }
-        let mut sorted: Vec<(Pos, Pos)> = ranges
+        let mut sorted: Vec<(Pos, Pos, usize)> = ranges
             .iter()
-            .map(|&(a, b)| if a <= b { (a, b) } else { (b, a) })
-            .filter(|(a, b)| a.0 == b.0 && a != b)
+            .map(|&(a, b, k)| if a <= b { (a, b, k) } else { (b, a, k) })
+            .filter(|(a, b, _)| a.0 == b.0 && a != b)
             .collect();
         sorted.sort_unstable();
-        // Per paragraph: its ranges in CRDT positions.
-        type Plan = (usize, String, Vec<(usize, usize)>);
+        // Per paragraph: its ranges in CRDT positions, with their texts.
+        type Plan = (usize, String, Vec<(usize, usize, usize)>);
         let mut plans: Vec<Plan> = Vec::new();
         let mut last_end: Option<Pos> = None;
         let mut done = 0;
-        for (a, b) in sorted {
+        for (a, b, k) in sorted {
             if last_end.is_some_and(|l| a < l) {
                 continue;
             }
@@ -947,7 +973,7 @@ impl Editor {
             if e <= s {
                 continue;
             }
-            plan.2.push((s, e));
+            plan.2.push((s, e, k));
             last_end = Some(b);
             done += 1;
         }
@@ -957,10 +983,18 @@ impl Editor {
         }
         let first = plans.first().map_or((0, 0), |p| (p.0, p.2[0].0));
         self.begin(Kind::Structure, first, now);
-        let n = text.chars().count();
         // Back to front, so positions that are still to come stay valid.
         for (_, pid, rs) in plans.iter().rev() {
-            if !self.crdt.replace_ranges(pid, rs, text) {
+            let ok = if texts.len() == 1 {
+                // One text for all: one call per paragraph.
+                let spans: Vec<_> = rs.iter().map(|&(s, e, _)| (s, e)).collect();
+                self.crdt.replace_ranges(pid, &spans, texts[0])
+            } else {
+                rs.iter()
+                    .rev()
+                    .all(|&(s, e, k)| self.crdt.replace_ranges(pid, &[(s, e)], texts[k]))
+            };
+            if !ok {
                 self.end_group();
                 return fail(self, "the document refused the replacement");
             }
@@ -970,7 +1004,10 @@ impl Editor {
         let hint = self.sync();
         let (flat, at) = plans
             .last()
-            .and_then(|(f, _, rs)| rs.last().map(|r| (*f, r.0 + n)))
+            .and_then(|(f, _, rs)| {
+                rs.last()
+                    .map(|r| (*f, r.0 + texts[r.2].chars().count()))
+            })
             .unwrap_or_default();
         let caret = (flat, self.map(flat).to_offset(at));
         Replaced {
