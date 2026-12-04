@@ -916,6 +916,72 @@ test.describe('co-editing through options.collab', () => {
     await ben.context.close()
   })
 
+  test('save info: session and version only while really sharing', async ({ browser }) => {
+    const room = `embed-info-${Date.now()}`
+    const anna = await join(browser, room, 'Anna')
+    const edit = async (page: Page, text: string) => {
+      await page.evaluate(() => window.birk.handle?.focus())
+      await page.keyboard.press(`${MOD}+Home`)
+      await page.keyboard.type(text)
+    }
+    // Sharing: session and a base64 version vector.
+    await edit(anna.page, 'Delt ')
+    await anna.page.evaluate(() => window.birk.handle?.save())
+    await expect.poll(() => anna.host.saveCount()).toBe(1)
+    const shared = await anna.page.evaluate(() => window.birk.saves[0]?.info)
+    expect(shared?.session).toBeTruthy()
+    expect(shared?.version).toMatch(/^[A-Za-z0-9+/]+=*$/)
+
+    // Refused as incompatible: another file in the same room. No info at all.
+    const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+    const page2 = await ctx2.newPage()
+    const other = new Host(page2)
+    await other.open()
+    await other.mount(
+      {
+        collab: {
+          url: relay.url(room, 'Ben', 'ben', 'rw'),
+          name: 'Ben',
+          id: 'ben',
+          readOnly: false,
+        },
+      },
+      DOCX,
+    )
+    await expect(other.root.locator('[id$="st-collab"]')).not.toHaveText('Forbundet')
+    await edit(page2, 'Egen ')
+    await page2.evaluate(() => window.birk.handle?.save())
+    await expect.poll(() => other.saveCount()).toBe(1)
+    expect(await page2.evaluate(() => window.birk.saves[0]?.info)).toBeUndefined()
+
+    // Disconnected before the first sync: nothing listens there.
+    const ctx3 = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+    const page3 = await ctx3.newPage()
+    const lone = new Host(page3)
+    await lone.open()
+    await lone.mount({
+      collab: {
+        url: 'ws://127.0.0.1:9/docs/none?ticket=x.y.rw',
+        name: 'Cy',
+        id: 'cy',
+        readOnly: false,
+      },
+    })
+    await edit(page3, 'Alene ')
+    await page3.evaluate(() => window.birk.handle?.save())
+    await expect.poll(() => lone.saveCount()).toBe(1)
+    expect(await page3.evaluate(() => window.birk.saves[0]?.info)).toBeUndefined()
+
+    // Read-only connection: cannot edit, so nothing is saved.
+    const ben = await join(browser, room, 'Ben2', 'ro')
+    await ben.page.evaluate(() => window.birk.handle?.save())
+    await ben.page.waitForTimeout(300)
+    expect(await ben.host.saveCount()).toBe(0)
+    for (const c of [anna, ben]) await c.context.close()
+    await ctx2.close()
+    await ctx3.close()
+  })
+
   test('a read-only connection can follow but not edit; the host asked for a ticket', async ({
     browser,
   }) => {

@@ -76,8 +76,12 @@ All optional.
   While connected the status bar shows the state ("Forbundet", "Forbinder igen…", offline), remote carets are drawn,
   and Filer gets "Versionshistorik…" if the service has versions. A `readOnly` connection can follow but not edit,
   whatever the host's own `readOnly` says; the host's own `readOnly: true` is never lifted by it.
-- **`save`'s third argument `info?: { session?: string }`**. The sync session's
-  id while co-editing, so every participant's saves make one version.
+- **`save`'s third argument `info?: { session?: string; version?: string }`**. `session` is the sync
+  session's id, present only while this editor is really sharing in the room (connected, first sync
+  done, compatible, allowed to write; not when refused as incompatible, disconnected before the first
+  sync, or read-only), so every participant's saves make one version and a client that could not share
+  never makes the host think the room was saved. `version` comes with it: the Loro version vector of
+  the saved document, base64-encoded, so a host can tell exactly what a save covered.
 - **`dictionary?: { list(), add(w), remove(w) }`**. Where the person's own
   spelling words live (default: `localStorage`).
 
