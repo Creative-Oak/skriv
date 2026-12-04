@@ -54,6 +54,10 @@ impl Session {
                 let Some(inner) = &im.look.inner else {
                     continue;
                 };
+                // A box the store holds is searched with the paragraphs.
+                if im.look.boxed.as_ref().is_some_and(|b| b.live) {
+                    continue;
+                }
                 let mut last: Option<&str> = None;
                 for (l, t) in inner.lines.iter().zip(&inner.texts) {
                     if last != Some(l.id.as_str()) {

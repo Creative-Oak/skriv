@@ -464,7 +464,8 @@ impl Session {
             return self.locate_hf(flat, offset, self.hf_page);
         }
         let pages = self.pages();
-        match skriv_layout::locate(pages, flat, offset) {
+        let para = self.ed.as_ref().map_or(flat, |e| e.layout_para(flat));
+        match skriv_layout::locate(pages, para, offset) {
             Some(c) => {
                 let l = pages.line(&c);
                 vec![
@@ -473,10 +474,118 @@ impl Session {
                     c.x,
                     l.y,
                     l.height,
-                    f32::from(u8::from(c.note)),
+                    // 0 body, 1 note, 3 text box (2 is a header or footer).
+                    if c.boxed {
+                        3.0
+                    } else {
+                        f32::from(u8::from(c.note))
+                    },
                 ]
             }
             None => Vec::new(),
+        }
+    }
+
+    /// The text box paragraph and offset nearest to (x, y) on `page`, if the
+    /// point is in a text box the store holds: `[flat, offset]`, else `[]`.
+    pub fn hit_box(&self, page: usize, x: f32, y: f32) -> Vec<u32> {
+        match (&self.ed, skriv_layout::hit_box(self.pages(), page, x, y)) {
+            (Some(e), Some((p, o))) => vec![e.flat_of_layout(p) as u32, o as u32],
+            _ => Vec::new(),
+        }
+    }
+
+    /// One page's text box lines, for the caret (as `page_notes`' lines; `p`
+    /// is the flat index of the paragraph).
+    pub fn page_boxes(&self, index: usize) -> String {
+        let (Some(ed), Some(page)) = (&self.ed, self.pages().pages.get(index)) else {
+            return furniture_json(&Default::default(), None);
+        };
+        let mut f = page.boxes.clone();
+        for l in &mut f.lines {
+            l.para = ed.flat_of_layout(l.para);
+        }
+        let mut out: serde_json::Value =
+            serde_json::from_str(&furniture_json(&f, None)).unwrap_or_default();
+        // `lines_json` blanks a furniture line's `p`; here it is the flat index.
+        if let Some(a) = out["lines"].as_array_mut() {
+            for (v, l) in a.iter_mut().zip(&f.lines) {
+                v["p"] = l.para.into();
+            }
+        }
+        out.to_string()
+    }
+
+    /// Insert a floating text box at (flat, offset), `w` by `h` points (0:
+    /// the default), placed as `mode` and `anchor` (as `insert_picture_as`),
+    /// with `text` (line breaks make paragraphs). One undo step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_text_box(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        w: f32,
+        h: f32,
+        mode: &str,
+        anchor: &str,
+        text: &str,
+        now: f64,
+    ) -> String {
+        let Some(p) = skriv_editor::Placement::parse(mode, anchor) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("not a placement".into()),
+                ..Outcome::default()
+            });
+        };
+        let opts = skriv_editor::BoxOptions {
+            width: w,
+            height: h,
+            placement: p,
+            text: text.to_owned(),
+        };
+        self.edit(|e| e.insert_text_box((flat, offset), &opts, now))
+    }
+
+    /// The flat index of the first paragraph of text box `ord` of paragraph
+    /// `flat`, or -1.
+    pub fn box_first(&self, flat: usize, ord: usize) -> i32 {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.box_first_flat(flat, ord))
+            .map_or(-1, |f| f as i32)
+    }
+
+    /// The text boxes (JSON): `[{p, o, first, n}]`: the paragraph anchoring
+    /// each, its `ord`, the flat index of its first paragraph and how many
+    /// paragraphs it has.
+    pub fn text_boxes(&self) -> String {
+        let v: Vec<_> = self
+            .ed
+            .as_ref()
+            .map(|e| e.text_boxes())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(p, o, first, n)| serde_json::json!({"p": p, "o": o, "first": first, "n": n}))
+            .collect();
+        serde_json::Value::from(v).to_string()
+    }
+
+    /// Where flat paragraph `flat` is if it is a text box's: `[anchoring
+    /// paragraph, ord, index in the box]`, or `[]`.
+    pub fn box_of(&self, flat: usize) -> Vec<u32> {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.box_of(flat))
+            .map_or_else(Vec::new, |(p, o, j)| vec![p as u32, o as u32, j as u32])
+    }
+
+    /// The text box a `%tekstboks{label}` in pasted text stands for, if this
+    /// document has it (JSON, a clipboard picture; `{}` if not).
+    pub fn box_for_label(&self, label: &str) -> String {
+        match self.ed.as_ref().and_then(|e| e.box_for_label(label)) {
+            Some(p) => json(&p),
+            None => "{}".into(),
         }
     }
 
@@ -495,10 +604,64 @@ impl Session {
             return self.vertical_hf(flat, offset, x, dir);
         }
         let pages = self.pages();
-        let Some(c) = skriv_layout::locate(pages, flat, offset) else {
+        let Some(ed) = &self.ed else {
+            return Vec::new();
+        };
+        let Some(c) = skriv_layout::locate(pages, ed.layout_para(flat), offset) else {
             return Vec::new();
         };
         let here = pages.line(&c);
+        if c.boxed {
+            // Up and down stay in the text box: the line above or below in
+            // its own lines (the caret stays at the first and the last).
+            let (lo, hi) = ed.region_bounds(flat);
+            let mine = |l: &&Line| {
+                let f = ed.flat_of_layout(l.para);
+                f >= lo && f <= hi
+            };
+            let lines = pages.pages[c.page].boxes.lines.iter().filter(mine);
+            let target = if dir < 0 {
+                lines
+                    .filter(|l| l.y + l.height <= here.y + 0.01)
+                    .map(|l| l.y)
+                    .reduce(f32::max)
+            } else {
+                lines
+                    .filter(|l| l.y >= here.y + here.height - 0.01)
+                    .map(|l| l.y)
+                    .reduce(f32::min)
+            };
+            let Some(y) = target else {
+                return Vec::new();
+            };
+            let best = pages.pages[c.page]
+                .boxes
+                .lines
+                .iter()
+                .filter(mine)
+                .filter(|l| (l.y - y).abs() < 0.01)
+                .min_by(|a, b| {
+                    let d = |l: &Line| {
+                        l.carets
+                            .iter()
+                            .map(|c| (c - x).abs())
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    d(a).total_cmp(&d(b))
+                });
+            return match best {
+                Some(l) => {
+                    let i = l
+                        .carets
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+                        .map_or(0, |(i, _)| i);
+                    vec![ed.flat_of_layout(l.para) as u32, (l.range.start + i) as u32]
+                }
+                None => Vec::new(),
+            };
+        }
         let in_note = c.note;
         // The lines a caret can be on: the body's and the notes' (not the
         // citation labels); across a page break only the body's.
@@ -568,18 +731,32 @@ impl Session {
             ((fb, ob), (fa, oa))
         };
         let mut out = Vec::new();
+        // A selection in a text box is in its lines; any other leaves them out.
+        let in_box = self
+            .ed
+            .as_ref()
+            .is_some_and(|e| e.box_of(fa).is_some());
         for (pi, page) in self.pages().pages.iter().enumerate() {
             let notes = page
                 .notes
                 .lines
                 .iter()
                 .filter(|l| l.para != skriv_layout::FURNITURE);
-            for l in page.lines.iter().chain(notes) {
-                if l.para < fa || l.para > fb {
+            let all: Vec<&Line> = if in_box {
+                page.boxes.lines.iter().collect()
+            } else {
+                page.lines.iter().chain(notes).collect()
+            };
+            for l in all {
+                let lpara = match (&self.ed, in_box) {
+                    (Some(e), true) => e.flat_of_layout(l.para),
+                    _ => l.para,
+                };
+                if lpara < fa || lpara > fb {
                     continue;
                 }
-                let lo = if l.para == fa { oa } else { 0 };
-                let hi = if l.para == fb { ob } else { usize::MAX };
+                let lo = if lpara == fa { oa } else { 0 };
+                let hi = if lpara == fb { ob } else { usize::MAX };
                 let a = lo.max(l.range.start);
                 let b = hi.min(l.range.end);
                 if a > b || (a == b && !(l.para < fb && b == l.range.end)) {
@@ -1627,6 +1804,7 @@ fn image_json(
                 K::Line(false) => "line", K::Line(true) => "line-up", K::Placeholder => "ph",
             },
             "f": b.fill, "s": b.stroke, "w": b.stroke_w, "pad": b.pad,
+            "l": b.live,
         });
         if let Some(inner) = &i.look.inner {
             v["in"] = serde_json::Value::Array(lines_json(&inner.lines, &inner.texts));
@@ -2207,5 +2385,69 @@ mod tests {
         for flat in 0..s.para_count() {
             assert!(!s.para_text(flat).contains("hvor mange ord mon"));
         }
+    }
+
+    /// The text of a text box is addressed by flat paragraph: `locate` says it
+    /// is a box line (3), `hit_box` finds it back, up and down stay in the
+    /// box, a selection in it is drawn from its lines, and inserting a box
+    /// gives it a first paragraph.
+    #[test]
+    fn text_box_paragraphs_are_located_hit_and_selected() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/text-box-and-shapes.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let boxes: serde_json::Value = serde_json::from_str(&s.text_boxes()).unwrap();
+        let first = boxes[0]["first"].as_u64().unwrap() as usize;
+        assert!(s.para_text(first).starts_with("Inside the box"));
+        let c = s.locate(first, 4);
+        assert_eq!(c.len(), 6);
+        assert_eq!(c[5], 3.0);
+        let page = c[0] as usize;
+        // The caret's own spot hits the same place.
+        let h = s.hit_box(page, c[2] + 0.1, c[3] + c[4] / 2.0);
+        assert_eq!(h, vec![first as u32, 4]);
+        // The box's lines are on the page, with the flat index.
+        let bl: serde_json::Value = serde_json::from_str(&s.page_boxes(page)).unwrap();
+        assert!(bl["lines"].as_array().unwrap().iter().any(|l| l["p"] == first));
+        // Down goes to the next line of the box; up from the first stays.
+        let down = s.vertical(first, 4, c[2], 1);
+        assert_eq!(down.len(), 2);
+        assert_eq!(down[0] as usize, first);
+        assert!(down[1] > 4);
+        assert!(s.vertical(first, 0, c[2], -1).is_empty());
+        let r = s.selection_rects(first, 2, first, 6);
+        assert!(r.len() >= 5 && r.len() % 5 == 0);
+        assert_eq!(s.region_bounds(first)[0] as usize, first);
+        // A body paragraph's selection leaves the box alone.
+        assert_eq!(s.locate(0, 0)[5], 0.0);
+    }
+
+    #[test]
+    fn a_text_box_can_be_inserted_and_typed_in() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flat = (0..s.para_count())
+            .find(|f| s.editable(*f) && s.para_text(*f).len() > 40)
+            .unwrap();
+        let out: serde_json::Value =
+            serde_json::from_str(&s.insert_text_box(flat, 5, 0.0, 0.0, "ht", "char", "", 0.0))
+                .unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        let boxes: serde_json::Value = serde_json::from_str(&s.text_boxes()).unwrap();
+        assert_eq!(boxes.as_array().unwrap().len(), 1);
+        let first = boxes[0]["first"].as_u64().unwrap() as usize;
+        assert_eq!(s.box_first(flat, boxes[0]["o"].as_u64().unwrap() as usize), first as i32);
+        let out: serde_json::Value =
+            serde_json::from_str(&s.insert(first, 0, "Hej", 1.0)).unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(s.para_text(first), "Hej");
+        assert_eq!(s.locate(first, 2)[5], 3.0);
     }
 }
