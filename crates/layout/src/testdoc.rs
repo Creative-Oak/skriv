@@ -50,6 +50,7 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
             color: None,
             strike: false,
             background: None,
+            script: Default::default(),
         }],
         text,
         style: ParaStyle {
@@ -62,6 +63,8 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
             line_height: LineHeight::Proportional(1.15),
             keep_with_next: heading,
             page_break_before: false,
+            tab_stops: Vec::new(),
+            tab_interval: crate::input::DEFAULT_TAB,
             widows: 2,
             orphans: 2,
             hyphenate: align == Align::Justify,
@@ -75,6 +78,7 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
         master: None,
         fields: Vec::new(),
         hidden: false,
+        tabs: Vec::new(),
         map: crate::input::ParaMap {
             segs: vec![crate::input::Seg {
                 text: n,

@@ -73,6 +73,151 @@ fn an_empty_paragraphs_caret_is_where_its_text_will_start() {
     }
 }
 
+/// A paragraph of `text` with tabs at the `\t`s (laid out as spaces) and
+/// the given stops.
+fn tabbed(text: &str, stops: &[(f32, skriv_layout::input::TabKind)]) -> skriv_layout::input::Para {
+    use skriv_layout::input::TabStop;
+    let doc = small(3, false);
+    let mut p = doc.paras()[1].clone();
+    p.tabs = text
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| *c == '\t')
+        .map(|(i, _)| i)
+        .collect();
+    p.text = text.replace('\t', " ");
+    let n = p.text.chars().count();
+    p.spans.truncate(1);
+    p.spans[0].range = 0..n;
+    p.style.indent_left = 0.0;
+    p.style.first_line = 0.0;
+    p.style.indent_right = 0.0;
+    p.style.align = skriv_layout::input::Align::Start;
+    p.style.tab_stops = stops
+        .iter()
+        .map(|&(pos, kind)| TabStop {
+            pos,
+            kind,
+            decimal: '.',
+        })
+        .collect();
+    p.map = skriv_layout::input::ParaMap {
+        segs: vec![skriv_layout::input::Seg {
+            text: n,
+            atom: false,
+        }],
+        ..Default::default()
+    };
+    p
+}
+
+#[test]
+fn tabs_go_to_the_next_stop_of_their_kind() {
+    use skriv_layout::input::TabKind::*;
+    let doc = small(3, false);
+    let mut e = Paginator::new(test_fonts());
+    let width = doc.page.body_width();
+    let at = |p: &skriv_layout::input::Para, e: &mut Paginator, i: usize| {
+        e.para_box(p, width).lines[0].carets[i]
+    };
+    // Left: the text after the tab starts at the stop.
+    let p = tabbed("ab\tcd", &[(100.0, Left)]);
+    assert!((at(&p, &mut e, 3) - 100.0).abs() < 0.01);
+    // A second tab goes to the next stop; with none left, to the default ones.
+    let p = tabbed("ab\tcd\tef", &[(100.0, Left), (150.0, Left)]);
+    assert!((at(&p, &mut e, 6) - 150.0).abs() < 0.01);
+    let p = tabbed("ab\tcd\tef\tgh", &[(100.0, Left)]);
+    let third = at(&p, &mut e, 9);
+    assert!(
+        third > 100.0
+            && (third / p.style.tab_interval - (third / p.style.tab_interval).round()).abs()
+                < 0.001,
+        "{third}"
+    );
+    // No stops: default stops every 1.25 cm.
+    let p = tabbed("ab\tcd", &[]);
+    let x = at(&p, &mut e, 3);
+    assert!((x - skriv_layout::input::DEFAULT_TAB).abs() < 0.01, "{x}");
+    // Right: the text after the tab ends at the stop.
+    let p = tabbed("ab\tcd", &[(200.0, Right)]);
+    let b = e.para_box(&p, width);
+    assert!(
+        (b.lines[0].carets[5] - 200.0).abs() < 0.01,
+        "{:?}",
+        b.lines[0].carets
+    );
+    // Centre: the text is centred on the stop.
+    let p = tabbed("ab\tcdef", &[(200.0, Center)]);
+    let b = e.para_box(&p, width);
+    let (s, t) = (b.lines[0].carets[3], b.lines[0].carets[7]);
+    assert!(((s + t) / 2.0 - 200.0).abs() < 0.01, "{s} {t}");
+    // Decimal: the text lines up on the point.
+    let p = tabbed("x\t12.50", &[(200.0, Decimal)]);
+    let b = e.para_box(&p, width);
+    assert!(
+        (b.lines[0].carets[4] - 200.0).abs() < 0.01,
+        "{:?}",
+        b.lines[0].carets
+    );
+    // The tab is a run of its own, and the text after it is drawn at the stop.
+    let p = tabbed("ab\tcd", &[(100.0, Left)]);
+    let b = e.para_box(&p, width);
+    assert_eq!(b.lines[0].runs.len(), 3);
+    assert!((b.lines[0].runs[2].x - 100.0).abs() < 0.01);
+    // A tab in a paragraph that wraps doesn't leave lines over-full.
+    let long = format!("Navn\t{}", "ord ".repeat(60));
+    let p = tabbed(&long, &[(120.0, Left)]);
+    let b = e.para_box(&p, width);
+    assert!(b.lines.len() > 1);
+    for l in &b.lines {
+        assert!(*l.carets.last().unwrap() <= width + 0.5);
+    }
+}
+
+#[test]
+fn superscript_and_subscript_are_smaller_and_off_the_baseline() {
+    use skriv_layout::input::{Script, Span};
+    let doc = small(3, false);
+    let mut e = Paginator::new(test_fonts());
+    let width = doc.page.body_width();
+    let mut p = tabbed("x2 y2", &[]);
+    let n = p.char_len();
+    let base = p.spans[0].clone();
+    let size = base.size;
+    let up = Script::Shift {
+        raise: 0.33,
+        scale: 0.58,
+    };
+    let down = Script::Shift {
+        raise: -0.33,
+        scale: 0.58,
+    };
+    let span = |r: std::ops::Range<usize>, script| Span {
+        range: r,
+        script,
+        ..base.clone()
+    };
+    let plain = p.clone();
+    p.spans = vec![
+        span(0..1, Script::Normal),
+        span(1..2, up),
+        span(2..4, Script::Normal),
+        span(4..n, down),
+    ];
+    let b = e.para_box(&p, width);
+    let runs = &b.lines[0].runs;
+    assert_eq!(runs.len(), 4, "{runs:?}");
+    assert_eq!((runs[0].size, runs[0].raise), (size, 0.0));
+    assert!((runs[1].size - size * 0.58).abs() < 0.01);
+    assert!((runs[1].raise - size * 0.33).abs() < 0.01);
+    assert!((runs[3].raise + size * 0.33).abs() < 0.01);
+    // Smaller text is narrower.
+    let flat = e.para_box(&plain, width);
+    assert!(b.lines[0].carets.last() < flat.lines[0].carets.last());
+    // A raised character makes the line no shorter.
+    assert!(b.lines[0].height >= flat.lines[0].height);
+}
+
 #[test]
 fn incremental_layout_equals_a_fresh_one() {
     for justify in [false, true] {
@@ -592,6 +737,7 @@ mod page_styles {
             color: None,
             strike: false,
             background: None,
+            script: Default::default(),
         }];
         p.style.size = 10.0;
         p.style.space_before = 0.0;

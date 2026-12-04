@@ -8,7 +8,7 @@
 //!
 //! Spike scope: what the Danish municipal letter and the generated corpus
 //! use. Not handled: text frames (skipped; pictures are placed, see
-//! `Builder::image`), tab stops (a tab is a space), multi-column sections.
+//! `Builder::image`), leaders on tab stops, multi-column sections.
 //! Footnote and endnote bodies are built as paragraphs (`input::Note`).
 
 use std::cell::RefCell;
@@ -18,7 +18,7 @@ use serde::Serialize;
 use skriv_model::*;
 
 use crate::fonts::family_for;
-use crate::input::{self, Align, LineHeight, PageSpec, ParaStyle};
+use crate::input::{self, Align, LineHeight, PageSpec, ParaStyle, Script, TabKind, TabStop};
 
 /// An ODF length in points. Percentages return None.
 pub fn length(v: &str) -> Option<f32> {
@@ -138,6 +138,105 @@ struct CharStyle {
     color: Option<String>,
     strike: bool,
     background: Option<String>,
+    script: Script,
+}
+
+/// `style:text-position` ("super 58%", "sub 58%", "33% 58%", "0% 100%"):
+/// how far the baseline moves (a share of the font size) and the share of
+/// the size the text is drawn at.
+pub fn text_position(v: &str) -> Script {
+    let mut it = v.split_whitespace();
+    let pct = |t: &str| percent(t);
+    let (raise, default_scale) = match it.next() {
+        Some("super") => (0.33, 0.58),
+        Some("sub") => (-0.33, 0.58),
+        Some(t) => match pct(t) {
+            Some(r) => (r, 1.0),
+            None => return Script::Normal,
+        },
+        None => return Script::Normal,
+    };
+    let scale = it.next().and_then(pct).unwrap_or(default_scale);
+    if raise == 0.0 && scale == 1.0 || scale <= 0.0 {
+        Script::Normal
+    } else {
+        Script::Shift { raise, scale }
+    }
+}
+
+/// The tab stops in the source of a `style:tab-stops` element, in the order
+/// they stand (positions in points; stops with no position are dropped).
+pub fn parse_tab_stops(raw: &str) -> Vec<TabStop> {
+    fn attr(tag: &str, name: &str) -> Option<String> {
+        let mut from = 0;
+        while let Some(i) = tag[from..].find(name) {
+            let at = from + i;
+            let before = tag[..at].chars().next_back();
+            let rest = &tag[at + name.len()..];
+            from = at + name.len();
+            if !before.is_some_and(char::is_whitespace) {
+                continue;
+            }
+            let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+            let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+            let body = &rest[1..];
+            let end = body.find(q)?;
+            return Some(
+                body[..end]
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
+            );
+        }
+        None
+    }
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while let Some(i) = rest.find("<style:tab-stop") {
+        rest = &rest[i + "<style:tab-stop".len()..];
+        // `<style:tab-stops>` is the container, not a stop.
+        if rest.starts_with('s') {
+            continue;
+        }
+        let end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..end];
+        let Some(pos) = attr(tag, "style:position").and_then(|v| length(&v)) else {
+            continue;
+        };
+        let kind = match attr(tag, "style:type").as_deref() {
+            Some("center") => TabKind::Center,
+            Some("right") => TabKind::Right,
+            Some("char") => TabKind::Decimal,
+            _ => TabKind::Left,
+        };
+        let decimal = attr(tag, "style:char")
+            .and_then(|c| c.chars().next())
+            .unwrap_or('.');
+        out.push(TabStop { pos, kind, decimal });
+    }
+    out
+}
+
+/// The tab stops a paragraph's style chain gives: those of the nearest style
+/// that has any.
+fn chain_tab_stops(chain: &[&Style]) -> Vec<TabStop> {
+    for s in chain {
+        let Some(set) = s.props("style:paragraph-properties") else {
+            continue;
+        };
+        if let Some(slot) = set
+            .children
+            .iter()
+            .find(|c| c.name.as_deref() == Some("style:tab-stops"))
+        {
+            let mut v = parse_tab_stops(&slot.raw);
+            v.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+            return v;
+        }
+    }
+    Vec::new()
 }
 
 /// `fo:color` as `#rrggbb` (lower case); "transparent" and anything
@@ -175,6 +274,8 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
         Some(c) => colour(c),
         None => parent.background.clone(),
     };
+    let script = get(chain, "style:text-properties", "style:text-position")
+        .map_or(parent.script, text_position);
     CharStyle {
         font,
         size,
@@ -184,6 +285,7 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
         color,
         strike,
         background,
+        script,
     }
 }
 
@@ -1024,6 +1126,7 @@ impl Builder<'_> {
                 color: None,
                 strike: false,
                 background: None,
+                script: Script::Normal,
             },
         );
         let align = match pp("fo:text-align") {
@@ -1032,14 +1135,24 @@ impl Builder<'_> {
             Some("end") | Some("right") => Align::End,
             _ => Align::Start,
         };
-        let line_height = match pp("fo:line-height") {
-            Some(v) if percent(v).is_some() => LineHeight::Proportional(percent(v).unwrap()),
-            Some(v) if length(v).is_some() => LineHeight::Exact(length(v).unwrap()),
-            _ => match pp("style:line-height-at-least").and_then(length) {
-                Some(v) => LineHeight::AtLeast(v),
-                None => LineHeight::Proportional(1.0),
-            },
-        };
+        // The nearest style that says anything about line height decides.
+        let line_height = ch
+            .iter()
+            .find_map(|st| {
+                let set = st.props("style:paragraph-properties")?;
+                let exact = set.attrs.get("fo:line-height").and_then(|v| {
+                    percent(v)
+                        .map(LineHeight::Proportional)
+                        .or_else(|| length(v).map(LineHeight::Exact))
+                });
+                exact.or_else(|| {
+                    set.attrs
+                        .get("style:line-height-at-least")
+                        .and_then(length)
+                        .map(LineHeight::AtLeast)
+                })
+            })
+            .unwrap_or(LineHeight::Proportional(1.0));
         let style = ParaStyle {
             align,
             space_before: len("fo:margin-top"),
@@ -1048,10 +1161,23 @@ impl Builder<'_> {
             indent_right: len("fo:margin-right"),
             first_line: len("fo:text-indent"),
             line_height,
-            keep_with_next: pp("fo:keep-with-next") == Some("always") || p.heading,
+            keep_with_next: match pp("fo:keep-with-next") {
+                Some(v) => v == "always",
+                None => p.heading,
+            },
             page_break_before: pp("fo:break-before") == Some("page"),
+            tab_stops: chain_tab_stops(&ch),
+            tab_interval: pp("style:tab-stop-distance")
+                .and_then(length)
+                .filter(|d| *d > 0.5)
+                .unwrap_or(input::DEFAULT_TAB),
             widows: pp("fo:widows").and_then(|v| v.parse().ok()).unwrap_or(2),
-            orphans: pp("fo:orphans").and_then(|v| v.parse().ok()).unwrap_or(2),
+            // "Keep lines together": a paragraph that doesn't fit moves whole.
+            orphans: if pp("fo:keep-together") == Some("always") {
+                255
+            } else {
+                pp("fo:orphans").and_then(|v| v.parse().ok()).unwrap_or(2)
+            },
             hyphenate: get(&ch, "style:text-properties", "fo:hyphenate") == Some("true")
                 || align == Align::Justify,
             heading: p.outline_level(),
@@ -1079,6 +1205,7 @@ impl Builder<'_> {
             || self.all_hidden(&p.content, false) == Some(true);
         input::Para {
             hidden,
+            tabs: acc.tabs,
             id: p.meta.id.0.clone(),
             text: acc.text,
             spans: acc.spans,
@@ -1142,6 +1269,7 @@ impl Builder<'_> {
             && last.color == cs.color
             && last.strike == cs.strike
             && last.background == cs.background
+            && last.script == cs.script
             && last.range.end == start
         {
             last.range.end = end;
@@ -1157,6 +1285,7 @@ impl Builder<'_> {
             color: cs.color.clone(),
             strike: cs.strike,
             background: cs.background.clone(),
+            script: cs.script,
         });
     }
 
@@ -1198,7 +1327,10 @@ impl Builder<'_> {
                 }
                 Inline::Control(c) => match c.kind {
                     ControlKind::Space => Self::push(acc, &" ".repeat(c.count()), cs),
-                    ControlKind::Tab => Self::push(acc, " ", cs),
+                    ControlKind::Tab => {
+                        acc.tabs.push(acc.len);
+                        Self::push(acc, " ", cs)
+                    }
                     ControlKind::LineBreak => Self::push(acc, "\n", cs),
                     ControlKind::SoftPageBreak => {}
                 },
@@ -1495,5 +1627,7 @@ struct Acc {
     /// Frames holding a picture seen so far (see `input::Img::ord`).
     frames: usize,
     fields: Vec<input::PageField>,
+    /// Where tabs stand in `text`.
+    tabs: Vec<usize>,
     map: input::ParaMap,
 }

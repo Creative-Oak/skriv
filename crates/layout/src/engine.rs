@@ -240,6 +240,8 @@ struct Cl {
     letter: bool,
     /// An `as-char` picture, not text: it is drawn as an image, not a run.
     object: bool,
+    /// A tab: as wide as the next tab stop makes it (see `fit_tabs`).
+    tab: bool,
 }
 
 impl Paginator {
@@ -321,7 +323,9 @@ impl Paginator {
                 &s.background,
             )
                 .hash(&mut h);
+            format!("{:?}", s.script).hash(&mut h);
         }
+        p.tabs.hash(&mut h);
         format!("{:?}", p.style).hash(&mut h);
         p.hidden.hash(&mut h);
         format!("{:?}", p.images).hash(&mut h);
@@ -379,7 +383,7 @@ impl Paginator {
                 ))),
                 r.clone(),
             );
-            builder.push(StyleProperty::FontSize(s.size), r.clone());
+            builder.push(StyleProperty::FontSize(s.script.size(s.size)), r.clone());
             builder.push(
                 StyleProperty::FontWeight(if s.bold {
                     FontWeight::BOLD
@@ -408,18 +412,24 @@ impl Paginator {
                     let r = cl.text_range();
                     let chars = char_of(r.start)..char_of(r.end);
                     let first = text[r.clone()].chars().next().unwrap_or(' ');
+                    let tab = p.tabs.binary_search(&chars.start).is_ok() && !p.text.is_empty();
+                    // A raised span lifts its top, a lowered one its bottom.
+                    let raise = spans
+                        .get(span_of(chars.start))
+                        .map_or(0.0, |s| s.script.raise(s.size));
                     out.push(Cl {
                         span: span_of(chars.start),
                         chars,
                         advance: cl.advance(),
-                        space: cl.is_space_or_nbsp() && first != '\u{a0}',
+                        space: cl.is_space_or_nbsp() && first != '\u{a0}' && !tab,
                         break_before: cl.is_soft_line_break(),
                         hard_break: cl.is_hard_line_break(),
-                        ascent: m.ascent,
-                        descent: m.descent,
+                        ascent: m.ascent + raise.max(0.0),
+                        descent: m.descent + (-raise).max(0.0),
                         leading: m.leading,
                         letter: first.is_alphabetic(),
                         object: false,
+                        tab,
                     });
                 }
             }
@@ -594,7 +604,7 @@ impl Paginator {
             };
         }
         let st = &p.style;
-        let cls = self.shape(p);
+        let mut cls = self.shape(p);
         let first_width = width - st.indent_left - st.indent_right - st.first_line;
         let rest_width = width - st.indent_left - st.indent_right;
         let justify = st.align == Align::Justify;
@@ -624,14 +634,38 @@ impl Paginator {
             }
         }
         let mut geo: Vec<LineGeo> = Vec::new();
-        let breaks = if let Some((top, obs)) = wrap {
-            self.wrapped_breaks(p, &cls, &items, width, top + lead, obs, &mut geo)
-        } else if justify && self.breaker == Breaker::Optimal {
-            knuth_plass(&cls, &items, first_width, rest_width, self.shrink)
-                .unwrap_or_else(|| greedy(&cls, &items, first_width, rest_width))
-        } else {
-            greedy(&cls, &items, first_width, rest_width)
+        let tabbed = cls.iter().any(|c| c.tab);
+        let break_lines = |this: &mut Self, cls: &[Cl], geo: &mut Vec<LineGeo>| {
+            geo.clear();
+            if let Some((top, obs)) = wrap {
+                this.wrapped_breaks(p, cls, &items, width, top + lead, obs, geo)
+            } else if justify && this.breaker == Breaker::Optimal && !tabbed {
+                knuth_plass(cls, &items, first_width, rest_width, this.shrink)
+                    .unwrap_or_else(|| greedy(cls, &items, first_width, rest_width))
+            } else {
+                greedy(cls, &items, first_width, rest_width)
+            }
         };
+        let mut breaks = break_lines(self, &cls, &mut geo);
+        // A tab is as wide as the next stop makes it, which depends on where
+        // it falls in its line, which depends on the tabs before it: settle
+        // the widths for the lines found, break again, until they agree.
+        if tabbed {
+            let chars: Vec<char> = p.text.chars().collect();
+            for round in 0..5 {
+                let origins: Vec<f32> = (0..breaks.len())
+                    .map(|li| match geo.get(li) {
+                        Some(g) => g.l - st.indent_left,
+                        None if li == 0 => st.first_line,
+                        None => 0.0,
+                    })
+                    .collect();
+                if !fit_tabs(&mut cls, &chars, &breaks, &origins, st) || round == 4 {
+                    break;
+                }
+                breaks = break_lines(self, &cls, &mut geo);
+            }
+        }
         let text_len = p.char_len();
         let mut lines = Vec::new();
         let mut start = 0usize;
@@ -719,11 +753,16 @@ impl Paginator {
                     split = true;
                 } else if i < vis {
                     let s = p.spans.get(c.span);
+                    let (size, raise) = s.map_or((st.size, 0.0), |s| {
+                        (s.script.size(s.size), s.script.raise(s.size))
+                    });
                     let same = !split
+                        && !c.tab
                         && runs.last().is_some_and(|r| {
                             s.is_none_or(|s| {
                                 r.font == s.font
-                                    && r.size == s.size
+                                    && r.size == size
+                                    && r.raise == raise
                                     && r.bold == s.bold
                                     && r.italic == s.italic
                                     && r.underline == s.underline
@@ -732,7 +771,7 @@ impl Paginator {
                                     && r.background == s.background
                             })
                         });
-                    split = false;
+                    split = c.tab;
                     if same {
                         let r = runs.last_mut().unwrap();
                         r.width += w;
@@ -743,7 +782,8 @@ impl Paginator {
                             width: w,
                             range: c.chars.clone(),
                             font: s.map_or(st.font.clone(), |s| s.font.clone()),
-                            size: s.map_or(st.size, |s| s.size),
+                            size,
+                            raise,
                             bold: s.is_some_and(|s| s.bold),
                             italic: s.is_some_and(|s| s.italic),
                             underline: s.is_some_and(|s| s.underline),
@@ -2236,6 +2276,7 @@ impl Paginator {
                         color: None,
                         strike: false,
                         background: None,
+                        script: Default::default(),
                     }],
                     style,
                     notes: Vec::new(),
@@ -2243,6 +2284,7 @@ impl Paginator {
                     master: None,
                     fields: Vec::new(),
                     hidden: false,
+                    tabs: Vec::new(),
                     map: Default::default(),
                 };
                 let lbx = self.para_box(&lp, width);
@@ -2406,6 +2448,70 @@ struct Item {
     /// Width added at the end of the line when breaking here (a hyphen).
     width: f32,
     flagged: bool,
+}
+
+/// Set the advance of every tab in `cls` for lines broken at `breaks`
+/// (`origins`: where each line starts, from the paragraph's left indent).
+/// Returns whether any advance changed.
+fn fit_tabs(
+    cls: &mut [Cl],
+    chars: &[char],
+    breaks: &[(usize, bool, bool)],
+    origins: &[f32],
+    st: &crate::input::ParaStyle,
+) -> bool {
+    use crate::input::TabKind;
+    let mut changed = false;
+    let mut start = 0;
+    for (li, &(end, ..)) in breaks.iter().enumerate() {
+        let end = end.min(cls.len());
+        let mut x = origins.get(li).copied().unwrap_or(0.0);
+        let mut k = start;
+        while k < end {
+            if !cls[k].tab {
+                x += cls[k].advance;
+                k += 1;
+                continue;
+            }
+            // Past the last stop of its own (or with none): the default ones.
+            let stop = st
+                .tab_stops
+                .iter()
+                .find(|t| t.pos > x + 0.01)
+                .copied()
+                .unwrap_or_else(|| crate::input::TabStop {
+                    pos: (((x + 0.01) / st.tab_interval).floor() + 1.0) * st.tab_interval,
+                    kind: TabKind::Left,
+                    decimal: '.',
+                });
+            // The text the stop lines up: up to the next tab or the line's end.
+            let mut w = 0.0;
+            let mut j = k + 1;
+            while j < end && !cls[j].tab {
+                if stop.kind == TabKind::Decimal
+                    && chars.get(cls[j].chars.start) == Some(&stop.decimal)
+                {
+                    break;
+                }
+                w += cls[j].advance;
+                j += 1;
+            }
+            let adv = match stop.kind {
+                TabKind::Left => stop.pos - x,
+                TabKind::Center => stop.pos - w / 2.0 - x,
+                TabKind::Right | TabKind::Decimal => stop.pos - w - x,
+            }
+            .max(0.0);
+            if (cls[k].advance - adv).abs() > 0.001 {
+                cls[k].advance = adv;
+                changed = true;
+            }
+            x += adv;
+            k += 1;
+        }
+        start = end;
+    }
+    changed
 }
 
 /// Natural width, stretch and shrink of clusters `a..b`, trailing spaces

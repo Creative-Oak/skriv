@@ -213,6 +213,10 @@ pub struct Para {
     /// stays in the document but takes no room and has no lines.
     #[serde(default)]
     pub hidden: bool,
+    /// Where the text holds a tab (`text:tab`): character offsets. The text
+    /// has a space there.
+    #[serde(default)]
+    pub tabs: Vec<usize>,
     /// How the text lines up with the paragraph's positions in the
     /// document store (see [`ParaMap`]). Not part of the layout.
     #[serde(skip)]
@@ -481,6 +485,55 @@ pub struct Span {
     /// Background (highlight) colour as `#rrggbb`; none is no background.
     #[serde(default)]
     pub background: Option<String>,
+    /// Raised or lowered, and smaller (superscript, subscript).
+    #[serde(default)]
+    pub script: Script,
+}
+
+/// Where a span sits against the baseline (`style:text-position`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Script {
+    #[default]
+    Normal,
+    /// `raise` is a share of the font size (negative: lowered), `scale`
+    /// the share of the size the text is drawn at.
+    Shift { raise: f32, scale: f32 },
+}
+
+impl Script {
+    /// The size the text is drawn at, for a nominal `size`.
+    pub fn size(self, size: f32) -> f32 {
+        match self {
+            Script::Normal => size,
+            Script::Shift { scale, .. } => size * scale,
+        }
+    }
+
+    /// How far the baseline moves up, in points, for a nominal `size`.
+    pub fn raise(self, size: f32) -> f32 {
+        match self {
+            Script::Normal => 0.0,
+            Script::Shift { raise, .. } => size * raise,
+        }
+    }
+}
+
+/// A tab stop (`style:tab-stop`), position in points from the paragraph's
+/// left indent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabStop {
+    pub pos: f32,
+    pub kind: TabKind,
+    /// The character a decimal stop lines up on.
+    pub decimal: char,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabKind {
+    Left,
+    Center,
+    Right,
+    Decimal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -499,6 +552,13 @@ pub enum LineHeight {
     AtLeast(f32),
 }
 
+/// LibreOffice's default: 1.25 cm.
+pub const DEFAULT_TAB: f32 = 1.25 / 2.54 * 72.0;
+
+fn default_tab() -> f32 {
+    DEFAULT_TAB
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParaStyle {
     pub align: Align,
@@ -510,6 +570,12 @@ pub struct ParaStyle {
     pub line_height: LineHeight,
     pub keep_with_next: bool,
     pub page_break_before: bool,
+    /// Tab stops, by position, from the left indent.
+    #[serde(default)]
+    pub tab_stops: Vec<TabStop>,
+    /// The distance between default tab stops, after the last explicit one.
+    #[serde(default = "default_tab")]
+    pub tab_interval: f32,
     pub widows: u8,
     pub orphans: u8,
     pub hyphenate: bool,
@@ -631,6 +697,9 @@ impl Para {
         for i in &mut self.images {
             i.at = map(i.at);
         }
+        for t in &mut self.tabs {
+            *t = map(*t);
+        }
         for n in &mut self.notes {
             n.at = map(n.at);
         }
@@ -648,6 +717,11 @@ impl Para {
             .nth(offset)
             .map_or(self.text.len(), |(b, _)| b);
         self.text.insert(byte, c);
+        for t in &mut self.tabs {
+            if *t >= offset {
+                *t += 1;
+            }
+        }
         for i in &mut self.images {
             if i.anchor == ImgAnchor::AsChar && i.at >= offset {
                 i.at += 1;
@@ -691,6 +765,7 @@ impl Para {
                 color: None,
                 strike: false,
                 background: None,
+                script: Script::Normal,
             });
         }
     }

@@ -215,6 +215,11 @@ pub struct Run {
     /// justified lines. A view draws it as CSS `word-spacing`.
     #[serde(default)]
     pub word_spacing: f32,
+    /// How far the run is raised from the baseline, in points (negative:
+    /// lowered): superscript and subscript. `size` is already the smaller
+    /// size they are drawn at.
+    #[serde(default)]
+    pub raise: f32,
 }
 
 /// Where a caret is: page, line on that page, and x.

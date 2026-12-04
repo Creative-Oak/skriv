@@ -288,7 +288,8 @@ impl Session {
     }
 
     /// One page's lines (JSON): `[{id, p, y, h, b, s, e, hy, x0, runs:[[x,
-    /// w, text, start, font, size, bold, italic, word_spacing]]}]`. A
+    /// w, text, start, font, size, bold, italic, word_spacing, underline,
+    /// color, strike, background, raise]]}]`. A
     /// line's last run carries the whitespace collapsed at its end, so the
     /// DOM text reads continuously.
     pub fn page(&self, index: usize) -> String {
@@ -569,6 +570,8 @@ impl Session {
             ("italic", CharProp::Italic),
             ("underline", CharProp::Underline),
             ("strike", CharProp::Strike),
+            ("superscript", CharProp::Superscript),
+            ("subscript", CharProp::Subscript),
         ] {
             if let Some(on) = v.get(k).and_then(|x| x.as_bool()) {
                 props.push(CharSet::Flag(p, on));
@@ -592,8 +595,8 @@ impl Session {
         self.edit(|e| e.insert_formatted((flat, offset), text, &props, now))
     }
 
-    /// Switch bold (`prop` 0), italic (1), underline (2) or strikethrough
-    /// (3) on or off from (fa, oa) to (fb, ob).
+    /// Switch bold (`prop` 0), italic (1), underline (2), strikethrough (3),
+    /// superscript (4) or subscript (5) on or off from (fa, oa) to (fb, ob).
     #[allow(clippy::too_many_arguments)]
     pub fn format(
         &mut self,
@@ -609,6 +612,8 @@ impl Session {
             0 => CharProp::Bold,
             1 => CharProp::Italic,
             3 => CharProp::Strike,
+            4 => CharProp::Superscript,
+            5 => CharProp::Subscript,
             _ => CharProp::Underline,
         };
         let (fb, ob) = self.focus(fa, oa, fb, ob);
@@ -643,6 +648,69 @@ impl Session {
     /// Align paragraphs `a` to `b`: `start`, `center`, `end` or `justify`.
     pub fn set_align(&mut self, a: usize, b: usize, align: &str, now: f64) -> String {
         self.edit(|e| e.set_align(a, b, align, now))
+    }
+
+    /// Paragraph `flat`'s layout (JSON): `{line_kind, line_value, left,
+    /// right, first, before, after, tabs: [{pos, kind}], keep_next,
+    /// keep_together, page_break, list}`, lengths in centimetres.
+    pub fn para_values(&self, flat: usize) -> String {
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.para_values(flat)))
+            .unwrap_or_else(|| "null".into())
+    }
+
+    /// Change paragraphs `a` to `b` (JSON: any of `left`, `right`, `first`,
+    /// `before`, `after` in cm, `line: {kind: "percent"|"exact"|"atleast",
+    /// value}`, `keep_next`, `keep_together`, `page_break`; `null` goes
+    /// back to the style, what is absent stays) as one undo step.
+    pub fn set_paragraph(&mut self, a: usize, b: usize, change: &str, now: f64) -> String {
+        match serde_json::from_str::<skriv_editor::ParaChange>(change) {
+            Ok(c) => self.edit(|e| e.set_paragraph(a, b, &c, now)),
+            Err(err) => json(&Outcome {
+                ok: false,
+                error: Some(format!("not a paragraph change: {err}")),
+                ..Outcome::default()
+            }),
+        }
+    }
+
+    /// Move paragraphs `a` to `b` by `delta` cm (Increase and Decrease
+    /// indent; list items are left alone).
+    pub fn change_indent(&mut self, a: usize, b: usize, delta: f64, now: f64) -> String {
+        self.edit(|e| e.change_indent(a, b, delta, now))
+    }
+
+    /// Add 12 pt of space before (or after) paragraphs `a` to `b`, or take
+    /// away what the first has.
+    pub fn toggle_space(&mut self, a: usize, b: usize, before: bool, now: f64) -> String {
+        self.edit(|e| e.toggle_space(a, b, before, now))
+    }
+
+    /// A tab stop (`left`, `center`, `right`, `decimal`) at `pos` cm on
+    /// paragraphs `a` to `b`.
+    pub fn set_tab_stop(&mut self, a: usize, b: usize, pos: f64, kind: &str, now: f64) -> String {
+        self.edit(|e| e.set_tab_stop(a, b, pos, kind, now))
+    }
+
+    /// Take away the tab stop at `pos` cm on paragraphs `a` to `b`.
+    pub fn clear_tab_stop(&mut self, a: usize, b: usize, pos: f64, now: f64) -> String {
+        self.edit(|e| e.clear_tab_stop(a, b, pos, now))
+    }
+
+    /// Take away every tab stop on paragraphs `a` to `b`.
+    pub fn clear_tab_stops(&mut self, a: usize, b: usize, now: f64) -> String {
+        self.edit(|e| e.clear_tab_stops(a, b, now))
+    }
+
+    /// A page break at (flat, offset): the text after it starts a new page.
+    pub fn insert_page_break(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_page_break((flat, offset), now))
+    }
+
+    /// A tab (`text:tab`) at (flat, offset).
+    pub fn insert_tab(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_tab((flat, offset), now))
     }
 
     /// How many edits were followed incrementally and how many derived the
@@ -691,7 +759,8 @@ impl Session {
     /// The formatting from (fa, oa) to (fb, ob), or at a caret (JSON):
     /// `{bold, italic, underline, strike, size, mixed_size, direct_size,
     /// color, mixed_color, direct_color, background, mixed_background,
-    /// direct_background, font, mixed_font, direct_font, align}`.
+    /// direct_background, font, mixed_font, direct_font, superscript,
+    /// subscript, align}`.
     pub fn char_values(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
         let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.ed
@@ -1096,7 +1165,8 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
                 r.underline,
                 r.color,
                 r.strike,
-                r.background
+                r.background,
+                r.raise
             ])
         })
         .collect();
@@ -1288,7 +1358,7 @@ mod tests {
             for l in page.as_array().unwrap() {
                 if l["p"] == flat && l["s"] == 0 {
                     let r = &l["runs"][0];
-                    assert_eq!(r.as_array().unwrap().len(), 13);
+                    assert_eq!(r.as_array().unwrap().len(), 14);
                     assert_eq!((&r[9], &r[10]), (&true.into(), &"#c9211e".into()));
                     assert_eq!(r[4], "Liberation Sans");
                     assert_eq!((&r[11], &r[12]), (&true.into(), &"#ffff00".into()));
@@ -1307,6 +1377,146 @@ mod tests {
         assert_eq!(v["strike"], true);
         assert_eq!(v["background"], "#00ff00");
         assert_eq!(v["font"], "Liberation Serif");
+    }
+
+    /// Superscript and subscript, indents, spacing, line spacing, tabs and a
+    /// page break through the session's API, and what `page()` tells the view.
+    #[test]
+    fn paragraph_layout_reaches_the_lines_the_view_draws() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flat = (0..s.para_count())
+            .find(|f| s.editable(*f) && !s.in_table(*f) && s.para_text(*f).chars().count() > 80)
+            .unwrap();
+        let ok = |r: String| -> serde_json::Value {
+            let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+            assert_eq!(v["ok"], true, "{v}");
+            v
+        };
+        let lines_of = |s: &Session, flat: usize| -> Vec<serde_json::Value> {
+            let mut out = Vec::new();
+            for p in 0..s.page_count() {
+                let page: serde_json::Value = serde_json::from_str(&s.page(p)).unwrap();
+                for l in page.as_array().unwrap() {
+                    if l["p"] == flat {
+                        out.push(l.clone());
+                    }
+                }
+            }
+            out
+        };
+        let first = |s: &Session, flat: usize| lines_of(s, flat)[0].clone();
+        let (y0, x0) = (
+            first(&s, flat)["y"].as_f64().unwrap(),
+            first(&s, flat)["x0"].as_f64().unwrap(),
+        );
+        let n0 = lines_of(&s, flat).len();
+
+        // Superscript and subscript: smaller runs, raised and lowered.
+        ok(s.format(flat, 0, flat, 3, 4, true, 0.0));
+        ok(s.format(flat, 5, flat, 7, 5, true, 0.0));
+        let l = first(&s, flat);
+        let runs = l["runs"].as_array().unwrap();
+        let size = runs.iter().find(|r| r[3] == 3).unwrap()[5]
+            .as_f64()
+            .unwrap();
+        let up = &runs[0];
+        let down = runs.iter().find(|r| r[3] == 5).unwrap();
+        assert_eq!(up.as_array().unwrap().len(), 14);
+        assert!(up[5].as_f64().unwrap() < size, "smaller");
+        assert!(up[13].as_f64().unwrap() > 0.0, "raised");
+        assert!(down[5].as_f64().unwrap() < size);
+        assert!(down[13].as_f64().unwrap() < 0.0, "lowered");
+        assert_eq!(runs.iter().find(|r| r[3] == 3).unwrap()[13], 0.0);
+        let v: serde_json::Value = serde_json::from_str(&s.char_values(flat, 0, flat, 3)).unwrap();
+        assert_eq!(
+            (&v["superscript"], &v["subscript"]),
+            (&true.into(), &false.into())
+        );
+        ok(s.format(flat, 0, flat, 3, 4, false, 1.0));
+        ok(s.format(flat, 5, flat, 7, 5, false, 1.0));
+
+        // An indent moves the line; the right indent and a first-line indent too.
+        ok(s.set_paragraph(flat, flat, r#"{"left": 2, "first": 1}"#, 100.0));
+        let l = first(&s, flat);
+        assert!(
+            (l["x0"].as_f64().unwrap() - (x0 + 3.0 * 72.0 / 2.54)).abs() < 0.1,
+            "{l}"
+        );
+        ok(s.set_paragraph(
+            flat,
+            flat,
+            r#"{"left": 6, "right": 6, "first": null}"#,
+            200.0,
+        ));
+        assert!(lines_of(&s, flat).len() > n0, "narrower, so more lines");
+        // Spacing before pushes the paragraph down; line spacing the lines apart.
+        ok(s.set_paragraph(flat, flat, r#"{"left": null, "right": null}"#, 300.0));
+        let y1 = first(&s, flat)["y"].as_f64().unwrap();
+        ok(s.set_paragraph(flat, flat, r#"{"before": 2}"#, 400.0));
+        let y2 = first(&s, flat)["y"].as_f64().unwrap();
+        assert!(y2 > y1 + 40.0, "{y1} -> {y2}");
+        ok(s.set_paragraph(flat, flat, r#"{"before": null}"#, 500.0));
+        let h1 = lines_of(&s, flat)[0]["h"].as_f64().unwrap();
+        ok(s.set_paragraph(
+            flat,
+            flat,
+            r#"{"line": {"kind": "percent", "value": 200}}"#,
+            600.0,
+        ));
+        let h2 = lines_of(&s, flat)[0]["h"].as_f64().unwrap();
+        assert!(h2 > h1 * 1.5, "{h1} -> {h2}");
+        let _ = y0;
+        // Nonsense is refused, with nothing changed.
+        let bad: serde_json::Value =
+            serde_json::from_str(&s.set_paragraph(flat, flat, r#"{"left": 1e9}"#, 700.0)).unwrap();
+        assert_eq!(bad["ok"], false);
+        let bad: serde_json::Value =
+            serde_json::from_str(&s.set_paragraph(flat, flat, "42", 700.0)).unwrap();
+        assert_eq!(bad["ok"], false);
+        assert_eq!(h2, lines_of(&s, flat)[0]["h"].as_f64().unwrap());
+
+        // A tab and a tab stop: the text after the tab moves to the stop.
+        ok(s.set_paragraph(flat, flat, r#"{"line": null}"#, 800.0));
+        ok(s.insert(flat, 0, "ab", 900.0));
+        ok(s.insert_tab(flat, 2, 1000.0));
+        ok(s.set_tab_stop(flat, flat, 5.0, "left", 1100.0));
+        let l = first(&s, flat);
+        let after = l["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r[3] == 3)
+            .unwrap()[0]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (after - (l["x0"].as_f64().unwrap() + 5.0 * 72.0 / 2.54)).abs() < 0.1,
+            "{l}"
+        );
+        let pv: serde_json::Value = serde_json::from_str(&s.para_values(flat)).unwrap();
+        assert_eq!(pv["tabs"][0]["pos"], 5.0);
+        assert_eq!(pv["tabs"][0]["kind"], "left");
+        ok(s.clear_tab_stops(flat, flat, 1200.0));
+
+        // A page break: the rest starts the next page.
+        let pages = s.page_count();
+        ok(s.insert_page_break(flat, 30, 2000.0));
+        assert!(s.page_count() > pages);
+        let next = first(&s, flat + 1);
+        assert_eq!(next["s"], 0);
+        assert!((next["y"].as_f64().unwrap() - first(&s, 0)["y"].as_f64().unwrap()).abs() < 80.0);
+        // Saved and reopened, all of it is there.
+        let bytes = s.save().unwrap();
+        let mut again = session();
+        again.open(bytes).unwrap();
+        assert_eq!(again.page_count(), s.page_count());
+        let pv: serde_json::Value = serde_json::from_str(&again.para_values(flat + 1)).unwrap();
+        assert_eq!(pv["page_break"], true);
     }
 
     /// Cells for drawing, rows and columns through the session's API.
