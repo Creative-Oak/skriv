@@ -82,6 +82,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm --filter @skriv/app build
+      # The print tests read the PDFs with poppler's pdfinfo and pdftotext.
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       # End-to-end: the app in real browsers (EditContext in Chromium, the
       # hidden textarea in WebKit and in Chromium with ?input=textarea).
       - run: pnpm --filter @skriv/app exec playwright install --with-deps chromium webkit
