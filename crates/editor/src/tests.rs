@@ -2471,6 +2471,115 @@ mod floats_support {
     pub(super) use super::floats::{all_images, fake_png};
 }
 mod boxes;
-mod textbox;
 mod crop;
+mod textbox;
 mod toc;
+
+/// The letter with its footer style's `fo:min-height` and `fo:margin-top`
+/// replaced (centimetres).
+fn letter_with_footer(min_height: &str, margin_top: &str) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    use zip::write::SimpleFileOptions;
+    let mut r = zip::ZipArchive::new(Cursor::new(letter())).unwrap();
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for k in 0..r.len() {
+        let mut f = r.by_index(k).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).unwrap();
+        if name == "styles.xml" {
+            let s = String::from_utf8(data).unwrap();
+            let old = r#"<style:footer-style><style:header-footer-properties fo:min-height="0.499cm" fo:margin-left="0cm" fo:margin-right="0cm" fo:margin-top="0cm"/>"#;
+            assert!(s.contains(old), "the letter's footer style changed");
+            let new = old.replace("0.499cm", min_height).replace(
+                r#"margin-top="0cm""#,
+                &format!(r#"margin-top="{margin_top}""#),
+            );
+            data = s.replace(old, &new).into_bytes();
+        }
+        let o = SimpleFileOptions::default().compression_method(if name == "mimetype" {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        });
+        w.start_file(name, o).unwrap();
+        w.write_all(&data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// The footnote area stands directly above the footer (LibreOffice: the
+/// note's text ends at the footer's top; the footer style's `fo:margin-top`
+/// is the space between them and `fo:min-height` the least the footer takes),
+/// and the footer ends at the bottom margin. Positions are LibreOffice's PDF
+/// of the same files (`pdftotext -bbox`, points), which are glyph boxes: they
+/// agree with the line boxes to within a point (the footer text sits a few tenths lower in LibreOffice).
+#[test]
+fn the_footnote_area_stands_above_the_footer() {
+    const BOTTOM_MARGIN: f32 = 56.692_91;
+    // (min-height cm, margin-top cm, LibreOffice: note text bottom, footer text top)
+    let cases = [
+        ("0.499cm", "0cm", 771.01, 771.56),
+        ("0.499cm", "0.5cm", 757.21, 771.91),
+        ("1.5cm", "0cm", 742.66, 743.21),
+    ];
+    for (min, gap, lo_note_bottom, lo_footer_top) in cases {
+        let ed = open(&letter_with_footer(min, gap));
+        let page = &ed.pages().pages[0];
+        let bottom = |f: &skriv_layout::Furniture| {
+            f.lines
+                .iter()
+                .map(|l| l.y + l.height)
+                .fold(f32::MIN, f32::max)
+        };
+        let note_bottom = bottom(&page.notes);
+        let footer = page
+            .furniture
+            .lines
+            .iter()
+            .find(|l| l.y > 400.0)
+            .expect("a footer line");
+        let (footer_top, footer_bottom) = (footer.y, footer.y + footer.height);
+        let label = format!("min {min}, margin-top {gap}");
+        assert!(
+            note_bottom <= footer_top + 0.01,
+            "{label}: notes {note_bottom} over footer {footer_top}"
+        );
+        assert!(
+            (note_bottom - lo_note_bottom).abs() < 0.5 && (footer_top - lo_footer_top).abs() < 1.0,
+            "{label}: notes end {note_bottom} (LibreOffice {lo_note_bottom}), footer starts {footer_top} ({lo_footer_top})"
+        );
+        let area = page
+            .furniture
+            .lines
+            .iter()
+            .map(|l| l.y)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            area > 0.0 && footer_bottom <= page.height - BOTTOM_MARGIN + 0.5,
+            "{label}: footer ends {footer_bottom}"
+        );
+        // The rule is above the first note line, and the body text above the rule.
+        let rule = page.notes.rule.as_ref().expect("the rule");
+        let first_note = page
+            .notes
+            .lines
+            .iter()
+            .map(|l| l.y)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            rule.y + rule.h <= first_note + 0.01,
+            "{label}: rule {rule:?} under the note at {first_note}"
+        );
+        let body_bottom = page
+            .lines
+            .iter()
+            .map(|l| l.y + l.height)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            body_bottom <= rule.y + 0.01,
+            "{label}: body ends {body_bottom}, rule at {}",
+            rule.y
+        );
+    }
+}
