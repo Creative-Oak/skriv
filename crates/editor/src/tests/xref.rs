@@ -491,3 +491,23 @@ fn the_sample_with_fields_shows_its_numbers() {
     eprintln!("{t}");
     assert!(t.contains("Figur 1"), "{t}");
 }
+
+#[test]
+fn libreoffice_caption_frames_are_drawn_with_their_text() {
+    for name in ["picture-with-caption.odt", "picture-with-caption-in-line.odt"] {
+        let ed = corpus_file(name);
+        let boxes: Vec<(bool, Vec<String>)> = ed
+            .input()
+            .paras()
+            .iter()
+            .flat_map(|p| p.images.iter())
+            .filter_map(|i| i.look.boxed.as_ref())
+            .map(|b| (b.pic.is_some(), b.paras.iter().map(|p| p.text.clone()).collect()))
+            .collect();
+        eprintln!("{name}: {boxes:?}");
+        assert!(
+            boxes.iter().any(|(_, t)| t.iter().any(|s| s.contains("Figur"))),
+            "{name}: the caption text is not drawn: {boxes:?}"
+        );
+    }
+}
