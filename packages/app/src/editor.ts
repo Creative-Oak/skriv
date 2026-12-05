@@ -13,6 +13,7 @@
 // (`scope.ts`), so `destroy()` leaves nothing behind.
 
 import { announcer, keysDialog, regions } from './a11y'
+import { captionDialog } from './captiondialog'
 import { charDialog } from './chardialog'
 import { blocksToHtml, htmlToBlocks } from './clipboard'
 import type {
@@ -64,6 +65,7 @@ import { Proofing } from './proofing'
 import { languageLabel } from './proofing/language'
 import { fromHost } from './proofing/personal'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
+import { refDialog } from './refdialog'
 import { toBase64 } from './replica'
 import { rotationDialog } from './rotdialog'
 import { Scope } from './scope'
@@ -704,6 +706,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         insertLink: () => links.open(),
         pictures: (files: File[], at: Pos | null) => void insertPictureFiles(files, at),
         rotation: (deg: number) => rotation.open(deg),
+        caption: (d: { label: string; above: boolean }) => captions.open(d),
+        reference: () => refs.open(),
       }
     }
 
@@ -901,6 +905,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       pageSetup: () => pageSetup.open(),
       link: () => links.open(),
       date: () => dates.open(),
+      reference: () => refs.open(),
       chars: () => chars.open(),
       dictionary: () => proofing.openDictionary(() => editing?.focus()),
       pickPicture: () => ui.pictureInput.click(),
@@ -1838,6 +1843,16 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       () => ui.fileBtn.focus(),
     )
     const rotation = rotationDialog(
+      scope,
+      () => (current ? editing : null),
+      () => ui.fileBtn.focus(),
+    )
+    const captions = captionDialog(
+      scope,
+      () => (current ? editing : null),
+      () => ui.fileBtn.focus(),
+    )
+    const refs = refDialog(
       scope,
       () => (current ? editing : null),
       () => ui.fileBtn.focus(),

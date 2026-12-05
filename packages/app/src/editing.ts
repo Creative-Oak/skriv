@@ -54,6 +54,7 @@ import type {
   Pos,
   ReplaceOutcome,
   TabKind,
+  XrefFormat,
 } from './core'
 import { CropMode } from './crop'
 import type { Flow } from './flow'
@@ -90,6 +91,10 @@ export interface Host {
   pictures(files: File[], at: Pos | null): void
   /** Billede › Rotation…: ask for an angle (degrees clockwise, now `deg`). */
   rotation(deg: number): void
+  /** Indsæt › Billedtekst…: ask for the label, place and text (what is offered to start with). */
+  caption(d: { label: string; above: boolean }): void
+  /** Indsæt › Henvisning…: pick a target and the form of the reference. */
+  reference(): void
   /** The caret or selection moved, or its formatting changed. */
   selection(): void
   /** The layout fonts: bold, italic and styles may need a face that is still coming. */
@@ -560,12 +565,14 @@ export class Editing {
         cropped: false,
         turned: false,
         box: true,
+        captioned: !this.doc.captionDefaults(pic.im.p, pic.im.o),
       }
     const look = this.doc.pictureLook(pic.im.p, pic.im.o)
     return {
       placement: this.doc.picturePlacement(pic.im.p, pic.im.o),
       cropped: look.crop.some((v) => v > 0.0001),
       turned: look.rotation !== 0,
+      captioned: !this.doc.captionDefaults(pic.im.p, pic.im.o),
     }
   }
 
@@ -589,6 +596,10 @@ export class Editing {
     }
     if (a === 'crop') {
       this.beginCrop()
+      return
+    }
+    if (a === 'caption') {
+      this.openCaption()
       return
     }
     if (a === 'rotation') {
@@ -1143,6 +1154,80 @@ export class Editing {
     const ok = this.keep(() => this.doc.updateToc(now), this.anchor, this.head)
     if (ok) this.host.announce('Indholdsfortegnelse opdateret')
     return ok
+  }
+
+  /** What a caption would go on: the selected picture or box, else the table the caret is in (`ord` -1). */
+  private captionSubject(): { flat: number; ord: number } | null {
+    const pic = this.selectedPicture()
+    if (pic) return { flat: pic.im.p, ord: pic.im.o }
+    return this.doc.inTable(this.head[0]) ? { flat: this.head[0], ord: -1 } : null
+  }
+
+  /** true when "Billedtekst…" can run here, else why not (for the command). */
+  captionState(): true | string {
+    if (this.readOnly) return 'Dokumentet er skrivebeskyttet'
+    const sub = this.captionSubject()
+    if (!sub) return 'Markér et billede eller en tekstboks, eller stå i en tabel'
+    return this.doc.captionDefaults(sub.flat, sub.ord) ? true : 'Der er en billedtekst allerede'
+  }
+
+  /** Open the caption dialog for the selected picture, box or table. */
+  openCaption(): void {
+    const sub = this.captionSubject()
+    const d = sub && this.doc.captionDefaults(sub.flat, sub.ord)
+    if (!d || this.readOnly) return
+    this.host.caption(d)
+  }
+
+  /** The caption dialog's OK: "Figur N: text" below or above the picture, box or table. One undo step. */
+  addCaption(label: string, above: boolean, text: string, now: number): boolean {
+    const sub = this.captionSubject()
+    if (!sub) return false
+    this.named('Billedtekst')
+    const ok = this.edit(() => this.doc.addCaption(sub.flat, sub.ord, label, above, text, now))
+    if (ok) this.host.announce(`Billedtekst indsat: ${label}`)
+    return ok
+  }
+
+  /** Open the reference picker. */
+  openReference(): void {
+    if (this.canEditHere()) this.host.reference()
+  }
+
+  /** The picker's OK: a reference to `key` at the caret (replacing a selection). One undo step. */
+  insertReference(key: string, format: XrefFormat, withWord: boolean, now: number): boolean {
+    this.deleteSelection(now)
+    this.named('Henvisning')
+    const ok = this.edit(() =>
+      this.doc.insertReference(this.head[0], this.head[1], key, format, withWord, now),
+    )
+    if (ok) this.host.announce('Henvisning indsat')
+    return ok
+  }
+
+  /** Ctrl/Cmd+click on a reference: the caret goes to its target. True when there was a reference there. */
+  followReference(at: Pos): boolean {
+    const t = this.doc.referenceTarget(at[0], at[1])
+    if (t === null) return false
+    if (t === 'broken') {
+      this.host.announce('Henvisningen peger på noget, der ikke findes mere')
+      return true
+    }
+    this.select(t)
+    this.focus()
+    this.host.announce('Gik til henvisningens mål')
+    return true
+  }
+
+  /** The references that point at nothing: where each is and what it says. */
+  brokenReferences(): [number, number, string][] {
+    return this.doc.brokenReferences()
+  }
+
+  /** Put the caret at a broken reference. */
+  goToReference(flat: number, offset: number): void {
+    this.select([flat, offset])
+    this.focus()
   }
 
   /** The date or time in format `id` at the caret (replacing a selection): an automatic field, or its text. */
@@ -1885,12 +1970,17 @@ export class Editing {
         }
         return
       }
-      // Ctrl/Cmd+click follows a link; a plain click only places the caret.
+      // Ctrl/Cmd+click follows a link or a reference; a plain click only places the caret.
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.pointerType !== 'touch') {
         const link = this.linkUnder(e)
         if (link) {
           e.preventDefault()
           this.openLink(link)
+          return
+        }
+        const at = this.posAt(e)
+        if (at && this.followReference(at)) {
+          e.preventDefault()
           return
         }
       }
@@ -1989,8 +2079,10 @@ export class Editing {
       const dt = e.clipboardData
       if (!dt) return
       // A picture's chip is `%fig{...}` in the plain text.
-      const hasPic = JSON.stringify(blocks).includes('"pic":')
-      const text = hasPic ? blocksToText(blocks) : this.selectedText()
+      // A reference is `%ref{...}`.
+      const json = JSON.stringify(blocks)
+      const tokens = json.includes('"pic":') || json.includes('"xref":')
+      const text = tokens ? blocksToText(blocks) : this.selectedText()
       dt.setData('text/plain', text)
       rememberCopy(blocks, text)
       if (blocks.length === 0) return
@@ -2052,8 +2144,23 @@ export class Editing {
           return
         }
       }
+      // `%ref{Figur 3}` is a reference again when one target has that label.
+      const ref = plain ? null : /^%ref\{([^{}\n]+)\}$/.exec(text)
+      if (ref?.[1] && this.pasteReference(ref[1], e.timeStamp)) return
       if (text) this.pasteText(text, e.timeStamp)
     })
+  }
+
+  /** A pasted `%ref{label}`: a reference to the one target with that label; false when there is not one. */
+  private pasteReference(label: string, now: number): boolean {
+    this.deleteSelection(now)
+    this.named('Henvisning')
+    const [flat, off] = this.head
+    const out = this.doc.pasteReferenceToken(flat, off, label, now)
+    if (!out?.ok || !this.apply(out)) return false
+    this.surface.sync()
+    this.draw()
+    return true
   }
 
   /** Plain text: what is typed, but a selection and the text are one undo step. */

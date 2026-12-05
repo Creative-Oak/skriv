@@ -69,14 +69,17 @@ export class Flow {
   /** A picture, placed on its page. */
   private imageEl(im: PageImage, page: number): HTMLElement | null {
     if (im.bx) {
-      const el = boxEl(im, PX, 0, pageTop(page))
+      const el = boxEl(im, PX, 0, pageTop(page), im.bx.pic ? this.doc.imageUrl(im.href) : null)
       if (!el) return null
       // A box with text is a group a screen reader reads in turn, in reading
       // order; a shape without text is a picture; what is not drawn says so.
       if (im.bx.l || im.in?.length) {
         el.setAttribute('role', 'group')
         const n = this.doc.boxNumber(im)
-        el.setAttribute('aria-label', n ? `Tekstboks ${n}` : 'Tekstboks')
+        el.setAttribute(
+          'aria-label',
+          im.bx.pic ? 'Billede med billedtekst' : n ? `Tekstboks ${n}` : 'Tekstboks',
+        )
       } else {
         el.setAttribute('role', 'img')
         el.setAttribute('aria-label', im.bx.k === 'ph' ? 'Indhold, der ikke kan vises' : 'Tegning')

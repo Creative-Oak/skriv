@@ -97,6 +97,10 @@ pub(crate) struct W<'a> {
     /// Writing the text of a deletion.
     pub in_del: bool,
     pub next_change: u32,
+    /// What the cross-references point at: `ref-name`s of sequence and note
+    /// references. Those targets get the `_Ref` bookmarks Word's REF fields
+    /// use.
+    pub ref_targets: BTreeSet<String>,
 }
 
 pub fn odt_to_docx(odt_bytes: &[u8], original: Option<&[u8]>) -> Result<Vec<u8>, Error> {
@@ -121,6 +125,7 @@ pub fn odt_to_docx(odt_bytes: &[u8], original: Option<&[u8]>) -> Result<Vec<u8>,
         doc_pr: 0,
         bookmarks: HashMap::new(),
         next_bookmark: 0,
+        ref_targets: body::ref_targets(&odt.doc),
         comments: Vec::new(),
         comment_ids: HashMap::new(),
         ends_seen: BTreeSet::new(),

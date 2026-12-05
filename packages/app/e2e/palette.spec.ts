@@ -470,16 +470,15 @@ test.describe('inline % commands', () => {
     expect(await app.text(SIGN)).toBe(before)
   })
 
-  test('%ref is there, off, with its reason', async ({ app, page }) => {
+  test('%ref is there and opens the reference picker', async ({ app, page }) => {
     await atSign(app)
     await page.keyboard.type('%ref')
     const row = rows(page).first()
-    await expect(row).toHaveAttribute('aria-disabled', 'true')
-    await expect(row).toContainText('Kommer med billedtekster')
+    await expect(row).not.toHaveAttribute('aria-disabled', 'true')
     await page.keyboard.press('Enter')
-    // Nothing ran: the text is as typed.
-    await expect(menu(page)).toBeVisible()
+    await expect(page.locator('#ref-dialog')).toBeVisible()
     await page.keyboard.press('Escape')
+    await expect(page.locator('#ref-dialog')).toBeHidden()
   })
 
   test('%fig{...} runs with its argument', async ({ app, page }) => {

@@ -502,3 +502,57 @@ fn prop_inlines(inlines: &mut [Inline]) -> bool {
     }
     d
 }
+
+/// Visit every inline of `blocks` in document order, those in spans, links,
+/// text boxes, notes, lists, sections and tables as well.
+pub fn visit_inlines(blocks: &[Block], f: &mut dyn FnMut(&Inline)) {
+    fn inlines(v: &[Inline], f: &mut dyn FnMut(&Inline)) {
+        for i in v {
+            f(i);
+            match i {
+                Inline::Span(s) | Inline::Link(s) => inlines(&s.content, f),
+                Inline::Frame(fr) => {
+                    for c in &fr.children {
+                        if let FrameChild::TextBox(tb) = c {
+                            visit_inlines(&tb.blocks, f);
+                        }
+                    }
+                }
+                Inline::Note(n) => visit_inlines(&n.body.blocks, f),
+                _ => {}
+            }
+        }
+    }
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => inlines(&p.content, f),
+            Block::List(l) => {
+                for c in &l.children {
+                    if let ListChild::Item(i) = c {
+                        visit_inlines(&i.blocks, f);
+                    }
+                }
+            }
+            Block::Section(s) => visit_inlines(&s.blocks, f),
+            Block::Table(t) => {
+                fn rows(children: &[TableChild], f: &mut dyn FnMut(&Inline)) {
+                    for c in children {
+                        match c {
+                            TableChild::Row(r) => {
+                                for cell in &r.cells {
+                                    if let CellChild::Cell(c) = cell {
+                                        visit_inlines(&c.blocks, f);
+                                    }
+                                }
+                            }
+                            TableChild::Group(g) => rows(&g.children, f),
+                            _ => {}
+                        }
+                    }
+                }
+                rows(&t.children, f);
+            }
+            _ => {}
+        }
+    }
+}

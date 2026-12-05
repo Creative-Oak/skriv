@@ -27,6 +27,7 @@ pub mod fonts;
 pub mod from_model;
 pub mod input;
 pub mod testdoc;
+pub mod xref;
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;

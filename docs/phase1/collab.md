@@ -58,11 +58,21 @@ the lineage peer of every file, since the format is mixed into it), so
 `SEED_FORMAT` went from 1 to 2, once, and the pinned digests in
 `tests/collab.rs` changed (`danish-municipal-letter.odt`, and a new one for
 `text-box-and-shapes.odt`). Only plain text boxes are split (`Frame::live_box`:
-no picture, paragraphs only, none holding a frame): a LibreOffice caption frame
-and a shape keep their JSON. A snapshot seeded under format 1 holds its boxes
+no picture, paragraphs only, none holding a frame): a shape keeps its JSON. A
+LibreOffice caption frame kept its JSON too, until format 3 (below). A snapshot seeded under format 1 holds its boxes
 whole; they show but are read-only until the file is opened again.
 
-**Birk's sync service resets rooms seeded under format 1.** Their lineage peer
+**Format 3 (captions).** A LibreOffice caption frame (an outer frame whose
+text box holds the picture, as a character, and the caption paragraph) is now
+split like a text box: the caption's text goes into the store so it is edited
+and merged as text, and the picture stays in the frame's JSON in a stub
+paragraph (`skriv:stub`, see `codec::caption_stub`). That changed the seed of
+every file with a caption frame, so `SEED_FORMAT` went from 2 to 3. The stub
+keeps the source paragraph's ID (never a random one): the seed must be the same
+for everyone who opens the file. A third pinned digest covers
+`picture-with-caption.odt`.
+
+**Birk's sync service resets rooms seeded under an older format.** Their lineage peer
 differs from every format 2 client's, so new clients would refuse them. The
 service handles it automatically through the lone-writer fallback (a room with
 nobody in it, or one whose only writer is the old seed, is reset and reseeded

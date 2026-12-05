@@ -59,6 +59,12 @@ export interface Run {
    * picture goes with it, its frame and bytes (skriv to skriv).
    */
   pic?: ClipPicture
+  /**
+   * A reference (its field, as the core keeps it): `text` is what it showed.
+   * Pasted where its target is it is a reference again, else that text; the
+   * plain-text flavour has `%ref{text}`.
+   */
+  xref?: string
 }
 
 /** A paragraph (with style, heading level and list), or a table of cells of blocks. */
@@ -100,6 +106,9 @@ export const isBoxClip = (p: ClipPicture): boolean => !!p.src || !!p.texts?.leng
 /** The token that stands for a picture or a text box (`%tekstboks{...}`) in the plain-text flavour. */
 export const picToken = (p: ClipPicture): string =>
   isBoxClip(p) ? `%tekstboks{${tokenLabel(p.label)}}` : figToken(p.label)
+
+/** The token a reference is in the plain-text flavour: `%ref{Figur 3}`. */
+export const refToken = (label: string): string => `%ref{${tokenLabel(label)}}`
 
 const tokenLabel = (label: string): string => label.replace(/[{}\n\r]/g, ' ').trim()
 
@@ -206,7 +215,7 @@ export function blocksToText(blocks: Block[]): string {
 }
 
 const blockText = (b: Block): string =>
-  (b.runs ?? []).map((r) => (r.pic ? picToken(r.pic) : r.text)).join('')
+  (b.runs ?? []).map((r) => (r.pic ? picToken(r.pic) : r.xref ? refToken(r.text) : r.text)).join('')
 
 // ------------------------------------------------------------------- in
 
@@ -249,6 +258,7 @@ export function isPlainText(blocks: Block[]): boolean {
     isPlainPara(b) &&
     (b.runs ?? []).every(
       (r) =>
+        !r.xref &&
         !r.b &&
         !r.i &&
         !r.u &&

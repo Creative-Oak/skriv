@@ -46,7 +46,10 @@ mod places;
 mod tables;
 mod textbox;
 pub use textbox::{BOX_STYLE, BoxOptions};
+pub use captions::{CAPTION_STYLE, CaptionOptions, sequence_name};
 mod toc;
+mod captions;
+mod xrefs;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -328,6 +331,10 @@ pub struct Editor {
     /// [`Editor::renumber_notes`] after every edit.
     numbering: from_model::NoteNumbering,
     note_labels: from_model::NoteLabels,
+    /// What caption numbers and cross-references show (see `xrefs.rs`), and
+    /// the analysis it came from.
+    refs: std::rc::Rc<skriv_layout::xref::Refs>,
+    xan: skriv_layout::xref::Analysis,
     /// How often the document was derived in pieces ([`Editor::sync`]) and
     /// whole, since opening (diagnosis and tests).
     derivations: (usize, usize),
@@ -476,7 +483,7 @@ const BOX_REGION: usize = 1 << 30;
 /// [`Editor::sync_compatible`] refuses to merge with the old one. Without
 /// it two builds would make ops with the same (peer, counter) IDs and
 /// different content, which Loro takes for the same op.
-pub const SEED_FORMAT: u32 = 2;
+pub const SEED_FORMAT: u32 = 3;
 
 /// The peer that makes the document from a file: the same for everyone who
 /// opens the same file with a build that seeds alike, and another for any
@@ -525,11 +532,12 @@ fn derive(
     crdt: &LoroFlowDocument,
     base: &Baseline,
     masters: &[skriv_model::MasterPage],
+    pages: &HashMap<String, usize>,
 ) -> (Places, Styles, input::Doc, Omissions) {
     let l = crdt.read();
     let places = Places::of(&l);
     let ex = codec::export(&l, base);
-    let (mut input, omitted) = from_model::build_with(&ex.doc, masters);
+    let (mut input, omitted) = from_model::build_with_pages(&ex.doc, masters, pages);
     input.hide_duplicate_pictures();
     (places, ex.doc.styles, input, omitted)
 }
@@ -641,6 +649,12 @@ impl Editor {
                     para(q, need);
                 }
             }
+            // The text of boxes and captions.
+            for b in p.images.iter().filter_map(|i| i.look.boxed.as_ref()) {
+                for q in &b.paras {
+                    para(q, need);
+                }
+            }
         }
         fn blocks(bs: &[Block], need: &mut [bool; 8]) {
             for b in bs {
@@ -690,6 +704,12 @@ impl Editor {
     /// Lay the document out (after [`Editor::read`]).
     pub fn lay_out(&mut self) {
         self.relayout(&EditHint::Full);
+        for _ in 0..3 {
+            if !self.settle_pages() {
+                break;
+            }
+            self.relayout(&EditHint::Full);
+        }
         self.laid_out = true;
     }
 
@@ -853,6 +873,8 @@ impl Editor {
             pending_boxes: Vec::new(),
             numbering,
             note_labels: from_model::NoteLabels::new(),
+            refs: Default::default(),
+            xan: Default::default(),
             #[cfg(debug_assertions)]
             verify: cfg!(test),
         };
@@ -1787,6 +1809,7 @@ impl Editor {
         let l = self.crdt.read();
         let mut ex = codec::export(&l, &self.base);
         let frame_styles = self.resolve_frames(&mut ex.doc);
+        let decls_changed = self.resolve_fields(&mut ex.doc);
         let mut touched = ex.touched;
         // New automatic styles change their container, or, where the file
         // had none, the root the writer adds one to.
@@ -1826,7 +1849,7 @@ impl Editor {
             skriv_model::Block::Section(x) => x.meta.origin.is_none(),
             _ => false,
         };
-        if ex.doc.body.iter().any(fresh)
+        if (decls_changed || ex.doc.body.iter().any(fresh))
             && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
             && let Some(start) = src.find("<office:text")
         {
@@ -2358,6 +2381,7 @@ impl Editor {
     }
 
     fn rederive_raw(&mut self, flat: usize) {
+        from_model::set_refs(self.refs.clone());
         // A header's or footer's paragraph: the master pages are derived
         // again (the paragraph is on every page that has the header).
         if self.input.hf_at(flat).is_some() {
@@ -2529,6 +2553,7 @@ impl Editor {
     /// Derive everything from the CRDT, the whole body: top-level block by
     /// top-level block, as [`Editor::sync`] does for the ones that changed.
     fn rebuild(&mut self) {
+        from_model::set_refs(self.refs.clone());
         let head = self.crdt.read_head();
         self.styles = codec::styles_of(&head, &self.base);
         self.exporter = ParaExporter::new(&self.styles);
@@ -2559,6 +2584,7 @@ impl Editor {
         self.notes_shifted = false;
         self.numbering = from_model::NoteNumbering::of(&self.styles);
         self.renumber_notes();
+        self.renumber_refs();
         self.sum_omitted();
         // Everything is fresh: whatever the events said is settled.
         self.crdt.take_touched();
@@ -2567,6 +2593,7 @@ impl Editor {
     /// What top-level node `node` (in tree node `root`) gives: its [`Top`]
     /// and layout input blocks. Puts its places and locked paragraphs in.
     fn derive_top(&mut self, node: &LNode, root: TreeID) -> (Top, Vec<Block>) {
+        from_model::set_refs(self.refs.clone());
         let crdt = &self.crdt;
         let lookup = |id: &str| crdt.note_body(id);
         let (blocks, created) =
@@ -2867,7 +2894,9 @@ impl Editor {
     /// error says what differs.
     #[cfg(debug_assertions)]
     pub fn check_derived(&self) -> Result<(), String> {
-        let (places, _, mut input, mut omitted) = derive(&self.crdt, &self.base, &self.masters);
+        // The same field texts as ours: what is compared is the derivation.
+        from_model::set_refs(self.refs.clone());
+        let (places, _, mut input, mut omitted) = derive(&self.crdt, &self.base, &self.masters, &self.refs.pages);
         for p in input.paras() {
             omitted.images += p
                 .images
@@ -2951,6 +2980,13 @@ impl Editor {
         } else {
             hint
         };
+        // A caption added, moved or deleted: the numbers after it, and the
+        // references to them, show what the document says now.
+        let hint = if self.renumber_refs() {
+            EditHint::Full
+        } else {
+            hint
+        };
         // A text box gained or lost a paragraph (or a box came or went): the
         // lines of the boxes after it are numbered again.
         let shape = self.input.box_paras().iter().fold(Vec::new(), |mut v: Vec<usize>, t| {
@@ -2968,7 +3004,17 @@ impl Editor {
         } else {
             hint
         };
-        let dirty = self.relayout(&hint);
+        let mut dirty = self.relayout(&hint);
+        // References to a page: the layout knows the pages now.
+        for _ in 0..3 {
+            if !self.settle_pages() {
+                break;
+            }
+            let mut more = self.relayout(&EditHint::Full);
+            dirty.append(&mut more);
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
         #[cfg(debug_assertions)]
         if self.verify
             && let Err(e) = self.check_derived()

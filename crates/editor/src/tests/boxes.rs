@@ -89,7 +89,8 @@ fn nothing_is_changed_by_showing_them() {
 
 #[test]
 fn the_caption_of_a_caption_frame_is_drawn_with_its_number() {
-    // The paragraph-anchored file: the picture, and under it the caption's text.
+    // The paragraph-anchored file: the picture, and under it the caption's text
+    // (one frame: the picture and its caption go together).
     let ed = sample("picture-with-caption.odt");
     let all = boxes(&ed);
     let cap = all
@@ -98,10 +99,8 @@ fn the_caption_of_a_caption_frame_is_drawn_with_its_number() {
         .expect("the caption box");
     let t = &cap.look.inner.as_ref().unwrap().texts[0];
     assert!(t.starts_with("Figur 1"), "{t:?}");
-    let pic = all_images(&ed)
-        .into_iter()
-        .map(|(_, i)| i)
-        .find(|i| i.look.boxed.is_none())
-        .unwrap();
-    assert!(cap.y >= pic.y + pic.h - 0.5, "{} {}", cap.y, pic.y + pic.h);
+    let pic = cap.look.boxed.as_ref().unwrap().pic.expect("its picture");
+    let first = &cap.look.inner.as_ref().unwrap().lines[0];
+    assert!(first.y >= pic.h - 0.5, "{} {}", first.y, pic.h);
+    assert!(cap.h > pic.h);
 }
