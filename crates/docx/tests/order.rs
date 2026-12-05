@@ -21,25 +21,45 @@ fn wrap(name: &str, inner: &str) -> skriv_docx::dom::Node {
 #[test]
 fn the_checker_catches_out_of_order_children() {
     let mut e = Vec::new();
-    check_order(&wrap("w:pPr", "<w:jc w:val=\"left\"/><w:keepNext/>"), "t", &mut e);
+    check_order(
+        &wrap("w:pPr", "<w:jc w:val=\"left\"/><w:keepNext/>"),
+        "t",
+        &mut e,
+    );
     assert_eq!(e.len(), 1, "{e:?}");
     let mut e = Vec::new();
     check_order(&wrap("w:rPr", "<w:sz w:val=\"2\"/><w:b/>"), "t", &mut e);
     assert_eq!(e.len(), 1);
     let mut e = Vec::new();
-    check_order(&wrap("w:tcPr", "<w:vAlign w:val=\"top\"/><w:tcW w:w=\"1\"/>"), "t", &mut e);
+    check_order(
+        &wrap("w:tcPr", "<w:vAlign w:val=\"top\"/><w:tcW w:w=\"1\"/>"),
+        "t",
+        &mut e,
+    );
     assert_eq!(e.len(), 1);
     let mut e = Vec::new();
     check_order(&wrap("w:sectPr", "<w:pgMar/><w:pgSz/>"), "t", &mut e);
     assert_eq!(e.len(), 1);
     let mut e = Vec::new();
-    check_order(&wrap("w:pPr", "<w:pStyle w:val=\"a\"/><w:jc w:val=\"left\"/><w:rPr/>"), "t", &mut e);
+    check_order(
+        &wrap(
+            "w:pPr",
+            "<w:pStyle w:val=\"a\"/><w:jc w:val=\"left\"/><w:rPr/>",
+        ),
+        "t",
+        &mut e,
+    );
     assert!(e.is_empty(), "{e:?}");
 }
 
 #[test]
 fn a_fully_set_paragraph_property_list_is_in_schema_order() {
-    let b = Border { val: "single".into(), sz: 4, space: 1, color: "000000".into() };
+    let b = Border {
+        val: "single".into(),
+        sz: 4,
+        space: 1,
+        color: "000000".into(),
+    };
     let pp = ParaProps {
         jc: Some("both".into()),
         ind_left: Some(720),
@@ -54,7 +74,11 @@ fn a_fully_set_paragraph_property_list_is_in_schema_order() {
         widow: Some(true),
         background: Some("FFFF00".into()),
         borders: [Some(b.clone()), Some(b.clone()), Some(b.clone()), Some(b)],
-        tabs: vec![Tab { pos: 1440, val: "left".into(), leader: Some("dot".into()) }],
+        tabs: vec![Tab {
+            pos: 1440,
+            val: "left".into(),
+            leader: Some("dot".into()),
+        }],
         outline: Some(1),
         num: None,
         contextual: Some(true),
@@ -97,7 +121,8 @@ fn a_fully_set_run_property_list_is_in_schema_order() {
 fn written_documents_are_in_order_everywhere() {
     // `validate` runs the checker over every part we regenerate; this is the
     // same over the corpus ODTs written as fresh packages.
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fidelity/corpus/generated");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fidelity/corpus/generated");
     let mut n = 0;
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();

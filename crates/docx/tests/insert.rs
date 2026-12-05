@@ -284,7 +284,8 @@ fn a_table_of_contents_is_an_sdt_with_a_toc_field_and_comes_back_as_one() {
     // The field begins once, separates once and ends once.
     for t in ["begin", "separate", "end"] {
         assert_eq!(
-            xml.matches(&format!("<w:fldChar w:fldCharType=\"{t}\"/>")).count(),
+            xml.matches(&format!("<w:fldChar w:fldCharType=\"{t}\"/>"))
+                .count(),
             1,
             "{t}"
         );

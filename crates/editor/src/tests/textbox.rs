@@ -13,7 +13,10 @@ const FILE: &str = "text-box-and-shapes.odt";
 /// The flat index of the first paragraph of the first text box.
 fn first_box(ed: &Editor) -> usize {
     let base = ed.input().body_len() + ed.input().note_paras().len();
-    assert!(!ed.input().box_paras().is_empty(), "the file has a text box");
+    assert!(
+        !ed.input().box_paras().is_empty(),
+        "the file has a text box"
+    );
     base
 }
 
@@ -77,7 +80,10 @@ fn enter_in_a_box_splits_the_paragraph_and_keeps_the_box_whole() {
 fn an_edited_box_is_saved_and_read_again_and_an_untouched_one_is_as_it_was() {
     let bytes = std::fs::read(corpus_dir().join(FILE)).unwrap();
     let mut ed = open(&bytes);
-    let content = ed.source(skriv_model::PartKind::Content).unwrap().to_owned();
+    let content = ed
+        .source(skriv_model::PartKind::Content)
+        .unwrap()
+        .to_owned();
     let saved = ed.save().unwrap();
     assert_eq!(saved.content_xml, content, "untouched: byte for byte");
     let flat = first_box(&ed);
@@ -228,19 +234,38 @@ fn a_text_box_is_placed_moved_resized_and_removed_like_a_picture() {
     use crate::{Anchor, Placement};
     let mut ed = letter_ed();
     let f = long_para(&ed, 40);
-    assert!(ed.insert_text_box((f, 10), &BoxOptions { text: "x".into(), ..Default::default() }, 1.0).ok);
+    assert!(
+        ed.insert_text_box(
+            (f, 10),
+            &BoxOptions {
+                text: "x".into(),
+                ..Default::default()
+            },
+            1.0
+        )
+        .ok
+    );
     assert_eq!(ed.picture_placement(f, BOX_ORD), Some(Placement::Ht));
-    assert!(ed
-        .set_picture_placement(f, BOX_ORD, Placement::Square(Anchor::Char), 2.0)
-        .ok);
+    assert!(
+        ed.set_picture_placement(f, BOX_ORD, Placement::Square(Anchor::Char), 2.0)
+            .ok
+    );
     assert_eq!(
         ed.picture_placement(f, BOX_ORD),
         Some(Placement::Square(Anchor::Char))
     );
     assert!(ed.nudge_picture(f, BOX_ORD, 10.0, 5.0, 3.0).ok);
     assert!(ed.resize_picture(f, BOX_ORD, 200.0, 90.0, 4.0).ok);
-    let im = images_of(&ed, f).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
-    assert!((im.w - 200.0).abs() < 0.5 && (im.h - 90.0).abs() < 0.5, "{} {}", im.w, im.h);
+    let im = images_of(&ed, f)
+        .into_iter()
+        .find(|i| i.ord == BOX_ORD)
+        .unwrap();
+    assert!(
+        (im.w - 200.0).abs() < 0.5 && (im.h - 90.0).abs() < 0.5,
+        "{} {}",
+        im.w,
+        im.h
+    );
     // Crop and rotation are for pictures.
     assert!(!ed.crop_picture(f, BOX_ORD, [0.1; 4], 5.0).ok);
     assert!(!ed.rotate_picture(f, BOX_ORD, 30.0, 5.0).ok);
@@ -259,7 +284,17 @@ fn a_text_box_is_placed_moved_resized_and_removed_like_a_picture() {
 fn a_new_text_box_is_saved_as_a_frame_and_read_again_whole() {
     let mut ed = letter_ed();
     let f = long_para(&ed, 40);
-    assert!(ed.insert_text_box((f, 10), &BoxOptions { text: "Første\nAnden".into(), ..Default::default() }, 1.0).ok);
+    assert!(
+        ed.insert_text_box(
+            (f, 10),
+            &BoxOptions {
+                text: "Første\nAnden".into(),
+                ..Default::default()
+            },
+            1.0
+        )
+        .ok
+    );
     let saved = ed.save().unwrap();
     let xml = &saved.content_xml;
     assert!(xml.contains("<draw:text-box"), "a text box is written");
@@ -273,12 +308,21 @@ fn a_new_text_box_is_saved_as_a_frame_and_read_again_whole() {
         .position(|p| p.images.iter().any(|i| i.ord == BOX_ORD))
         .expect("the box is back");
     assert_eq!(again.box_text(g, BOX_ORD).as_deref(), Some("Første\nAnden"));
-    let im = images_of(&again, g).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    let im = images_of(&again, g)
+        .into_iter()
+        .find(|i| i.ord == BOX_ORD)
+        .unwrap();
     assert_eq!(im.float, Some(skriv_layout::input::Float::Ht));
-    assert!(im.look.boxed.as_ref().unwrap().stroke.is_some(), "its outline survives");
+    assert!(
+        im.look.boxed.as_ref().unwrap().stroke.is_some(),
+        "its outline survives"
+    );
     // Saving again changes nothing.
     let mut again = again;
-    let content = again.source(skriv_model::PartKind::Content).unwrap().to_owned();
+    let content = again
+        .source(skriv_model::PartKind::Content)
+        .unwrap()
+        .to_owned();
     assert_eq!(again.save().unwrap().content_xml, content);
 }
 
@@ -287,9 +331,17 @@ fn a_new_text_box_is_saved_as_a_frame_and_read_again_whole() {
 fn with_box(text: &str) -> (Editor, usize) {
     let mut ed = letter_ed();
     let f = long_para(&ed, 40);
-    assert!(ed
-        .insert_text_box((f, 3), &BoxOptions { text: text.into(), ..Default::default() }, 0.0)
-        .ok);
+    assert!(
+        ed.insert_text_box(
+            (f, 3),
+            &BoxOptions {
+                text: text.into(),
+                ..Default::default()
+            },
+            0.0
+        )
+        .ok
+    );
     (ed, f)
 }
 
@@ -302,9 +354,18 @@ fn target(ed: &Editor, f: usize) -> usize {
 #[test]
 fn the_chip_of_a_text_box_cuts_and_pastes_and_the_text_goes_with_it() {
     let (mut ed, f) = with_box("Flyt mig");
-    let key = images_of(&ed, f).iter().find(|i| i.ord == BOX_ORD).unwrap().key.clone();
+    let key = images_of(&ed, f)
+        .iter()
+        .find(|i| i.ord == BOX_ORD)
+        .unwrap()
+        .key
+        .clone();
     let blocks = ed.copy_blocks((f, 3), (f, 4));
-    let pic = blocks[0].runs.iter().find_map(|r| r.pic.as_ref()).expect("the chip");
+    let pic = blocks[0]
+        .runs
+        .iter()
+        .find_map(|r| r.pic.as_ref())
+        .expect("the chip");
     assert_eq!(pic.label, "Flyt mig");
     assert_eq!(pic.texts, vec!["Flyt mig".to_string()]);
     assert!(ed.delete((f, 3), (f, 4), 1.0).ok, "cut");
@@ -312,9 +373,16 @@ fn the_chip_of_a_text_box_cuts_and_pastes_and_the_text_goes_with_it() {
     let g = target(&ed, f);
     let out = ed.paste_blocks((g, 5), (g, 5), &blocks, 2.0);
     assert!(out.ok, "{:?}", out.error);
-    let im = images_of(&ed, g).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    let im = images_of(&ed, g)
+        .into_iter()
+        .find(|i| i.ord == BOX_ORD)
+        .unwrap();
     assert_eq!(im.key, key, "a cut that is pasted is the same box");
-    assert_eq!(im.float, Some(skriv_layout::input::Float::Ht), "with its rule");
+    assert_eq!(
+        im.float,
+        Some(skriv_layout::input::Float::Ht),
+        "with its rule"
+    );
     assert_eq!(ed.box_text(g, BOX_ORD).as_deref(), Some("Flyt mig"));
     assert!(ed.undo().ok);
     assert!(ed.input().box_paras().is_empty());
@@ -329,8 +397,14 @@ fn copying_a_text_box_duplicates_it_with_a_text_of_its_own() {
     let blocks = ed.copy_blocks((f, 3), (f, 4));
     let g = target(&ed, f);
     assert!(ed.paste_blocks((g, 5), (g, 5), &blocks, 2.0).ok);
-    let a = images_of(&ed, f).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
-    let b = images_of(&ed, g).into_iter().find(|i| i.ord == BOX_ORD).unwrap();
+    let a = images_of(&ed, f)
+        .into_iter()
+        .find(|i| i.ord == BOX_ORD)
+        .unwrap();
+    let b = images_of(&ed, g)
+        .into_iter()
+        .find(|i| i.ord == BOX_ORD)
+        .unwrap();
     assert_ne!(a.key, b.key, "a copy is another box");
     // Typing in the copy leaves the original alone.
     let first = ed.box_first_flat(g, BOX_ORD).unwrap();

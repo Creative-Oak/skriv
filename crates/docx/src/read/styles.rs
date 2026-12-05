@@ -76,7 +76,10 @@ impl StyleSheet {
                     Some((
                         p.attr("w:type")?.to_owned(),
                         StylePart {
-                            ppr: p.child("w:pPr").map(ParaProps::from_xml).unwrap_or_default(),
+                            ppr: p
+                                .child("w:pPr")
+                                .map(ParaProps::from_xml)
+                                .unwrap_or_default(),
                             rpr: p.child("w:rPr").map(RunProps::from_xml).unwrap_or_default(),
                             tc_pr: p.child("w:tcPr").cloned(),
                         },
@@ -90,8 +93,14 @@ impl StyleSheet {
                 default: matches!(st.attr("w:default"), Some("1" | "true" | "on")),
                 based_on: st.child_val("w:basedOn").map(str::to_owned),
                 next: st.child_val("w:next").map(str::to_owned),
-                ppr: st.child("w:pPr").map(ParaProps::from_xml).unwrap_or_default(),
-                rpr: st.child("w:rPr").map(RunProps::from_xml).unwrap_or_default(),
+                ppr: st
+                    .child("w:pPr")
+                    .map(ParaProps::from_xml)
+                    .unwrap_or_default(),
+                rpr: st
+                    .child("w:rPr")
+                    .map(RunProps::from_xml)
+                    .unwrap_or_default(),
                 tbl_pr: st.child("w:tblPr").cloned(),
                 tc_pr: st.child("w:tcPr").cloned(),
                 parts,

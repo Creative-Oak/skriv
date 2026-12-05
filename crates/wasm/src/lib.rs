@@ -732,10 +732,7 @@ impl Session {
         };
         let mut out = Vec::new();
         // A selection in a text box is in its lines; any other leaves them out.
-        let in_box = self
-            .ed
-            .as_ref()
-            .is_some_and(|e| e.box_of(fa).is_some());
+        let in_box = self.ed.as_ref().is_some_and(|e| e.box_of(fa).is_some());
         for (pi, page) in self.pages().pages.iter().enumerate() {
             let notes = page
                 .notes
@@ -1489,7 +1486,11 @@ impl Session {
     /// `"broken"` when its target is gone, else `[flat, offset]` of the
     /// target.
     pub fn reference_target(&self, flat: usize, offset: usize) -> String {
-        match self.ed.as_ref().and_then(|e| e.reference_target(flat, offset)) {
+        match self
+            .ed
+            .as_ref()
+            .and_then(|e| e.reference_target(flat, offset))
+        {
             None => "null".into(),
             Some(None) => "\"broken\"".into(),
             Some(Some(p)) => json(&[p.0, p.1]),
@@ -1507,7 +1508,13 @@ impl Session {
 
     /// Paste of a `%ref{label}` token: a reference again if one target has
     /// that label (one undo step), else `null` and the caller pastes text.
-    pub fn paste_reference_token(&mut self, flat: usize, offset: usize, label: &str, now: f64) -> String {
+    pub fn paste_reference_token(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        label: &str,
+        now: f64,
+    ) -> String {
         match self
             .ed
             .as_mut()
@@ -2529,7 +2536,13 @@ mod tests {
         assert_eq!(h, vec![first as u32, 4]);
         // The box's lines are on the page, with the flat index.
         let bl: serde_json::Value = serde_json::from_str(&s.page_boxes(page)).unwrap();
-        assert!(bl["lines"].as_array().unwrap().iter().any(|l| l["p"] == first));
+        assert!(
+            bl["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["p"] == first)
+        );
         // Down goes to the next line of the box; up from the first stays.
         let down = s.vertical(first, 4, c[2], 1);
         assert_eq!(down.len(), 2);
@@ -2561,9 +2574,11 @@ mod tests {
         let boxes: serde_json::Value = serde_json::from_str(&s.text_boxes()).unwrap();
         assert_eq!(boxes.as_array().unwrap().len(), 1);
         let first = boxes[0]["first"].as_u64().unwrap() as usize;
-        assert_eq!(s.box_first(flat, boxes[0]["o"].as_u64().unwrap() as usize), first as i32);
-        let out: serde_json::Value =
-            serde_json::from_str(&s.insert(first, 0, "Hej", 1.0)).unwrap();
+        assert_eq!(
+            s.box_first(flat, boxes[0]["o"].as_u64().unwrap() as usize),
+            first as i32
+        );
+        let out: serde_json::Value = serde_json::from_str(&s.insert(first, 0, "Hej", 1.0)).unwrap();
         assert_eq!(out["ok"], true);
         assert_eq!(s.para_text(first), "Hej");
         assert_eq!(s.locate(first, 2)[5], 3.0);

@@ -12,7 +12,8 @@ use crate::pkg::{self, Package};
 use std::collections::{BTreeMap, BTreeSet};
 
 const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
-const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+const CT_MAIN: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 const WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
 
 /// Relationship kinds of the main part that this writer regenerates.
@@ -150,15 +151,15 @@ impl W<'_> {
     ) -> Result<(), Error> {
         let had = |s: &W<'_>, kind: &str| {
             s.orig.as_ref().is_some_and(|o| {
-                pkg::read_rels(&o.pkg, &o.main).iter().any(|r| r.kind == kind)
+                pkg::read_rels(&o.pkg, &o.main)
+                    .iter()
+                    .any(|r| r.kind == kind)
             })
         };
-        for (k, (tag, root, sep_id)) in [
-            ("footnote", "w:footnotes", 1),
-            ("endnote", "w:endnotes", 1),
-        ]
-        .iter()
-        .enumerate()
+        for (k, (tag, root, sep_id)) in
+            [("footnote", "w:footnotes", 1), ("endnote", "w:endnotes", 1)]
+                .iter()
+                .enumerate()
         {
             let _ = sep_id;
             let notes = if k == 0 {
@@ -174,14 +175,29 @@ impl W<'_> {
             let saved_rid = std::mem::replace(&mut self.rid, 0);
             let mut x = format!("{}<{root} {ROOT_NS}>", xml_decl());
             for (ty, id) in [("separator", -1), ("continuationSeparator", 0)] {
-                let inner = if ty == "separator" { "w:separator" } else { "w:continuationSeparator" };
+                let inner = if ty == "separator" {
+                    "w:separator"
+                } else {
+                    "w:continuationSeparator"
+                };
                 x.push_str(&format!(
                     "<w:{tag} w:type=\"{ty}\" w:id=\"{id}\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><{inner}/></w:r></w:p></w:{tag}>"
                 ));
             }
             for (id, blocks) in &notes {
-                let style = self.style_id(if k == 0 { "Footnote_20_Symbol" } else { "Endnote_20_Symbol" }, None);
-                let refel = if k == 0 { "w:footnoteRef" } else { "w:endnoteRef" };
+                let style = self.style_id(
+                    if k == 0 {
+                        "Footnote_20_Symbol"
+                    } else {
+                        "Endnote_20_Symbol"
+                    },
+                    None,
+                );
+                let refel = if k == 0 {
+                    "w:footnoteRef"
+                } else {
+                    "w:endnoteRef"
+                };
                 self.note_ref_run = Some(format!(
                     "<w:r><w:rPr><w:rStyle w:val=\"{style}\"/></w:rPr><{refel}/></w:r>"
                 ));
@@ -224,8 +240,16 @@ impl W<'_> {
                         x.push_str(&format!(" {k}=\"{}\"", dom::attr(v)));
                     }
                 };
-                at("w:author", &Some(a.author.clone().unwrap_or_else(|| "Unknown".into())));
-                at("w:date", &a.date.clone().map(|d| d.split('.').next().unwrap_or("").to_owned()));
+                at(
+                    "w:author",
+                    &Some(a.author.clone().unwrap_or_else(|| "Unknown".into())),
+                );
+                at(
+                    "w:date",
+                    &a.date
+                        .clone()
+                        .map(|d| d.split('.').next().unwrap_or("").to_owned()),
+                );
                 at("w:initials", &a.initials);
                 x.push('>');
                 let mut body = String::new();
@@ -270,7 +294,10 @@ impl W<'_> {
     ) -> Result<Vec<u8>, Error> {
         let styles = self.styles_xml();
         let numbering = self.numbering_xml();
-        let has_footnotes = self.hf_parts.iter().any(|(n, ..)| n == "word/footnotes.xml");
+        let has_footnotes = self
+            .hf_parts
+            .iter()
+            .any(|(n, ..)| n == "word/footnotes.xml");
         let has_endnotes = self.hf_parts.iter().any(|(n, ..)| n == "word/endnotes.xml");
 
         let orig = self.orig.take();
@@ -291,7 +318,11 @@ impl W<'_> {
             let orig_rels_xml = o.pkg.xml(&pkg::rels_name(&main)).ok().flatten();
             let mut removed: Vec<String> = vec![main.clone()];
             if let Some(root) = &orig_rels_xml {
-                for c in root.children.iter().filter(|c| c.name.ends_with("Relationship")) {
+                for c in root
+                    .children
+                    .iter()
+                    .filter(|c| c.name.ends_with("Relationship"))
+                {
                     let (Some(id), Some(ty), Some(target)) =
                         (c.attr("Id"), c.attr("Type"), c.attr("Target"))
                     else {
@@ -355,8 +386,14 @@ impl W<'_> {
                 "docProps/app.xml",
                 format!("{}<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>skriv</Application></Properties>", xml_decl()).into_bytes(),
             );
-            ct_over.insert("/docProps/core.xml".into(), "application/vnd.openxmlformats-package.core-properties+xml".into());
-            ct_over.insert("/docProps/app.xml".into(), "application/vnd.openxmlformats-officedocument.extended-properties+xml".into());
+            ct_over.insert(
+                "/docProps/core.xml".into(),
+                "application/vnd.openxmlformats-package.core-properties+xml".into(),
+            );
+            ct_over.insert(
+                "/docProps/app.xml".into(),
+                "application/vnd.openxmlformats-officedocument.extended-properties+xml".into(),
+            );
         }
 
         // Our relationships follow the carried ones.
@@ -365,12 +402,30 @@ impl W<'_> {
             .filter_map(|(i, ..)| i.strip_prefix("rId").and_then(|n| n.parse::<usize>().ok()))
             .max()
             .unwrap_or(0)
-            .max(doc_rels.iter().filter_map(|r| r.id.strip_prefix("rId").and_then(|n| n.parse::<usize>().ok())).max().unwrap_or(0));
-        let mut extra = |kind: &str, target: &str, mrels: &mut Vec<(String, String, String, bool)>| {
-            next += 1;
-            mrels.push((format!("rId{next}"), format!("{REL_BASE}{kind}"), target.to_owned(), false));
+            .max(
+                doc_rels
+                    .iter()
+                    .filter_map(|r| {
+                        r.id.strip_prefix("rId")
+                            .and_then(|n| n.parse::<usize>().ok())
+                    })
+                    .max()
+                    .unwrap_or(0),
+            );
+        let mut extra =
+            |kind: &str, target: &str, mrels: &mut Vec<(String, String, String, bool)>| {
+                next += 1;
+                mrels.push((
+                    format!("rId{next}"),
+                    format!("{REL_BASE}{kind}"),
+                    target.to_owned(),
+                    false,
+                ));
+            };
+        let rel_dir = |p: &str| {
+            p.rsplit_once('/')
+                .map_or(String::new(), |(d, _)| format!("{d}/"))
         };
-        let rel_dir = |p: &str| p.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
         let rel_to = |p: &str, base: &str| p.strip_prefix(&rel_dir(base)).unwrap_or(p).to_owned();
         if !have.0 {
             extra("styles", &rel_to(&styles_part, &main), &mut mrels);
@@ -405,7 +460,12 @@ impl W<'_> {
             )
         });
         if self.even_odd && !settings.contains("<w:evenAndOddHeaders") {
-            insert_in_order(&mut settings, "<w:evenAndOddHeaders/>", &AFTER_EVEN_ODD, "</w:settings>");
+            insert_in_order(
+                &mut settings,
+                "<w:evenAndOddHeaders/>",
+                &AFTER_EVEN_ODD,
+                "</w:settings>",
+            );
         }
         if has_footnotes && !settings.contains("<w:footnotePr") {
             insert_in_order(
@@ -464,12 +524,13 @@ impl W<'_> {
             .cloned()
             .collect();
         for (n, data) in rel_files {
-            let owner = n
-                .replace("_rels/", "")
-                .trim_end_matches(".rels")
-                .to_owned();
+            let owner = n.replace("_rels/", "").trim_end_matches(".rels").to_owned();
             if let Ok(root) = dom::parse(&String::from_utf8_lossy(&data)) {
-                for c in root.children.iter().filter(|c| c.name.ends_with("Relationship")) {
+                for c in root
+                    .children
+                    .iter()
+                    .filter(|c| c.name.ends_with("Relationship"))
+                {
                     if c.attr("TargetMode") != Some("External")
                         && let Some(t) = c.attr("Target")
                     {
@@ -490,8 +551,12 @@ impl W<'_> {
 
         // The main part's relationships, then the content types.
         out.put(&pkg::rels_name(&main), rel_xml(&mrels).into_bytes());
-        ct_def.entry("rels".into()).or_insert_with(|| "application/vnd.openxmlformats-package.relationships+xml".into());
-        ct_def.entry("xml".into()).or_insert_with(|| "application/xml".into());
+        ct_def
+            .entry("rels".into())
+            .or_insert_with(|| "application/vnd.openxmlformats-package.relationships+xml".into());
+        ct_def
+            .entry("xml".into())
+            .or_insert_with(|| "application/xml".into());
         let names: BTreeSet<String> = out.parts.iter().map(|(n, _)| format!("/{n}")).collect();
         ct_over.retain(|p, _| names.contains(p));
         let mut ct = format!(
@@ -499,10 +564,18 @@ impl W<'_> {
             xml_decl()
         );
         for (e, t) in &ct_def {
-            ct.push_str(&format!("<Default Extension=\"{}\" ContentType=\"{}\"/>", dom::attr(e), dom::attr(t)));
+            ct.push_str(&format!(
+                "<Default Extension=\"{}\" ContentType=\"{}\"/>",
+                dom::attr(e),
+                dom::attr(t)
+            ));
         }
         for (p, t) in &ct_over {
-            ct.push_str(&format!("<Override PartName=\"{}\" ContentType=\"{}\"/>", dom::attr(p), dom::attr(t)));
+            ct.push_str(&format!(
+                "<Override PartName=\"{}\" ContentType=\"{}\"/>",
+                dom::attr(p),
+                dom::attr(t)
+            ));
         }
         ct.push_str("</Types>");
         out.put("[Content_Types].xml", ct.into_bytes());
@@ -519,14 +592,26 @@ impl W<'_> {
         );
         let mut field = |tag: &str, v: Option<&str>, w3c: bool| {
             if let Some(v) = v.filter(|v| !v.is_empty()) {
-                s.push_str(&format!("<{tag}{}>", if w3c { " xsi:type=\"dcterms:W3CDTF\"" } else { "" }));
+                s.push_str(&format!(
+                    "<{tag}{}>",
+                    if w3c {
+                        " xsi:type=\"dcterms:W3CDTF\""
+                    } else {
+                        ""
+                    }
+                ));
                 esc_text(v, &mut s);
                 s.push_str(&format!("</{tag}>"));
             }
         };
         field("dc:title", m.get("dc:title"), false);
         field("dc:subject", m.get("dc:subject"), false);
-        field("dc:creator", m.get("meta:initial-creator").or_else(|| m.get("dc:creator")), false);
+        field(
+            "dc:creator",
+            m.get("meta:initial-creator")
+                .or_else(|| m.get("dc:creator")),
+            false,
+        );
         field("dcterms:created", m.get("meta:creation-date"), true);
         field("dcterms:modified", m.get("dc:date"), true);
         s.push_str("</cp:coreProperties>");

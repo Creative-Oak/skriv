@@ -28,8 +28,8 @@ use skriv_layout::from_model::{BOX_ORD, CAPTION_ORD};
 use skriv_layout::input::{Snap, XKind, XWhat};
 use skriv_layout::xref::{self, TKind};
 use skriv_model::{
-    Attrs, Field, FieldKind, Frame, FrameChild, Inline, Mark, MarkKind, NodeId, NodeMeta,
-    Slot, Style, StyleChild, StyleEntry, Text, TextBox,
+    Attrs, Field, FieldKind, Frame, FrameChild, Inline, Mark, MarkKind, NodeId, NodeMeta, Slot,
+    Style, StyleChild, StyleEntry, Text, TextBox,
 };
 
 use super::pictures::placement_of;
@@ -107,7 +107,13 @@ pub fn sequence_field(name: &str, shown: &str) -> Field {
 
 /// A reference to `target` (the target's name in the file) of kind `what`,
 /// shown as `format`, caching `shown`.
-pub fn reference_field(what: XWhat, target: &str, format: &str, shown: &str, endnote: bool) -> Field {
+pub fn reference_field(
+    what: XWhat,
+    target: &str,
+    format: &str,
+    shown: &str,
+    endnote: bool,
+) -> Field {
     let mut attrs = Attrs::default();
     let name = match what {
         XWhat::Seq => "text:sequence-ref",
@@ -246,7 +252,13 @@ impl Editor {
             Some(o) if o >= CAPTION_ORD => None,
             Some(o) if Self::is_box_ord(o) => {
                 // A text box, or a captioned picture (which has its caption).
-                let im = self.input.paras().get(flat)?.images.iter().find(|i| i.ord == o)?;
+                let im = self
+                    .input
+                    .paras()
+                    .get(flat)?
+                    .images
+                    .iter()
+                    .find(|i| i.ord == o)?;
                 let b = im.look.boxed.as_ref()?;
                 (b.pic.is_none() && !self.box_captioned(flat, o)).then(CaptionOptions::figure)
             }
@@ -279,13 +291,15 @@ impl Editor {
         let Some(i) = l.body.iter().position(|n| n.id() == top) else {
             return false;
         };
-        let seq = |n: Option<&LNode>| match n {
+        let seq = |n: Option<&LNode>| {
+            match n {
             Some(LNode::Para(p)) => p.runs.iter().any(|r| {
                 r.marks.get("obj").is_some_and(|j| {
                     matches!(codec::parse_object(j), Some(Inline::Field(f)) if f.kind == FieldKind::Sequence)
                 })
             }),
             _ => false,
+        }
         };
         seq(i.checked_sub(1).and_then(|k| l.body.get(k))) || seq(l.body.get(i + 1))
     }
@@ -330,7 +344,13 @@ impl Editor {
         let style = self.ensure_caption_style(&opts.label);
         let name = sequence_name(&opts.label);
         let seq = sequence_field(&name, "1");
-        let n = self.input.paras().iter().flat_map(|p| p.images.iter()).count() + 1;
+        let n = self
+            .input
+            .paras()
+            .iter()
+            .flat_map(|p| p.images.iter())
+            .count()
+            + 1;
         // The picture goes inside, as a character; the outer frame is where
         // the picture was, as wide as it is.
         let mut inner = pic.clone();
@@ -361,7 +381,11 @@ impl Editor {
                     ..NodeMeta::new()
                 },
                 attrs: Attrs::default(),
-                blocks: vec![codec::caption_stub(NodeMeta::new(), Inline::Frame(inner), opts.above)],
+                blocks: vec![codec::caption_stub(
+                    NodeMeta::new(),
+                    Inline::Frame(inner),
+                    opts.above,
+                )],
             })],
         };
         let json = codec::object_json(&Inline::Frame(outer));
@@ -502,7 +526,9 @@ impl Editor {
             match i.checked_sub(1).and_then(|k| l.body.get(k)) {
                 Some(n) => n.id().to_owned(),
                 None => {
-                    return self.refuse("the table is first in the document: put a paragraph before it first");
+                    return self.refuse(
+                        "the table is first in the document: put a paragraph before it first",
+                    );
                 }
             }
         } else {
@@ -577,8 +603,13 @@ impl Editor {
                     self.crdt.mark(pid, pos, pos + 1, &k, None);
                 }
             }
-            self.crdt
-                .mark(pid, pos, pos + 1, "obj", Some(&codec::object_json(&mk(kind))));
+            self.crdt.mark(
+                pid,
+                pos,
+                pos + 1,
+                "obj",
+                Some(&codec::object_json(&mk(kind))),
+            );
         }
         Some(name)
     }
@@ -620,11 +651,12 @@ impl Editor {
             }
         };
         // The bookmark may have been put in the paragraph the caret is in.
-        let at_off = if t.para == pid && t.kind == TKind::Heading && t.bookmark.is_none() && at.1 > 0 {
-            at.1 + 1
-        } else {
-            at.1
-        };
+        let at_off =
+            if t.para == pid && t.kind == TKind::Heading && t.bookmark.is_none() && at.1 > 0 {
+                at.1 + 1
+            } else {
+                at.1
+            };
         let endnote = t.category == "Endnote";
         let field = reference_field(what, &name, format, "…", endnote);
         let mut pos = map.to_pos(at_off.min(self.para_len(at.0)), true, Snap::After);
@@ -692,10 +724,9 @@ impl Editor {
     /// The outer `Option` says whether a reference is there at all.
     pub fn reference_target(&self, flat: usize, offset: usize) -> Option<Option<Pos>> {
         let p = *self.input.all_paras().get(flat)?;
-        let f = p
-            .xf
-            .iter()
-            .find(|f| matches!(f.kind, XKind::Ref { .. }) && offset >= f.at && offset <= f.at + f.len.max(1))?;
+        let f = p.xf.iter().find(|f| {
+            matches!(f.kind, XKind::Ref { .. }) && offset >= f.at && offset <= f.at + f.len.max(1)
+        })?;
         let XKind::Ref { what, target, .. } = &f.kind else {
             return None;
         };
@@ -722,10 +753,9 @@ impl Editor {
     /// token `%ref{…}`.
     pub fn reference_token(&self, flat: usize, offset: usize) -> Option<String> {
         let p = *self.input.all_paras().get(flat)?;
-        let f = p
-            .xf
-            .iter()
-            .find(|f| matches!(f.kind, XKind::Ref { .. }) && offset >= f.at && offset < f.at + f.len.max(1))?;
+        let f = p.xf.iter().find(|f| {
+            matches!(f.kind, XKind::Ref { .. }) && offset >= f.at && offset < f.at + f.len.max(1)
+        })?;
         let shown: String = p.text.chars().skip(f.at).take(f.len).collect();
         Some(format!("%ref{{{shown}}}"))
     }

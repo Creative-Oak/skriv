@@ -34,7 +34,12 @@ pub const BUILTIN: &[(&str, &str, &str, &str)] = &[
         "ListParagraph",
         "List Paragraph",
     ),
-    ("hyperlink", "Internet_20_link", "Hyperlink", "Internet link"),
+    (
+        "hyperlink",
+        "Internet_20_link",
+        "Hyperlink",
+        "Internet link",
+    ),
     (
         "footnote reference",
         "Footnote_20_Symbol",
@@ -50,7 +55,12 @@ pub const BUILTIN: &[(&str, &str, &str, &str)] = &[
     ("toc 1", "Contents_20_1", "TOC1", "Contents 1"),
     ("toc 2", "Contents_20_2", "TOC2", "Contents 2"),
     ("toc 3", "Contents_20_3", "TOC3", "Contents 3"),
-    ("toc heading", "Contents_20_Heading", "TOCHeading", "Contents Heading"),
+    (
+        "toc heading",
+        "Contents_20_Heading",
+        "TOCHeading",
+        "Contents Heading",
+    ),
 ];
 
 /// A name that is safe as an ODF `style:name` and keeps its identity.
@@ -99,12 +109,11 @@ pub fn word_names(odf: &str, display: Option<&str>) -> (String, String) {
     if let Some((n, _, id, _)) = BUILTIN.iter().find(|(n, ..)| *n == lower) {
         return ((*n).to_owned(), (*id).to_owned());
     }
-    let id: String = shown.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let id = if id.is_empty() {
-        sanitize(odf)
-    } else {
-        id
-    };
+    let id: String = shown
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let id = if id.is_empty() { sanitize(odf) } else { id };
     (shown, id)
 }
 

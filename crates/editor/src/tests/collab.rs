@@ -519,8 +519,16 @@ fn the_seed_is_pinned() {
 #[test]
 fn the_seed_of_a_document_with_a_caption_frame_is_pinned() {
     let (d, ops) = seed_digest("picture-with-caption.odt");
-    assert_eq!(seed_digest("picture-with-caption.odt"), (d, ops), "unstable");
-    assert_eq!((d, ops), (0xadbe_cf75_09da_2a90, 262), "digest {d:#018x}, {ops} ops");
+    assert_eq!(
+        seed_digest("picture-with-caption.odt"),
+        (d, ops),
+        "unstable"
+    );
+    assert_eq!(
+        (d, ops),
+        (0xadbe_cf75_09da_2a90, 262),
+        "digest {d:#018x}, {ops} ops"
+    );
 }
 
 /// A document with a text box: its paragraphs are in the seed (SEED_FORMAT 2),
@@ -529,7 +537,11 @@ fn the_seed_of_a_document_with_a_caption_frame_is_pinned() {
 fn the_seed_of_a_document_with_a_text_box_is_pinned() {
     let (d, ops) = seed_digest("text-box-and-shapes.odt");
     assert_eq!(seed_digest("text-box-and-shapes.odt"), (d, ops), "unstable");
-    assert_eq!((d, ops), (0x550a_6246_c39f_99df, 481), "digest {d:#018x}, {ops} ops");
+    assert_eq!(
+        (d, ops),
+        (0x550a_6246_c39f_99df, 481),
+        "digest {d:#018x}, {ops} ops"
+    );
 }
 
 #[test]
@@ -588,7 +600,10 @@ fn a_picture_reaches_the_other_peer_with_its_bytes() {
     // The receiver saves the picture into its file.
     let saved = b.save().unwrap();
     assert!(
-        saved.bytes.windows(href.len()).any(|w| w == href.as_bytes()),
+        saved
+            .bytes
+            .windows(href.len())
+            .any(|w| w == href.as_bytes()),
         "the part is in the receiver's package"
     );
 }
@@ -642,7 +657,12 @@ fn a_snapshot_keeps_a_remote_picture() {
     // Pictures are in the Loro state once: the snapshot is not much larger
     // than the picture plus the document.
     let plain = open(&bytes).snapshot().len();
-    assert!(snap.len() < plain + PNG.len() * 2 + 4096, "{} vs {}", snap.len(), plain);
+    assert!(
+        snap.len() < plain + PNG.len() * 2 + 4096,
+        "{} vs {}",
+        snap.len(),
+        plain
+    );
 }
 
 // ---------------------------------------------------------------- the cost

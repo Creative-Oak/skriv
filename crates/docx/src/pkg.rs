@@ -107,12 +107,7 @@ pub fn read_rels(pkg: &Package, part: &str) -> Vec<Rel> {
         .filter_map(|c| {
             Some(Rel {
                 id: c.attr("Id")?.to_owned(),
-                kind: c
-                    .attr("Type")?
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .to_owned(),
+                kind: c.attr("Type")?.rsplit('/').next().unwrap_or("").to_owned(),
                 target: c.attr("Target")?.to_owned(),
                 external: c.attr("TargetMode") == Some("External"),
             })
@@ -162,7 +157,8 @@ pub fn content_type(pkg: &Package, part: &str) -> Option<String> {
     let ext = part.rsplit('.').next()?.to_ascii_lowercase();
     for c in &root.children {
         if c.name.ends_with("Default")
-            && c.attr("Extension").is_some_and(|e| e.eq_ignore_ascii_case(&ext))
+            && c.attr("Extension")
+                .is_some_and(|e| e.eq_ignore_ascii_case(&ext))
         {
             return c.attr("ContentType").map(str::to_owned);
         }

@@ -16,10 +16,10 @@ mod parts;
 mod sect;
 mod styles;
 
+use crate::Error;
 use crate::names;
 use crate::pkg::{self, Package};
 use crate::read::StyleIndex;
-use crate::Error;
 use skriv_model::{Document, MasterPage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -249,7 +249,10 @@ impl W<'_> {
             return i.clone();
         }
         let id = match &self.orig {
-            Some(o) => o.styles.id_of(odf).unwrap_or_else(|| names::word_names(odf, display).1),
+            Some(o) => o
+                .styles
+                .id_of(odf)
+                .unwrap_or_else(|| names::word_names(odf, display).1),
             None => names::word_names(odf, display).1,
         };
         // Two ODF names must not share an id.
@@ -338,7 +341,10 @@ impl W<'_> {
         if let Some(o) = &self.orig {
             let max = pkg::read_rels(&o.pkg, &o.main)
                 .iter()
-                .filter_map(|r| r.id.strip_prefix("rId").and_then(|n| n.parse::<usize>().ok()))
+                .filter_map(|r| {
+                    r.id.strip_prefix("rId")
+                        .and_then(|n| n.parse::<usize>().ok())
+                })
                 .max()
                 .unwrap_or(0);
             self.rid = max;
@@ -350,4 +356,3 @@ impl W<'_> {
 pub(crate) fn xml_decl() -> &'static str {
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
 }
-

@@ -217,7 +217,10 @@ pub fn parse(src: &str) -> Result<Node, Error> {
                 for a in e.attributes().with_checks(false) {
                     let a = a.map_err(|e| bad(&e))?;
                     let k = a.key.as_ref().to_owned();
-                    let v = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map_err(|e| bad(&e))?.into_owned();
+                    let v = a
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map_err(|e| bad(&e))?
+                        .into_owned();
                     raw.push((k, v));
                 }
                 marks.push(scope.len());

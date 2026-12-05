@@ -48,7 +48,10 @@ fn level_from(n: &Node) -> Level {
         fmt: n.child_val("w:numFmt").unwrap_or("decimal").to_owned(),
         text: n.child_val("w:lvlText").unwrap_or("").to_owned(),
         suff: n.child_val("w:suff").unwrap_or("tab").to_owned(),
-        ppr: n.child("w:pPr").map(ParaProps::from_xml).unwrap_or_default(),
+        ppr: n
+            .child("w:pPr")
+            .map(ParaProps::from_xml)
+            .unwrap_or_default(),
         rpr: n.child("w:rPr").map(RunProps::from_xml).unwrap_or_default(),
         pstyle: n.child_val("w:pStyle").map(str::to_owned),
     }
@@ -175,7 +178,9 @@ fn split_text(text: &str) -> (String, String, u8) {
 /// A bullet character: the symbol fonts' private-use characters are kept as
 /// they are (the writer wants them back), but an empty one becomes a dot.
 fn bullet_char(text: &str) -> String {
-    text.chars().next().map_or("\u{2022}".into(), |c| c.to_string())
+    text.chars()
+        .next()
+        .map_or("\u{2022}".into(), |c| c.to_string())
 }
 
 impl Numbering {
@@ -218,7 +223,8 @@ impl Numbering {
                 }
             };
             at.dedup_by(|a, b| a.0 == b.0);
-            let refs: Vec<(&str, &str)> = at.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let refs: Vec<(&str, &str)> =
+                at.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             o.start(el, &refs);
             let left = l.ppr.ind_left.unwrap_or(0);
             let first = l.ppr.ind_first.unwrap_or(0);

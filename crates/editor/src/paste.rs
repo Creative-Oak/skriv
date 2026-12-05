@@ -388,11 +388,14 @@ impl Editor {
         if runs.iter().any(|r| r.xref.is_some())
             && let Some(p) = self.input.all_paras().get(f)
         {
-            let mut shown = p
-                .xf
-                .iter()
-                .filter(|x| matches!(x.kind, skriv_layout::input::XKind::Ref { .. }) && x.at >= lo && x.at < hi.max(lo + 1))
-                .map(|x| p.text.chars().skip(x.at).take(x.len).collect::<String>());
+            let mut shown =
+                p.xf.iter()
+                    .filter(|x| {
+                        matches!(x.kind, skriv_layout::input::XKind::Ref { .. })
+                            && x.at >= lo
+                            && x.at < hi.max(lo + 1)
+                    })
+                    .map(|x| p.text.chars().skip(x.at).take(x.len).collect::<String>());
             for r in runs.iter_mut().filter(|r| r.xref.is_some()) {
                 if let Some(t) = shown.next() {
                     r.text = t;

@@ -105,7 +105,10 @@ fn a_float_is_saved_as_standard_odf_with_the_intent_beside_it() {
     assert!(ed.insert_picture_as((f, 0), tall, Placement::Ht, 0.0).ok);
     let saved = ed.save().unwrap();
     let c = &saved.content_xml;
-    assert!(c.contains("xmlns:skriv=\"urn:skriv:xmlns:odf:1.0\""), "namespace declared");
+    assert!(
+        c.contains("xmlns:skriv=\"urn:skriv:xmlns:odf:1.0\""),
+        "namespace declared"
+    );
     assert!(c.contains("skriv:float=\"ht\""));
     // Deferred to page 2: fixed to it, at the top of its text area.
     assert!(c.contains("text:anchor-type=\"page\""), "{c}");
@@ -129,7 +132,10 @@ fn a_float_is_saved_as_standard_odf_with_the_intent_beside_it() {
 fn a_float_that_fits_is_saved_anchored_to_its_paragraph() {
     let mut ed = letter_ed();
     let f = long_para(&ed, 40);
-    assert!(ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Hb, 0.0).ok);
+    assert!(
+        ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Hb, 0.0)
+            .ok
+    );
     let c = ed.save().unwrap().content_xml;
     assert!(c.contains("skriv:float=\"hb\""));
     assert!(c.contains("text:anchor-type=\"paragraph\""));
@@ -160,12 +166,32 @@ fn hb_goes_to_the_foot_of_the_next_page() {
 fn the_wrap_modes_are_laid_out_and_saved() {
     let mut ed = letter_ed();
     let f = long_para(&ed, 40);
-    assert!(ed.insert_picture(( f, 0), PNG.to_vec(), 0.0).ok);
+    assert!(ed.insert_picture((f, 0), PNG.to_vec(), 0.0).ok);
     let cases = [
-        (Placement::Square(Anchor::Para), Wrap::Parallel, "skrSquarePara", "parallel"),
-        (Placement::TopBottom(Anchor::Para), Wrap::None, "skrTopBottomPara", "none"),
-        (Placement::Behind(Anchor::Para), Wrap::RunThrough, "skrBehindPara", "run-through"),
-        (Placement::Front(Anchor::Page), Wrap::RunThrough, "skrFrontPage", "run-through"),
+        (
+            Placement::Square(Anchor::Para),
+            Wrap::Parallel,
+            "skrSquarePara",
+            "parallel",
+        ),
+        (
+            Placement::TopBottom(Anchor::Para),
+            Wrap::None,
+            "skrTopBottomPara",
+            "none",
+        ),
+        (
+            Placement::Behind(Anchor::Para),
+            Wrap::RunThrough,
+            "skrBehindPara",
+            "run-through",
+        ),
+        (
+            Placement::Front(Anchor::Page),
+            Wrap::RunThrough,
+            "skrFrontPage",
+            "run-through",
+        ),
     ];
     for (pl, wrap, style, odf) in cases {
         let out = ed.set_picture_placement(f, 0, pl, 1.0);
@@ -178,12 +204,19 @@ fn the_wrap_modes_are_laid_out_and_saved() {
             assert_eq!(im.anchor, ImgAnchor::Page);
         }
         let c = ed.save().unwrap().content_xml;
-        assert!(c.contains(&format!("draw:style-name=\"{style}\"")), "{pl:?}: {c}");
+        assert!(
+            c.contains(&format!("draw:style-name=\"{style}\"")),
+            "{pl:?}: {c}"
+        );
         assert!(c.contains(&format!("style:wrap=\"{odf}\"")));
         // And it reads back the same.
         let again = open(&ed.save().unwrap().bytes);
         let back = &again.input().paras()[f].images[0];
-        assert_eq!((back.wrap, back.front, back.anchor), (im.wrap, im.front, im.anchor), "{pl:?}");
+        assert_eq!(
+            (back.wrap, back.front, back.anchor),
+            (im.wrap, im.front, im.anchor),
+            "{pl:?}"
+        );
     }
     // Back in the line: a character with width, no style.
     assert!(ed.set_picture_placement(f, 0, Placement::Inline, 2.0).ok);
@@ -202,14 +235,20 @@ fn a_float_syncs_and_two_peers_changing_it_converge() {
     a.sync_start();
     b.sync_start();
     let f = long_para(&a, 40);
-    assert!(a.insert_picture_as((f, 2), PNG.to_vec(), Placement::Ht, 0.0).ok);
+    assert!(
+        a.insert_picture_as((f, 2), PNG.to_vec(), Placement::Ht, 0.0)
+            .ok
+    );
     for u in a.sync_take() {
         assert!(b.sync_import(&u).unwrap().ok);
     }
     assert_eq!(b.input().paras()[f].images[0].float, Some(Float::Ht));
     // Both change the same picture's placement at once.
     assert!(a.set_picture_placement(f, 0, Placement::Hb, 10.0).ok);
-    assert!(b.set_picture_placement(f, 0, Placement::Square(Anchor::Para), 10.0).ok);
+    assert!(
+        b.set_picture_placement(f, 0, Placement::Square(Anchor::Para), 10.0)
+            .ok
+    );
     let (ua, ub) = (a.sync_take(), b.sync_take());
     for u in ub {
         a.sync_import(&u).unwrap();
@@ -243,7 +282,11 @@ fn dump_float_samples() {
     ];
     for (name, pl, shallow) in cases {
         let mut ed = letter_ed();
-        let f = if shallow { long_para(&ed, 40) } else { low(&ed).0 };
+        let f = if shallow {
+            long_para(&ed, 40)
+        } else {
+            low(&ed).0
+        };
         assert!(ed.insert_picture_as((f, 0), png.clone(), pl, 0.0).ok);
         let saved = ed.save().unwrap();
         std::fs::write(format!("{dir}/{name}.odt"), &saved.bytes).unwrap();
@@ -262,7 +305,11 @@ fn dump_float_samples() {
             let t: Vec<char> = ed.input().paras()[f].text.chars().collect();
             for l in ed.pages().pages[0].lines.iter().filter(|l| l.para == f) {
                 let txt: String = t[l.range.clone()].iter().collect();
-                println!("square: line y {:.2} x_end {:.2} {txt}", l.y, l.carets.last().unwrap());
+                println!(
+                    "square: line y {:.2} x_end {:.2} {txt}",
+                    l.y,
+                    l.carets.last().unwrap()
+                );
             }
         }
         let first = |pg: usize| {
@@ -272,7 +319,11 @@ fn dump_float_samples() {
                 .map(|l| l.y)
                 .fold(f32::MAX, f32::min)
         };
-        println!("{name}: first line y: page1 {:.2} page2 {:.2}", first(0), first(1));
+        println!(
+            "{name}: first line y: page1 {:.2} page2 {:.2}",
+            first(0),
+            first(1)
+        );
     }
 }
 
@@ -280,14 +331,24 @@ fn dump_float_samples() {
 fn a_picture_moves_with_its_anchor_and_keeps_its_rule() {
     let mut ed = letter_ed();
     let f = long_para(&ed, 80);
-    assert!(ed.insert_picture_as((f, 5), PNG.to_vec(), Placement::Hb, 0.0).ok);
+    assert!(
+        ed.insert_picture_as((f, 5), PNG.to_vec(), Placement::Hb, 0.0)
+            .ok
+    );
     let text = ed.input().paras()[f].text.clone();
     // Forward in its paragraph, to another paragraph, and back.
     let out = ed.move_picture(f, 0, (f, 40), 10.0);
     assert!(out.ok, "{:?}", out.error);
     let im = ed.input().paras()[f].images[0].clone();
-    assert_eq!((im.at, im.float), (39, Some(Float::Hb)), "after the removal it is one earlier");
-    assert_eq!(ed.input().paras()[f].text.chars().count(), text.chars().count());
+    assert_eq!(
+        (im.at, im.float),
+        (39, Some(Float::Hb)),
+        "after the removal it is one earlier"
+    );
+    assert_eq!(
+        ed.input().paras()[f].text.chars().count(),
+        text.chars().count()
+    );
     ed.check_derived().unwrap();
     let other = (f + 1..ed.input().paras().len())
         .find(|g| ed.place(*g).is_none() && ed.input().paras()[*g].char_len() > 3)
@@ -316,7 +377,10 @@ fn a_picture_moves_with_its_anchor_and_keeps_its_rule() {
 fn a_wrapped_picture_is_nudged_by_its_offset_only() {
     let mut ed = letter_ed();
     let f = long_para(&ed, 40);
-    assert!(ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Square(Anchor::Para), 0.0).ok);
+    assert!(
+        ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Square(Anchor::Para), 0.0)
+            .ok
+    );
     let x0 = ed.pages().pages[0].images[0].x;
     let y0 = ed.pages().pages[0].images[0].y;
     assert!(ed.nudge_picture(f, 0, -10.0, 20.0, 1.0).ok);
@@ -336,7 +400,10 @@ fn two_peers_moving_the_same_picture_converge() {
     a.sync_start();
     b.sync_start();
     let f = long_para(&a, 80);
-    assert!(a.insert_picture_as((f, 2), PNG.to_vec(), Placement::Ht, 0.0).ok);
+    assert!(
+        a.insert_picture_as((f, 2), PNG.to_vec(), Placement::Ht, 0.0)
+            .ok
+    );
     for u in a.sync_take() {
         b.sync_import(&u).unwrap();
     }
@@ -360,7 +427,11 @@ fn two_peers_moving_the_same_picture_converge() {
         assert_eq!(imgs.iter().filter(|i| i.hidden).count(), 1);
         assert_eq!(imgs.iter().filter(|i| !i.hidden).count(), 1);
         assert!(!imgs[0].hidden && imgs[1].hidden, "the first anchor wins");
-        assert_eq!(all_images(ed).iter().filter(|(_, i)| i.w > 0.0).count(), 1, "one picture on the pages");
+        assert_eq!(
+            all_images(ed).iter().filter(|(_, i)| i.w > 0.0).count(),
+            1,
+            "one picture on the pages"
+        );
     }
     // The save has one picture, whichever peer saves (b still has both anchors).
     let saved = b.save().unwrap();

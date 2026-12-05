@@ -38,7 +38,9 @@ impl Session {
     /// Whether a peer with `version` grew from the same file: false means
     /// merging with it would put the text in twice, so don't.
     pub fn sync_compatible(&self, version: Vec<u8>) -> bool {
-        self.ed.as_ref().is_some_and(|e| e.sync_compatible(&version))
+        self.ed
+            .as_ref()
+            .is_some_and(|e| e.sync_compatible(&version))
     }
 
     /// What this document has: an encoded version vector, to send to a peer.

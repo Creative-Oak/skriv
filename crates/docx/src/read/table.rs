@@ -82,7 +82,10 @@ fn look(tbl_pr: Option<&Node>) -> Look {
         no_hband: false,
     };
     if let Some(n) = tbl_pr.and_then(|p| p.child("w:tblLook")) {
-        if let Some(v) = n.attr("w:val").and_then(|v| u32::from_str_radix(v, 16).ok()) {
+        if let Some(v) = n
+            .attr("w:val")
+            .and_then(|v| u32::from_str_radix(v, 16).ok())
+        {
             l.first_row = v & 0x20 != 0;
             l.last_row = v & 0x40 != 0;
             l.first_col = v & 0x80 != 0;
@@ -110,7 +113,9 @@ struct Cell<'a> {
 
 pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
     let tbl_pr = tbl.child("w:tblPr");
-    let style_id = tbl_pr.and_then(|p| p.child_val("w:tblStyle")).map(str::to_owned);
+    let style_id = tbl_pr
+        .and_then(|p| p.child_val("w:tblStyle"))
+        .map(str::to_owned);
     // Table style chain, base first.
     let mut chain: Vec<crate::read::styles::StyleDef> = Vec::new();
     if let Some(id) = style_id.as_deref() {
@@ -184,7 +189,9 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                 .and_then(|g| g.int("w:val"))
                 .unwrap_or(1)
                 .max(1) as usize;
-            let vmerge = pr.and_then(|p| p.child("w:vMerge")).map(|v| v.val() == Some("restart"));
+            let vmerge = pr
+                .and_then(|p| p.child("w:vMerge"))
+                .map(|v| v.val() == Some("restart"));
             cells.push(Cell {
                 node: tc,
                 col,
@@ -196,14 +203,22 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         }
         matrix.push(cells);
     }
-    let ncols = grid
-        .len()
-        .max(matrix.iter().map(|r| r.last().map_or(0, |c| c.col + c.span)).max().unwrap_or(0));
+    let ncols = grid.len().max(
+        matrix
+            .iter()
+            .map(|r| r.last().map_or(0, |c| c.col + c.span))
+            .max()
+            .unwrap_or(0),
+    );
     if grid.len() < ncols {
         // A grid that is short: spread what is missing over the rest.
         let known: i64 = grid.iter().sum();
         let missing = ncols - grid.len();
-        let each = if known > 0 { (known / grid.len().max(1) as i64).max(360) } else { 9000 / ncols.max(1) as i64 };
+        let each = if known > 0 {
+            (known / grid.len().max(1) as i64).max(360)
+        } else {
+            9000 / ncols.max(1) as i64
+        };
         grid.extend(std::iter::repeat_n(each, missing));
     }
     if grid.iter().all(|w| *w == 0) {
@@ -230,7 +245,13 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         }
     }
 
-    let tname = format!("Table{}", cx.counter.entry("table").and_modify(|c| *c += 1).or_insert(1));
+    let tname = format!(
+        "Table{}",
+        cx.counter
+            .entry("table")
+            .and_modify(|c| *c += 1)
+            .or_insert(1)
+    );
     // Table style.
     let total: i64 = grid.iter().sum();
     let mut tb = Out::new();
@@ -256,13 +277,13 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         tattrs.push(("fo:break-before".into(), "page".into()));
         st.pending_break = false;
     }
-    tattrs.push((
-        "style:may-break-between-rows".into(),
-        "true".into(),
-    ));
+    tattrs.push(("style:may-break-between-rows".into(), "true".into()));
     let mut body = Out::new();
     {
-        let refs: Vec<(&str, &str)> = tattrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let refs: Vec<(&str, &str)> = tattrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         body.empty("style:table-properties", &refs);
     }
     // `style:master-page-name` belongs to the style, not its properties.
@@ -316,8 +337,15 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         let pr = r.child("w:trPr");
         let mut rb = Out::new();
         let mut rattrs: Vec<(&str, String)> = Vec::new();
-        if let Some(h) = pr.and_then(|p| p.child("w:trHeight")).and_then(|h| h.int("w:val")) {
-            if pr.and_then(|p| p.child("w:trHeight")).and_then(|h| h.attr("w:hRule")) == Some("exact") {
+        if let Some(h) = pr
+            .and_then(|p| p.child("w:trHeight"))
+            .and_then(|h| h.int("w:val"))
+        {
+            if pr
+                .and_then(|p| p.child("w:trHeight"))
+                .and_then(|h| h.attr("w:hRule"))
+                == Some("exact")
+            {
                 rattrs.push(("style:row-height", tw_to_len(h)));
             } else {
                 rattrs.push(("style:min-row-height", tw_to_len(h)));
@@ -348,7 +376,9 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         let mut cursor = before as usize;
         for cell in cells {
             while cursor < cell.col {
-                o.raw("<table:table-cell office:value-type=\"string\"><text:p/></table:table-cell>");
+                o.raw(
+                    "<table:table-cell office:value-type=\"string\"><text:p/></table:table-cell>",
+                );
                 cursor += 1;
             }
             cursor = cell.col + cell.span;
@@ -388,9 +418,10 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
             }
             for s in &chain {
                 if let Some(tc) = &s.tc_pr
-                    && let Some(f) = shd_fill(tc) {
-                        cf.shd = Some(f);
-                    }
+                    && let Some(f) = shd_fill(tc)
+                {
+                    cf.shd = Some(f);
+                }
                 for kind in &applies {
                     for (k, part) in &s.parts {
                         if k == kind {
@@ -413,12 +444,7 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                 }
             }
             // Borders from the table, by position.
-            let pos = [
-                ri == 0,
-                cell.col == 0,
-                ri + cell.rowspan >= nrows,
-                last_col,
-            ];
+            let pos = [ri == 0, cell.col == 0, ri + cell.rowspan >= nrows, last_col];
             let mut borders: [Option<Border>; 4] = Default::default();
             for i in 0..4 {
                 borders[i] = if pos[i] {
@@ -471,14 +497,20 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                 ));
             }
             if let Some(s) = &shd {
-                cattrs.push(("fo:background-color".into(), format!("#{}", s.to_ascii_lowercase())));
+                cattrs.push((
+                    "fo:background-color".into(),
+                    format!("#{}", s.to_ascii_lowercase()),
+                ));
             }
             match pr.and_then(|p| p.child_val("w:vAlign")) {
                 Some("center") => cattrs.push(("style:vertical-align".into(), "middle".into())),
                 Some("bottom") => cattrs.push(("style:vertical-align".into(), "bottom".into())),
                 _ => {}
             }
-            let refs: Vec<(&str, &str)> = cattrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let refs: Vec<(&str, &str)> = cattrs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
             cb.empty("style:table-cell-properties", &refs);
             let cs = cx.auto_style("table-cell", "Cell", &[], &cb.s);
             let mut at: Vec<(String, String)> = vec![
@@ -491,7 +523,8 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
             if cell.rowspan > 1 {
                 at.push(("table:number-rows-spanned".into(), cell.rowspan.to_string()));
             }
-            let refs: Vec<(&str, &str)> = at.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let refs: Vec<(&str, &str)> =
+                at.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             o.start("table:table-cell", &refs);
             // Cell content.
             let mut inner = St::default();

@@ -37,9 +37,17 @@ fn the_picture_of_a_captioned_frame_is_drawn_at_its_size() {
         assert_eq!(shown.len(), 1, "{name}: the picture is in the layout input");
         let im = shown[0];
         assert!((im.w - 6.001 / 2.54 * 72.0).abs() < 0.5, "{name}: {}", im.w);
-        let pic = im.look.boxed.as_ref().and_then(|b| b.pic).expect("a captioned picture");
+        let pic = im
+            .look
+            .boxed
+            .as_ref()
+            .and_then(|b| b.pic)
+            .expect("a captioned picture");
         assert!((pic.h - 3.0 / 2.54 * 72.0).abs() < 0.5, "{name}: {}", pic.h);
-        assert!(im.h > pic.h, "{name}: the frame holds the caption's lines too");
+        assert!(
+            im.h > pic.h,
+            "{name}: the frame holds the caption's lines too"
+        );
         assert!(
             skriv_layout::from_model::BOX_ORD <= im.ord,
             "{name}: the editor reaches it like a text box"

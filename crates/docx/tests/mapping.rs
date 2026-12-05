@@ -811,7 +811,11 @@ fn a_text_box_and_shapes_are_read() {
         "{}{}{}<w:r><w:t>tekst</w:t></w:r>",
         wsp("rect", look, text),
         wsp("ellipse", look, ""),
-        wsp("line", "<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"CC0000\"/></a:solidFill></a:ln>", ""),
+        wsp(
+            "line",
+            "<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"CC0000\"/></a:solidFill></a:ln>",
+            ""
+        ),
     ));
     let bytes = docx(&body, HEADINGS, &[], &[]);
     let m = model(&bytes);
@@ -830,7 +834,9 @@ fn a_text_box_and_shapes_are_read() {
         })
         .expect("a text box");
     assert_eq!(tb.0.attrs.get("svg:width"), Some("5cm"));
-    assert!(matches!(&tb.1.blocks[0], Block::Paragraph(p) if format!("{p:?}").contains("Inde i kassen")));
+    assert!(
+        matches!(&tb.1.blocks[0], Block::Paragraph(p) if format!("{p:?}").contains("Inde i kassen"))
+    );
     let opaque: Vec<_> = content
         .iter()
         .filter_map(|i| match i {
@@ -838,8 +844,14 @@ fn a_text_box_and_shapes_are_read() {
             _ => None,
         })
         .collect();
-    assert!(opaque.iter().any(|r| r.contains("draw:type=\"ellipse\"")), "{opaque:?}");
-    assert!(opaque.iter().any(|r| r.starts_with("<draw:line ")), "{opaque:?}");
+    assert!(
+        opaque.iter().any(|r| r.contains("draw:type=\"ellipse\"")),
+        "{opaque:?}"
+    );
+    assert!(
+        opaque.iter().any(|r| r.starts_with("<draw:line ")),
+        "{opaque:?}"
+    );
     // Saved: the text box as `wps` with a VML fallback, in the order of ECMA-376; read
     // back, it is the same text box.
     let saved = odt_to_docx(

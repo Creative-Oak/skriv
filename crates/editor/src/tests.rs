@@ -2460,7 +2460,6 @@ mod notes;
 mod pages;
 
 mod captions;
-mod xref;
 mod chip;
 mod collab;
 mod datetime;
@@ -2468,6 +2467,7 @@ mod find;
 mod floats;
 mod links;
 mod parafmt;
+mod xref;
 mod floats_support {
     pub(super) use super::floats::{all_images, fake_png};
 }

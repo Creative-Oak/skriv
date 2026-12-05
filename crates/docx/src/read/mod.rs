@@ -188,10 +188,7 @@ fn font_decls(fonts: &[String]) -> String {
     for f in fonts {
         o.empty(
             "style:font-face",
-            &[
-                ("style:name", f),
-                ("svg:font-family", &format!("'{f}'")),
-            ],
+            &[("style:name", f), ("svg:font-family", &format!("'{f}'"))],
         );
     }
     o.end("office:font-face-decls");
@@ -213,8 +210,8 @@ fn read_notes(pkg: &Package, part: &str, item: &str) -> HashMap<i64, Node> {
 /// Read a `.docx` and build the ODT the editor opens.
 pub fn docx_to_odt(bytes: &[u8]) -> Result<Converted, Error> {
     let pkg = Package::open(bytes)?;
-    let main = crate::main_part(&pkg)
-        .ok_or_else(|| Error::NotWord("no word/document.xml".into()))?;
+    let main =
+        crate::main_part(&pkg).ok_or_else(|| Error::NotWord("no word/document.xml".into()))?;
     let doc = pkg
         .xml(&main)?
         .ok_or_else(|| Error::NotWord("no main document part".into()))?;

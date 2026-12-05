@@ -34,10 +34,10 @@ mod collab;
 mod datetime;
 mod format;
 mod lang;
-#[doc(hidden)]
-pub mod longdoc;
 mod links;
 mod lists;
+#[doc(hidden)]
+pub mod longdoc;
 mod notes;
 mod pagesetup;
 mod parafmt;
@@ -47,10 +47,10 @@ pub use pictures::{Anchor, Placement, placement_of};
 mod places;
 mod tables;
 mod textbox;
-pub use textbox::{BOX_STYLE, BoxOptions};
 pub use captions::{CAPTION_STYLE, CaptionOptions, sequence_name};
-mod toc;
+pub use textbox::{BOX_STYLE, BoxOptions};
 mod captions;
+mod toc;
 mod xrefs;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -2330,7 +2330,12 @@ impl Editor {
             if hide.is_empty() && show.is_empty() {
                 return;
             }
-            if hide.iter().map(|h| h.0).chain(show.iter().copied()).any(|f| Some(f) != own) {
+            if hide
+                .iter()
+                .map(|h| h.0)
+                .chain(show.iter().copied())
+                .any(|f| Some(f) != own)
+            {
                 self.dups_flipped = true;
             }
             for (flat, k) in hide {
@@ -2360,7 +2365,9 @@ impl Editor {
         hidden.sort_by(|a, b| b.cmp(a));
         let mut flats = Vec::new();
         for (flat, at) in hidden {
-            let Some((pid, map)) = self.para_at(flat) else { continue };
+            let Some((pid, map)) = self.para_at(flat) else {
+                continue;
+            };
             let pos = map.to_pos(at, true, Snap::Before);
             let is_obj = self
                 .crdt
@@ -3014,7 +3021,8 @@ impl Editor {
     pub fn check_derived(&self) -> Result<(), String> {
         // The same field texts as ours: what is compared is the derivation.
         from_model::set_refs(self.refs.clone());
-        let (places, _, mut input, mut omitted) = derive(&self.crdt, &self.base, &self.masters, &self.refs.pages);
+        let (places, _, mut input, mut omitted) =
+            derive(&self.crdt, &self.base, &self.masters, &self.refs.pages);
         for p in input.paras() {
             omitted.images += p
                 .images
@@ -3107,15 +3115,19 @@ impl Editor {
         };
         // A text box gained or lost a paragraph (or a box came or went): the
         // lines of the boxes after it are numbered again.
-        let shape = self.input.box_paras().iter().fold(Vec::new(), |mut v: Vec<usize>, t| {
-            if t.2 == 0 {
-                v.push(0);
-            }
-            if let Some(n) = v.last_mut() {
-                *n += 1;
-            }
-            v
-        });
+        let shape = self
+            .input
+            .box_paras()
+            .iter()
+            .fold(Vec::new(), |mut v: Vec<usize>, t| {
+                if t.2 == 0 {
+                    v.push(0);
+                }
+                if let Some(n) = v.last_mut() {
+                    *n += 1;
+                }
+                v
+            });
         let hint = if shape != self.box_shape {
             self.box_shape = shape;
             EditHint::Full

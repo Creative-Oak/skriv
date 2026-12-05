@@ -13,7 +13,8 @@ fn main() {
     let letter = a.next().expect("the letter .odt");
     let out = a.next().expect("an output directory");
     let bytes = std::fs::read(letter).expect("readable");
-    let mut ed = skriv_editor::Editor::open(bytes, skriv_layout::fonts::test_fonts()).expect("opens");
+    let mut ed =
+        skriv_editor::Editor::open(bytes, skriv_layout::fonts::test_fonts()).expect("opens");
     let clock = Clock {
         year: 2026,
         month: 12,

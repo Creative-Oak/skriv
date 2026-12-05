@@ -39,9 +39,18 @@ fn word_captions_and_references_are_read_as_odf_fields() {
     let x = content_xml(&c.odt);
     assert!(x.contains("<text:sequence text:name=\"Figure\""), "{x}");
     assert!(x.contains("ooow:Figure+1"), "{x}");
-    assert!(x.contains("text:reference-format=\"text\" text:ref-name=\"_Ref100200300\""), "{x}");
-    assert!(x.contains("text:reference-format=\"page\" text:ref-name=\"_Ref100200300\""), "{x}");
-    assert!(x.contains("<text:bookmark-start text:name=\"_Ref100200300\"/>"), "{x}");
+    assert!(
+        x.contains("text:reference-format=\"text\" text:ref-name=\"_Ref100200300\""),
+        "{x}"
+    );
+    assert!(
+        x.contains("text:reference-format=\"page\" text:ref-name=\"_Ref100200300\""),
+        "{x}"
+    );
+    assert!(
+        x.contains("<text:bookmark-start text:name=\"_Ref100200300\"/>"),
+        "{x}"
+    );
 }
 
 #[test]
@@ -65,7 +74,8 @@ fn a_word_caption_survives_a_round_trip() {
 #[test]
 fn libreoffice_fields_become_word_fields() {
     let odt = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/odt/captions-and-references.odt"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/odt/captions-and-references.odt"),
     )
     .unwrap();
     let out = odt_to_docx(&odt, None).unwrap();
@@ -73,23 +83,36 @@ fn libreoffice_fields_become_word_fields() {
     assert!(errors.is_empty(), "{errors:?}");
     let d = document_xml(&out);
     // The caption number is a simple SEQ field, as Word's Insert Caption.
-    assert!(d.contains("<w:fldSimple w:instr=\" SEQ Figure \\* ARABIC \">"), "{d}");
+    assert!(
+        d.contains("<w:fldSimple w:instr=\" SEQ Figure \\* ARABIC \">"),
+        "{d}"
+    );
     // Every reference points at a bookmark the file has.
-    let names: Vec<&str> = d.match_indices("w:name=\"_Ref").map(|(i, _)| &d[i + 8..i + 8 + 13]).collect();
+    let names: Vec<&str> = d
+        .match_indices("w:name=\"_Ref")
+        .map(|(i, _)| &d[i + 8..i + 8 + 13])
+        .collect();
     assert!(!names.is_empty(), "no _Ref bookmark: {d}");
-    for (i, _) in d.match_indices(" REF _Ref").chain(d.match_indices(" PAGEREF _Ref")) {
+    for (i, _) in d
+        .match_indices(" REF _Ref")
+        .chain(d.match_indices(" PAGEREF _Ref"))
+    {
         let at = d[i..].find("_Ref").unwrap() + i;
         let n = &d[at..at + 13];
         assert!(names.contains(&n), "{n} has no bookmark");
     }
-    assert!(d.contains(" REF _Ref") && d.contains(" PAGEREF _Ref"), "{d}");
+    assert!(
+        d.contains(" REF _Ref") && d.contains(" PAGEREF _Ref"),
+        "{d}"
+    );
 }
 
 #[test]
 #[ignore]
 fn dump_docx_sample() {
     let odt = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/odt/captions-and-references.odt"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/odt/captions-and-references.odt"),
     )
     .unwrap();
     let out = odt_to_docx(&odt, None).unwrap();

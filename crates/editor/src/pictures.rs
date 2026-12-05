@@ -25,8 +25,8 @@ use skriv_layout::from_model::{BOX_ORD, frame_rotation};
 use skriv_layout::input::{Block, Snap};
 use skriv_layout::{FloatEdge, PlacedImage};
 use skriv_model::{
-    Block as MBlock, Document, Frame, FrameChild, Inline, ListChild, NodeMeta, PropertySet, Style, StyleChild,
-    StyleEntry,
+    Block as MBlock, Document, Frame, FrameChild, Inline, ListChild, NodeMeta, PropertySet, Style,
+    StyleChild, StyleEntry,
 };
 
 use super::{Editor, Kind, Outcome, Pos};
@@ -728,7 +728,6 @@ impl Placement {
     }
 }
 
-
 /// The placement a frame holds: what `skriv:float`, `skriv:wrap` and the
 /// anchor say, or none for one placed by its style alone (a file's).
 pub fn placement_of(f: &Frame) -> Option<Placement> {
@@ -795,12 +794,7 @@ impl Editor {
         self.floats_allowed(flat)
     }
 
-    pub(crate) fn place_frame_sized(
-        &self,
-        f: &mut Frame,
-        placement: Placement,
-        room: (f32, f32),
-    ) {
+    pub(crate) fn place_frame_sized(&self, f: &mut Frame, placement: Placement, room: (f32, f32)) {
         self.place_frame(f, placement, room);
     }
 
@@ -903,21 +897,23 @@ impl Editor {
             return self.refuse("nothing changed");
         }
         // Fixed to the page, a picture stays where it is on it.
-        let now_at = self
-            .pid_of(flat)
-            .and_then(|pid| {
-                self.pages().pages.iter().find_map(|p| {
-                    p.images
-                        .iter()
-                        .find(|i| i.id == pid && i.ord == ord)
-                        .map(|i| (i.x, i.y))
-                })
-            });
+        let now_at = self.pid_of(flat).and_then(|pid| {
+            self.pages().pages.iter().find_map(|p| {
+                p.images
+                    .iter()
+                    .find(|i| i.id == pid && i.ord == ord)
+                    .map(|i| (i.x, i.y))
+            })
+        });
         self.rewrite_picture_ref(flat, ord, now, |ed, f| {
             ed.place_frame(f, placement, (room, width));
-            if let (Placement::Square(Anchor::Page) | Placement::TopBottom(Anchor::Page)
-            | Placement::Behind(Anchor::Page) | Placement::Front(Anchor::Page), Some((x, y))) =
-                (placement, now_at)
+            if let (
+                Placement::Square(Anchor::Page)
+                | Placement::TopBottom(Anchor::Page)
+                | Placement::Behind(Anchor::Page)
+                | Placement::Front(Anchor::Page),
+                Some((x, y)),
+            ) = (placement, now_at)
             {
                 let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
                 f.attrs.set("svg:x", cm(x));
@@ -970,7 +966,11 @@ impl Editor {
             return self.refuse("the document refused the picture");
         }
         self.textify(&tid);
-        let old = if tid == pid && target <= pos { pos + 1 } else { pos };
+        let old = if tid == pid && target <= pos {
+            pos + 1
+        } else {
+            pos
+        };
         self.crdt.delete_text(&pid, old, 1);
         self.textify(&pid);
         // Where the character is now.
@@ -1008,7 +1008,14 @@ impl Editor {
     /// Move a floating picture (the wrap modes) by `dx`, `dy` points from
     /// where it is: its offset from the anchor. One undo step. Floats and
     /// pictures in the line have no offset.
-    pub fn nudge_picture(&mut self, flat: usize, ord: usize, dx: f32, dy: f32, now: f64) -> Outcome {
+    pub fn nudge_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        dx: f32,
+        dy: f32,
+        now: f64,
+    ) -> Outcome {
         if !(dx.is_finite() && dy.is_finite()) {
             return self.refuse("not a distance");
         }

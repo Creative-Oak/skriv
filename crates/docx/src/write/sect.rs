@@ -17,7 +17,11 @@ impl W<'_> {
             let mut cur = name?;
             for _ in 0..8 {
                 let (s, _) = doc.styles.find(family, cur)?;
-                if let Some(m) = s.attrs.get("style:master-page-name").filter(|m| !m.is_empty()) {
+                if let Some(m) = s
+                    .attrs
+                    .get("style:master-page-name")
+                    .filter(|m| !m.is_empty())
+                {
                     return Some(m.to_owned());
                 }
                 cur = s.parent()?;
@@ -125,7 +129,11 @@ impl W<'_> {
         let h = a("fo:page-height").unwrap_or(16838);
         let landscape = layout.attrs.get("style:print-orientation") == Some("landscape") || w > h;
         let (pw, ph) = if landscape && w < h { (h, w) } else { (w, h) };
-        let edge = |side: &str| a(&format!("fo:margin-{side}")).or_else(|| a("fo:margin")).unwrap_or(1134);
+        let edge = |side: &str| {
+            a(&format!("fo:margin-{side}"))
+                .or_else(|| a("fo:margin"))
+                .unwrap_or(1134)
+        };
         let hf = |attrs: &Option<skriv_model::Attrs>, k: &str| {
             attrs
                 .as_ref()
@@ -138,7 +146,8 @@ impl W<'_> {
         let (mut top, mut header) = (edge("top"), 708);
         if has_h {
             header = top;
-            top = header + hf(&layout.header, "fo:min-height").max(hf(&layout.header, "svg:height"))
+            top = header
+                + hf(&layout.header, "fo:min-height").max(hf(&layout.header, "svg:height"))
                 + hf(&layout.header, "fo:margin-bottom");
         }
         let (mut bottom, mut footer) = (edge("bottom"), 708);
@@ -150,7 +159,11 @@ impl W<'_> {
         }
         o.push_str(&format!(
             "<w:pgSz w:w=\"{pw}\" w:h=\"{ph}\"{}/>",
-            if landscape { " w:orient=\"landscape\"" } else { "" }
+            if landscape {
+                " w:orient=\"landscape\""
+            } else {
+                ""
+            }
         ));
         o.push_str(&format!(
             "<w:pgMar w:top=\"{top}\" w:right=\"{}\" w:bottom=\"{bottom}\" w:left=\"{}\" w:header=\"{header}\" w:footer=\"{footer}\" w:gutter=\"0\"/>",
@@ -167,7 +180,11 @@ impl W<'_> {
 
     /// The header or footer references of one master page: the XML, whether
     /// a first-page one exists, whether an even-page one does.
-    fn hf_refs(&mut self, tag: &'static str, v: [&Option<HeaderFooter>; 3]) -> (String, bool, bool) {
+    fn hf_refs(
+        &mut self,
+        tag: &'static str,
+        v: [&Option<HeaderFooter>; 3],
+    ) -> (String, bool, bool) {
         let mut o = String::new();
         let mut first = false;
         let mut even = false;
@@ -179,7 +196,11 @@ impl W<'_> {
             first |= ty == "first";
             even |= ty == "even";
             let rid = self.hf_part(tag, &h.blocks);
-            let el = if tag == "header" { "w:headerReference" } else { "w:footerReference" };
+            let el = if tag == "header" {
+                "w:headerReference"
+            } else {
+                "w:footerReference"
+            };
             o.push_str(&format!("<{el} w:type=\"{ty}\" r:id=\"{rid}\"/>"));
         }
         (o, first, even)
@@ -187,7 +208,12 @@ impl W<'_> {
 
     /// Write one header or footer part; its relationship id in the main part.
     fn hf_part(&mut self, tag: &'static str, blocks: &[Block]) -> String {
-        let n = self.hf_parts.iter().filter(|(p, ..)| p.contains(tag)).count() + 1;
+        let n = self
+            .hf_parts
+            .iter()
+            .filter(|(p, ..)| p.contains(tag))
+            .count()
+            + 1;
         let name = format!("word/{tag}{n}.xml");
         let saved_rels = std::mem::take(&mut self.rels);
         let saved_rid = std::mem::replace(&mut self.rid, 0);

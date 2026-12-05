@@ -201,7 +201,10 @@ impl RunProps {
             }
         }
         p.vert = n.child_val("w:vertAlign").map(str::to_owned);
-        p.lang = n.child("w:lang").and_then(|l| l.attr("w:val")).map(str::to_owned);
+        p.lang = n
+            .child("w:lang")
+            .and_then(|l| l.attr("w:val"))
+            .map(str::to_owned);
         p.spacing = n
             .child("w:spacing")
             .and_then(|c| c.int("w:val"))
@@ -329,9 +332,8 @@ impl RunProps {
         p.size = get("fo:font-size")
             .and_then(len_to_pt)
             .map(|pt| (pt * 2.0).round() as u32);
-        p.bold = get("fo:font-weight").map(|w| {
-            w == "bold" || w.parse::<u32>().is_ok_and(|n| n >= 600)
-        });
+        p.bold =
+            get("fo:font-weight").map(|w| w == "bold" || w.parse::<u32>().is_ok_and(|n| n >= 600));
         p.italic = get("fo:font-style").map(|s| s == "italic" || s == "oblique");
         if let Some(s) = get("style:text-underline-style") {
             p.underline = Some(if s == "none" {
@@ -373,7 +375,11 @@ impl RunProps {
                 "super" => "superscript".into(),
                 "sub" => "subscript".into(),
                 v if v.starts_with('-') => "subscript".into(),
-                v if v.trim_end_matches('%').parse::<f64>().is_ok_and(|n| n > 0.0) => {
+                v if v
+                    .trim_end_matches('%')
+                    .parse::<f64>()
+                    .is_ok_and(|n| n > 0.0) =>
+                {
                     "superscript".into()
                 }
                 _ => "baseline".into(),
@@ -453,7 +459,10 @@ impl RunProps {
             o.empty("w:u", &[("w:val", u)]);
         }
         if let Some(f) = shade {
-            o.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &f)]);
+            o.empty(
+                "w:shd",
+                &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &f)],
+            );
         }
         if let Some(v) = &self.vert {
             o.empty("w:vertAlign", &[("w:val", v)]);
@@ -549,7 +558,11 @@ impl Border {
             val: style.into(),
             sz: ((width * 8.0).round() as u32).clamp(2, 96),
             space: 0,
-            color: if color == "000000" { "auto".into() } else { color },
+            color: if color == "000000" {
+                "auto".into()
+            } else {
+                color
+            },
         })
     }
 
@@ -644,10 +657,7 @@ impl ParaProps {
             p.before = s.int("w:before").map(|v| v as i32);
             p.after = s.int("w:after").map(|v| v as i32);
             if let Some(l) = s.int("w:line") {
-                p.line = Some((
-                    l as i32,
-                    s.attr("w:lineRule").unwrap_or("auto").to_owned(),
-                ));
+                p.line = Some((l as i32, s.attr("w:lineRule").unwrap_or("auto").to_owned()));
             }
         }
         if let Some(sh) = n.child("w:shd")
@@ -656,7 +666,10 @@ impl ParaProps {
             p.background = Some(f);
         }
         if let Some(b) = n.child("w:pBdr") {
-            for (i, name) in ["w:top", "w:left", "w:bottom", "w:right"].iter().enumerate() {
+            for (i, name) in ["w:top", "w:left", "w:bottom", "w:right"]
+                .iter()
+                .enumerate()
+            {
                 p.borders[i] = b.child(name).map(Border::from_xml);
             }
         }
@@ -682,7 +695,10 @@ impl ParaProps {
                 });
             }
         }
-        p.outline = n.child("w:outlineLvl").and_then(|c| c.int("w:val")).map(|v| v as u8);
+        p.outline = n
+            .child("w:outlineLvl")
+            .and_then(|c| c.int("w:val"))
+            .map(|v| v as u8);
         if let Some(np) = n.child("w:numPr") {
             let id = np.child("w:numId").and_then(|c| c.int("w:val"));
             let lvl = np
@@ -703,8 +719,21 @@ impl ParaProps {
             ($($f:ident),*) => {$(if over.$f.is_some() { self.$f = over.$f.clone(); })*};
         }
         m!(
-            jc, ind_left, ind_right, ind_first, before, after, line, keep_next, keep_lines,
-            page_break_before, widow, background, outline, num, contextual
+            jc,
+            ind_left,
+            ind_right,
+            ind_first,
+            before,
+            after,
+            line,
+            keep_next,
+            keep_lines,
+            page_break_before,
+            widow,
+            background,
+            outline,
+            num,
+            contextual
         );
         for i in 0..4 {
             if over.borders[i].is_some() {
@@ -759,7 +788,10 @@ impl ParaProps {
             }
         }
         if let Some(b) = self.keep_next {
-            put("fo:keep-with-next", if b { "always" } else { "auto" }.into());
+            put(
+                "fo:keep-with-next",
+                if b { "always" } else { "auto" }.into(),
+            );
         }
         if let Some(b) = self.keep_lines {
             put("fo:keep-together", if b { "always" } else { "auto" }.into());
@@ -772,7 +804,10 @@ impl ParaProps {
             put("fo:orphans", if b { "2" } else { "0" }.into());
         }
         if let Some(b) = &self.background {
-            put("fo:background-color", format!("#{}", b.to_ascii_lowercase()));
+            put(
+                "fo:background-color",
+                format!("#{}", b.to_ascii_lowercase()),
+            );
         }
         for (i, side) in ["top", "left", "bottom", "right"].iter().enumerate() {
             if let Some(b) = &self.borders[i] {
@@ -839,7 +874,10 @@ impl ParaProps {
         p.before = tw("fo:margin-top");
         p.after = tw("fo:margin-bottom");
         if let Some(v) = get("fo:line-height") {
-            if let Some(pct) = v.strip_suffix('%').and_then(|n| n.trim().parse::<f64>().ok()) {
+            if let Some(pct) = v
+                .strip_suffix('%')
+                .and_then(|n| n.trim().parse::<f64>().ok())
+            {
                 p.line = Some(((pct * 240.0 / 100.0).round() as i32, "auto".into()));
             } else if let Some(t) = len_to_tw(v) {
                 p.line = Some((t as i32, "exact".into()));
@@ -922,7 +960,10 @@ impl ParaProps {
         }
         if self.borders.iter().any(Option::is_some) {
             o.start("w:pBdr", &[]);
-            for (i, name) in ["w:top", "w:left", "w:bottom", "w:right"].iter().enumerate() {
+            for (i, name) in ["w:top", "w:left", "w:bottom", "w:right"]
+                .iter()
+                .enumerate()
+            {
                 if let Some(b) = &self.borders[i] {
                     b.write(name, o);
                 }
@@ -930,7 +971,10 @@ impl ParaProps {
             o.end("w:pBdr");
         }
         if let Some(b) = &self.background {
-            o.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", b)]);
+            o.empty(
+                "w:shd",
+                &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", b)],
+            );
         }
         if !self.tabs.is_empty() {
             o.start("w:tabs", &[]);
@@ -975,7 +1019,9 @@ impl ParaProps {
             if let Some(r) = &r {
                 at.push(("w:right", r));
             }
-            let f = self.ind_first.map(|v| (v < 0, v.unsigned_abs().to_string()));
+            let f = self
+                .ind_first
+                .map(|v| (v < 0, v.unsigned_abs().to_string()));
             if let Some((hang, v)) = &f {
                 at.push((if *hang { "w:hanging" } else { "w:firstLine" }, v));
             }

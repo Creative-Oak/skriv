@@ -50,30 +50,48 @@ fn a_fresh_package_from_the_model_is_valid_and_keeps_the_text() {
         let problems = validate(&fresh);
         assert!(problems.is_empty(), "{name}: {problems:#?}");
         let back = model(&fresh);
-        let texts = |o: &skriv_odf::Odt| paras(&o.doc.body).iter().map(|p| p.plain_text()).collect::<Vec<_>>();
+        let texts = |o: &skriv_odf::Odt| {
+            paras(&o.doc.body)
+                .iter()
+                .map(|p| p.plain_text())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(texts(&odt), texts(&back), "{name}");
     }
 }
 
 #[test]
 fn parts_skriv_does_not_edit_are_carried_through_unchanged() {
-    let (_, orig) = fixtures().into_iter().find(|(n, _)| n == "handwritten-minimal").unwrap();
+    let (_, orig) = fixtures()
+        .into_iter()
+        .find(|(n, _)| n == "handwritten-minimal")
+        .unwrap();
     let (_, saved) = saved_odt(&orig);
     let out = odt_to_docx(&saved, Some(&orig)).unwrap();
     let a = skriv_docx::pkg::Package::open(&orig).unwrap();
     let b = skriv_docx::pkg::Package::open(&out).unwrap();
-    for part in ["word/theme/theme1.xml", "customXml/item1.xml", "docProps/core.xml", "_rels/.rels"] {
+    for part in [
+        "word/theme/theme1.xml",
+        "customXml/item1.xml",
+        "docProps/core.xml",
+        "_rels/.rels",
+    ] {
         assert_eq!(a.get(part), b.get(part), "{part} changed");
     }
     // The original's own style ids survive, and its settings.
     let styles = b.get_str("word/styles.xml").unwrap();
     assert!(styles.contains("w:styleId=\"Overskrift1\""));
-    assert!(b.get_str("word/settings.xml").unwrap().contains("defaultTabStop w:val=\"1304\""));
+    assert!(
+        b.get_str("word/settings.xml")
+            .unwrap()
+            .contains("defaultTabStop w:val=\"1304\"")
+    );
 }
 
 #[test]
 fn an_odt_becomes_a_valid_docx_with_the_same_text() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fidelity/corpus/generated");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fidelity/corpus/generated");
     let mut seen = 0;
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
@@ -109,7 +127,10 @@ fn an_odt_becomes_a_valid_docx_with_the_same_text() {
             (paras(b).len(), tables)
         };
         let words = |o: &skriv_odf::Odt| -> usize {
-            paras(&o.doc.body).iter().map(|p| p.plain_text().split_whitespace().count()).sum()
+            paras(&o.doc.body)
+                .iter()
+                .map(|p| p.plain_text().split_whitespace().count())
+                .sum()
         };
         let (pa, ta) = count(&from.doc.body);
         let (pb, tb) = count(&back.doc.body);
@@ -127,7 +148,10 @@ fn an_odt_becomes_a_valid_docx_with_the_same_text() {
 
 #[test]
 fn an_edit_in_the_model_reaches_the_docx() {
-    let (_, orig) = fixtures().into_iter().find(|(n, _)| n == "handwritten-minimal").unwrap();
+    let (_, orig) = fixtures()
+        .into_iter()
+        .find(|(n, _)| n == "handwritten-minimal")
+        .unwrap();
     let c = docx_to_odt(&orig).unwrap();
     let mut odt = skriv_odf::read(c.odt).unwrap();
     // Type into the first body paragraph.
@@ -140,5 +164,9 @@ fn an_edit_in_the_model_reaches_the_docx() {
     let out = odt_to_docx(&saved, Some(&orig)).unwrap();
     assert!(validate(&out).is_empty());
     let back = model(&out);
-    assert!(paras(&back.doc.body)[0].plain_text().ends_with("NYTILFOEJET"));
+    assert!(
+        paras(&back.doc.body)[0]
+            .plain_text()
+            .ends_with("NYTILFOEJET")
+    );
 }

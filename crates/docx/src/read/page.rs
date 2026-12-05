@@ -24,13 +24,13 @@ pub struct Section {
 
 const KINDS: [&str; 3] = ["default", "first", "even"];
 
-fn sect_sig(s: &Node, header: &[Option<String>; 3], footer: &[Option<String>; 3], tp: bool) -> String {
-    let g = |n: &str, a: &str| {
-        s.child(n)
-            .and_then(|c| c.attr(a))
-            .unwrap_or("")
-            .to_owned()
-    };
+fn sect_sig(
+    s: &Node,
+    header: &[Option<String>; 3],
+    footer: &[Option<String>; 3],
+    tp: bool,
+) -> String {
+    let g = |n: &str, a: &str| s.child(n).and_then(|c| c.attr(a)).unwrap_or("").to_owned();
     format!(
         "{}x{}{}|{}|{}|{}|{}|{}|{}|{:?}{:?}{tp}",
         g("w:pgSz", "w:w"),
@@ -82,7 +82,10 @@ pub fn scan(body: &Node) -> Vec<Section> {
             footer = prev.footer.clone();
         }
         for (k, kind) in KINDS.iter().enumerate() {
-            for (el, dst) in [("w:headerReference", &mut header), ("w:footerReference", &mut footer)] {
+            for (el, dst) in [
+                ("w:headerReference", &mut header),
+                ("w:footerReference", &mut footer),
+            ] {
                 if let Some(r) = s
                     .children_named(el)
                     .find(|r| r.attr("w:type") == Some(kind))
@@ -225,7 +228,10 @@ impl Ctx {
             let mut m = Out::new();
             m.start(
                 "style:master-page",
-                &[("style:name", &s.master), ("style:page-layout-name", &lname)],
+                &[
+                    ("style:name", &s.master),
+                    ("style:page-layout-name", &lname),
+                ],
             );
             for (refs, tag) in [(&s.header, "header"), (&s.footer, "footer")] {
                 let any = refs.iter().any(Option::is_some);
@@ -251,10 +257,7 @@ impl Ctx {
                 };
                 let tag_of = |suffix: &str| format!("style:{tag}{suffix}");
                 if let Some(x) = normal {
-                    m.raw(&format!(
-                        "<{0}>{x}</{0}>",
-                        tag_of("")
-                    ));
+                    m.raw(&format!("<{0}>{x}</{0}>", tag_of("")));
                 } else if left.is_some() || first.is_some() {
                     m.raw(&format!("<{0}><text:p/></{0}>", tag_of("")));
                 }
@@ -289,7 +292,10 @@ pub fn notes_configuration(settings: Option<&Node>) -> String {
             Some("decimal") | None => "1",
             Some(_) => "1",
         };
-        let start = p.child("w:numStart").and_then(|c| c.int("w:val")).unwrap_or(1);
+        let start = p
+            .child("w:numStart")
+            .and_then(|c| c.int("w:val"))
+            .unwrap_or(1);
         o.push_str(&format!(
             "<text:notes-configuration text:note-class=\"{class}\" style:num-format=\"{fmt}\" text:start-value=\"{}\" text:start-numbering-at=\"{}\"/>",
             start - 1,

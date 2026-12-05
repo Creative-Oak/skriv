@@ -21,14 +21,22 @@ fn fixture() -> Vec<u8> {
 fn changes(odt: &skriv_odf::Odt) -> Vec<(String, String, String, String)> {
     let mut v = Vec::new();
     for b in &odt.doc.body {
-        let Block::TrackedChanges(t) = b else { continue };
+        let Block::TrackedChanges(t) = b else {
+            continue;
+        };
         for c in &t.children {
             let RegionChild::Region(r) = c else { continue };
             let text: String = r
                 .change
                 .blocks
                 .iter()
-                .filter_map(|b| if let Block::Paragraph(p) = b { Some(p.plain_text()) } else { None })
+                .filter_map(|b| {
+                    if let Block::Paragraph(p) = b {
+                        Some(p.plain_text())
+                    } else {
+                        None
+                    }
+                })
                 .collect();
             v.push((
                 format!("{:?}", r.change.kind),
@@ -64,11 +72,24 @@ fn opening_keeps_the_changes_as_changes() {
     let odt = model(&fixture());
     let c = changes(&odt);
     assert_eq!(c.len(), 6, "{c:#?}");
-    assert!(c.contains(&("Deletion".into(), "Anna Madsen".into(), "2026-03-02T09:15:00".into(), "afviser".into())));
-    assert!(c.contains(&("Insertion".into(), "Bo Jensen".into(), "2026-03-04T14:40:30".into(), String::new())));
+    assert!(c.contains(&(
+        "Deletion".into(),
+        "Anna Madsen".into(),
+        "2026-03-02T09:15:00".into(),
+        "afviser".into()
+    )));
+    assert!(c.contains(&(
+        "Insertion".into(),
+        "Bo Jensen".into(),
+        "2026-03-04T14:40:30".into(),
+        String::new()
+    )));
     // Deleted text is not in the flow, inserted text is (until it is rejected).
     let f = flow(&odt);
-    assert!(f.contains("Kommunen godkender ansøgningen om tilbygning & carport."), "{f}");
+    assert!(
+        f.contains("Kommunen godkender ansøgningen om tilbygning & carport."),
+        "{f}"
+    );
     assert!(!f.contains("afviser"));
     assert!(!f.contains("1. juni"));
 }
@@ -131,10 +152,12 @@ fn typing_elsewhere_keeps_the_changes() {
 /// where `soffice` is not installed.
 #[test]
 fn libreoffice_sees_the_tracked_changes_in_the_saved_file() {
-    let Some(soffice) = ["soffice", "libreoffice"]
-        .into_iter()
-        .find(|b| std::process::Command::new(b).arg("--version").output().is_ok())
-    else {
+    let Some(soffice) = ["soffice", "libreoffice"].into_iter().find(|b| {
+        std::process::Command::new(b)
+            .arg("--version")
+            .output()
+            .is_ok()
+    }) else {
         eprintln!("soffice not installed: skipped");
         return;
     };
@@ -150,14 +173,24 @@ fn libreoffice_sees_the_tracked_changes_in_the_saved_file() {
         .arg(&src)
         .output()
         .unwrap();
-    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    assert!(
+        st.status.success(),
+        "{}",
+        String::from_utf8_lossy(&st.stderr)
+    );
     let odt = std::fs::read(dir.join("saved.odt")).unwrap();
     let parsed = skriv_odf::read(odt).unwrap();
     let c = changes(&parsed);
     let _ = std::fs::remove_dir_all(&dir);
     let authors: std::collections::BTreeSet<_> = c.iter().map(|x| x.1.as_str()).collect();
-    assert_eq!(authors.into_iter().collect::<Vec<_>>(), ["Anna Madsen", "Bo Jensen"]);
-    assert!(c.iter().any(|x| x.0 == "Deletion" && x.3 == "afviser"), "{c:#?}");
+    assert_eq!(
+        authors.into_iter().collect::<Vec<_>>(),
+        ["Anna Madsen", "Bo Jensen"]
+    );
+    assert!(
+        c.iter().any(|x| x.0 == "Deletion" && x.3 == "afviser"),
+        "{c:#?}"
+    );
     assert!(c.iter().any(|x| x.0 == "Insertion"));
     assert_eq!(c.len(), 6, "{c:#?}");
 }

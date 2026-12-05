@@ -57,8 +57,21 @@ fn clear_para(a: &mut ParaProps, by: &ParaProps) {
         ($($f:ident),*) => {$(if by.$f.is_some() { a.$f = None; })*};
     }
     c!(
-        jc, ind_left, ind_right, ind_first, before, after, line, keep_next, keep_lines,
-        page_break_before, widow, background, outline, num, contextual
+        jc,
+        ind_left,
+        ind_right,
+        ind_first,
+        before,
+        after,
+        line,
+        keep_next,
+        keep_lines,
+        page_break_before,
+        widow,
+        background,
+        outline,
+        num,
+        contextual
     );
     for i in 0..4 {
         if by.borders[i].is_some() {
@@ -152,7 +165,8 @@ fn toc_levels(sdt: &Node) -> u8 {
         if n.name == "w:instrText" && n.all_text().trim_start().starts_with("TOC") {
             *out = Some(n.all_text());
         } else if n.name == "w:fldSimple"
-            && n.attr("w:instr").is_some_and(|i| i.trim_start().starts_with("TOC"))
+            && n.attr("w:instr")
+                .is_some_and(|i| i.trim_start().starts_with("TOC"))
         {
             *out = n.attr("w:instr").map(str::to_owned);
         }
@@ -243,7 +257,11 @@ impl Ctx {
         let mut body = String::new();
         let mut title_text = String::new();
         let mut in_title = true;
-        let paras: Vec<&Node> = content.children.iter().filter(|c| c.name == "w:p").collect();
+        let paras: Vec<&Node> = content
+            .children
+            .iter()
+            .filter(|c| c.name == "w:p")
+            .collect();
         for (k, c) in paras.iter().enumerate() {
             // The paragraph that ends the field has no text of its own.
             if k + 1 == paras.len() && k > 0 && c.all_text().trim().is_empty() {
@@ -264,7 +282,11 @@ impl Ctx {
             }
         }
         let n = self.next("TOC");
-        let title_text = if title_text.is_empty() { "Indholdsfortegnelse" } else { &title_text };
+        let title_text = if title_text.is_empty() {
+            "Indholdsfortegnelse"
+        } else {
+            &title_text
+        };
         out.push_str(&format!(
             "<text:table-of-content text:protected=\"true\" text:name=\"Table of Contents{n}\">"
         ));
@@ -371,7 +393,11 @@ impl Ctx {
         let mut direct = ppr.map(ParaProps::from_xml).unwrap_or_default();
         let sid = ppr
             .and_then(|x| x.child_val("w:pStyle"))
-            .filter(|id| self.sheet.get(id).is_some_and(|s| s.kind == Kind::Paragraph))
+            .filter(|id| {
+                self.sheet
+                    .get(id)
+                    .is_some_and(|s| s.kind == Kind::Paragraph)
+            })
             .map(str::to_owned)
             .or_else(|| self.sheet.default_of(Kind::Paragraph).map(|d| d.id.clone()));
         let odf_style = sid
@@ -385,7 +411,9 @@ impl Ctx {
 
         // Numbering: direct, else through the style, else a level linked
         // to the style.
-        let linked = sid.as_deref().and_then(|id| self.numbering.linked_style(id));
+        let linked = sid
+            .as_deref()
+            .and_then(|id| self.numbering.linked_style(id));
         let mut num = direct.num;
         let direct_num = num.is_some();
         if num.is_none() {
@@ -432,9 +460,9 @@ impl Ctx {
         // margin is what is left over.
         if let Some((id, lvl)) = list {
             let lv = self.numbering.level(id, lvl);
-            let (ll, lf) = lv
-                .as_ref()
-                .map_or((0, 0), |l| (l.ppr.ind_left.unwrap_or(0), l.ppr.ind_first.unwrap_or(0)));
+            let (ll, lf) = lv.as_ref().map_or((0, 0), |l| {
+                (l.ppr.ind_left.unwrap_or(0), l.ppr.ind_first.unwrap_or(0))
+            });
             let eff_left = direct.ind_left.or(if direct_num {
                 Some(ll)
             } else {
@@ -453,7 +481,10 @@ impl Ctx {
             if pp.child("w:pPrChange").is_some() {
                 self.note("tracked changes: formatting changes are not tracked; the formatting is shown as it stands");
             }
-            if pp.child("w:rPr").is_some_and(|r| r.child("w:ins").is_some() || r.child("w:del").is_some()) {
+            if pp
+                .child("w:rPr")
+                .is_some_and(|r| r.child("w:ins").is_some() || r.child("w:del").is_some())
+            {
                 self.note("tracked changes: inserted or deleted paragraph marks are not tracked");
             }
         }
@@ -505,7 +536,11 @@ impl Ctx {
                 Some(l) => format!("text:h text:outline-level=\"{}\"", l + 1),
                 None => "text:p".to_owned(),
             };
-            let close = if outline.is_some() { "text:h" } else { "text:p" };
+            let close = if outline.is_some() {
+                "text:h"
+            } else {
+                "text:p"
+            };
             o.push('<');
             o.push_str(&tag);
             if let Some(s) = &style {
@@ -599,16 +634,14 @@ impl Ctx {
                             self.items(st, c, items, base);
                             items.push(Item::Raw("</text:a>".into()));
                         }
-                        "SEQ" | "REF" | "PAGEREF" | "NOTEREF" => {
-                            match word_field(&instr) {
-                                Some((open, close)) => {
-                                    items.push(Item::Raw(open));
-                                    self.items(st, c, items, base);
-                                    items.push(Item::Raw(close.into()));
-                                }
-                                None => self.items(st, c, items, base),
+                        "SEQ" | "REF" | "PAGEREF" | "NOTEREF" => match word_field(&instr) {
+                            Some((open, close)) => {
+                                items.push(Item::Raw(open));
+                                self.items(st, c, items, base);
+                                items.push(Item::Raw(close.into()));
                             }
-                        }
+                            None => self.items(st, c, items, base),
+                        },
                         _ => self.items(st, c, items, base),
                     }
                 }
@@ -623,9 +656,13 @@ impl Ctx {
                     self.changes.push(format!(
                         "<text:changed-region text:id=\"{id}\" xml:id=\"{id}\"><text:insertion>{info}</text:insertion></text:changed-region>"
                     ));
-                    items.push(Item::Raw(format!("<text:change-start text:change-id=\"{id}\"/>")));
+                    items.push(Item::Raw(format!(
+                        "<text:change-start text:change-id=\"{id}\"/>"
+                    )));
                     items.extend(inner);
-                    items.push(Item::Raw(format!("<text:change-end text:change-id=\"{id}\"/>")));
+                    items.push(Item::Raw(format!(
+                        "<text:change-end text:change-id=\"{id}\"/>"
+                    )));
                 }
                 "w:del" | "w:moveFrom" if self.scope == 0 => {
                     // The deleted text lives inside the change record, as
@@ -699,7 +736,12 @@ impl Ctx {
                 "mc:AlternateContent" => {
                     let pick = c
                         .child("mc:Choice")
-                        .filter(|ch| ch.find("w:drawing").is_some() || ch.find("wp:inline").is_some() || ch.find("wp:anchor").is_some() || ch.find("w:r").is_some())
+                        .filter(|ch| {
+                            ch.find("w:drawing").is_some()
+                                || ch.find("wp:inline").is_some()
+                                || ch.find("wp:anchor").is_some()
+                                || ch.find("w:r").is_some()
+                        })
                         .or_else(|| c.child("mc:Fallback"));
                     if let Some(p) = pick {
                         self.items(st, p, items, base);
@@ -786,7 +828,9 @@ impl Ctx {
     }
 
     fn run(&mut self, st: &mut St, r: &Node, items: &mut Vec<Item>, base: &RunProps) {
-        if r.child("w:rPr").is_some_and(|x| x.child("w:rPrChange").is_some()) {
+        if r.child("w:rPr")
+            .is_some_and(|x| x.child("w:rPrChange").is_some())
+        {
             self.note("tracked changes: formatting changes are not tracked; the formatting is shown as it stands");
         }
         let style = self.run_style(r.child("w:rPr"), base);
@@ -907,70 +951,76 @@ impl Ctx {
                         }
                     }
                 }
-                "w:fldChar" => {
-                    match c.attr("w:fldCharType") {
-                        Some("begin") => st.flds.push(Fld {
-                            instr: String::new(),
-                            in_result: false,
-                            hide_result: false,
-                            emitted: false,
-                            style: style.clone(),
-                            closer: None,
-                        }),
-                        Some("separate") => {
-                            let mut open: Option<String> = None;
-                            let mut raw_open: Option<String> = None;
-                            if let Some(f) = st.flds.last_mut() {
-                                f.in_result = true;
-                                match instr_kind(&f.instr) {
-                                    "PAGE" | "NUMPAGES" | "DATE" | "TIME" => {
-                                        let x = self.field_xml(&f.instr, None);
-                                        f.hide_result = true;
-                                        f.emitted = true;
-                                        let fs = f.style.clone();
-                                        flush!();
-                                        items.push(Item::Span(fs, x));
-                                    }
-                                    "HYPERLINK" => {
-                                        open = Some(hyperlink_target(&f.instr));
-                                        f.closer = Some("</text:a>");
-                                    }
-                                    "SEQ" | "REF" | "PAGEREF" | "NOTEREF" => {
-                                        if let Some((o, cl)) = word_field(&f.instr) {
-                                            raw_open = Some(o);
-                                            f.closer = Some(cl);
-                                        }
-                                    }
-                                    _ => {}
+                "w:fldChar" => match c.attr("w:fldCharType") {
+                    Some("begin") => st.flds.push(Fld {
+                        instr: String::new(),
+                        in_result: false,
+                        hide_result: false,
+                        emitted: false,
+                        style: style.clone(),
+                        closer: None,
+                    }),
+                    Some("separate") => {
+                        let mut open: Option<String> = None;
+                        let mut raw_open: Option<String> = None;
+                        if let Some(f) = st.flds.last_mut() {
+                            f.in_result = true;
+                            match instr_kind(&f.instr) {
+                                "PAGE" | "NUMPAGES" | "DATE" | "TIME" => {
+                                    let x = self.field_xml(&f.instr, None);
+                                    f.hide_result = true;
+                                    f.emitted = true;
+                                    let fs = f.style.clone();
+                                    flush!();
+                                    items.push(Item::Span(fs, x));
                                 }
-                            }
-                            if let Some(o) = raw_open {
-                                flush!();
-                                items.push(Item::Raw(o));
-                            }
-                            if let Some(h) = open {
-                                flush!();
-                                items.push(Item::Raw(format!(
-                                    "<text:a xlink:type=\"simple\" xlink:href=\"{}\">",
-                                    dom::attr(&h)
-                                )));
+                                "HYPERLINK" => {
+                                    open = Some(hyperlink_target(&f.instr));
+                                    f.closer = Some("</text:a>");
+                                }
+                                "SEQ" | "REF" | "PAGEREF" | "NOTEREF" => {
+                                    if let Some((o, cl)) = word_field(&f.instr) {
+                                        raw_open = Some(o);
+                                        f.closer = Some(cl);
+                                    }
+                                }
+                                _ => {}
                             }
                         }
-                        Some("end") => {
-                            if let Some(f) = st.flds.pop() {
-                                if !f.emitted && matches!(instr_kind(&f.instr), "PAGE" | "NUMPAGES" | "DATE" | "TIME") {
-                                    flush!();
-                                    items.push(Item::Span(f.style.clone(), self.field_xml(&f.instr, None)));
-                                }
-                                if let Some(cl) = f.closer {
-                                    flush!();
-                                    items.push(Item::Raw(cl.into()));
-                                }
-                            }
+                        if let Some(o) = raw_open {
+                            flush!();
+                            items.push(Item::Raw(o));
                         }
-                        _ => {}
+                        if let Some(h) = open {
+                            flush!();
+                            items.push(Item::Raw(format!(
+                                "<text:a xlink:type=\"simple\" xlink:href=\"{}\">",
+                                dom::attr(&h)
+                            )));
+                        }
                     }
-                }
+                    Some("end") => {
+                        if let Some(f) = st.flds.pop() {
+                            if !f.emitted
+                                && matches!(
+                                    instr_kind(&f.instr),
+                                    "PAGE" | "NUMPAGES" | "DATE" | "TIME"
+                                )
+                            {
+                                flush!();
+                                items.push(Item::Span(
+                                    f.style.clone(),
+                                    self.field_xml(&f.instr, None),
+                                ));
+                            }
+                            if let Some(cl) = f.closer {
+                                flush!();
+                                items.push(Item::Raw(cl.into()));
+                            }
+                        }
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -1148,8 +1198,10 @@ impl Ctx {
             gprops.extend(shape_look(w));
         }
         if anchored || wsp.is_some() {
-            let refs: Vec<(&str, &str)> =
-                gprops.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let refs: Vec<(&str, &str)> = gprops
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
             let mut b = Out::new();
             b.empty("style:graphic-properties", &refs);
             let s = self.auto_style("graphic", "fr", &[], &b.s);
@@ -1196,7 +1248,10 @@ impl Ctx {
             return Some(self.shape(w, attrs, doc_pr));
         }
         let href = href?;
-        let refs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let refs: Vec<(&str, &str)> = attrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         o.start("draw:frame", &refs);
         o.empty(
             "draw:image",
@@ -1207,12 +1262,18 @@ impl Ctx {
                 ("xlink:actuate", "onLoad"),
             ],
         );
-        if let Some(t) = doc_pr.and_then(|p| p.attr("title")).filter(|t| !t.is_empty()) {
+        if let Some(t) = doc_pr
+            .and_then(|p| p.attr("title"))
+            .filter(|t| !t.is_empty())
+        {
             o.start("svg:title", &[]);
             o.text(t);
             o.end("svg:title");
         }
-        if let Some(t) = doc_pr.and_then(|p| p.attr("descr")).filter(|t| !t.is_empty()) {
+        if let Some(t) = doc_pr
+            .and_then(|p| p.attr("descr"))
+            .filter(|t| !t.is_empty())
+        {
             o.start("svg:desc", &[]);
             o.text(t);
             o.end("svg:desc");
@@ -1224,7 +1285,12 @@ impl Ctx {
     /// A shape or text box (`wps:wsp`) as ODF: a frame with a text box when it has
     /// text, else a line or a custom shape of the preset geometry. `attrs` are the
     /// placement the picture code worked out (name, anchor, offsets, size).
-    fn shape(&mut self, w: &Node, mut attrs: Vec<(String, String)>, doc_pr: Option<&Node>) -> String {
+    fn shape(
+        &mut self,
+        w: &Node,
+        mut attrs: Vec<(String, String)>,
+        doc_pr: Option<&Node>,
+    ) -> String {
         let mut o = Out::new();
         let prst = w
             .find("a:prstGeom")
@@ -1235,8 +1301,10 @@ impl Ctx {
             let mut inner = String::new();
             self.blocks(&mut st, tb, &mut inner);
             self.close_lists(&mut st, &mut inner);
-            let refs: Vec<(&str, &str)> =
-                attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let refs: Vec<(&str, &str)> = attrs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
             o.start("draw:frame", &refs);
             o.start("draw:text-box", &[]);
             o.s.push_str(&inner);
@@ -1252,10 +1320,16 @@ impl Ctx {
         };
         let _ = doc_pr;
         if matches!(prst, "line" | "straightConnector1") {
-            let flip = w.find("a:xfrm").is_some_and(|x| x.attr("flipV") == Some("1"));
+            let flip = w
+                .find("a:xfrm")
+                .is_some_and(|x| x.attr("flipV") == Some("1"));
             let width = get("svg:width").unwrap_or_default();
             let height = get("svg:height").unwrap_or_default();
-            let (y1, y2) = if flip { (height.as_str(), "0cm") } else { ("0cm", height.as_str()) };
+            let (y1, y2) = if flip {
+                (height.as_str(), "0cm")
+            } else {
+                ("0cm", height.as_str())
+            };
             let mut keep: Vec<(String, String)> = Vec::new();
             for (k, v) in attrs.drain(..) {
                 if k == "draw:style-name" || k == "draw:name" {
@@ -1277,11 +1351,16 @@ impl Ctx {
             "roundRect" => "round-rectangle",
             "rect" => "rectangle",
             _ => {
-                self.note("shapes: only rectangles, rounded rectangles, ellipses and lines are drawn");
+                self.note(
+                    "shapes: only rectangles, rounded rectangles, ellipses and lines are drawn",
+                );
                 "non-primitive"
             }
         };
-        let refs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let refs: Vec<(&str, &str)> = attrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         o.start("draw:custom-shape", &refs);
         o.empty("draw:enhanced-geometry", &[("draw:type", ty)]);
         o.end("draw:custom-shape");
@@ -1419,10 +1498,15 @@ impl Ctx {
             "DATE" => (Kind::Date, "text:date"),
             "TIME" => (Kind::Time, "text:time"),
             _ => {
-                return "<text:page-number text:select-page=\"current\">1</text:page-number>".into();
+                return "<text:page-number text:select-page=\"current\">1</text:page-number>"
+                    .into();
             }
         };
-        let default = if kind == Kind::Date { "dd-MM-yyyy" } else { "HH:mm" };
+        let default = if kind == Kind::Date {
+            "dd-MM-yyyy"
+        } else {
+            "HH:mm"
+        };
         let pic = picture_of(instr).unwrap_or_else(|| default.to_owned());
         let ds = DataStyle::from_picture(&pic, kind);
         let name = self.data_style(&ds);
@@ -1508,13 +1592,8 @@ fn shape_look(w: &Node) -> Vec<(String, String)> {
         }
     }
     // Word's defaults: 0.1 in at the sides, 0.05 in above and below.
-    let ins = |k: &str, d: i64| {
-        emu_to_len(
-            w.child("wps:bodyPr")
-                .and_then(|b| b.int(k))
-                .unwrap_or(d),
-        )
-    };
+    let ins =
+        |k: &str, d: i64| emu_to_len(w.child("wps:bodyPr").and_then(|b| b.int(k)).unwrap_or(d));
     g.push(("fo:padding-left".into(), ins("lIns", 91_440)));
     g.push(("fo:padding-right".into(), ins("rIns", 91_440)));
     g.push(("fo:padding-top".into(), ins("tIns", 45_720)));

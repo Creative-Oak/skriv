@@ -1061,7 +1061,9 @@ impl Importer<'_> {
             children: kids,
         });
         let json = stripped_frame_json(f);
-        self.base.frames.insert(id.clone(), (json.clone(), f.clone()));
+        self.base
+            .frames
+            .insert(id.clone(), (json.clone(), f.clone()));
         self.base.note_bodies.insert(id, ids);
         json
     }

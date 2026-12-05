@@ -36,7 +36,8 @@ use std::sync::Arc;
 use crate::input::PageSpec;
 use crate::input::{Align, Block, Doc, Img, ImgAnchor, LineHeight, Para, XPos, YPos};
 use crate::{
-    CellBox, EditHint, Engine, FloatEdge, Furniture, Line, Page, Pages, PlacedFloat, PlacedImage, Run,
+    CellBox, EditHint, Engine, FloatEdge, Furniture, Line, Page, Pages, PlacedFloat, PlacedImage,
+    Run,
 };
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
@@ -1244,7 +1245,8 @@ impl Paginator {
         };
         if bx.keep_with_next
             && state.y > 0.0
-            && state.y + before + total + need_next + state.notes + state.bottom > spec.body_height()
+            && state.y + before + total + need_next + state.notes + state.bottom
+                > spec.body_height()
         {
             *state = self.turn(doc, state, true);
             *spec = self.spec_for(doc, state, memo);
@@ -1404,7 +1406,15 @@ impl Paginator {
         let fits = need <= room + 0.01 || state.y <= 0.01;
         if (fits && !waiting) || state.defer[MAX_DEFER - 1].is_some() {
             let y = state.y;
-            push_float(out, spec, state.page, (flat0, &p.id), im, y, FloatEdge::Here);
+            push_float(
+                out,
+                spec,
+                state.page,
+                (flat0, &p.id),
+                im,
+                y,
+                FloatEdge::Here,
+            );
             state.y += need;
         } else if let Some(slot) = state.defer.iter_mut().find(|s| s.is_none()) {
             *slot = Some(Deferred { b, k, rule });
@@ -1428,7 +1438,9 @@ impl Paginator {
             let Some(Block::Para(p)) = doc.blocks.get(d.b) else {
                 continue;
             };
-            let Some(im) = p.images.get(d.k) else { continue };
+            let Some(im) = p.images.get(d.k) else {
+                continue;
+            };
             let need = im.margin[0] + im.h + im.margin[2];
             if stuck || (!first && used + need > cap) {
                 // A float never passes an earlier one.
@@ -1524,8 +1536,7 @@ impl Paginator {
             } else {
                 0.0
             };
-            let fits =
-                state.y + h + state.notes + gn + sep + state.bottom <= spec.body_height();
+            let fits = state.y + h + state.notes + gn + sep + state.bottom <= spec.body_height();
             let splittable = g.len() == 1 && !tb.rows[g.start].keep && !whole;
             if !fits && splittable {
                 self.split_row(&mut cx, g.start, state, spec, memo, out);
@@ -1820,9 +1831,7 @@ impl Paginator {
         let mut inner = crate::input::Inner::default();
         // A captioned picture: the text starts below the picture, unless the
         // caption is above it.
-        let mut y = pt
-            + inset
-            + b.pic.filter(|c| !c.above).map_or(0.0, |c| c.h);
+        let mut y = pt + inset + b.pic.filter(|c| !c.above).map_or(0.0, |c| c.h);
         for (n, p) in paras.iter().enumerate() {
             let bx = self.para_box(p, width);
             y += bx.space_before;
@@ -1861,11 +1870,10 @@ impl Paginator {
             .placed
             .iter()
             .flat_map(|v| v.iter().map(|(p, _)| *p))
-            .chain(
-                self.placed_img
-                    .iter()
-                    .flat_map(|v| v.iter().map(|(p, i)| if i.float.is_some() { *p } else { 0 })),
-            )
+            .chain(self.placed_img.iter().flat_map(|v| {
+                v.iter()
+                    .map(|(p, i)| if i.float.is_some() { *p } else { 0 })
+            }))
             .max()
             .map_or(1, |p| p + 1);
         let last = last.unwrap_or(total_pages - 1).min(total_pages - 1);
@@ -1981,7 +1989,8 @@ impl Paginator {
                         runs: Vec::new(),
                         hyphen: l.hyphen,
                     });
-                    out.texts.push(inner.texts.get(li).cloned().unwrap_or_default());
+                    out.texts
+                        .push(inner.texts.get(li).cloned().unwrap_or_default());
                 }
             }
             page.boxes = out;

@@ -44,16 +44,25 @@ pub fn fixtures() -> Vec<(String, Vec<u8>)> {
 /// A package with the given body (the content of `w:body`, before the
 /// section properties) and any extra parts: `(name, xml)`; relationships
 /// of the main part as `(id, kind, target)`.
-pub fn docx(body: &str, styles: &str, extra: &[(&str, &str)], rels: &[(&str, &str, &str)]) -> Vec<u8> {
+pub fn docx(
+    body: &str,
+    styles: &str,
+    extra: &[(&str, &str)],
+    rels: &[(&str, &str, &str)],
+) -> Vec<u8> {
     let decl = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
     let mut parts: Vec<(String, String)> = vec![
         (
             "[Content_Types].xml".into(),
-            format!("{decl}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"),
+            format!(
+                "{decl}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"
+            ),
         ),
         (
             "_rels/.rels".into(),
-            format!("{decl}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"),
+            format!(
+                "{decl}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+            ),
         ),
     ];
     let mut r = String::new();
@@ -65,7 +74,11 @@ pub fn docx(body: &str, styles: &str, extra: &[(&str, &str)], rels: &[(&str, &st
         ));
     }
     for (id, kind, target) in rels {
-        let ext = if target.starts_with("http") { " TargetMode=\"External\"" } else { "" };
+        let ext = if target.starts_with("http") {
+            " TargetMode=\"External\""
+        } else {
+            ""
+        };
         r.push_str(&format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{target}\"{ext}/>"));
     }
     parts.push((
@@ -148,7 +161,12 @@ fn style_sig(doc: &Document, family: &str, name: Option<&str>) -> String {
     let mut own: Vec<String> = s
         .own_properties()
         .map(|(set, k, v)| format!("{set}.{k}={v}"))
-        .chain(s.attrs.iter().filter(|a| a.name.starts_with("style:master") || a.name == "style:list-style-name").map(|a| format!("{}={}", a.name, a.value)))
+        .chain(
+            s.attrs
+                .iter()
+                .filter(|a| a.name.starts_with("style:master") || a.name == "style:list-style-name")
+                .map(|a| format!("{}={}", a.name, a.value)),
+        )
         .collect();
     own.sort();
     format!("{}[{}]", s.parent().unwrap_or(""), own.join(";"))
@@ -179,13 +197,19 @@ fn inline_sig(doc: &Document, v: &[Inline], o: &mut String) {
                 inline_sig(doc, &f.display, o);
                 o.push_str("</f>");
             }
-            Inline::Bookmark(m) => o.push_str(&format!("<bm {:?} {}>", m.kind, m.mark_name().unwrap_or(""))),
+            Inline::Bookmark(m) => o.push_str(&format!(
+                "<bm {:?} {}>",
+                m.kind,
+                m.mark_name().unwrap_or("")
+            )),
             Inline::Annotation(a) => {
                 o.push_str(&format!("<c {}>", a.author.as_deref().unwrap_or("")));
                 blocks_sig(doc, &a.body, o);
                 o.push_str("</c>");
             }
-            Inline::AnnotationEnd(m) => o.push_str(&format!("<ce {}>", m.mark_name().unwrap_or(""))),
+            Inline::AnnotationEnd(m) => {
+                o.push_str(&format!("<ce {}>", m.mark_name().unwrap_or("")))
+            }
             Inline::Note(n) => {
                 o.push_str(&format!("<n {:?}>", n.class()));
                 blocks_sig(doc, &n.body.blocks, o);
@@ -201,9 +225,11 @@ fn inline_sig(doc: &Document, v: &[Inline], o: &mut String) {
                     f.alt_text()
                 ));
             }
-            Inline::ChangeMark(m) => {
-                o.push_str(&format!("<chg {:?} {}>", m.kind, region_sig(doc, m.mark_name().unwrap_or(""))))
-            }
+            Inline::ChangeMark(m) => o.push_str(&format!(
+                "<chg {:?} {}>",
+                m.kind,
+                region_sig(doc, m.mark_name().unwrap_or(""))
+            )),
             Inline::Opaque(_) => {}
         }
     }
@@ -243,7 +269,11 @@ fn blocks_sig(doc: &Document, v: &[Block], o: &mut String) {
             Block::Paragraph(p) => {
                 o.push_str(&format!(
                     "\n<p{} {}>",
-                    if p.heading { format!(" h{}", p.outline_level().unwrap_or(1)) } else { String::new() },
+                    if p.heading {
+                        format!(" h{}", p.outline_level().unwrap_or(1))
+                    } else {
+                        String::new()
+                    },
                     style_sig(doc, "paragraph", p.style_name())
                 ));
                 inline_sig(doc, &p.content, o);
@@ -305,9 +335,16 @@ pub fn fingerprint(odt: &skriv_odf::Odt) -> String {
             m.header.is_some(),
             m.footer.is_some(),
         ));
-        for hf in [&m.header, &m.header_first, &m.header_left, &m.footer, &m.footer_first, &m.footer_left]
-            .into_iter()
-            .flatten()
+        for hf in [
+            &m.header,
+            &m.header_first,
+            &m.header_left,
+            &m.footer,
+            &m.footer_first,
+            &m.footer_left,
+        ]
+        .into_iter()
+        .flatten()
         {
             blocks_sig(&odt.doc, &hf.blocks, &mut o);
         }
@@ -318,66 +355,257 @@ pub fn fingerprint(odt: &skriv_odf::Odt) -> String {
 // ------------------------------------------------------------ validation
 
 const PPR: &[&str] = &[
-    "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
-    "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",
-    "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
-    "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc",
-    "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr",
-    "sectPr", "pPrChange",
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
 ];
 const RPR: &[&str] = &[
-    "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline",
-    "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing",
-    "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText",
-    "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath",
+    "rStyle",
+    "rFonts",
+    "b",
+    "bCs",
+    "i",
+    "iCs",
+    "caps",
+    "smallCaps",
+    "strike",
+    "dstrike",
+    "outline",
+    "shadow",
+    "emboss",
+    "imprint",
+    "noProof",
+    "snapToGrid",
+    "vanish",
+    "webHidden",
+    "color",
+    "spacing",
+    "w",
+    "kern",
+    "position",
+    "sz",
+    "szCs",
+    "highlight",
+    "u",
+    "effect",
+    "bdr",
+    "shd",
+    "fitText",
+    "vertAlign",
+    "rtl",
+    "cs",
+    "em",
+    "lang",
+    "eastAsianLayout",
+    "specVanish",
+    "oMath",
 ];
 const TBLPR: &[&str] = &[
-    "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize",
-    "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar",
-    "tblLook", "tblCaption", "tblDescription",
+    "tblStyle",
+    "tblpPr",
+    "tblOverlap",
+    "bidiVisual",
+    "tblStyleRowBandSize",
+    "tblStyleColBandSize",
+    "tblW",
+    "jc",
+    "tblCellSpacing",
+    "tblInd",
+    "tblBorders",
+    "shd",
+    "tblLayout",
+    "tblCellMar",
+    "tblLook",
+    "tblCaption",
+    "tblDescription",
 ];
 const TCPR: &[&str] = &[
-    "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar",
-    "textDirection", "tcFitText", "vAlign", "hideMark",
+    "cnfStyle",
+    "tcW",
+    "gridSpan",
+    "hMerge",
+    "vMerge",
+    "tcBorders",
+    "shd",
+    "noWrap",
+    "tcMar",
+    "textDirection",
+    "tcFitText",
+    "vAlign",
+    "hideMark",
 ];
 const SECTPR: &[&str] = &[
-    "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
-    "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote",
-    "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings",
+    "headerReference",
+    "footerReference",
+    "footnotePr",
+    "endnotePr",
+    "type",
+    "pgSz",
+    "pgMar",
+    "paperSrc",
+    "pgBorders",
+    "lnNumType",
+    "pgNumType",
+    "cols",
+    "formProt",
+    "vAlign",
+    "noEndnote",
+    "titlePg",
+    "textDirection",
+    "bidi",
+    "rtlGutter",
+    "docGrid",
+    "printerSettings",
 ];
 const LVL: &[&str] = &[
-    "start", "numFmt", "lvlRestart", "pStyle", "isLgl", "suff", "lvlText", "lvlPicBulletId",
-    "legacy", "lvlJc", "pPr", "rPr",
+    "start",
+    "numFmt",
+    "lvlRestart",
+    "pStyle",
+    "isLgl",
+    "suff",
+    "lvlText",
+    "lvlPicBulletId",
+    "legacy",
+    "lvlJc",
+    "pPr",
+    "rPr",
 ];
 const STYLE: &[&str] = &[
-    "name", "aliases", "basedOn", "next", "link", "autoRedefine", "hidden", "uiPriority",
-    "semiHidden", "unhideWhenUsed", "qFormat", "locked", "personal", "personalCompose",
-    "personalReply", "rsid", "pPr", "rPr", "tblPr", "trPr", "tcPr", "tblStylePr",
+    "name",
+    "aliases",
+    "basedOn",
+    "next",
+    "link",
+    "autoRedefine",
+    "hidden",
+    "uiPriority",
+    "semiHidden",
+    "unhideWhenUsed",
+    "qFormat",
+    "locked",
+    "personal",
+    "personalCompose",
+    "personalReply",
+    "rsid",
+    "pPr",
+    "rPr",
+    "tblPr",
+    "trPr",
+    "tcPr",
+    "tblStylePr",
 ];
 const TBL: &[&str] = &["tblPr", "tblGrid", "tr"];
 const TR: &[&str] = &["tblPrEx", "trPr", "tc"];
 const TC: &[&str] = &["tcPr", "p", "tbl"];
 const ANCHOR: &[&str] = &[
-    "simplePos", "positionH", "positionV", "extent", "effectExtent", "wrap", "docPr",
-    "cNvGraphicFramePr", "graphic",
+    "simplePos",
+    "positionH",
+    "positionV",
+    "extent",
+    "effectExtent",
+    "wrap",
+    "docPr",
+    "cNvGraphicFramePr",
+    "graphic",
 ];
-const INLINE: &[&str] = &["extent", "effectExtent", "docPr", "cNvGraphicFramePr", "graphic"];
+const INLINE: &[&str] = &[
+    "extent",
+    "effectExtent",
+    "docPr",
+    "cNvGraphicFramePr",
+    "graphic",
+];
 /// CT_WordprocessingShape, CT_ShapeProperties (the geometry and fill choices are one slot each),
 /// CT_LineProperties and CT_Transform2D.
 const WSP: &[&str] = &[
-    "cNvPr", "cNvSpPr", "cNvCnPr", "spPr", "style", "extLst", "txbx", "linkedTxbx", "bodyPr",
+    "cNvPr",
+    "cNvSpPr",
+    "cNvCnPr",
+    "spPr",
+    "style",
+    "extLst",
+    "txbx",
+    "linkedTxbx",
+    "bodyPr",
 ];
 const SPPR: &[&str] = &[
-    "xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill",
-    "grpFill", "ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst",
+    "xfrm",
+    "custGeom",
+    "prstGeom",
+    "noFill",
+    "solidFill",
+    "gradFill",
+    "blipFill",
+    "pattFill",
+    "grpFill",
+    "ln",
+    "effectLst",
+    "effectDag",
+    "scene3d",
+    "sp3d",
+    "extLst",
 ];
 const LN: &[&str] = &[
-    "noFill", "solidFill", "gradFill", "pattFill", "prstDash", "custDash", "round", "bevel", "miter",
-    "headEnd", "tailEnd", "extLst",
+    "noFill",
+    "solidFill",
+    "gradFill",
+    "pattFill",
+    "prstDash",
+    "custDash",
+    "round",
+    "bevel",
+    "miter",
+    "headEnd",
+    "tailEnd",
+    "extLst",
 ];
 const XFRM: &[&str] = &["off", "ext", "chOff", "chExt"];
-const ABSTRACT: &[&str] = &["nsid", "multiLevelType", "tmpl", "name", "styleLink", "numStyleLink", "lvl"];
-const TBLBORDERS: &[&str] = &["top", "left", "start", "bottom", "right", "end", "insideH", "insideV"];
+const ABSTRACT: &[&str] = &[
+    "nsid",
+    "multiLevelType",
+    "tmpl",
+    "name",
+    "styleLink",
+    "numStyleLink",
+    "lvl",
+];
+const TBLBORDERS: &[&str] = &[
+    "top", "left", "start", "bottom", "right", "end", "insideH", "insideV",
+];
 const PBDR: &[&str] = &["top", "left", "bottom", "right", "between", "bar"];
 
 fn table_for(name: &str) -> Option<&'static [&'static str]> {
@@ -408,7 +636,11 @@ fn table_for(name: &str) -> Option<&'static [&'static str]> {
 fn rank(table: &[&str], child: &str) -> Option<usize> {
     let local = child.split(':').nth(1).unwrap_or(child);
     // `wrapSquare`, `wrapNone`, ...: all the one choice.
-    let local = if local.starts_with("wrap") { "wrap" } else { local };
+    let local = if local.starts_with("wrap") {
+        "wrap"
+    } else {
+        local
+    };
     table.iter().position(|t| *t == local)
 }
 
@@ -423,7 +655,10 @@ pub fn check_order(n: &Node, part: &str, errors: &mut Vec<String>) {
                     last = r;
                     last_name = &c.name;
                 }
-                Some(_) => errors.push(format!("{part}: {} after {} inside {}", c.name, last_name, n.name)),
+                Some(_) => errors.push(format!(
+                    "{part}: {} after {} inside {}",
+                    c.name, last_name, n.name
+                )),
                 None => errors.push(format!("{part}: unexpected {} inside {}", c.name, n.name)),
             }
         }
@@ -535,7 +770,11 @@ pub fn validate_with(bytes: &[u8], strict_carried: bool) -> Vec<String> {
                 let owner = n.replace("_rels/", "");
                 let owner = owner.trim_end_matches(".rels");
                 let mut ids = BTreeSet::new();
-                for r in root.children.iter().filter(|c| c.name.ends_with("Relationship")) {
+                for r in root
+                    .children
+                    .iter()
+                    .filter(|c| c.name.ends_with("Relationship"))
+                {
                     let id = r.attr("Id").unwrap_or("");
                     if !ids.insert(id.to_owned()) {
                         errors.push(format!("{n}: duplicate relationship id {id}"));
@@ -561,7 +800,9 @@ pub fn validate_with(bytes: &[u8], strict_carried: bool) -> Vec<String> {
         if !is_ours || !n.ends_with(".xml") {
             continue;
         }
-        let Ok(root) = dom::parse(&String::from_utf8_lossy(data)) else { continue };
+        let Ok(root) = dom::parse(&String::from_utf8_lossy(data)) else {
+            continue;
+        };
         let rels = pkg::read_rels(&pkg, n);
         let mut used = Vec::new();
         for a in ["r:id", "r:embed", "r:link"] {
@@ -578,7 +819,10 @@ pub fn validate_with(bytes: &[u8], strict_carried: bool) -> Vec<String> {
         let mut seen = BTreeSet::new();
         for p in prs {
             if !seen.insert(p.attr("id").unwrap_or("").to_owned()) {
-                errors.push(format!("{n}: duplicate docPr id {}", p.attr("id").unwrap_or("")));
+                errors.push(format!(
+                    "{n}: duplicate docPr id {}",
+                    p.attr("id").unwrap_or("")
+                ));
             }
         }
         let mut bms = Vec::new();

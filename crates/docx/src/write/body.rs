@@ -52,7 +52,8 @@ pub(crate) struct Region {
 /// An ODF date-time has no zone; Word's are UTC with a `Z`.
 fn word_date(d: &str) -> String {
     let zoned = d.ends_with('Z')
-        || d.split_once('T').is_some_and(|(_, t)| t.contains('+') || t.contains('-'));
+        || d.split_once('T')
+            .is_some_and(|(_, t)| t.contains('+') || t.contains('-'));
     if zoned { d.to_owned() } else { format!("{d}Z") }
 }
 
@@ -68,7 +69,8 @@ impl RunAcc {
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
             let tag = if self.del { "w:delText" } else { "w:t" };
-            self.xml.push_str(&format!("<{tag} xml:space=\"preserve\">"));
+            self.xml
+                .push_str(&format!("<{tag} xml:space=\"preserve\">"));
             dom::esc_text(&self.text, &mut self.xml);
             self.xml.push_str(&format!("</{tag}>"));
             self.text.clear();
@@ -119,7 +121,10 @@ impl W<'_> {
 
     /// A paragraph style reference resolved for Word: the named style's id,
     /// the direct formatting an automatic style adds, and its text properties.
-    fn resolve_para(&mut self, name: Option<&str>) -> (Option<String>, ParaProps, RunProps, Option<String>) {
+    fn resolve_para(
+        &mut self,
+        name: Option<&str>,
+    ) -> (Option<String>, ParaProps, RunProps, Option<String>) {
         let doc = self.doc;
         let Some(name) = name else {
             return (None, ParaProps::default(), RunProps::default(), None);
@@ -153,13 +158,21 @@ impl W<'_> {
         for s in chain.iter().rev() {
             pp.merge(&para_props(s));
             rp.merge(&run_props(s));
-            if let Some(m) = s.attrs.get("style:master-page-name").filter(|m| !m.is_empty()) {
+            if let Some(m) = s
+                .attrs
+                .get("style:master-page-name")
+                .filter(|m| !m.is_empty())
+            {
                 master = Some(m.to_owned());
             }
         }
         let id = named.and_then(|n| {
-            n.name()
-                .map(|nm| (nm.to_owned(), n.attrs.get("style:display-name").map(str::to_owned)))
+            n.name().map(|nm| {
+                (
+                    nm.to_owned(),
+                    n.attrs.get("style:display-name").map(str::to_owned),
+                )
+            })
         });
         let id = id.map(|(nm, d)| self.style_id(&nm, d.as_deref()));
         (id, pp, rp, master)
@@ -254,7 +267,8 @@ impl W<'_> {
             "{levels}&quot; \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
         ));
         out.push_str("<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>");
-        let is_title = |b: &Block| matches!(b, Block::Paragraph(p) if p.attrs.get(TOC_TITLE).is_some());
+        let is_title =
+            |b: &Block| matches!(b, Block::Paragraph(p) if p.attrs.get(TOC_TITLE).is_some());
         let n = s.blocks.iter().take_while(|b| is_title(b)).count();
         self.blocks(&s.blocks[..n], out)?;
         let mut first = true;
@@ -276,7 +290,9 @@ impl W<'_> {
             }
         }
         if first {
-            out.push_str(&format!("<w:p>{field}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"));
+            out.push_str(&format!(
+                "<w:p>{field}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
+            ));
         } else {
             out.push_str("<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
         }
@@ -393,14 +409,14 @@ impl W<'_> {
         }
         if let Some(note_ref) = self.note_ref_run.take() {
             out.push_str(&note_ref);
-            let starts_space = p
-                .content
-                .first()
-                .is_some_and(|i| match i {
-                    Inline::Text(t) => t.text.starts_with(char::is_whitespace),
-                    Inline::Control(c) => matches!(c.kind, ControlKind::Space | ControlKind::Tab | ControlKind::LineBreak),
-                    _ => false,
-                });
+            let starts_space = p.content.first().is_some_and(|i| match i {
+                Inline::Text(t) => t.text.starts_with(char::is_whitespace),
+                Inline::Control(c) => matches!(
+                    c.kind,
+                    ControlKind::Space | ControlKind::Tab | ControlKind::LineBreak
+                ),
+                _ => false,
+            });
             if !starts_space {
                 out.push_str("<w:r><w:t xml:space=\"preserve\"> </w:t></w:r>");
             }
@@ -422,7 +438,10 @@ impl W<'_> {
         let ins = if self.in_del {
             None
         } else {
-            self.active_ins.last().and_then(|id| self.regions.get(id)).cloned()
+            self.active_ins
+                .last()
+                .and_then(|id| self.regions.get(id))
+                .cloned()
         };
         if let Some(r) = &ins {
             out.push_str(&self.change_open("w:ins", r));
@@ -470,7 +489,12 @@ impl W<'_> {
                             id.to_owned(),
                             Region {
                                 kind: r.change.kind,
-                                author: r.change.info.author.clone().unwrap_or_else(|| "Unknown".into()),
+                                author: r
+                                    .change
+                                    .info
+                                    .author
+                                    .clone()
+                                    .unwrap_or_else(|| "Unknown".into()),
                                 date: r.change.info.date.clone(),
                                 blocks: r.change.blocks.clone(),
                             },
@@ -485,7 +509,9 @@ impl W<'_> {
 
     fn change_mark(&mut self, m: &Mark, rs: &RunCtx, out: &mut String) {
         let Some(id) = m.mark_name() else { return };
-        let Some(r) = self.regions.get(id).cloned() else { return };
+        let Some(r) = self.regions.get(id).cloned() else {
+            return;
+        };
         match (r.kind, m.kind) {
             (ChangeKind::Insertion, MarkKind::Start) => self.active_ins.push(id.to_owned()),
             (ChangeKind::Insertion, MarkKind::End) => self.active_ins.retain(|x| x != id),
@@ -561,9 +587,9 @@ impl W<'_> {
             let mut at = out.len();
             if let Some(Inline::Text(t)) = out.last() {
                 let body = t.text.trim_end();
-                let cut = body
-                    .rfind(char::is_whitespace)
-                    .map_or(0, |k| k + body[k..].chars().next().map_or(1, char::len_utf8));
+                let cut = body.rfind(char::is_whitespace).map_or(0, |k| {
+                    k + body[k..].chars().next().map_or(1, char::len_utf8)
+                });
                 if !body.is_empty() && cut < t.text.len() {
                     let mut head = t.clone();
                     let mut label = t.clone();
@@ -608,7 +634,13 @@ impl W<'_> {
     /// `SEQ`, `REF`, `PAGEREF` and `NOTEREF` for the fields of numbered
     /// captions and cross-references. Word writes the number of a caption as
     /// a simple field and a cross-reference as a complex one.
-    fn xref_field(&mut self, f: &skriv_model::Field, shown: &str, rs: &RunCtx, out: &mut String) -> bool {
+    fn xref_field(
+        &mut self,
+        f: &skriv_model::Field,
+        shown: &str,
+        rs: &RunCtx,
+        out: &mut String,
+    ) -> bool {
         if f.name == "text:sequence" {
             let name = f.attrs.get("text:name").unwrap_or("Figure");
             let fmt = match f.attrs.get("style:num-format") {
@@ -719,7 +751,11 @@ impl W<'_> {
                             } else {
                                 " NUMPAGES "
                             };
-                            let shown = if disp.trim().is_empty() { "1".to_owned() } else { disp };
+                            let shown = if disp.trim().is_empty() {
+                                "1".to_owned()
+                            } else {
+                                disp
+                            };
                             out.push_str(&format!("<w:fldSimple w:instr=\"{instr}\">"));
                             let mut x = String::new();
                             x.push_str("<w:t>");
@@ -732,12 +768,16 @@ impl W<'_> {
                         // the format as a picture. A fixed one is its text.
                         FieldKind::Date | FieldKind::Time
                             if f.attrs.get("text:fixed") != Some("true")
-                                && let Some(ds) = f
-                                    .attrs
-                                    .get("style:data-style-name")
-                                    .and_then(|n| skriv_model::datefmt::find(&self.doc.styles, n)) =>
+                                && let Some(ds) =
+                                    f.attrs.get("style:data-style-name").and_then(|n| {
+                                        skriv_model::datefmt::find(&self.doc.styles, n)
+                                    }) =>
                         {
-                            let word = if f.kind == FieldKind::Date { "DATE" } else { "TIME" };
+                            let word = if f.kind == FieldKind::Date {
+                                "DATE"
+                            } else {
+                                "TIME"
+                            };
                             out.push_str(&format!(
                                 "<w:fldSimple w:instr=\" {word} \\@ &quot;{}&quot; \">",
                                 dom::attr(&ds.picture())
@@ -809,9 +849,7 @@ impl W<'_> {
                         .map(|i| ref_bookmark(i, ""));
                     if let Some(b) = &bm {
                         let bid = self.bookmark_id(b);
-                        out.push_str(&format!(
-                            "<w:bookmarkStart w:id=\"{bid}\" w:name=\"{b}\"/>"
-                        ));
+                        out.push_str(&format!("<w:bookmarkStart w:id=\"{bid}\" w:name=\"{b}\"/>"));
                     }
                     out.push_str(&format!(
                         "<w:r><w:rPr><w:rStyle w:val=\"{rid}\"/></w:rPr><{tag} w:id=\"{id}\"/></w:r>"
@@ -914,7 +952,10 @@ impl W<'_> {
         let rid = {
             let base = &part;
             let dir = self.dir();
-            let target = base.strip_prefix(&format!("{dir}/")).unwrap_or(base).to_owned();
+            let target = base
+                .strip_prefix(&format!("{dir}/"))
+                .unwrap_or(base)
+                .to_owned();
             self.add_rel("image", target, false)
         };
         let (w, h) = f.size();
@@ -1212,7 +1253,11 @@ impl W<'_> {
         };
         let cy = h
             .and_then(len_to_emu)
-            .unwrap_or(if nested > 0 { nested + 457_200 } else { 720_000 })
+            .unwrap_or(if nested > 0 {
+                nested + 457_200
+            } else {
+                720_000
+            })
             .max(1);
         self.doc_pr += 1;
         let id = self.doc_pr;
@@ -1235,7 +1280,12 @@ impl W<'_> {
                 .and_then(|v| len_to_emu(&v))
                 .unwrap_or(d)
         };
-        let (l, t, r, b) = (pad("left", 0), pad("top", 0), pad("right", 0), pad("bottom", 0));
+        let (l, t, r, b) = (
+            pad("left", 0),
+            pad("top", 0),
+            pad("right", 0),
+            pad("bottom", 0),
+        );
         let mut inner = String::new();
         // The paragraphs of the box; Word needs at least one.
         let _ = self.blocks(&tb.blocks, &mut inner);
@@ -1244,7 +1294,13 @@ impl W<'_> {
         }
         let graphic = format!(
             "<a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp><wps:cNvSpPr txBox=\"1\"/><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}{}</wps:spPr><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx><wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" bIns=\"{b}\" anchor=\"t\" anchorCtr=\"0\">{}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>",
-            look.fill, look.ln, if grows { "<a:spAutoFit/>" } else { "<a:noAutofit/>" }
+            look.fill,
+            look.ln,
+            if grows {
+                "<a:spAutoFit/>"
+            } else {
+                "<a:noAutofit/>"
+            }
         );
         let drawing = self.placed_drawing(
             f,
@@ -1319,13 +1375,7 @@ impl W<'_> {
             (Some("line"), _) => "line",
             _ => "paragraph",
         };
-        let off = |a: &str| {
-            f.attrs
-                .get(a)
-                .and_then(len_to_emu)
-                .unwrap_or(0)
-                .to_string()
-        };
+        let off = |a: &str| f.attrs.get(a).and_then(len_to_emu).unwrap_or(0).to_string();
         let ph = match gp("style:horizontal-pos") {
             Some("center") => "<wp:align>center</wp:align>".to_owned(),
             Some("right") | Some("outside") => "<wp:align>right</wp:align>".to_owned(),
@@ -1343,7 +1393,9 @@ impl W<'_> {
             Some("left") => "<wp:wrapSquare wrapText=\"left\"/>".to_owned(),
             Some("right") => "<wp:wrapSquare wrapText=\"right\"/>".to_owned(),
             Some("biggest") => "<wp:wrapSquare wrapText=\"largest\"/>".to_owned(),
-            Some("parallel") | Some("dynamic") => "<wp:wrapSquare wrapText=\"bothSides\"/>".to_owned(),
+            Some("parallel") | Some("dynamic") => {
+                "<wp:wrapSquare wrapText=\"bothSides\"/>".to_owned()
+            }
             _ => "<wp:wrapNone/>".to_owned(),
         };
         let behind = gp("style:run-through") == Some("background");
@@ -1417,9 +1469,11 @@ impl W<'_> {
             for c in ch {
                 match c {
                     TableChild::Row(r) => out.push((r, header)),
-                    TableChild::Group(g) => {
-                        collect(&g.children, header || g.name == "table:table-header-rows", out)
-                    }
+                    TableChild::Group(g) => collect(
+                        &g.children,
+                        header || g.name == "table:table-header-rows",
+                        out,
+                    ),
                     _ => {}
                 }
             }
@@ -1453,12 +1507,16 @@ impl W<'_> {
         for (r, header) in &rows {
             let prev = vrem.clone();
             out.push_str("<w:tr>");
-            let rp = r.attrs.get("table:style-name").and_then(|n| {
-                doc.styles.find("table-row", n).map(|(s, _)| s)
-            });
+            let rp = r
+                .attrs
+                .get("table:style-name")
+                .and_then(|n| doc.styles.find("table-row", n).map(|(s, _)| s));
             let mut trpr = String::new();
             if let Some(s) = rp {
-                let get = |a: &str| s.props("style:table-row-properties").and_then(|p| p.attrs.get(a));
+                let get = |a: &str| {
+                    s.props("style:table-row-properties")
+                        .and_then(|p| p.attrs.get(a))
+                };
                 if get("fo:keep-together") == Some("always") {
                     trpr.push_str("<w:cantSplit/>");
                 }
@@ -1529,7 +1587,12 @@ impl W<'_> {
                 }
                 // Borders, shading, margins, alignment.
                 let mut tb = String::new();
-                for (side, tag) in [("top", "w:top"), ("left", "w:left"), ("bottom", "w:bottom"), ("right", "w:right")] {
+                for (side, tag) in [
+                    ("top", "w:top"),
+                    ("left", "w:left"),
+                    ("bottom", "w:bottom"),
+                    ("right", "w:right"),
+                ] {
                     let v = self
                         .cell_attr(cell, &format!("fo:border-{side}"))
                         .or_else(|| self.cell_attr(cell, "fo:border"));
@@ -1563,7 +1626,12 @@ impl W<'_> {
                 let (pt, pl, pb, pr) = (pad("top"), pad("left"), pad("bottom"), pad("right"));
                 if pt.is_some() || pl.is_some() || pb.is_some() || pr.is_some() {
                     out.push_str("<w:tcMar>");
-                    for (tag, v) in [("w:top", pt), ("w:left", pl), ("w:bottom", pb), ("w:right", pr)] {
+                    for (tag, v) in [
+                        ("w:top", pt),
+                        ("w:left", pl),
+                        ("w:bottom", pb),
+                        ("w:right", pr),
+                    ] {
                         if let Some(v) = v {
                             out.push_str(&format!("<{tag} w:w=\"{v}\" w:type=\"dxa\"/>"));
                         }
@@ -1631,7 +1699,11 @@ pub(crate) fn level_indent_of(lv: &ListLevel) -> (i64, i64) {
                 return (ml.unwrap_or(0), ti.unwrap_or(0));
             }
         }
-        let before = p.attrs.get("text:space-before").and_then(len_to_tw).unwrap_or(0);
+        let before = p
+            .attrs
+            .get("text:space-before")
+            .and_then(len_to_tw)
+            .unwrap_or(0);
         let width = p
             .attrs
             .get("text:min-label-width")

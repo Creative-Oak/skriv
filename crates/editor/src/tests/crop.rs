@@ -342,9 +342,14 @@ fn the_libreoffice_corpus_file_with_a_crop_and_a_turn_is_drawn_and_kept() {
     let im = placed(&ed);
     assert!((im.look.rot - 330.0).abs() < 0.01, "{}", im.look.rot);
     // 5 by 2.5 cm frame, trimmed 1 cm left and 0.3 right of a 5.29 cm picture.
-    let c = ed.picture_crop(0, 0).or_else(|| ed.picture_crop(first_para_with_picture(&ed), 0));
+    let c = ed
+        .picture_crop(0, 0)
+        .or_else(|| ed.picture_crop(first_para_with_picture(&ed), 0));
     let c = c.expect("a crop");
-    assert!((c[3] - 1.0 / 5.29).abs() < 0.01 && (c[1] - 0.3 / 5.29).abs() < 0.01, "{c:?}");
+    assert!(
+        (c[3] - 1.0 / 5.29).abs() < 0.01 && (c[1] - 0.3 / 5.29).abs() < 0.01,
+        "{c:?}"
+    );
     // Untouched, the file is saved as it was.
     assert_eq!(
         ed.save().unwrap().content_xml,
@@ -353,5 +358,9 @@ fn the_libreoffice_corpus_file_with_a_crop_and_a_turn_is_drawn_and_kept() {
 }
 
 fn first_para_with_picture(ed: &Editor) -> usize {
-    ed.input().paras().iter().position(|p| !p.images.is_empty()).unwrap()
+    ed.input()
+        .paras()
+        .iter()
+        .position(|p| !p.images.is_empty())
+        .unwrap()
 }

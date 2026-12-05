@@ -232,7 +232,9 @@ fn visit(
                             kind: TKind::Seq,
                             category: name.clone(),
                             number,
-                            text: rest.trim_start_matches([':', '.', ' ', '\u{a0}']).to_owned(),
+                            text: rest
+                                .trim_start_matches([':', '.', ' ', '\u{a0}'])
+                                .to_owned(),
                             label: label.trim().to_owned(),
                             level: 0,
                             flat,
@@ -394,7 +396,12 @@ fn show(t: &Target, format: &str, from: usize, pages: &HashMap<String, usize>) -
     };
     Some(match format {
         "page" => return pages.get(&key).map(|p| (p + 1).to_string()),
-        "direction" => if t.order < from { "ovenfor" } else { "nedenfor" }.to_owned(),
+        "direction" => if t.order < from {
+            "ovenfor"
+        } else {
+            "nedenfor"
+        }
+        .to_owned(),
         "category-and-value" => t.label.clone(),
         "value" | "number" | "number-no-superior" | "number-all-superior" => match t.kind {
             TKind::Bookmark => t.chapter.clone(),

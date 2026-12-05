@@ -48,7 +48,10 @@ fn abstract_xml(id: i64, ls: Option<&ListStyle>) -> String {
         let (fmt, text, start, rfonts) = match level {
             Some(l) if matches!(l.kind, ListLevelKind::Bullet | ListLevelKind::Image) => {
                 let ch = l.attrs.get("text:bullet-char").unwrap_or("\u{2022}");
-                let pua = ch.chars().next().is_some_and(|c| ('\u{F000}'..='\u{F0FF}').contains(&c));
+                let pua = ch
+                    .chars()
+                    .next()
+                    .is_some_and(|c| ('\u{F000}'..='\u{F0FF}').contains(&c));
                 ("bullet".to_owned(), ch.to_owned(), 1, pua)
             }
             Some(l) => {
@@ -84,12 +87,22 @@ fn abstract_xml(id: i64, ls: Option<&ListStyle>) -> String {
         let (l, k) = (ml.to_string(), ti.unsigned_abs().to_string());
         o.empty(
             "w:ind",
-            &[("w:left", &l), (if ti < 0 { "w:hanging" } else { "w:firstLine" }, &k)],
+            &[
+                ("w:left", &l),
+                (if ti < 0 { "w:hanging" } else { "w:firstLine" }, &k),
+            ],
         );
         o.end("w:pPr");
         if rfonts {
             o.start("w:rPr", &[]);
-            o.empty("w:rFonts", &[("w:ascii", "Symbol"), ("w:hAnsi", "Symbol"), ("w:hint", "default")]);
+            o.empty(
+                "w:rFonts",
+                &[
+                    ("w:ascii", "Symbol"),
+                    ("w:hAnsi", "Symbol"),
+                    ("w:hint", "default"),
+                ],
+            );
             o.end("w:rPr");
         }
         o.end("w:lvl");
@@ -105,7 +118,10 @@ impl W<'_> {
         }
         self.num.started = true;
         let (max_num, max_abs) = match &self.orig {
-            Some(o) => (o.num_ids.iter().copied().max().unwrap_or(0), o.max_abstract + 1),
+            Some(o) => (
+                o.num_ids.iter().copied().max().unwrap_or(0),
+                o.max_abstract + 1,
+            ),
             None => (0, 0),
         };
         self.num.next_num = max_num + 1;
@@ -280,7 +296,10 @@ impl W<'_> {
         rp.write_children(None, &mut x);
         let mut o = String::from("<w:docDefaults>");
         if !x.s.is_empty() {
-            o.push_str(&format!("<w:rPrDefault><w:rPr>{}</w:rPr></w:rPrDefault>", x.s));
+            o.push_str(&format!(
+                "<w:rPrDefault><w:rPr>{}</w:rPr></w:rPrDefault>",
+                x.s
+            ));
         }
         let pp = doc
             .styles
@@ -290,7 +309,10 @@ impl W<'_> {
         let mut y = Out::new();
         pp.write_children(None, None, &mut y);
         if !y.s.is_empty() {
-            o.push_str(&format!("<w:pPrDefault><w:pPr>{}</w:pPr></w:pPrDefault>", y.s));
+            o.push_str(&format!(
+                "<w:pPrDefault><w:pPr>{}</w:pPr></w:pPrDefault>",
+                y.s
+            ));
         }
         o.push_str("</w:docDefaults>");
         o
@@ -322,7 +344,11 @@ impl W<'_> {
                 added.push_str(&self.style_def(&odf, &id));
             }
         }
-        if !self.comments.is_empty() && !self.orig.as_ref().is_some_and(|o| o.styles.has("CommentReference"))
+        if !self.comments.is_empty()
+            && !self
+                .orig
+                .as_ref()
+                .is_some_and(|o| o.styles.has("CommentReference"))
         {
             added.push_str(
                 "<w:style w:type=\"character\" w:styleId=\"CommentReference\"><w:name w:val=\"annotation reference\"/><w:basedOn w:val=\"DefaultParagraphFont\"/><w:semiHidden/><w:rPr><w:sz w:val=\"16\"/><w:szCs w:val=\"16\"/></w:rPr></w:style>",
@@ -366,11 +392,15 @@ fn doc_display(w: &W<'_>, odf: &str) -> Option<String> {
 /// A style the document refers to but does not define.
 fn minimal_style(odf: &str, id: &str) -> String {
     let (wname, _) = names::word_names(odf, None);
-    let character = odf.ends_with("_Symbol") || odf == "Internet_20_link" || odf.ends_with("_20_Characters");
+    let character =
+        odf.ends_with("_Symbol") || odf == "Internet_20_link" || odf.ends_with("_20_Characters");
     let mut o = Out::new();
     o.start(
         "w:style",
-        &[("w:type", if character { "character" } else { "paragraph" }), ("w:styleId", id)],
+        &[
+            ("w:type", if character { "character" } else { "paragraph" }),
+            ("w:styleId", id),
+        ],
     );
     o.empty("w:name", &[("w:val", &wname)]);
     if odf == "Standard" {

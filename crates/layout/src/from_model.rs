@@ -770,10 +770,15 @@ pub fn build_with_pages(
     }
     // Caption numbers and cross-references show what the document works
     // out, not what the file cached.
-    let any = body
-        .iter()
-        .flat_map(input::Block::paras)
-        .any(|p| !p.xf.is_empty() || p.images.iter().any(|i| i.look.boxed.as_ref().is_some_and(|b| b.paras.iter().any(|q| !q.xf.is_empty()))));
+    let any = body.iter().flat_map(input::Block::paras).any(|p| {
+        !p.xf.is_empty()
+            || p.images.iter().any(|i| {
+                i.look
+                    .boxed
+                    .as_ref()
+                    .is_some_and(|b| b.paras.iter().any(|q| !q.xf.is_empty()))
+            })
+    });
     if any {
         let r = crate::xref::analyse(&body).refs(pages);
         set_refs(std::rc::Rc::new(r));
@@ -1741,38 +1746,43 @@ impl Builder<'_> {
                                 self.omitted.borrow_mut().frames += 1;
                             }
                         } else {
-                        self.omitted.borrow_mut().frames += 1;
-                        if let Some(img) = shown {
-                            let ord = CAPTION_ORD + acc.captions;
-                            acc.captions += 1;
-                            let img = input::Img {
-                                ord,
-                                chip: false,
-                                ..img
-                            };
-                            if img.anchor == input::ImgAnchor::AsChar {
-                                Self::push(acc, "\u{FFFC}", cs);
-                            }
-                            // The caption: the paragraphs of the text box that
-                            // are not the picture, in a box under it (not for a
-                            // picture in the line, which has no room of its own).
-                            let cap = (img.anchor != input::ImgAnchor::AsChar)
-                                .then(|| self.caption_text(f, &img))
-                                .flatten();
-                            acc.images.push(img);
-                            if let Some(c) = cap {
+                            self.omitted.borrow_mut().frames += 1;
+                            if let Some(img) = shown {
                                 let ord = CAPTION_ORD + acc.captions;
                                 acc.captions += 1;
-                                acc.images.push(input::Img { ord, ..c });
+                                let img = input::Img {
+                                    ord,
+                                    chip: false,
+                                    ..img
+                                };
+                                if img.anchor == input::ImgAnchor::AsChar {
+                                    Self::push(acc, "\u{FFFC}", cs);
+                                }
+                                // The caption: the paragraphs of the text box that
+                                // are not the picture, in a box under it (not for a
+                                // picture in the line, which has no room of its own).
+                                let cap = (img.anchor != input::ImgAnchor::AsChar)
+                                    .then(|| self.caption_text(f, &img))
+                                    .flatten();
+                                acc.images.push(img);
+                                if let Some(c) = cap {
+                                    let ord = CAPTION_ORD + acc.captions;
+                                    acc.captions += 1;
+                                    acc.images.push(input::Img { ord, ..c });
+                                }
                             }
-                        }
                         }
                     }
                 }
                 Inline::Annotation(_) => self.omitted.borrow_mut().comments += 1,
                 Inline::Opaque(slot) => match self.shape(slot, acc.len) {
                     Some(img) => {
-                        if img.look.boxed.as_ref().is_some_and(|b| b.kind == input::ShapeKind::Placeholder) {
+                        if img
+                            .look
+                            .boxed
+                            .as_ref()
+                            .is_some_and(|b| b.kind == input::ShapeKind::Placeholder)
+                        {
                             self.omitted.borrow_mut().other(slot);
                         }
                         let ord = CAPTION_ORD + acc.captions;
@@ -1780,7 +1790,11 @@ impl Builder<'_> {
                         if img.anchor == input::ImgAnchor::AsChar {
                             Self::push(acc, "\u{FFFC}", cs);
                         }
-                        acc.images.push(input::Img { ord, chip: false, ..img });
+                        acc.images.push(input::Img {
+                            ord,
+                            chip: false,
+                            ..img
+                        });
                     }
                     None => self.omitted.borrow_mut().other(slot),
                 },
@@ -1943,7 +1957,9 @@ impl Builder<'_> {
             .flatten();
         let mut stroke = (g("draw:stroke").as_deref().is_some_and(|v| v != "none"))
             .then(|| g("svg:stroke-color").unwrap_or_else(|| "#000000".into()));
-        let mut stroke_w = g("svg:stroke-width").and_then(|v| length(&v)).unwrap_or(0.0);
+        let mut stroke_w = g("svg:stroke-width")
+            .and_then(|v| length(&v))
+            .unwrap_or(0.0);
         // A text box's border is a `fo:border` ("0.5pt solid #000000").
         if stroke.is_none() {
             let b = g("fo:border")
@@ -1967,7 +1983,11 @@ impl Builder<'_> {
             kind,
             fill,
             stroke,
-            stroke_w: if kind == input::ShapeKind::Placeholder { 0.0 } else { stroke_w.max(0.0) },
+            stroke_w: if kind == input::ShapeKind::Placeholder {
+                0.0
+            } else {
+                stroke_w.max(0.0)
+            },
             pad: [side("top"), side("right"), side("bottom"), side("left")],
             paras: Vec::new(),
             live: false,
@@ -2272,9 +2292,17 @@ impl Builder<'_> {
         // Turned: the layout works with the bounding box of the turned picture, the
         // way LibreOffice does (measured: the frame's centre stays where the unturned
         // frame stood, and the text goes round the box).
-        let rot = if boxed.is_some() { 0.0 } else { frame_rotation(f) };
+        let rot = if boxed.is_some() {
+            0.0
+        } else {
+            frame_rotation(f)
+        };
         let mut look = input::Look {
-            clip: if boxed.is_some() { None } else { frame_clip(f, |a| gp(a)) },
+            clip: if boxed.is_some() {
+                None
+            } else {
+                frame_clip(f, |a| gp(a))
+            },
             boxed: boxed.map(Box::new),
             ..input::Look::default()
         };

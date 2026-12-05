@@ -19,7 +19,9 @@ fn spots(ed: &Editor) -> Vec<usize> {
         .paras()
         .iter()
         .enumerate()
-        .filter(|(f, p)| p.text.chars().count() > 30 && ed.place(*f).is_none() && p.style.heading.is_none())
+        .filter(|(f, p)| {
+            p.text.chars().count() > 30 && ed.place(*f).is_none() && p.style.heading.is_none()
+        })
         .map(|(f, _)| f)
         .collect()
 }
@@ -48,7 +50,10 @@ fn three() -> Editor {
     let at = spots(&ed);
     // Back to front, so each paragraph's index stays.
     for (i, f) in [at[2], at[1], at[0]].into_iter().enumerate() {
-        assert!(ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Ht, i as f64).ok);
+        assert!(
+            ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Ht, i as f64)
+                .ok
+        );
         let ord = ed.input().paras()[f].images[0].ord;
         let mut o = CaptionOptions::figure();
         o.text = format!("Billede {}", 3 - i);
@@ -63,7 +68,11 @@ fn captions_number_in_document_order() {
     let ed = three();
     assert_eq!(
         texts_of(&ed),
-        ["Figur 1: Billede 1", "Figur 2: Billede 2", "Figur 3: Billede 3"]
+        [
+            "Figur 1: Billede 1",
+            "Figur 2: Billede 2",
+            "Figur 3: Billede 3"
+        ]
     );
     assert_eq!(ed.map_mismatches(), 0);
     ed.check_derived().unwrap();
@@ -78,7 +87,11 @@ fn a_picture_moved_in_front_swaps_the_numbers() {
     assert!(ed.move_picture(c[2].0, c[2].1, (first, 0), 20.0).ok);
     assert_eq!(
         texts_of(&ed),
-        ["Figur 1: Billede 3", "Figur 2: Billede 1", "Figur 3: Billede 2"]
+        [
+            "Figur 1: Billede 3",
+            "Figur 2: Billede 1",
+            "Figur 3: Billede 2"
+        ]
     );
     assert!(ed.undo().ok);
     assert_eq!(texts_of(&ed)[0], "Figur 1: Billede 1");
@@ -93,7 +106,10 @@ fn deleting_and_inserting_a_picture_renumbers() {
     assert_eq!(texts_of(&ed), ["Figur 1: Billede 2", "Figur 2: Billede 3"]);
     // A new caption at the top.
     let first = spots(&ed)[0];
-    assert!(ed.insert_picture_as((first, 0), PNG.to_vec(), Placement::Ht, 31.0).ok);
+    assert!(
+        ed.insert_picture_as((first, 0), PNG.to_vec(), Placement::Ht, 31.0)
+            .ok
+    );
     let ord = ed.input().paras()[first].images[0].ord;
     let mut o = CaptionOptions::figure();
     o.text = "Nyt".into();
@@ -109,7 +125,10 @@ fn deleting_and_inserting_a_picture_renumbers() {
 fn a_caption_is_one_undo_step_and_the_caret_ends_in_it() {
     let mut ed = open(&letter());
     let f = spots(&ed)[0];
-    assert!(ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Ht, 0.0).ok);
+    assert!(
+        ed.insert_picture_as((f, 0), PNG.to_vec(), Placement::Ht, 0.0)
+            .ok
+    );
     let ord = ed.input().paras()[f].images[0].ord;
     let out = ed.add_caption(f, Some(ord), &CaptionOptions::figure(), 1.0);
     assert!(out.ok);
@@ -136,7 +155,9 @@ fn the_caption_text_is_editable() {
 #[test]
 fn a_table_gets_its_caption_above_and_numbers_apart_from_figures() {
     let mut ed = sample("tables-widths-merged.odt");
-    let t = (0..ed.input().body_len()).find(|f| ed.in_table(*f)).unwrap();
+    let t = (0..ed.input().body_len())
+        .find(|f| ed.in_table(*f))
+        .unwrap();
     let mut o = CaptionOptions::table();
     o.text = "Priser".into();
     let out = ed.add_caption(t, None, &o, 0.0);
@@ -156,7 +177,12 @@ fn a_table_gets_its_caption_above_and_numbers_apart_from_figures() {
         .expect("the caption paragraph");
     assert_eq!(cap.xf.len(), 1);
     assert!(ed.undo().ok);
-    assert!(!ed.input().paras().iter().any(|p| p.text.starts_with("Tabel 1")));
+    assert!(
+        !ed.input()
+            .paras()
+            .iter()
+            .any(|p| p.text.starts_with("Tabel 1"))
+    );
 }
 
 /// A reference to the caption `n` (from 0) put at the start of paragraph
@@ -223,7 +249,12 @@ fn a_reference_knows_where_its_target_is() {
     let mut ed = three();
     let f = spots(&ed)[0];
     assert!(refer(&mut ed, 2, f, "category-and-value", 70.0).ok);
-    let at = ed.input().paras()[f].xf.iter().find(|x| x.len > 0).unwrap().at;
+    let at = ed.input().paras()[f]
+        .xf
+        .iter()
+        .find(|x| x.len > 0)
+        .unwrap()
+        .at;
     let Some(Some(pos)) = ed.reference_target(f, at) else {
         panic!("a target")
     };
@@ -237,7 +268,10 @@ fn a_reference_knows_where_its_target_is() {
 fn a_ref_token_relinks_when_the_target_is_unambiguous() {
     let mut ed = three();
     let f = spots(&ed)[0];
-    assert!(ed.paste_reference_token((f, 0), "Figur 2", 80.0).is_some_and(|o| o.ok));
+    assert!(
+        ed.paste_reference_token((f, 0), "Figur 2", 80.0)
+            .is_some_and(|o| o.ok)
+    );
     assert!(shown(&ed, f).starts_with("Figur 2"));
     assert_eq!(ed.input().paras()[f].xf.len(), 1);
     assert!(ed.paste_reference_token((f, 0), "Figur 9", 81.0).is_none());
@@ -344,7 +378,12 @@ fn dump_caption_samples() {
         .key;
     let f = at[0];
     assert!(ed.insert_reference((f, 0), &hkey, "text", false, 200.0).ok);
-    for (n, fmt) in [(2, "page"), (1, "direction"), (1, "value"), (1, "category-and-value")] {
+    for (n, fmt) in [
+        (2, "page"),
+        (1, "direction"),
+        (1, "value"),
+        (1, "category-and-value"),
+    ] {
         assert!(refer(&mut ed, n, f, fmt, 201.0).ok);
     }
     let s = ed.save().unwrap();
@@ -357,14 +396,25 @@ fn dump_caption_samples() {
 fn a_copied_reference_is_a_reference_again_in_the_same_document() {
     let mut ed = three();
     let f = spots(&ed)[0];
-    assert!(ed.paste_reference_token((f, 0), "Figur 2", 80.0).is_some_and(|o| o.ok));
+    assert!(
+        ed.paste_reference_token((f, 0), "Figur 2", 80.0)
+            .is_some_and(|o| o.ok)
+    );
     let blocks = ed.copy_blocks((f, 0), (f, 1));
-    let run = blocks[0].runs.iter().find(|r| r.xref.is_some()).expect("the reference travels");
+    let run = blocks[0]
+        .runs
+        .iter()
+        .find(|r| r.xref.is_some())
+        .expect("the reference travels");
     assert!(run.text.starts_with("Figur 2"));
     let g = spots(&ed)[1];
     assert!(ed.paste_blocks((g, 0), (g, 0), &blocks, 81.0).ok);
     assert_eq!(ed.input().paras()[g].xf.len(), 1);
-    assert!(ed.input().paras()[g].text.starts_with("Figur 2"), "{:?}", ed.input().paras()[g].text);
+    assert!(
+        ed.input().paras()[g].text.starts_with("Figur 2"),
+        "{:?}",
+        ed.input().paras()[g].text
+    );
     ed.check_derived().unwrap();
 }
 
@@ -372,7 +422,10 @@ fn a_copied_reference_is_a_reference_again_in_the_same_document() {
 fn a_reference_pasted_where_its_target_is_not_is_its_text() {
     let mut ed = three();
     let f = spots(&ed)[0];
-    assert!(ed.paste_reference_token((f, 0), "Figur 2", 80.0).is_some_and(|o| o.ok));
+    assert!(
+        ed.paste_reference_token((f, 0), "Figur 2", 80.0)
+            .is_some_and(|o| o.ok)
+    );
     let blocks = ed.copy_blocks((f, 0), (f, 1));
     let mut other = open(&letter());
     let g = spots(&other)[0];
@@ -408,7 +461,10 @@ fn two_peers_adding_captions_at_once_converge_with_consistent_numbers() {
     let at = spots(&a);
     // Two pictures, made by one peer and seen by the other.
     for (i, f) in [at[2], at[0]].into_iter().enumerate() {
-        assert!(a.insert_picture_as((f, 0), PNG.to_vec(), Placement::Ht, i as f64).ok);
+        assert!(
+            a.insert_picture_as((f, 0), PNG.to_vec(), Placement::Ht, i as f64)
+                .ok
+        );
     }
     for u in a.sync_take() {
         assert!(b.sync_import(&u).unwrap().ok);
@@ -436,7 +492,10 @@ fn two_peers_adding_captions_at_once_converge_with_consistent_numbers() {
     b.check_derived().unwrap();
     // A reference one makes follows when the other moves the target.
     let f = spots(&a)[1];
-    assert!(a.paste_reference_token((f, 0), "Figur 2", 20.0).is_some_and(|o| o.ok));
+    assert!(
+        a.paste_reference_token((f, 0), "Figur 2", 20.0)
+            .is_some_and(|o| o.ok)
+    );
     for u in a.sync_take() {
         assert!(b.sync_import(&u).unwrap().ok);
     }
@@ -474,13 +533,24 @@ fn libreoffice_captions_and_references_are_shown_and_survive_saving() {
     ] {
         let mut ed = corpus_file(name);
         let before = all_text(&ed);
-        assert!(!before.contains(BROKEN), "{name}: a broken reference\n{before}");
+        assert!(
+            !before.contains(BROKEN),
+            "{name}: a broken reference\n{before}"
+        );
         ed.check_derived().unwrap();
         let saved = ed.save().unwrap();
         let mut again = open(&saved.bytes);
-        assert_eq!(all_text(&again), before, "{name}: text differs after a save");
+        assert_eq!(
+            all_text(&again),
+            before,
+            "{name}: text differs after a save"
+        );
         // And a second save changes nothing.
-        assert_eq!(again.save().unwrap().content_xml, saved.content_xml, "{name}");
+        assert_eq!(
+            again.save().unwrap().content_xml,
+            saved.content_xml,
+            "{name}"
+        );
     }
 }
 
@@ -494,7 +564,10 @@ fn the_sample_with_fields_shows_its_numbers() {
 
 #[test]
 fn libreoffice_caption_frames_are_drawn_with_their_text() {
-    for name in ["picture-with-caption.odt", "picture-with-caption-in-line.odt"] {
+    for name in [
+        "picture-with-caption.odt",
+        "picture-with-caption-in-line.odt",
+    ] {
         let ed = corpus_file(name);
         let boxes: Vec<(bool, Vec<String>)> = ed
             .input()
@@ -502,11 +575,18 @@ fn libreoffice_caption_frames_are_drawn_with_their_text() {
             .iter()
             .flat_map(|p| p.images.iter())
             .filter_map(|i| i.look.boxed.as_ref())
-            .map(|b| (b.pic.is_some(), b.paras.iter().map(|p| p.text.clone()).collect()))
+            .map(|b| {
+                (
+                    b.pic.is_some(),
+                    b.paras.iter().map(|p| p.text.clone()).collect(),
+                )
+            })
             .collect();
         eprintln!("{name}: {boxes:?}");
         assert!(
-            boxes.iter().any(|(_, t)| t.iter().any(|s| s.contains("Figur"))),
+            boxes
+                .iter()
+                .any(|(_, t)| t.iter().any(|s| s.contains("Figur"))),
             "{name}: the caption text is not drawn: {boxes:?}"
         );
     }

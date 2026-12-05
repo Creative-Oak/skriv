@@ -238,7 +238,11 @@ pub const TOC_TITLE: &str = "skriv:toc-title";
 /// headings up to `levels`, titled `title`: LibreOffice's own shape (a link
 /// from the text through a right tab with a dot leader to the page number).
 pub fn toc_source(levels: u8, title: &str) -> String {
-    let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let esc = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
     let mut s = format!("<text:table-of-content-source text:outline-level=\"{levels}\">");
     s.push_str(&format!(
         "<text:index-title-template text:style-name=\"Contents_20_Heading\">{}</text:index-title-template>",
@@ -764,7 +768,11 @@ impl Frame {
     /// box lives in the document store like a note's body (see
     /// `skriv_crdt::codec`).
     pub fn live_box(&self) -> Option<&TextBox> {
-        if self.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
+        if self
+            .children
+            .iter()
+            .any(|c| matches!(c, FrameChild::Image(_)))
+        {
             return None;
         }
         let tb = self.children.iter().find_map(|c| match c {
@@ -775,7 +783,11 @@ impl Frame {
         let ok = !tb.blocks.is_empty()
             && tb.blocks.iter().all(|b| match b {
                 Block::Paragraph(p) => {
-                    let top = p.content.iter().filter(|i| matches!(i, Inline::Frame(_))).count();
+                    let top = p
+                        .content
+                        .iter()
+                        .filter(|i| matches!(i, Inline::Frame(_)))
+                        .count();
                     let nested = p.content.iter().filter(|i| i.holds_frame()).count();
                     if top == 0 && nested == 0 {
                         return true;
@@ -793,12 +805,18 @@ impl Frame {
     /// of its content when that is a picture anchored as a character and is
     /// the first inline (the caption is below it) or the last (above).
     pub fn caption_slot(p: &Paragraph) -> Option<usize> {
-        let i = p.content.iter().position(|i| matches!(i, Inline::Frame(_)))?;
+        let i = p
+            .content
+            .iter()
+            .position(|i| matches!(i, Inline::Frame(_)))?;
         let Inline::Frame(f) = &p.content[i] else {
             return None;
         };
         let pic = f.children.iter().any(|c| matches!(c, FrameChild::Image(_)))
-            && !f.children.iter().any(|c| matches!(c, FrameChild::TextBox(_)))
+            && !f
+                .children
+                .iter()
+                .any(|c| matches!(c, FrameChild::TextBox(_)))
             && f.anchor() == Some("as-char");
         (pic && (i == 0 || i + 1 == p.content.len())).then_some(i)
     }
@@ -840,7 +858,11 @@ impl Frame {
     /// document store (its `blocks` are empty in the stored form; a
     /// caption's picture stays in a stub paragraph of its own).
     pub fn stripped_box(&self) -> Option<&TextBox> {
-        if self.children.iter().any(|c| matches!(c, FrameChild::Image(_))) {
+        if self
+            .children
+            .iter()
+            .any(|c| matches!(c, FrameChild::Image(_)))
+        {
             return None;
         }
         self.children.iter().find_map(|c| match c {

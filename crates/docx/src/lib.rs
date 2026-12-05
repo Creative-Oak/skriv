@@ -17,8 +17,8 @@ pub mod dom;
 pub mod names;
 pub mod pkg;
 pub mod props;
-mod serialize;
 pub mod read;
+mod serialize;
 pub mod write;
 
 pub use read::{Converted, docx_to_odt};
@@ -76,5 +76,8 @@ pub fn main_part(pkg: &pkg::Package) -> Option<String> {
         .find(|r| r.kind == "officeDocument")
         .map(|r| pkg::resolve("", &r.target))
         .filter(|p| pkg.has(p))
-        .or_else(|| pkg.has("word/document.xml").then(|| "word/document.xml".into()))
+        .or_else(|| {
+            pkg.has("word/document.xml")
+                .then(|| "word/document.xml".into())
+        })
 }

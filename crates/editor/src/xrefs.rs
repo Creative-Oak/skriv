@@ -37,8 +37,7 @@ impl Editor {
                 let want = refs.texts.get(&q.id).and_then(|v| v.get(i));
                 match want {
                     Some(xref::Shown { text: Some(t), .. }) => {
-                        let shown: String =
-                            q.text.chars().skip(f.at).take(f.len).collect();
+                        let shown: String = q.text.chars().skip(f.at).take(f.len).collect();
                         shown != *t
                     }
                     _ => false,
@@ -52,9 +51,7 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|b| b.paras.iter().any(&differs))
             })
-            || p.notes
-                .iter()
-                .any(|n| n.paras.iter().any(&differs))
+            || p.notes.iter().any(|n| n.paras.iter().any(&differs))
     }
 
     fn has_derived(&self) -> bool {
@@ -66,7 +63,9 @@ impl Editor {
                         .as_ref()
                         .is_some_and(|b| b.paras.iter().any(|q| !q.xf.is_empty()))
                 })
-                || p.notes.iter().any(|n| n.paras.iter().any(|q| !q.xf.is_empty()))
+                || p.notes
+                    .iter()
+                    .any(|n| n.paras.iter().any(|q| !q.xf.is_empty()))
         })
     }
 
@@ -117,16 +116,27 @@ impl Editor {
         let mut keys: Vec<String> = Vec::new();
         for p in self.input.all_paras() {
             for q in std::iter::once(p)
-                .chain(p.images.iter().filter_map(|i| i.look.boxed.as_ref()).flat_map(|b| b.paras.iter()))
+                .chain(
+                    p.images
+                        .iter()
+                        .filter_map(|i| i.look.boxed.as_ref())
+                        .flat_map(|b| b.paras.iter()),
+                )
                 .chain(p.notes.iter().flat_map(|n| n.paras.iter()))
             {
                 for f in &q.xf {
-                    if let XKind::Ref { what, target, format } = &f.kind
+                    if let XKind::Ref {
+                        what,
+                        target,
+                        format,
+                    } = &f.kind
                         && format == "page"
                         && let Some(t) = self.xan.find(*what, target)
                     {
                         let key = if t.kind == TKind::Heading {
-                            t.bookmark.as_ref().map_or_else(|| t.key.clone(), |b| format!("bm:{b}"))
+                            t.bookmark
+                                .as_ref()
+                                .map_or_else(|| t.key.clone(), |b| format!("bm:{b}"))
                         } else {
                             t.key.clone()
                         };
@@ -142,7 +152,9 @@ impl Editor {
         for key in keys {
             if let Some(t) = self.xan.targets.iter().find(|t| {
                 t.key == key
-                    || t.bookmark.as_ref().is_some_and(|b| format!("bm:{b}") == key)
+                    || t.bookmark
+                        .as_ref()
+                        .is_some_and(|b| format!("bm:{b}") == key)
             }) && let Some(pg) = self.page_of(t)
             {
                 pages.insert(key, pg);
@@ -190,12 +202,18 @@ impl Editor {
 
 // ---- what a saved file caches -------------------------------------------
 
-use skriv_model::{Block as MBlock, CellChild, Document, Field, Inline, ListChild, Paragraph, Slot, TableChild};
+use skriv_model::{
+    Block as MBlock, CellChild, Document, Field, Inline, ListChild, Paragraph, Slot, TableChild,
+};
 
 fn derived(f: &Field) -> bool {
     matches!(
         f.name.as_str(),
-        "text:sequence" | "text:sequence-ref" | "text:bookmark-ref" | "text:reference-ref" | "text:note-ref"
+        "text:sequence"
+            | "text:sequence-ref"
+            | "text:bookmark-ref"
+            | "text:reference-ref"
+            | "text:note-ref"
     )
 }
 
@@ -310,9 +328,9 @@ impl Editor {
             format!("<text:sequence-decl text:display-outline-level=\"0\" text:name=\"{n}\"/>")
         };
         // The declarations, or a new block of them at the head of the text.
-        let pos = doc.body.iter().position(|b| {
-            matches!(b, MBlock::Opaque(s) if s.name.as_deref() == Some("text:sequence-decls"))
-        });
+        let pos = doc.body.iter().position(
+            |b| matches!(b, MBlock::Opaque(s) if s.name.as_deref() == Some("text:sequence-decls")),
+        );
         match pos {
             Some(i) => {
                 let MBlock::Opaque(slot) = &mut doc.body[i] else {

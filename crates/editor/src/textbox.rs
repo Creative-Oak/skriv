@@ -116,7 +116,11 @@ impl Editor {
         };
         self.ensure_box_style();
         let (mw, _) = self.picture_room_pub(at.0);
-        let w = if opts.width > 0.0 { opts.width } else { (mw / 2.0).max(72.0) };
+        let w = if opts.width > 0.0 {
+            opts.width
+        } else {
+            (mw / 2.0).max(72.0)
+        };
         let w = w.clamp(24.0, mw.max(24.0));
         let h = if opts.height > 0.0 { opts.height } else { 72.0 };
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
