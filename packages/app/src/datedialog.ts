@@ -96,16 +96,13 @@ export function dateDialog(
           input.type = 'radio'
           input.name = 'date-format'
           input.value = f.id
+          input.checked = f.id === chosen
           label.append(input, scope.document.createTextNode(f.sample))
           fs.append(label)
         }
         return fs
       }
       list.replaceChildren(group('date', 'Dato'), group('time', 'Klokkeslæt'))
-      // Checked once the radios are in the page, not while they are detached (a click
-      // on another radio did not check it in WebKit with the checked state set before).
-      for (const r of list.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
-        r.checked = r.value === chosen
       auto.checked = true
       dlg.showModal()
       list.querySelector<HTMLInputElement>('input:checked')?.focus()
