@@ -30,7 +30,14 @@ for (const [name, file] of [
 }
 
 const fonts = join(root, 'crates/layout/fonts')
-if (!existsSync(fonts) || !readdirSync(fonts).some((f) => f.endsWith('.ttf')))
-  run('sh', ['crates/layout/fetch-fonts.sh'])
+if (!existsSync(fonts) || !readdirSync(fonts).some((f) => f.endsWith('.ttf'))) {
+  // The machine's own Liberation fonts, if they are the pinned build; else
+  // the pinned package, downloaded (a Docker image's or CI runner's may differ).
+  try {
+    run('sh', ['crates/layout/fetch-fonts.sh'])
+  } catch {
+    run('sh', ['crates/layout/fetch-fonts.sh', '--deb'])
+  }
+}
 if (!existsSync(join(root, 'crates/proofing/dicts/da_DK.dic')))
   run('sh', ['crates/proofing/fetch-dicts.sh'])
