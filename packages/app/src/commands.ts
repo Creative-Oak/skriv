@@ -64,6 +64,7 @@ export interface Actions {
   pageSetup(): void
   link(): void
   date(): void
+  reference(): void
   chars(): void
   dictionary(): void
   pickPicture(): void

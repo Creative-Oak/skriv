@@ -60,7 +60,6 @@ const ZOOMS = [50, 67, 75, 90, 100, 110, 125, 150, 175, 200]
 const NOT_IN_TABLE = 'Markøren står ikke i en tabel'
 const NEEDS_PICTURE = 'Markér et billede først'
 const NO_HERE = 'Her kan der ikke indsættes noget'
-const REF_LATER = 'Kommer med billedtekster'
 
 const canEdit = (ctx: Ctx): true | string => (ctx.ed?.canEditHere() ? true : NO_HERE)
 const inNote = (ctx: Ctx) => !!ctx.ed && !!ctx.doc?.noteOf(ctx.ed.head[0])
@@ -1152,15 +1151,64 @@ export const COMMANDS: CommandDef[] = [
     },
   },
   {
+    id: 'caption',
+    da: 'Billedtekst…',
+    en: 'Caption',
+    synonyms: [
+      'figurtekst',
+      'tabeltekst',
+      'caption',
+      'figur',
+      'tabel',
+      'nummereret',
+      'billedtekst',
+    ],
+    group: 'insert',
+    percent: 'billedtekst',
+    edits: true,
+    enabled: (ctx) => ctx.ed?.captionState() ?? NEEDS_PICTURE,
+    run: (ctx) => edit(ctx, (ed) => ed.openCaption()),
+  },
+  {
     id: 'ref',
-    da: 'Henvisning',
+    da: 'Henvisning…',
     en: 'Cross-reference',
-    synonyms: ['krydshenvisning', 'reference', 'ref', 'figurhenvisning', 'caption'],
+    synonyms: ['krydshenvisning', 'reference', 'ref', 'figurhenvisning', 'se figur', 'side'],
     group: 'insert',
     percent: 'ref',
     edits: true,
-    enabled: () => REF_LATER,
-    run: () => null,
+    enabled: canEdit,
+    run: (ctx) => {
+      ctx.app.reference()
+      return null
+    },
+  },
+  {
+    id: 'broken-refs',
+    da: 'Find brudte henvisninger',
+    en: 'Find broken references',
+    synonyms: ['brudt', 'henvisning', 'fejl', 'broken', 'reference', 'krydshenvisning'],
+    group: 'insert',
+    edits: false,
+    enabled: (ctx) =>
+      ctx.ed?.brokenReferences().length ? true : 'Der er ingen brudte henvisninger',
+    param: {
+      kind: 'choice',
+      prompt: 'Vælg en henvisning',
+      choices: (ctx) =>
+        (ctx.ed?.brokenReferences() ?? []).map(
+          ([flat, off, text], i): Choice => ({
+            value: `${flat}:${off}`,
+            label: `${i + 1}. ${text}`,
+          }),
+        ),
+    },
+    run: (ctx, arg) => {
+      const [f, o] = (arg ?? '').split(':').map(Number)
+      if (f !== undefined && o !== undefined && Number.isFinite(f) && Number.isFinite(o))
+        ctx.ed?.goToReference(f, o)
+      return null
+    },
   },
 ]
 
@@ -1275,6 +1323,8 @@ export const MENUS: Record<MenuId, MenuSpec> = {
       'footnote',
       'page-break',
       'toc',
+      'caption',
+      'ref',
       'date-time',
       'chars',
     ],

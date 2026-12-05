@@ -457,6 +457,59 @@
       </div>
     </form>
   </dialog>
+  <dialog class="keys para insert" id="cap-dialog" aria-labelledby="cap-h">
+    <form id="cap-form" novalidate>
+      <div class="keys-head">
+        <h2 id="cap-h">Billedtekst</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <div class="field">
+        <label for="cap-label">Navn</label>
+        <input id="cap-label" type="text" list="cap-labels" autocomplete="off" aria-describedby="cap-hint">
+        <datalist id="cap-labels"><option value="Figur"></option><option value="Tabel"></option><option value="Illustration"></option></datalist>
+        <p class="field-hint" id="cap-hint">Ordet før nummeret: "Figur 1" eller "Tabel 2". Hvert navn tæller for sig.</p>
+      </div>
+      <div class="field">
+        <label for="cap-text">Tekst</label>
+        <input id="cap-text" type="text" autocomplete="off" placeholder="Valgfri">
+      </div>
+      <fieldset>
+        <legend>Placering</legend>
+        <div class="checks">
+          <label><input type="radio" name="cap-pos" id="cap-below" value="below"> Under</label>
+          <label><input type="radio" name="cap-pos" id="cap-above" value="above"> Over</label>
+        </div>
+      </fieldset>
+      <div class="row">
+        <span class="grow"></span>
+        <button type="button" id="cap-cancel">Annullér</button>
+        <button type="submit" class="primary" id="cap-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="keys para insert" id="ref-dialog" aria-labelledby="ref-h">
+    <form id="ref-form" novalidate>
+      <div class="keys-head">
+        <h2 id="ref-h">Henvisning</h2>
+      <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <div class="field">
+        <label for="ref-search">Søg</label>
+        <input id="ref-search" type="search" autocomplete="off" aria-describedby="ref-hint">
+        <p class="field-hint" id="ref-hint">Figurer, tabeller, overskrifter og fodnoter, som de er nummereret nu.</p>
+      </div>
+      <div id="ref-list" class="ref-list" tabindex="-1"></div>
+      <div class="field">
+        <label for="ref-format">Vis som</label>
+        <select id="ref-format"></select>
+      </div>
+      <div class="row">
+        <span class="grow"></span>
+        <button type="button" id="ref-cancel">Annullér</button>
+        <button type="submit" class="primary" id="ref-ok">Indsæt</button>
+      </div>
+    </form>
+  </dialog>
   <dialog class="keys para insert" id="date-dialog" aria-labelledby="date-h">
     <form id="date-form" novalidate>
       <div class="keys-head">

@@ -100,10 +100,26 @@ export interface PageImage {
     pad: [number, number, number, number]
     /** A live text box: its text is edited in place (its paragraphs are in the flat index). */
     l?: boolean
+    /** A captioned picture: the picture is the top `h` points of the frame (the foot when `above`). */
+    pic?: { h: number; above: boolean }
   }
   /** The lines of a text box's text, from its top left corner. */
   in?: Line[]
 }
+
+/** A target of a cross-reference, as the picker lists it. */
+export interface XrefTarget {
+  key: string
+  group: 'figures' | 'tables' | 'headings' | 'notes'
+  /** "Figur 3" for a caption, the heading's number, the note's number. */
+  label: string
+  number: string
+  text: string
+  level: number
+}
+
+/** How a reference shows its target (the core's names). */
+export type XrefFormat = 'category-and-value' | 'value' | 'page' | 'direction' | 'text' | 'number'
 
 /** What is cut off a picture's edges: top, right, bottom, left, as fractions. */
 export type Crop = [number, number, number, number]
@@ -1292,6 +1308,63 @@ export class Doc {
     return JSON.parse(this.s.rotate_picture_by(flat, ord, delta, now))
   }
 
+  /** What "Billedtekst…" offers for a picture or box (`ord` -1: the table at `flat`); null when it has a caption or cannot. */
+  captionDefaults(flat: number, ord: number): { label: string; above: boolean } | null {
+    return JSON.parse(this.s.caption_defaults(flat, ord))
+  }
+
+  /** Give a picture, box or table (`ord` -1) a numbered caption. One undo step. */
+  addCaption(
+    flat: number,
+    ord: number,
+    label: string,
+    above: boolean,
+    text: string,
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.add_caption(flat, ord, label, above, text, now))
+  }
+
+  /** What a reference can point at, in document order, with the number and text each has now. */
+  xrefTargets(): XrefTarget[] {
+    return JSON.parse(this.s.xref_targets())
+  }
+
+  /** Put a reference to `key` at (flat, offset). One undo step. */
+  insertReference(
+    flat: number,
+    offset: number,
+    key: string,
+    format: XrefFormat,
+    withWord: boolean,
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_reference(flat, offset, key, format, withWord, now))
+  }
+
+  /** The references whose target is gone: [flat, offset, text]. */
+  brokenReferences(): [number, number, string][] {
+    return JSON.parse(this.s.broken_references())
+  }
+
+  /** The reference at (flat, offset): null for none, 'broken', or where its target is. */
+  referenceTarget(flat: number, offset: number): null | 'broken' | [number, number] {
+    return JSON.parse(this.s.reference_target(flat, offset))
+  }
+
+  /** The clipboard token `%ref{Figur 3}` of the reference at (flat, offset), or ''. */
+  referenceToken(flat: number, offset: number): string {
+    return this.s.reference_token(flat, offset)
+  }
+
+  /** A pasted `%ref{label}`: a reference again when one target has that label; null when not. */
+  pasteReferenceToken(flat: number, offset: number, label: string, now: number): Outcome | null {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.paste_reference_token(flat, offset, label, now))
+  }
+
   /** How far a picture is turned (degrees clockwise) and what is cut off it. */
   pictureLook(flat: number, ord: number): { rotation: number; crop: Crop } {
     const [rotation = 0, t = 0, r = 0, b = 0, l = 0] = this.s.picture_look(flat, ord)
@@ -1378,7 +1451,7 @@ export class Doc {
     for (const ims of this.images)
       for (const b of ims) {
         const k = `${b.p}.${b.o}`
-        if (b.bx?.l && b.p >= 0 && !seen.has(k)) {
+        if (b.bx?.l && !b.bx.pic && b.p >= 0 && !seen.has(k)) {
           seen.add(k)
           all.push(b)
         }
