@@ -2534,6 +2534,10 @@ class TextareaSurface implements Surface {
 
   focus(): void {
     this.ta.focus({ preventScroll: true })
+    // After a dialog closed by a click, Chromium focuses the textarea with a
+    // stale selection and then drops the keys typed into it: put the editor's
+    // caret into it again.
+    this.sync()
   }
 
   sync(): void {
