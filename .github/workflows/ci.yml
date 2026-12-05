@@ -49,7 +49,9 @@ jobs:
 
   typescript:
     name: TypeScript (lint, typecheck, app build, end-to-end)
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: that is Ubuntu 26.04 now, which Playwright 1.56.1
+    # cannot install its browsers on. Move this with the Playwright version.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       # The app imports @skriv/core, which is built from crates/wasm.
