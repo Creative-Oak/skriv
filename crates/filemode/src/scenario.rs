@@ -262,7 +262,23 @@ pub fn scenarios(doc: &LDoc) -> Vec<Scenario> {
     }
     session.push(snip(b, 3).map(|find| Op::Split { find }));
     add("session", session, false);
-    add("tracked", vec![insert, delete], true);
+    // The tracked deletion must not touch what the insertion splits: a
+    // snippet that overlaps the insert's would no longer be found once the
+    // typed text sits inside it, so then take one after the insert.
+    let tracked_delete = match (a, &insert, &delete) {
+        (Some(p), Some(Op::Insert { find: i, .. }), Some(Op::Delete { find: d })) => {
+            let t = p.text();
+            match (t.find(i.as_str()), t.find(d.as_str())) {
+                (Some(is), Some(ds)) if ds < is + i.len() && is < ds + d.len() => {
+                    let rest = t[is + i.len()..].trim_start();
+                    unique_snippet(rest, &all, 1, false).map(|find| Op::Delete { find })
+                }
+                _ => delete.clone(),
+            }
+        }
+        _ => delete.clone(),
+    };
+    add("tracked", vec![insert, tracked_delete], true);
     out
 }
 

@@ -1,0 +1,22 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The standalone app's page: the editor fills the window. (Not scoped to the
+   editor's root like style.css: this is the page the editor is in. The
+   embed has no such file; the host sizes its own element.) */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: #eceef1;
+}
+@media (prefers-color-scheme: dark) {
+  html,
+  body {
+    background: #15181c;
+  }
+}
+#skriv-app {
+  height: 100%;
+}

@@ -168,7 +168,12 @@ impl<'a> Writer<'a> {
         } else {
             attrs.iter().collect()
         };
-        for a in ordered {
+        for a in ordered
+            .into_iter()
+            // The table of contents' own bookkeeping is not written as
+            // attributes; the placement attributes (`skriv:float`, ...) are.
+            .filter(|a| !a.name.starts_with("skriv:toc-"))
+        {
             self.out.push(' ');
             self.out.push_str(&a.name);
             self.out.push_str("=\"");
@@ -283,6 +288,25 @@ impl<'a> Writer<'a> {
             Block::Table(t) => {
                 if let Some(o) = self.begin("table:table", &t.attrs, &t.meta) {
                     self.table_children(&t.children);
+                    self.end(o);
+                }
+            }
+            Block::Section(s) if s.attrs.get(TOC_SOURCE).is_some() => {
+                if let Some(o) = self.begin("text:table-of-content", &s.attrs, &s.meta) {
+                    self.out.push_str(s.attrs.get(TOC_SOURCE).unwrap_or(""));
+                    self.out.push_str("<text:index-body>");
+                    let title = |b: &Block| matches!(b, Block::Paragraph(p) if p.attrs.get(TOC_TITLE).is_some());
+                    let n = s.blocks.iter().take_while(|b| title(b)).count();
+                    if n > 0 {
+                        self.out.push_str("<text:index-title");
+                        self.out
+                            .push_str(s.attrs.get(TOC_TITLE_ATTRS).unwrap_or(""));
+                        self.out.push('>');
+                        self.blocks(&s.blocks[..n]);
+                        self.out.push_str("</text:index-title>");
+                    }
+                    self.blocks(&s.blocks[n..]);
+                    self.out.push_str("</text:index-body>");
                     self.end(o);
                 }
             }

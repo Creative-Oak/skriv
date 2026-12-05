@@ -16,6 +16,7 @@
 //! comments, tracked changes and bookmarks.
 
 pub mod content;
+pub mod datefmt;
 pub mod document;
 pub mod master;
 pub mod node;

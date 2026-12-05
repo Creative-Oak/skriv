@@ -316,3 +316,65 @@ No pushing or GitHub repo creation unless asked.
   from the keyboard (m10); spelling suggestions ranked across Danish and
   English by a typing distance (m4); axe in both themes (m7).
   - Next: the deferred Spike 2 manual runs (screen readers first).
+- 2026-12-04: Paragraph layout controls (m3).
+  - Line spacing, indents (also +/- 1.25 cm), space before/after, tab stops,
+    Ctrl/Cmd+Enter page break, keep with next / lines together and
+    superscript/subscript, through the core, layout, drawing, print, clipboard
+    (skriv to skriv) and saved ODT; the "Afsnit…" dialog and Formatér / Indsæt
+    items. LibreOffice reads the saved properties back (m3-formatting).
+  - Tab in body text now types a tab; F6 and Shift+Tab leave the text.
+- 2026-12-04: Find and replace (m9) gains regular expressions (JavaScript
+  `RegExp`, `$1`/`${name}`/`$$`, invalid and runaway patterns refused in
+  Danish), search in footnotes and endnotes (replace works there, one undo
+  step; reading order: a footnote after the paragraph citing it), and
+  matches in headers and footers (counted once, highlighted where drawn, not
+  replaced yet). +2.8 KB gzipped wasm.
+- 2026-12-04: Language tools (m4). Language is a character property
+  (`fo:language`/`fo:country`, set on a selection or a paragraph, read from
+  styles, kept through save and reopen, read by LibreOffice); the checker
+  follows it (Danish, English, "Ingen korrektur"; unmarked stays mixed), with
+  Formatér › Sprog and the language in the status bar. A rule-based grammar
+  checker of eight rules in the proofing worker (about 3 false positives in
+  190,000 characters of Danish), drawn as a blue dashed line with its own
+  menu. A "Personlig ordbog" dialog over a small storage interface.
+  `docs/phase1/m4-proofing.md`.
+- 2026-12-04: Page setup (Formatér › Sideopsætning…) and editable headers and
+  footers, with page number and page count fields in them, and tabs through
+  the clipboard (m3). Saved into ODT and DOCX. `docs/phase1/m3-pages.md`.
+- 2026-12-04: Co-editing. Several people in one document through the sync
+  service (Loro; one seed history per file, edits under a peer id each; remote
+  updates derived like an undo), remote carets and names, a version history
+  panel, two tabs merging over a BroadcastChannel, undo that is local and
+  survives a reload while nobody else has edited since. `docs/phase1/collab.md`.
+- 2026-12-04: Indsæt (M11): links (Ctrl/Cmd+K, Ctrl/Cmd+click), table of
+  contents (insert and update, tab leaders), date and time fields, special
+  characters; one undo step each, in the CRDT, ODT and DOCX round trips.
+  `docs/phase1/m11-insert.md`.
+- 2026-12-04: Pictures as floats (M11). A new picture is a `[ht]` float; the
+  Placering bar and context menu (eight choices), drag, arrow and Shift+arrow
+  nudge, front and behind drawing, one undo step each, off in read-only and
+  scoped in the embed. The anchor is a "Figur N" chip on screen only (Vis
+  ankre); copy, cut and paste carry the picture with its bytes and rule, and
+  plain text has `%fig{...}`. Two peers moving one picture at once leave one
+  anchor (first in document order wins). `[hb]` stands above the page's
+  footnotes. A LibreOffice "Insert Caption" picture is drawn (its caption text
+  not yet) and saved as it was. `docs/phase1/m11-frames.md`.
+- 2026-12-05: Numbered captions and cross-references (M13). Indsæt › Billedtekst… on a picture, text box or table gives "Figur N: text" / "Tabel N: text" as a `text:sequence` field renumbered by document order (a caption frame is the LibreOffice form: picture and caption in one text frame, `[ht]`/`[hb]` as one unit); Indsæt › Henvisning… (`%ref`) points at figures, tables, headings and notes, shown as "Figur 3", the number, "side 4", ovenfor/nedenfor or the heading text, re-resolved in layout, "Fejl: henvisning ikke fundet" when the target is gone ("Find brudte henvisninger"), Ctrl/Cmd+click jumps. ODT `text:sequence-ref`/`bookmark-ref`/`note-ref` and DOCX `SEQ`/`REF`/`PAGEREF`/`NOTEREF` with `_Ref` bookmarks read and written; `%ref{Figur 3}` on the clipboard. `docs/phase1/m13-captions.md`.
+- 2026-12-04: Command palette and `%` commands (M12). One command registry
+  behind every menu, toolbar button and the picture bar; Ctrl/Cmd+/ opens a
+  palette (fuzzy over Danish and English names, parameters by keyboard,
+  disabled commands with the reason); `%dato`, `%h1`, `%fig{...}` and the like
+  run from the text, one undo step; the menus are cut to the everyday commands
+  and end in "Flere kommandoer…". Works in the embed. `docs/phase1/m12-commands.md`.
+
+  footnotes. A LibreOffice "Insert Caption" picture is drawn with its caption
+  and saved as it was. `docs/phase1/m11-frames.md`.
+- 2026-12-04: Text boxes and simple shapes from files (M11). ODT text boxes,
+  rectangles, ellipses, lines and custom shapes, and DOCX `wps` shapes, are laid
+  out and drawn (view and print), found by Find, read in order by a screen reader,
+  and saved as they were; what is not drawn is a dashed placeholder.
+  `docs/phase1/m11-frames.md`.
+- 2026-12-04: Text boxes you put in yourself (M11). Indsæt › Tekstboks puts a floating box at
+  the caret; its text is in the CRDT (SEED_FORMAT 2), so two people can type in it at once.
+  Click in or Enter to edit, Escape to select the box; the chip cuts and pastes
+  (`%tekstboks{...}`). Lists in a box are not built. `docs/phase1/m11-frames.md`.

@@ -114,7 +114,11 @@ for (const scheme of ['light', 'dark'] as const)
 
     test('the keyboard shortcuts dialog', async ({ app, page }) => {
       await app.open(LETTER)
-      await page.keyboard.press(`${MOD}+/`)
+      await page.locator('#file-btn').click()
+      await page
+        .locator('#file-menu')
+        .getByRole('menuitem', { name: /Tastaturgenveje/ })
+        .click()
       await expect(page.locator('#keys-dialog')).toBeVisible()
       await audit(page, 'the shortcuts dialog')
     })
@@ -133,6 +137,15 @@ for (const scheme of ['light', 'dark'] as const)
       await page.locator('#find-q').fill('zzzqqq')
       await expect(page.locator('#find-count')).toHaveText('Ingen resultater')
       await audit(page, 'the find bar with no results')
+      // Regular expressions: an invalid pattern and an invalid replacement, marked and described.
+      await page.locator('#find-regex').check()
+      await page.locator('#find-q').fill('(')
+      await expect(page.locator('#find-q')).toHaveAttribute('aria-invalid', 'true')
+      await audit(page, 'the find bar with an invalid pattern')
+      await page.locator('#find-q').fill('(kommune)')
+      await page.locator('#find-r').fill('$2')
+      await expect(page.locator('#find-r-error')).toBeVisible()
+      await audit(page, 'the find bar with an invalid replacement')
     })
   })
 
@@ -240,7 +253,7 @@ test.describe('keyboard', () => {
 
   test('the shortcuts dialog lists find and replace', async ({ app, page }) => {
     await app.open(LETTER)
-    await page.keyboard.press(`${MOD}+/`)
+    await app.command('Tastaturgenveje')
     const dlg = page.locator('#keys-dialog')
     await expect(dlg.getByRole('rowheader', { name: 'Søg og erstat' })).toBeVisible()
     const text = (await dlg.textContent()) ?? ''
@@ -274,7 +287,7 @@ test.describe('keyboard', () => {
     expect(first).not.toBe(second)
   })
 
-  test('Ctrl+/ opens the shortcuts dialog, which traps focus and closes on Escape', async ({
+  test('the shortcuts dialog opens from the palette, traps focus and closes on Escape', async ({
     app,
     page,
     browserName,
@@ -285,7 +298,7 @@ test.describe('keyboard', () => {
     )
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
-    await page.keyboard.press(`${MOD}+/`)
+    await app.command('Tastaturgenveje')
     const dlg = page.locator('#keys-dialog')
     await expect(dlg).toBeVisible()
     await expect(dlg).toHaveAttribute('aria-labelledby', 'keys-h')
@@ -336,7 +349,7 @@ test.describe('keyboard', () => {
     expect(await page.evaluate((i) => window.skriv.doc.paras[i]?.h, h)).toBeGreaterThan(0)
   })
 
-  test('Tab goes through the header, tray, outline, document, pill and status row in order', async ({
+  test('Tab goes through the header, tray and outline, and F6 on from the document to the status row', async ({
     app,
     page,
     browserName,
@@ -351,13 +364,16 @@ test.describe('keyboard', () => {
     await page.locator('#skip').focus()
     const seen: string[] = []
     for (let i = 0; i < 60; i++) {
-      await page.keyboard.press('Tab')
+      // In the text Tab inserts a tab; F6 is the way out (and Shift+Tab).
+      await page.keyboard.press(seen[seen.length - 1] === 'document' ? 'F6' : 'Tab')
       const r = await region(page)
       if (r && seen[seen.length - 1] !== r) seen.push(r)
       if (r === 'status') break
     }
-    // The header and the tray are both "toolbar"; the pill, after the document, is too.
-    expect(seen).toEqual(['toolbar', 'outline', 'document', 'toolbar', 'status'])
+    // The header and the tray are both "toolbar". Tab in the text types a tab, so
+    // the way on is F6, which goes to the status row (the pill has its own F6 stop
+    // only while text is selected: see the Afsnit tests for Tab in the text).
+    expect(seen).toEqual(['toolbar', 'outline', 'document', 'status'])
   })
 
   test('focus is visible: a focus ring on a toolbar button', async ({ app, page, browserName }) => {

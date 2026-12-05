@@ -59,21 +59,31 @@ in `META-INF/manifest.xml` and the bytes as the part `Pictures/…`.
   (any anchor) can be resized and removed the same way (a resized frame is
   regenerated whole, its `svg:width`/`svg:height` the only attributes changed
   and `style:rel-width`/`rel-height` dropped, which would override them).
-- **Bytes:** not in the CRDT. The editor keeps the pictures put in since the
-  file was opened (`Editor.added`: name → bytes, media type); `Editor::image`
-  serves them to the view; **save writes the ones the document still uses**
-  (`Odt::set_added_parts`: appended to the package, entered in the manifest in
-  LibreOffice's one-line form) and leaves out the rest: a picture inserted and
-  undone is not written, and one that was written by an earlier save and is
-  undone since is taken out of the package and manifest again
-  (`Odt::set_dropped_parts`; the manifest is then the original's, byte for byte).
-  Parts the file itself had are never dropped (a picture deleted from a file
-  that came with it stays in the package, unreferenced, as every part skriv
-  doesn't own does).
-- **Local-first:** the snapshot (`SKS3`) carries the pictures put in and not yet in
-  the file (name, media type, bytes), so a reload restores the picture; a snapshot
-  taken after a save belongs to the saved file, which has them. `SKS1` and `SKS2`
-  snapshots still open.
+- **Bytes:** in the document, so they sync (changed 2026-12-04). A picture put
+  in is stored in the Loro map `pictures`, keyed by its part name (the hash
+  of the bytes, so an entry is immutable and the same picture put in by two
+  peers is one entry), by `LoroFlowDocument::put_picture`. It is committed on
+  its own, with the origin `skriv:picture-bytes`, *before* the edit that
+  refers to it: an update that carries the frame always has the bytes behind
+  it (Loro holds a change until what it depends on has come), and the undo
+  manager leaves the commit alone, so undoing a picture never takes bytes
+  away that another peer's frame may use. `Editor::image` serves them (the
+  document first, then the package); **save writes the ones the document
+  still uses** (`Odt::set_added_parts`, manifest entry in LibreOffice's
+  one-line form) and leaves out the rest: a picture inserted and undone is not
+  written, and one that was written by an earlier save and is undone since is
+  taken out of the package and manifest again (`Odt::set_dropped_parts`).
+  A part the file itself holds is not copied into the document. Parts the
+  file itself had are never dropped. The limit is still 20 MB a picture.
+  Bytes are never removed from the map (an undone picture stays in the
+  history anyway); a picture is one `u8` array in a snapshot, once however
+  often it is used.
+- **Local-first:** the pictures are in the Loro state of the snapshot, so a reload
+  restores them. The snapshot format is unchanged (`SKS4`); the section `SKS3`
+  kept pictures in is written empty, and a `SKS3`/`SKS4` snapshot that has
+  pictures there (made before 2026-12-04) has them put into the document when
+  it is opened. `SKS1` and `SKS2` snapshots still open. `SEED_FORMAT` did not
+  change: the map is written by edits, not by the seed.
 - **Untouched elements stay byte-identical:** only the paragraph the picture is in,
   the manifest and (for a file without them) the root's namespace declarations
   change; the edit round trip below counts every other element.
@@ -185,10 +195,10 @@ in `META-INF/manifest.xml` and the bytes as the part `Pictures/…`.
   0.1–100 cm is refused and said aloud.)
 - **Cropping, rotation, captions, borders;** EXIF orientation of a JPEG (a rotated
   photo comes in at the pixel size of its file, and the browser may draw it rotated).
-- **Copy and cut of a picture:** the clipboard carries text and blocks; a selected picture
-  is deleted by a cut and not copied. Pasting a picture *within* skriv (from the clipboard
-  as skriv's own blocks) isn't there. Pictures of another skriv user don't travel through
-  sync: the bytes are not in the CRDT (they will need a blob store next to it).
+- **Copy and cut of a picture:** done, see `m11-frames.md` (Clipboard): the picture travels
+  with its bytes between documents, editors and tabs, and plain text has the token
+  `%fig{...}`. Pictures of another skriv user travel through sync with their bytes in the
+  document (the `pictures` map).
 - **Linked pictures** (`xlink:href` to a file) are not drawn, as before; pictures fixed to
   the page are not selected by clicking.
 - **A frame LibreOffice wrote with both `svg:title` and `svg:desc`** shows its title as the

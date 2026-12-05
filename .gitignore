@@ -24,6 +24,7 @@ __pycache__/
 /prototypes/view/web/results/
 /crates/layout/fonts/*.ttf
 /packages/core/pkg/
+/packages/docx/pkg/
 /packages/proofing/pkg/
 /packages/app/public/dicts/
 /packages/app/public/fonts/
@@ -31,3 +32,5 @@ __pycache__/
 /packages/app/test-results/
 /packages/app/playwright-report/
 /packages/app/blob-report/
+/packages/embed/test-results/
+/packages/embed/playwright-report/

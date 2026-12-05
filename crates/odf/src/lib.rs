@@ -17,6 +17,7 @@
 pub mod export;
 pub mod import;
 mod masters;
+pub use masters::{LayoutEdit, MasterEdit, SLOTS};
 pub mod package;
 pub mod xml;
 
@@ -64,6 +65,9 @@ const NAMESPACES: &[(&str, &str)] = &[
         "svg",
         "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0",
     ),
+    // skriv's own attributes on frames (`skriv:float`, `skriv:wrap`):
+    // foreign attributes, which ODF consumers ignore.
+    ("skriv", "urn:skriv:xmlns:odf:1.0"),
 ];
 
 fn check_namespaces(tree: &xml::Tree) -> Result<(), Error> {
@@ -119,6 +123,10 @@ pub struct Odt {
     added: Vec<(String, Vec<u8>, String)>,
     /// Parts to leave out on write: see [`Odt::set_dropped_parts`].
     dropped: Vec<String>,
+    /// Changes to the page styles of `styles.xml`: see
+    /// [`Odt::set_page_edits`].
+    master_edits: Vec<MasterEdit>,
+    layout_edits: Vec<LayoutEdit>,
 }
 
 /// The result of a write.
@@ -242,6 +250,8 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         meta,
         added: Vec::new(),
         dropped: Vec::new(),
+        master_edits: Vec::new(),
+        layout_edits: Vec::new(),
     })
 }
 
@@ -288,6 +298,15 @@ impl Odt {
                 Some(e[s..s + n].to_owned())
             })?
         })
+    }
+
+    /// Changes to make to the page styles on write: headers and footers
+    /// that were edited (written in place of the element in the file, or
+    /// added or removed), and page layout properties. Everything else in
+    /// `styles.xml` is as it was.
+    pub fn set_page_edits(&mut self, masters: Vec<MasterEdit>, layouts: Vec<LayoutEdit>) {
+        self.master_edits = masters;
+        self.layout_edits = layouts;
     }
 
     /// The master pages in `styles.xml` with their page layouts, headers
@@ -377,7 +396,24 @@ impl Odt {
         if content_xml != self.content.text {
             declare_fonts(&mut content_xml);
         }
-        let styles_xml = self.styles.as_ref().map(&mut part).transpose()?;
+        let mut styles_xml = self.styles.as_ref().map(&mut part).transpose()?;
+        if let (Some(x), Some(src)) = (styles_xml.take(), &self.styles) {
+            styles_xml = Some(
+                if self.master_edits.is_empty() && self.layout_edits.is_empty() {
+                    x
+                } else {
+                    let mut w = export::Writer::new(&self.content.text, styles_src, meta_src, opts);
+                    w.dialect = xml::Dialect::detect(&src.text);
+                    masters::apply(
+                        x,
+                        &self.master_edits,
+                        &self.layout_edits,
+                        &self.doc.styles.content_automatic,
+                        w,
+                    )
+                },
+            );
+        }
         let meta_xml = self.meta.as_ref().map(&mut part).transpose()?;
 
         let mut replace: HashMap<&str, Vec<u8>> = HashMap::new();
@@ -516,7 +552,7 @@ fn declare_namespaces(xml: &mut String) {
     let tag = xml[start..end].to_owned();
     let mut add = String::new();
     for (prefix, uri) in NAMESPACES {
-        if matches!(*prefix, "xlink" | "svg" | "draw")
+        if matches!(*prefix, "xlink" | "svg" | "draw" | "skriv")
             && !tag.contains(&format!("xmlns:{prefix}="))
             && (xml[end..].contains(&format!("<{prefix}:"))
                 || xml[end..].contains(&format!(" {prefix}:")))

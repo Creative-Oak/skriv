@@ -1,0 +1,23 @@
+{
+  "name": "@skriv/docx",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Word documents for skriv in the browser (crates/docx-wasm): DOCX to ODT and back, loaded only when a DOCX is opened or written.",
+  "main": "./pkg/skriv_docx_wasm.js",
+  "types": "./pkg/skriv_docx_wasm.d.ts",
+  "exports": {
+    ".": "./pkg/skriv_docx_wasm.js",
+    "./skriv_docx_wasm_bg.wasm": "./pkg/skriv_docx_wasm_bg.wasm"
+  },
+  "files": [
+    "pkg"
+  ],
+  "scripts": {
+    "build": "sh build.sh"
+  },
+  "devDependencies": {
+    "binaryen": "132.0.0"
+  },
+  "license": "MPL-2.0"
+}

@@ -22,6 +22,10 @@ pub enum CharProp {
     Underline,
     /// Struck through: one solid line through the text.
     Strike,
+    /// Raised and smaller (`style:text-position="super 58%"`).
+    Superscript,
+    /// Lowered and smaller (`style:text-position="sub 58%"`).
+    Subscript,
 }
 
 impl CharProp {
@@ -48,6 +52,7 @@ impl CharProp {
                 "style:text-line-through-style",
                 "style:text-line-through-type",
             ],
+            CharProp::Superscript | CharProp::Subscript => &["style:text-position"],
         }
     }
 
@@ -72,6 +77,10 @@ impl CharProp {
             // As LibreOffice writes a single solid line through the text.
             (CharProp::Strike, true) => &["solid", "single"],
             (CharProp::Strike, false) => &["none"],
+            // As LibreOffice writes them; "0% 100%" overrides a style's.
+            (CharProp::Superscript, true) => &["super 58%"],
+            (CharProp::Subscript, true) => &["sub 58%"],
+            (CharProp::Superscript | CharProp::Subscript, false) => &["0% 100%"],
         };
         keys.into_iter().zip(vals.iter().copied()).collect()
     }

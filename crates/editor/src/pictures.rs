@@ -21,8 +21,13 @@ use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::OBJ;
 use skriv_layout::EditHint;
+use skriv_layout::from_model::{BOX_ORD, frame_rotation};
 use skriv_layout::input::{Block, Snap};
-use skriv_model::{Frame, FrameChild, Inline};
+use skriv_layout::{FloatEdge, PlacedImage};
+use skriv_model::{
+    Block as MBlock, Document, Frame, FrameChild, Inline, ListChild, NodeMeta, PropertySet, Style,
+    StyleChild, StyleEntry,
+};
 
 use super::{Editor, Kind, Outcome, Pos};
 
@@ -310,6 +315,10 @@ fn svg(b: &[u8]) -> Option<Sniffed> {
     })
 }
 
+/// The origin of the commit that puts a picture's bytes into the document:
+/// undo leaves it alone (the bytes are immutable and may be shared).
+pub(crate) const BYTES_ORIGIN: &str = "skriv:picture-bytes";
+
 /// The media type a stored name stands for (a snapshot keeps it as text).
 pub(crate) fn mime_of(m: &[u8]) -> Option<&'static str> {
     [
@@ -384,8 +393,8 @@ impl Editor {
         let mut name = part_name(&bytes, s.ext);
         let mut n = 0;
         loop {
-            let held = match self.added.get(&name) {
-                Some((b, _)) => Some(b.clone()),
+            let held = match self.crdt.picture(&name) {
+                Some(b) => Some(b),
                 None => self.odt.part(&name),
             };
             match held {
@@ -396,16 +405,36 @@ impl Editor {
                 _ => break,
             }
         }
-        self.added.entry(name.clone()).or_insert((bytes, s.mime));
+        // A part the file has needs no copy; anything else goes into the
+        // document, where co-editors and snapshots get it.
+        if !self.odt.has_part(&name) {
+            self.crdt.put_picture(&name, &bytes, BYTES_ORIGIN);
+        }
         name
     }
 
     /// Insert a picture (the bytes of a PNG, JPEG, GIF, WebP or SVG file)
-    /// at `at`, anchored like a character, at its own size (its stored
-    /// resolution, else 96 dpi) scaled down to fit the text width. One undo
-    /// step; the caret goes after it. Refused with `UNSUPPORTED` for any
-    /// other kind of file and `TOO_LARGE` over [`MAX_PICTURE_BYTES`].
+    /// at `at`, at its own size (its stored resolution, else 96 dpi) scaled
+    /// down to fit the text width. It is a float like LaTeX's `[ht]`: it
+    /// stays here if it fits, otherwise it goes to the top of the next page
+    /// while the text fills this one (in a table or a list item it goes in
+    /// the line). One undo step; the caret goes after its anchor. Refused
+    /// with `UNSUPPORTED` for any other kind of file and `TOO_LARGE` over
+    /// [`MAX_PICTURE_BYTES`].
     pub fn insert_picture(&mut self, at: Pos, bytes: Vec<u8>, now: f64) -> Outcome {
+        self.insert_picture_as(at, bytes, Placement::Ht, now)
+    }
+
+    /// Like [`Editor::insert_picture`], placed as `placement`. A float
+    /// (`Ht`, `Hb`) is only for paragraphs of the body (not in a table or
+    /// a list item): elsewhere the picture goes in the line.
+    pub fn insert_picture_as(
+        &mut self,
+        at: Pos,
+        bytes: Vec<u8>,
+        placement: Placement,
+        now: f64,
+    ) -> Outcome {
         if bytes.len() > MAX_PICTURE_BYTES {
             return self.refuse(TOO_LARGE);
         }
@@ -421,7 +450,15 @@ impl Editor {
         (w, h) = (w * k, h * k);
         let count: usize = self.input.paras().iter().map(|p| p.images.len()).sum();
         let href = self.add_picture(bytes, &s);
-        let frame = Frame::picture(&format!("Image{}", count + 1), &href, w, h);
+        let mut frame = Frame::picture(&format!("Image{}", count + 1), &href, w, h);
+        let placement = if self.floats_allowed(at.0) {
+            placement
+        } else {
+            Placement::Inline
+        };
+        // What names this picture across the document (and co-editors).
+        frame.attrs.set("skriv:id", skriv_model::NodeId::mint().0);
+        self.place_frame(&mut frame, placement, (mw, w));
         let json = codec::object_json(&Inline::Frame(frame));
         self.begin(Kind::Structure, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
@@ -451,20 +488,27 @@ impl Editor {
 
     /// Where the picture `ord` of paragraph `pid` sits among its CRDT
     /// positions, and its frame.
-    fn picture_object(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
+    pub(crate) fn picture_object(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
         let lp = self.crdt.para(pid)?;
+        // A text box has an `ord` of its own (`BOX_ORD` and its place among
+        // the paragraph's text boxes), a picture its place among the pictures.
+        let want_box = Self::is_box_ord(ord);
+        let target = if want_box { ord - BOX_ORD } else { ord };
         let (mut pos, mut seen) = (0usize, 0usize);
         for r in &lp.runs {
             let n = r.text.chars().count();
             if r.text.starts_with(OBJ)
                 && let Some(Inline::Frame(f)) =
                     r.marks.get("obj").and_then(|j| codec::parse_object(j))
-                && f.children.iter().any(|c| matches!(c, FrameChild::Image(_)))
             {
-                if seen == ord {
-                    return Some((pos, f));
+                let is_pic = f.children.iter().any(|c| matches!(c, FrameChild::Image(_)));
+                let is_box = !is_pic && (f.stripped_box().is_some() || f.live_box().is_some());
+                if (want_box && is_box) || (!want_box && is_pic) {
+                    if seen == target {
+                        return Some((pos, f));
+                    }
+                    seen += 1;
                 }
-                seen += 1;
             }
             pos += n;
         }
@@ -507,6 +551,27 @@ impl Editor {
         let (w, h) = (w.clamp(4.0, 5000.0), h.clamp(4.0, 5000.0));
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
         self.rewrite_picture(flat, ord, now, |f| {
+            // A captioned picture: the picture inside is scaled to the width,
+            // the caption's lines follow.
+            if let Some(inner) = f.caption_stub_mut() {
+                let len = |a: &str| {
+                    inner
+                        .attrs
+                        .get(a)
+                        .and_then(skriv_layout::from_model::length)
+                };
+                let (Some(iw), Some(ih)) = (len("svg:width"), len("svg:height")) else {
+                    return false;
+                };
+                let nh = w * ih / iw.max(1.0);
+                if (iw - w).abs() < 0.01 {
+                    return false;
+                }
+                inner.attrs.set("svg:width", cm(w));
+                inner.attrs.set("svg:height", cm(nh));
+                f.attrs.set("svg:width", cm(w));
+                return true;
+            }
             let (nw, nh) = (cm(w), cm(h));
             if f.attrs.get("svg:width") == Some(nw.as_str())
                 && f.attrs.get("svg:height") == Some(nh.as_str())
@@ -570,18 +635,1092 @@ impl Editor {
         &self,
         doc: &skriv_model::Document,
     ) -> (Vec<AddedPart>, Vec<String>) {
-        if self.added.is_empty() {
+        let names = self.crdt.picture_names();
+        if names.is_empty() {
             return (Vec::new(), Vec::new());
         }
         let json = serde_json::to_string(&doc.body).unwrap_or_default();
         let (mut used, mut unused) = (Vec::new(), Vec::new());
-        for (name, (bytes, mime)) in &self.added {
+        for name in names {
             if json.contains(&format!("\"{name}\"")) {
-                used.push((name.clone(), bytes.clone(), (*mime).to_owned()));
-            } else if self.odt.has_part(name) {
-                unused.push(name.clone());
+                if let Some(bytes) = self.crdt.picture(&name)
+                    && let Some(s) = sniff(&bytes)
+                {
+                    used.push((name, bytes, s.mime.to_owned()));
+                }
+            } else if self.odt.has_part(&name) {
+                unused.push(name);
             }
         }
         (used, unused)
+    }
+}
+
+/// How a picture sits (the choices of the picture menu): in the line, as a
+/// float with a LaTeX-like rule, or anchored with text wrapped around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// In the line, like a character ("I tekst").
+    Inline,
+    /// A float: here, else at the top of the next page (`[ht]`, the default).
+    Ht,
+    /// A float: here, else at the bottom of the next page (`[hb]`).
+    Hb,
+    /// Text on both sides ("Firkant").
+    Square(Anchor),
+    /// Text above and below ("Over og under").
+    TopBottom(Anchor),
+    /// Behind the text ("Bag tekst").
+    Behind(Anchor),
+    /// In front of the text ("Foran tekst").
+    Front(Anchor),
+}
+
+/// What a floating picture is anchored to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// At a character of the paragraph (the chip).
+    Char,
+    /// At the paragraph.
+    Para,
+    /// At a place on the page.
+    Page,
+}
+
+impl Placement {
+    /// From the names the app uses: `inline`, `ht`, `hb`, `square`,
+    /// `topbottom`, `behind`, `front`, and for the last four an anchor
+    /// (`char`, `para`, `page`).
+    pub fn parse(mode: &str, anchor: &str) -> Option<Placement> {
+        let a = match anchor {
+            "para" => Anchor::Para,
+            "page" => Anchor::Page,
+            _ => Anchor::Char,
+        };
+        Some(match mode {
+            "inline" => Placement::Inline,
+            "ht" => Placement::Ht,
+            "hb" => Placement::Hb,
+            "square" => Placement::Square(a),
+            "topbottom" => Placement::TopBottom(a),
+            "behind" => Placement::Behind(a),
+            "front" => Placement::Front(a),
+            _ => return None,
+        })
+    }
+
+    /// The names [`Placement::parse`] takes.
+    pub fn names(self) -> (&'static str, &'static str) {
+        let an = |a: Anchor| match a {
+            Anchor::Char => "char",
+            Anchor::Para => "para",
+            Anchor::Page => "page",
+        };
+        match self {
+            Placement::Inline => ("inline", ""),
+            Placement::Ht => ("ht", ""),
+            Placement::Hb => ("hb", ""),
+            Placement::Square(a) => ("square", an(a)),
+            Placement::TopBottom(a) => ("topbottom", an(a)),
+            Placement::Behind(a) => ("behind", an(a)),
+            Placement::Front(a) => ("front", an(a)),
+        }
+    }
+}
+
+/// The placement a frame holds: what `skriv:float`, `skriv:wrap` and the
+/// anchor say, or none for one placed by its style alone (a file's).
+pub fn placement_of(f: &Frame) -> Option<Placement> {
+    let anchor = match f.attrs.get("text:anchor-type") {
+        Some("as-char") => return Some(Placement::Inline),
+        Some("paragraph") => Anchor::Para,
+        Some("page") => Anchor::Page,
+        _ => Anchor::Char,
+    };
+    match f.attrs.get("skriv:float") {
+        Some("ht") => return Some(Placement::Ht),
+        Some("hb") => return Some(Placement::Hb),
+        _ => {}
+    }
+    Some(match f.attrs.get("skriv:wrap")? {
+        "square" => Placement::Square(anchor),
+        "topbottom" => Placement::TopBottom(anchor),
+        "behind" => Placement::Behind(anchor),
+        "front" => Placement::Front(anchor),
+        _ => return None,
+    })
+}
+
+impl Editor {
+    /// The picture `href` at its natural size in points (its pixels at the
+    /// resolution it states, else 96 dpi: what LibreOffice takes it for).
+    pub fn natural_size(&self, href: &str) -> Option<(f32, f32)> {
+        let (bytes, _) = self.image(href)?;
+        sniff(&bytes).map(|s| s.points())
+    }
+
+    /// What is cut off a picture as fractions of it (top, right, bottom,
+    /// left), or none: skriv's own are fractions already, a file's `fo:clip`
+    /// is lengths on the picture at its natural size.
+    pub fn clip_fractions(
+        &self,
+        href: &str,
+        clip: Option<skriv_layout::input::Clip>,
+    ) -> Option<[f32; 4]> {
+        use skriv_layout::input::Clip;
+        let f = match clip? {
+            Clip::Frac(f) => f,
+            Clip::Len([t, r, b, l]) => {
+                let (w, h) = self.natural_size(href)?;
+                [t / h, r / w, b / h, l / w]
+            }
+        };
+        let f = f.map(|v| {
+            if v.is_finite() {
+                v.clamp(0.0, 0.95)
+            } else {
+                0.0
+            }
+        });
+        // Something has to be left of it.
+        (f[0] + f[2] < 0.98 && f[1] + f[3] < 0.98).then_some(f)
+    }
+
+    pub(crate) fn picture_room_pub(&self, flat: usize) -> (f32, f32) {
+        self.picture_room(flat)
+    }
+
+    pub(crate) fn floats_allowed_pub(&self, flat: usize) -> bool {
+        self.floats_allowed(flat)
+    }
+
+    pub(crate) fn place_frame_sized(&self, f: &mut Frame, placement: Placement, room: (f32, f32)) {
+        self.place_frame(f, placement, room);
+    }
+
+    pub(crate) fn picture_object_pub(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
+        self.picture_object(pid, ord)
+    }
+
+    pub(crate) fn add_picture_pub(&mut self, bytes: Vec<u8>, s: &Sniffed) -> String {
+        self.add_picture(bytes, s)
+    }
+
+    /// Put `placement` on a frame that is not in the document yet.
+    pub(crate) fn place_frame_pub(&self, f: &mut Frame, placement: Placement) {
+        self.place_frame(f, placement, (0.0, 0.0));
+    }
+
+    /// Floats and wrapped pictures have their anchor in a paragraph of the
+    /// body (the layout places them there), not in a table cell, which has
+    /// no room for them.
+    fn floats_allowed(&self, flat: usize) -> bool {
+        matches!(self.block_of(flat), Some((_, None)))
+    }
+
+    /// Put `placement` on `frame`: the anchor, the skriv attributes the
+    /// layout reads and the offsets. The saved file gets the standard ODF
+    /// form of it (see `resolve_frames`). `(room, width)` is the room a
+    /// picture of this size has across and its width, for a first offset.
+    fn place_frame(&self, frame: &mut Frame, placement: Placement, (room, width): (f32, f32)) {
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        // A text box keeps its own style (outline, padding, fill).
+        let boxed = frame.stripped_box().is_some() || frame.live_box().is_some();
+        let a = &mut frame.attrs;
+        for n in [
+            "skriv:float",
+            "skriv:wrap",
+            "svg:x",
+            "svg:y",
+            "draw:style-name",
+            "text:anchor-page-number",
+        ] {
+            if boxed && n == "draw:style-name" {
+                continue;
+            }
+            a.remove(n);
+        }
+        let (mode, anchor) = placement.names();
+        match placement {
+            Placement::Inline => a.set("text:anchor-type", "as-char"),
+            Placement::Ht | Placement::Hb => {
+                a.set("text:anchor-type", "char");
+                a.set("skriv:float", mode);
+            }
+            Placement::Square(an)
+            | Placement::TopBottom(an)
+            | Placement::Behind(an)
+            | Placement::Front(an) => {
+                let _ = anchor;
+                a.set(
+                    "text:anchor-type",
+                    match an {
+                        Anchor::Char => "char",
+                        Anchor::Para => "paragraph",
+                        Anchor::Page => "page",
+                    },
+                );
+                a.set("skriv:wrap", mode);
+                // Square and the two through-the-text modes sit at the right
+                // margin to start with; "over og under" is centred.
+                let x = match placement {
+                    Placement::TopBottom(_) => ((room - width) / 2.0).max(0.0),
+                    _ => (room - width).max(0.0),
+                };
+                a.set("svg:x", cm(x));
+                a.set("svg:y", cm(0.0));
+            }
+        }
+    }
+
+    /// Give picture `ord` of paragraph `flat` a new placement: one undo
+    /// step. A float or a wrapped picture needs a paragraph of the body.
+    pub fn set_picture_placement(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        placement: Placement,
+        now: f64,
+    ) -> Outcome {
+        if placement != Placement::Inline && !self.floats_allowed(flat) {
+            return self.refuse("a picture in a table or a list stays in the line");
+        }
+        let (room, _) = self.picture_room(flat);
+        let this = self.clone_frame(flat, ord);
+        let width = this
+            .as_ref()
+            .and_then(|f| f.attrs.get("svg:width"))
+            .and_then(|w| w.strip_suffix("cm"))
+            .and_then(|w| w.parse::<f32>().ok())
+            .map_or(0.0, |cm| cm / 2.54 * 72.0);
+        if this.as_ref().and_then(placement_of) == Some(placement) {
+            return self.refuse("nothing changed");
+        }
+        // Fixed to the page, a picture stays where it is on it.
+        let now_at = self.pid_of(flat).and_then(|pid| {
+            self.pages().pages.iter().find_map(|p| {
+                p.images
+                    .iter()
+                    .find(|i| i.id == pid && i.ord == ord)
+                    .map(|i| (i.x, i.y))
+            })
+        });
+        self.rewrite_picture_ref(flat, ord, now, |ed, f| {
+            ed.place_frame(f, placement, (room, width));
+            if let (
+                Placement::Square(Anchor::Page)
+                | Placement::TopBottom(Anchor::Page)
+                | Placement::Behind(Anchor::Page)
+                | Placement::Front(Anchor::Page),
+                Some((x, y)),
+            ) = (placement, now_at)
+            {
+                let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+                f.attrs.set("svg:x", cm(x));
+                f.attrs.set("svg:y", cm(y));
+            }
+            true
+        })
+    }
+
+    /// The placement of picture `ord` of paragraph `flat`, if skriv placed it
+    /// (a picture of a file placed by its own graphic style has none).
+    pub fn picture_placement(&self, flat: usize, ord: usize) -> Option<Placement> {
+        self.clone_frame(flat, ord).as_ref().and_then(placement_of)
+    }
+
+    /// Move picture `ord` of paragraph `flat` to `to`: its anchor character
+    /// goes there (the picture moves with the text it is anchored to). A
+    /// float or wrapped picture put in a table or list keeps to the line.
+    /// One undo step. Positions in the paragraph the picture is in are those
+    /// before it moved.
+    pub fn move_picture(&mut self, flat: usize, ord: usize, to: Pos, now: f64) -> Outcome {
+        let Some((pid, _)) = self.body_at(flat) else {
+            return self.refuse(super::LOCKED);
+        };
+        let Some((pos, mut frame)) = self.picture_object(&pid, ord) else {
+            return self.refuse("no such picture");
+        };
+        let Some((tid, tmap)) = self.body_at(to.0) else {
+            return self.refuse(super::LOCKED);
+        };
+        let to_off = to.1.min(self.para_len(to.0));
+        let target = tmap.to_pos(to_off, true, Snap::After);
+        if tid == pid && (target == pos || target == pos + 1) {
+            return self.refuse("nothing changed");
+        }
+        if !self.floats_allowed(to.0)
+            && let Some(p) = placement_of(&frame)
+            && p != Placement::Inline
+        {
+            let (room, w) = (self.picture_room(to.0).0, 0.0);
+            self.place_frame(&mut frame, Placement::Inline, (room, w));
+        }
+        frame.meta.dirty = true;
+        let json = codec::object_json(&Inline::Frame(frame));
+        let at = self.caret;
+        self.begin(Kind::Structure, at, now);
+        // Insert first, so the old position stays valid while it is used.
+        if !self.crdt.insert_text(&tid, target, &OBJ.to_string()) {
+            self.end_group();
+            return self.refuse("the document refused the picture");
+        }
+        self.textify(&tid);
+        let old = if tid == pid && target <= pos {
+            pos + 1
+        } else {
+            pos
+        };
+        self.crdt.delete_text(&pid, old, 1);
+        self.textify(&pid);
+        // Where the character is now.
+        let at_new = if tid == pid && target > pos {
+            target - 1
+        } else {
+            target
+        };
+        if let Some(lp) = self.crdt.para(&tid) {
+            let keys: std::collections::BTreeSet<String> = lp
+                .runs
+                .iter()
+                .flat_map(|r| r.marks.keys().cloned())
+                .filter(|k| k != "obj")
+                .collect();
+            for k in keys {
+                self.crdt.mark(&tid, at_new, at_new + 1, &k, None);
+            }
+            self.crdt.mark(&tid, at_new, at_new + 1, "obj", Some(&json));
+        }
+        self.crdt.commit();
+        self.rederive(flat);
+        if tid != pid {
+            self.rederive(to.0);
+        }
+        let caret = (to.0, self.map(to.0).to_offset(at_new + 1));
+        let hint = if tid == pid {
+            EditHint::Para(flat)
+        } else {
+            EditHint::Full
+        };
+        self.finish(hint, false, caret)
+    }
+
+    /// Move a floating picture (the wrap modes) by `dx`, `dy` points from
+    /// where it is: its offset from the anchor. One undo step. Floats and
+    /// pictures in the line have no offset.
+    pub fn nudge_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        dx: f32,
+        dy: f32,
+        now: f64,
+    ) -> Outcome {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return self.refuse("not a distance");
+        }
+        let pt = |a: Option<&str>| {
+            a.and_then(|v| v.strip_suffix("cm"))
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(0.0, |cm| cm / 2.54 * 72.0)
+        };
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        self.rewrite_picture(flat, ord, now, |f| {
+            if f.attrs.get("skriv:wrap").is_none() {
+                return false;
+            }
+            let x = pt(f.attrs.get("svg:x")) + dx;
+            let y = pt(f.attrs.get("svg:y")) + dy;
+            f.attrs.set("svg:x", cm(x));
+            f.attrs.set("svg:y", cm(y));
+            true
+        })
+    }
+
+    /// What is cut off picture `ord` of paragraph `flat` now, as fractions of
+    /// the picture (top, right, bottom, left); none if nothing is.
+    pub fn picture_crop(&self, flat: usize, ord: usize) -> Option<[f32; 4]> {
+        let pid = self.pid_of(flat)?;
+        let im = self
+            .pages()
+            .pages
+            .iter()
+            .flat_map(|p| p.images.iter())
+            .find(|i| i.id == pid && i.ord == ord)?;
+        self.clip_fractions(&im.href, im.look.clip)
+    }
+
+    /// Trim picture `ord` of paragraph `flat` to `crop` (top, right, bottom,
+    /// left, as fractions of the whole picture). The picture keeps its scale:
+    /// the frame shrinks (or grows back) by what the visible part does, and a
+    /// frame with an offset from its anchor keeps the picture's untrimmed
+    /// part where it was. One undo step.
+    pub fn crop_picture(&mut self, flat: usize, ord: usize, crop: [f32; 4], now: f64) -> Outcome {
+        if Self::is_box_ord(ord) {
+            return self.refuse("a text box can't be cropped");
+        }
+        if crop.iter().any(|v| !v.is_finite()) {
+            return self.refuse("not a crop");
+        }
+        let c = crop.map(|v| v.clamp(0.0, 0.9));
+        if c[0] + c[2] > 0.9 || c[1] + c[3] > 0.9 {
+            return self.refuse("not a crop");
+        }
+        let cur = self.picture_crop(flat, ord).unwrap_or([0.0; 4]);
+        if cur.iter().zip(&c).all(|(a, b)| (a - b).abs() < 1e-4) {
+            return self.refuse("nothing changed");
+        }
+        self.rewrite_picture(flat, ord, now, |f| {
+            let len = |a: &str| f.attrs.get(a).and_then(skriv_layout::from_model::length);
+            let (Some(w), Some(h)) = (len("svg:width"), len("svg:height")) else {
+                return false;
+            };
+            let (ow, oh) = (1.0 - cur[1] - cur[3], 1.0 - cur[0] - cur[2]);
+            let (nw, nh) = (1.0 - c[1] - c[3], 1.0 - c[0] - c[2]);
+            let (new_w, new_h) = ((w * nw / ow).max(4.0), (h * nh / oh).max(4.0));
+            let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+            let turned = frame_rotation(f) != 0.0;
+            let mut shifted = Vec::new();
+            if !turned {
+                // The left and top edges move with what is trimmed there.
+                for (attr, now, was, size, vis) in [
+                    ("svg:x", c[3], cur[3], w, ow),
+                    ("svg:y", c[0], cur[0], h, oh),
+                ] {
+                    if let Some(v) = len(attr) {
+                        shifted.push((attr, cm(v + size * (now - was) / vis)));
+                    }
+                }
+            }
+            for (attr, v) in shifted {
+                f.attrs.set(attr, v);
+            }
+            f.attrs.set("svg:width", cm(new_w));
+            f.attrs.set("svg:height", cm(new_h));
+            f.attrs
+                .0
+                .retain(|a| !matches!(a.name.as_str(), "style:rel-width" | "style:rel-height"));
+            let v = c.map(|x| trim_float(f64::from(x)));
+            f.attrs
+                .set("skriv:crop", format!("{} {} {} {}", v[0], v[1], v[2], v[3]));
+            true
+        })
+    }
+
+    /// Take the crop off picture `ord` of paragraph `flat`: the frame grows
+    /// back to the whole picture at the scale it has. One undo step.
+    pub fn reset_crop(&mut self, flat: usize, ord: usize, now: f64) -> Outcome {
+        self.crop_picture(flat, ord, [0.0; 4], now)
+    }
+
+    /// Turn picture `ord` of paragraph `flat` to `deg` degrees clockwise (0 to
+    /// 360; any number is taken modulo that). One undo step.
+    pub fn rotate_picture(&mut self, flat: usize, ord: usize, deg: f32, now: f64) -> Outcome {
+        if Self::is_box_ord(ord) {
+            return self.refuse("a text box can't be turned");
+        }
+        if !deg.is_finite() {
+            return self.refuse("not an angle");
+        }
+        let mut d = (f64::from(deg) * 1000.0).round() / 1000.0;
+        d = d.rem_euclid(360.0);
+        self.rewrite_picture(flat, ord, now, |f| {
+            if (f64::from(frame_rotation(f)) - d).abs() < 0.0005
+                || d == 0.0 && frame_rotation(f) == 0.0
+            {
+                return false;
+            }
+            if d == 0.0 && f.attrs.get("draw:transform").is_none() {
+                f.attrs.remove("skriv:rotate");
+            } else {
+                f.attrs.set("skriv:rotate", trim_float(d));
+            }
+            true
+        })
+    }
+
+    /// Turn picture `ord` of paragraph `flat` by `delta` degrees clockwise
+    /// ("Rotér 90° til højre" is 90, "til venstre" -90). One undo step.
+    pub fn rotate_picture_by(&mut self, flat: usize, ord: usize, delta: f32, now: f64) -> Outcome {
+        let Some(f) = self.clone_frame(flat, ord) else {
+            return self.refuse("no such picture");
+        };
+        self.rotate_picture(flat, ord, frame_rotation(&f) + delta, now)
+    }
+
+    /// How far picture `ord` of paragraph `flat` is turned, degrees clockwise.
+    pub fn picture_rotation(&self, flat: usize, ord: usize) -> f32 {
+        self.clone_frame(flat, ord)
+            .map_or(0.0, |f| frame_rotation(&f))
+    }
+
+    fn pid_of(&self, flat: usize) -> Option<String> {
+        self.body_at(flat).map(|(pid, _)| pid)
+    }
+
+    fn clone_frame(&self, flat: usize, ord: usize) -> Option<Frame> {
+        let (pid, _) = self.body_at(flat)?;
+        self.picture_object(&pid, ord).map(|(_, f)| f)
+    }
+
+    /// Like `rewrite_picture`, with the editor lent to the change.
+    fn rewrite_picture_ref(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        now: f64,
+        change: impl FnOnce(&Self, &mut Frame) -> bool,
+    ) -> Outcome {
+        let Some((pid, _)) = self.body_at(flat) else {
+            return self.refuse(super::LOCKED);
+        };
+        let Some((_, mut frame)) = self.picture_object(&pid, ord) else {
+            return self.refuse("no such picture");
+        };
+        let copy = {
+            let mut tmp = frame.clone();
+            if !change(self, &mut tmp) {
+                return self.refuse("nothing changed");
+            }
+            tmp
+        };
+        frame = copy;
+        self.rewrite_picture(flat, ord, now, move |f| {
+            *f = frame;
+            true
+        })
+    }
+}
+
+/// The graphic properties of the ODF form of a placement, with the name of
+/// the automatic style that holds them, for a frame anchored to `anchor`
+/// (`paragraph`, `char` or `page`).
+fn graphic_style(name: &str, props: &[(&str, &str)]) -> StyleEntry {
+    let mut attrs = skriv_model::Attrs::default();
+    attrs.set("style:name", name);
+    attrs.set("style:family", "graphic");
+    let mut gp = skriv_model::Attrs::default();
+    for (k, v) in props {
+        gp.set(k, *v);
+    }
+    StyleEntry::Style(Style {
+        meta: NodeMeta::new(),
+        default: false,
+        attrs,
+        children: vec![StyleChild::Props(PropertySet {
+            meta: NodeMeta::new(),
+            name: "style:graphic-properties".into(),
+            attrs: gp,
+            children: Vec::new(),
+        })],
+    })
+}
+
+impl Editor {
+    /// The standard ODF form of every placement skriv holds as its own
+    /// attributes (`skriv:float`, `skriv:wrap`), written into the exported
+    /// model before saving: the anchor, an automatic graphic style
+    /// (`skrFloatHere` and so on: one for each kind, shared) and for a float
+    /// the place the layout gave it. The intent stays in the `skriv:`
+    /// attributes. A frame that already says all of it is left alone, so
+    /// saving a file again changes nothing. Returns whether styles were added.
+    pub(crate) fn resolve_frames(&self, doc: &mut Document) -> bool {
+        // Where the layout put each picture: (paragraph ID, ord) → page, edge.
+        let mut seen: std::collections::HashMap<(String, usize), (usize, Option<FloatEdge>)> =
+            std::collections::HashMap::new();
+        for (pg, page) in self.pages().pages.iter().enumerate() {
+            for im in &page.images {
+                let PlacedImage { id, ord, float, .. } = im;
+                seen.insert((id.clone(), *ord), (pg, float.map(|f| f.edge)));
+            }
+        }
+        let nat = |href: &str| self.natural_size(href);
+        let wanted = {
+            let Document { body, styles, .. } = &mut *doc;
+            let mut cx = Resolve {
+                seen: &seen,
+                wanted: Vec::new(),
+                nat: &nat,
+                styles,
+            };
+            for b in body.iter_mut() {
+                resolve_block(b, &mut cx);
+            }
+            cx.wanted
+        };
+        // A picture anchored twice (two co-editors moved it at once) is
+        // saved once: the first anchor in document order.
+        let mut keys = std::collections::HashSet::new();
+        for b in &mut doc.body {
+            drop_duplicate_frames(b, &mut keys);
+        }
+        let mut added = false;
+        for e in wanted {
+            let StyleEntry::Style(s) = &e else { continue };
+            let name = s.name().unwrap_or("");
+            if doc.styles.find("graphic", name).is_none() {
+                doc.styles.content_automatic.push(e);
+                added = true;
+            }
+        }
+        added
+    }
+}
+
+type Seen = std::collections::HashMap<(String, usize), (usize, Option<FloatEdge>)>;
+
+/// What `resolve_frames` carries down the document.
+struct Resolve<'a> {
+    seen: &'a Seen,
+    wanted: Vec<StyleEntry>,
+    /// A picture's natural size in points.
+    nat: &'a dyn Fn(&str) -> Option<(f32, f32)>,
+    styles: &'a skriv_model::Styles,
+}
+
+fn resolve_block(b: &mut MBlock, cx: &mut Resolve) {
+    match b {
+        MBlock::Paragraph(p) => {
+            let id = p.meta.id.0.clone();
+            let (mut ord, mut boxes) = (0usize, 0usize);
+            for i in &mut p.content {
+                let Inline::Frame(f) = i else { continue };
+                let is_pic = f.children.iter().any(|c| matches!(c, FrameChild::Image(_)));
+                let is_box = !is_pic && f.live_box().is_some();
+                if !is_pic && !is_box {
+                    continue;
+                }
+                let this = if is_box {
+                    boxes += 1;
+                    BOX_ORD + boxes - 1
+                } else {
+                    ord += 1;
+                    ord - 1
+                };
+                let at = cx.seen.get(&(id.clone(), this)).copied();
+                let before = f.attrs.clone();
+                resolve_frame(f, at, cx);
+                if f.attrs != before {
+                    f.meta.dirty = true;
+                }
+            }
+        }
+        MBlock::List(l) => {
+            for c in &mut l.children {
+                if let ListChild::Item(i) = c {
+                    for b in &mut i.blocks {
+                        resolve_block(b, cx);
+                    }
+                }
+            }
+        }
+        MBlock::Section(s) => {
+            for b in &mut s.blocks {
+                resolve_block(b, cx);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The attributes `skriv:crop` holds: top, right, bottom, left, as fractions.
+pub(crate) fn crop_of(f: &Frame) -> Option<[f32; 4]> {
+    let v: Vec<f32> = f
+        .attrs
+        .get("skriv:crop")?
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    <[f32; 4]>::try_from(v).ok()
+}
+
+/// A style name without the `Clip<8 hex digits>` that crops add.
+fn without_clip(name: &str) -> &str {
+    match name.rfind("Clip") {
+        Some(i) if name.len() == i + 12 && name[i + 4..].chars().all(|c| c.is_ascii_hexdigit()) => {
+            &name[..i]
+        }
+        _ => name,
+    }
+}
+
+/// `fo:clip` for lengths in points: what LibreOffice reads and writes.
+fn clip_value(pt: [f32; 4]) -> String {
+    let cm = |v: f32| format!("{:.3}cm", f64::from(v) / 72.0 * 2.54);
+    format!(
+        "rect({}, {}, {}, {})",
+        cm(pt[0]),
+        cm(pt[1]),
+        cm(pt[2]),
+        cm(pt[3])
+    )
+}
+
+/// ODF's form of a rotation about the frame's centre, as LibreOffice writes
+/// it: `translate (-cx -cy) rotate (a) translate (cx cy)`, `a` in radians
+/// counter-clockwise, 0 to 2 pi.
+fn transform_value(deg_cw: f32, x: f32, y: f32, w: f32, h: f32) -> String {
+    let cm = |v: f32| format!("{:.4}cm", f64::from(v) / 72.0 * 2.54);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let ccw = (360.0 - deg_cw).rem_euclid(360.0);
+    format!(
+        "translate (-{} -{}) rotate ({}) translate ({} {})",
+        cm(cx),
+        cm(cy),
+        trim_float(f64::from(ccw).to_radians()),
+        cm(cx),
+        cm(cy)
+    )
+}
+
+fn trim_float(v: f64) -> String {
+    let s = format!("{v:.12}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() { "0".into() } else { s.into() }
+}
+
+fn fnv(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+fn graphic_props_mut(e: &mut StyleEntry) -> Option<&mut skriv_model::Attrs> {
+    let StyleEntry::Style(s) = e else { return None };
+    s.children.iter_mut().find_map(|c| match c {
+        StyleChild::Props(p) if p.name == "style:graphic-properties" => Some(&mut p.attrs),
+        _ => None,
+    })
+}
+
+/// The ODF form of one picture frame: its placement (anchor and automatic
+/// style), crop (`fo:clip` in the style, one per distinct crop) and rotation
+/// (`draw:transform`). Whatever skriv holds as `skriv:` attributes is
+/// written; a frame that has none and is a file's own is left as it was.
+fn resolve_frame(f: &mut Frame, at: Option<(usize, Option<FloatEdge>)>, cx: &mut Resolve) {
+    let rot = frame_rotation(f);
+    let turned = f.attrs.get("skriv:rotate").is_some();
+    let (w, h) = f.size();
+    let len = |v: Option<&str>| v.and_then(skriv_layout::from_model::length).unwrap_or(0.0);
+    let (w, h) = (len(w), len(h));
+    // The style the frame will have: the placement's, or the file's own.
+    let mut style: Option<(String, StyleEntry)> = None;
+    let mut pl = placement_of(f).filter(|p| *p != Placement::Inline);
+    if f.attrs.get("text:anchor-type") == Some("as-char") {
+        pl = None;
+    }
+    if let Some(pl) = pl {
+        let (name, anchor, page, mut props) = standard_form(pl, at);
+        f.attrs.set("text:anchor-type", anchor);
+        match page {
+            Some(n) => f.attrs.set("text:anchor-page-number", n.to_string()),
+            None => {
+                f.attrs.remove("text:anchor-page-number");
+            }
+        }
+        // A turned float: LibreOffice puts the unturned frame where the style says
+        // and turns it about its centre, so the turned box would stick out above;
+        // the frame is put (h' - h) / 2 lower so the box starts where skriv's does.
+        let turned_float = rot != 0.0
+            && matches!(pl, Placement::Ht | Placement::Hb)
+            && at.and_then(|a| a.1) != Some(FloatEdge::Bottom);
+        if turned_float {
+            let (_, bh) = skriv_layout::input::Look::bounds(rot, w, h);
+            for p in &mut props {
+                if p.0 == "style:vertical-pos" {
+                    p.1 = "from-top";
+                }
+            }
+            f.attrs.set(
+                "svg:y",
+                format!("{:.3}cm", f64::from((bh - h) / 2.0) / 72.0 * 2.54),
+            );
+        }
+        style = Some(if f.live_box().is_some() {
+            // A text box keeps its outline, padding and fill: the placement's
+            // properties and the box's own, in one style.
+            let own = f
+                .attrs
+                .get("draw:style-name")
+                .and_then(|n| cx.styles.find("graphic", n))
+                .and_then(|(s, _)| {
+                    s.children.iter().find_map(|c| match c {
+                        StyleChild::Props(p) if p.name == "style:graphic-properties" => {
+                            Some(p.attrs.clone())
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or_default();
+            let mut all: Vec<(String, String)> = props
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let mut mine = Vec::new();
+            for a in own.iter() {
+                if !PLACEMENT_KEYS.contains(&a.name.as_str()) {
+                    mine.push(format!("{}={}", a.name, a.value));
+                    all.push((a.name.clone(), a.value.clone()));
+                }
+            }
+            mine.sort();
+            let composite = format!("{name}Box{:08x}", fnv(&mine.join(";")));
+            let refs: Vec<(&str, &str)> =
+                all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            // LibreOffice reads a frame as a text frame (fields and pictures
+            // inside it work) only when its style descends from "Frame";
+            // without it the box becomes a drawing shape with plain text.
+            let mut entry = graphic_style(&composite, &refs);
+            if let StyleEntry::Style(s) = &mut entry {
+                s.attrs.set("style:parent-style-name", "Frame");
+            }
+            (composite.clone(), entry)
+        } else {
+            (name.to_owned(), graphic_style(name, &props))
+        });
+    } else if let Some(n) = f.attrs.get("draw:style-name") {
+        let base = without_clip(n);
+        if let Some((s, _)) = cx.styles.find("graphic", base) {
+            style = Some((base.to_owned(), StyleEntry::Style(s.clone())));
+        }
+    }
+    // Crop.
+    if let Some(c) = crop_of(f)
+        && let Some(href) = frame_href(f).map(str::to_owned)
+        && let Some((nw, nh)) = (cx.nat)(&href)
+    {
+        let has_clip = |e: &mut StyleEntry| {
+            graphic_props_mut(e)
+                .and_then(|a| a.get("fo:clip").map(str::to_owned))
+                .is_some_and(|v| v.chars().any(|c| c.is_ascii_digit() && c != '0'))
+        };
+        let nonzero = c.iter().any(|v| *v > 1e-6);
+        let (name, mut entry) = style
+            .take()
+            .unwrap_or_else(|| (String::new(), graphic_style("", &[])));
+        if nonzero || has_clip(&mut entry) {
+            let value = clip_value([c[0] * nh, c[1] * nw, c[2] * nh, c[3] * nw]);
+            let base = if name.is_empty() {
+                "skr".to_owned()
+            } else {
+                name
+            };
+            let name = format!("{base}Clip{:08x}", fnv(&value));
+            if let StyleEntry::Style(s) = &mut entry {
+                s.attrs.set("style:name", name.as_str());
+                if graphic_props_mut(&mut StyleEntry::Style(s.clone())).is_none() {
+                    s.children.push(StyleChild::Props(PropertySet {
+                        meta: NodeMeta::new(),
+                        name: "style:graphic-properties".into(),
+                        attrs: skriv_model::Attrs::default(),
+                        children: Vec::new(),
+                    }));
+                }
+            }
+            if let Some(a) = graphic_props_mut(&mut entry) {
+                a.set("fo:clip", value);
+            }
+            style = Some((name, entry));
+        } else {
+            style = Some((name, entry)).filter(|(n, _)| !n.is_empty());
+        }
+    }
+    if let Some((name, entry)) = style {
+        f.attrs.set("draw:style-name", name.as_str());
+        cx.wanted.push(entry);
+    }
+    // Rotation.
+    if turned {
+        if rot == 0.0 {
+            f.attrs.remove("draw:transform");
+        } else {
+            let (x, y) = (len(f.attrs.get("svg:x")), len(f.attrs.get("svg:y")));
+            f.attrs
+                .set("draw:transform", transform_value(rot, x, y, w, h));
+        }
+    }
+}
+
+/// The graphic properties a placement sets itself (the rest of a text box's
+/// style is its own: outline, padding, fill).
+const PLACEMENT_KEYS: &[&str] = &[
+    "style:wrap",
+    "style:run-through",
+    "style:vertical-pos",
+    "style:vertical-rel",
+    "style:horizontal-pos",
+    "style:horizontal-rel",
+    "fo:margin-top",
+    "fo:margin-bottom",
+    "fo:margin-left",
+    "fo:margin-right",
+];
+
+/// The ODF form of a placement: style name, anchor type, anchor page number
+/// (1-based; a frame fixed to a page) and graphic properties, given where
+/// the layout put the picture (its page and, for a float, how it resolved).
+fn standard_form(
+    pl: Placement,
+    at: Option<(usize, Option<FloatEdge>)>,
+) -> (
+    &'static str,
+    &'static str,
+    Option<usize>,
+    Vec<(&'static str, &'static str)>,
+) {
+    let page_no = at.map(|(p, _)| p + 1);
+    let centred = |vpos: &'static str, vrel: &'static str| {
+        vec![
+            ("style:wrap", "none"),
+            ("style:vertical-pos", vpos),
+            ("style:vertical-rel", vrel),
+            ("style:horizontal-pos", "center"),
+            ("style:horizontal-rel", "page-content"),
+        ]
+    };
+    match pl {
+        Placement::Inline => unreachable!("an inline picture has no graphic style"),
+        Placement::Ht | Placement::Hb => match at.and_then(|a| a.1) {
+            Some(FloatEdge::Top) => (
+                "skrFloatTop",
+                "page",
+                page_no,
+                centred("top", "page-content"),
+            ),
+            Some(FloatEdge::Bottom) => (
+                "skrFloatBottom",
+                "page",
+                page_no,
+                centred("bottom", "page-content"),
+            ),
+            _ => (
+                "skrFloatHere",
+                "paragraph",
+                None,
+                centred("top", "paragraph"),
+            ),
+        },
+        Placement::Square(an)
+        | Placement::TopBottom(an)
+        | Placement::Behind(an)
+        | Placement::Front(an) => {
+            let (anchor, rel, page, tag) = match an {
+                Anchor::Char => ("char", "paragraph", None, "Char"),
+                Anchor::Para => ("paragraph", "paragraph", None, "Para"),
+                Anchor::Page => ("page", "page", page_no, "Page"),
+            };
+            let (kind, wrap, run): (&str, &str, Option<&str>) = match pl {
+                Placement::Square(_) => ("Square", "parallel", None),
+                Placement::TopBottom(_) => ("TopBottom", "none", None),
+                Placement::Behind(_) => ("Behind", "run-through", Some("background")),
+                _ => ("Front", "run-through", Some("foreground")),
+            };
+            let name: &'static str = match (kind, tag) {
+                ("Square", "Char") => "skrSquareChar",
+                ("Square", "Para") => "skrSquarePara",
+                ("Square", _) => "skrSquarePage",
+                ("TopBottom", "Char") => "skrTopBottomChar",
+                ("TopBottom", "Para") => "skrTopBottomPara",
+                ("TopBottom", _) => "skrTopBottomPage",
+                ("Behind", "Char") => "skrBehindChar",
+                ("Behind", "Para") => "skrBehindPara",
+                ("Behind", _) => "skrBehindPage",
+                ("Front", "Char") => "skrFrontChar",
+                ("Front", "Para") => "skrFrontPara",
+                _ => "skrFrontPage",
+            };
+            let mut props = vec![
+                ("style:wrap", wrap),
+                ("style:horizontal-pos", "from-left"),
+                ("style:horizontal-rel", rel),
+                ("style:vertical-pos", "from-top"),
+                ("style:vertical-rel", rel),
+            ];
+            if let Some(r) = run {
+                props.push(("style:run-through", r));
+            }
+            if kind == "Square" {
+                // Measured: LibreOffice puts a frame at its offset whatever its
+                // top margin, so skriv's wrap frames keep none above and below.
+                props.push(("fo:margin-top", "0cm"));
+                props.push(("fo:margin-bottom", "0cm"));
+                props.push(("fo:margin-left", "0.300cm"));
+                props.push(("fo:margin-right", "0.300cm"));
+            }
+            (name, anchor, page, props)
+        }
+    }
+}
+
+/// The part a picture frame shows.
+pub(crate) fn frame_href(f: &Frame) -> Option<&str> {
+    f.children.iter().find_map(|c| match c {
+        FrameChild::Image(i) => i.href(),
+        _ => None,
+    })
+}
+
+/// What a picture is called in the plain-text flavour of the clipboard
+/// (`%fig{...}`): its alternative text, else the name of its frame, on one
+/// line and without braces.
+pub(crate) fn picture_label(f: &Frame) -> String {
+    let raw = f
+        .alt_text()
+        .filter(|a| !a.trim().is_empty())
+        .or_else(|| f.attrs.get("draw:name"))
+        .unwrap_or("Billede");
+    let clean: String = raw
+        .chars()
+        .map(|c| match c {
+            '{' => '(',
+            '}' => ')',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    clean.trim().to_owned()
+}
+
+/// What names a picture frame across the document: its `skriv:id`, or (a
+/// picture of a file) its part and name. As `skriv_layout::input::Img::key`.
+pub(crate) fn frame_key(f: &Frame) -> Option<String> {
+    let href = f.children.iter().find_map(|c| match c {
+        FrameChild::Image(i) => i.href(),
+        _ => None,
+    })?;
+    Some(match f.attrs.get("skriv:id") {
+        Some(id) => id.to_owned(),
+        None => format!(
+            "{}|{}",
+            href.strip_prefix("./").unwrap_or(href),
+            f.attrs.get("draw:name").unwrap_or("")
+        ),
+    })
+}
+
+fn drop_duplicate_frames(b: &mut MBlock, seen: &mut std::collections::HashSet<String>) {
+    match b {
+        MBlock::Paragraph(p) => p.content.retain(|i| match i {
+            Inline::Frame(f) => frame_key(f).is_none_or(|k| seen.insert(k)),
+            _ => true,
+        }),
+        MBlock::List(l) => {
+            for c in &mut l.children {
+                if let ListChild::Item(i) = c {
+                    for b in &mut i.blocks {
+                        drop_duplicate_frames(b, seen);
+                    }
+                }
+            }
+        }
+        MBlock::Section(s) => {
+            for b in &mut s.blocks {
+                drop_duplicate_frames(b, seen);
+            }
+        }
+        _ => {}
     }
 }

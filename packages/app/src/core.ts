@@ -7,8 +7,9 @@
 // Edits go to the core; their outcome says which pages to read again.
 // From Spike 2's view B (`prototypes/view/web/src/shared/engine.ts`).
 
-import init, { Session } from '@skriv/core'
+import init, { Session, set_clock } from '@skriv/core'
 import type { Block } from './clipboard'
+import { configureDocx, isDocx, loadDocx } from './docx'
 import { setPages } from './geometry'
 
 /** Types a picture's object URL may have (see `Doc.imageUrl`). */
@@ -25,7 +26,8 @@ const IMAGE_TYPES = new Set([
  * A run on a line: x, width, text, start offset, font, size, bold, italic,
  * the width added to each space (justified lines), all in points, then
  * underline, the colour (`#rrggbb`, null: automatic), strikethrough and the
- * background colour (`#rrggbb`, null: none).
+ * background colour (`#rrggbb`, null: none), and how far the run is raised
+ * (negative: lowered, in points; its size is already the smaller one).
  */
 export type Run = [
   number,
@@ -41,6 +43,9 @@ export type Run = [
   string | null,
   boolean,
   string | null,
+  number,
+  /** A tab with a leader: the character that fills it (`.`, `-` or `_`). */
+  (string | null)?,
 ]
 
 export interface Line {
@@ -75,6 +80,67 @@ export interface PageImage {
   h: number
   href: string
   alt: string
+  /** Its anchor is a character of the text, shown as a chip (a float or a wrapped picture). */
+  c?: boolean
+  /** Drawn over the text ("Foran tekst"). */
+  f?: boolean
+  /** Turned this many degrees clockwise: x, y, w, h are the box of the turned picture. */
+  r?: number
+  /** The picture's own size when turned (it is drawn at the centre of the box). */
+  pw?: number
+  ph?: number
+  /** What is cut off, as fractions of the picture: top, right, bottom, left. */
+  cl?: Crop
+  /** A text box or a shape: its kind, fill, outline colour and width, padding. */
+  bx?: {
+    k: 'rect' | 'round' | 'ellipse' | 'line' | 'line-up' | 'ph'
+    f: string | null
+    s: string | null
+    w: number
+    pad: [number, number, number, number]
+    /** A live text box: its text is edited in place (its paragraphs are in the flat index). */
+    l?: boolean
+    /** A captioned picture: the picture is the top `h` points of the frame (the foot when `above`). */
+    pic?: { h: number; above: boolean }
+  }
+  /** The lines of a text box's text, from its top left corner. */
+  in?: Line[]
+}
+
+/** A target of a cross-reference, as the picker lists it. */
+export interface XrefTarget {
+  key: string
+  group: 'figures' | 'tables' | 'headings' | 'notes'
+  /** "Figur 3" for a caption, the heading's number, the note's number. */
+  label: string
+  number: string
+  text: string
+  level: number
+}
+
+/** How a reference shows its target (the core's names). */
+export type XrefFormat = 'category-and-value' | 'value' | 'page' | 'direction' | 'text' | 'number'
+
+/** What is cut off a picture's edges: top, right, bottom, left, as fractions. */
+export type Crop = [number, number, number, number]
+
+/** How a picture is placed: the menu's choices (the core's names). */
+export type PictureMode = 'inline' | 'ht' | 'hb' | 'square' | 'topbottom' | 'behind' | 'front'
+export type PictureAnchor = 'char' | 'para' | 'page'
+export interface PicturePlacement {
+  mode: PictureMode
+  anchor: string
+}
+
+/** A picture on the clipboard: its frame and bytes (base64), as the core gives them. */
+export interface ClipPicture {
+  frame: string
+  bytes: string
+  label: string
+  mime: string
+  /** A text box: its paragraphs' text, and the box it was copied from. */
+  texts?: string[]
+  src?: string
 }
 
 /** A border of a table cell: width in points, `#rrggbb`, ODF's line style. */
@@ -107,6 +173,27 @@ export interface Furniture {
   cells: CellBox[]
   /** Notes only: the short rule above the first footnote, in points. */
   rule?: { x: number; y: number; w: number; h: number } | null
+}
+
+/** A header or footer paragraph on a page: `[page, id, text]` (`hf:h…` header, `hf:f…` footer). */
+export type FurnitureText = [number, string, string]
+
+/** One page style's page setup, in centimetres (see `skriv_editor::PageSetup`). */
+export interface PageSetup {
+  style: string
+  name: string
+  whole: boolean
+  width: number
+  height: number
+  landscape: boolean
+  top: number
+  bottom: number
+  left: number
+  right: number
+  header: boolean
+  footer: boolean
+  first_different: boolean
+  locked: boolean
 }
 
 export interface ParaInfo {
@@ -212,6 +299,8 @@ export interface Pending {
   /** `#rrggbb`; null: automatic. */
   color?: string | null
   strike?: boolean
+  superscript?: boolean
+  subscript?: boolean
   /** `#rrggbb`; null: no background. */
   background?: string | null
   /** A font's name; null: the style's font. */
@@ -233,6 +322,8 @@ export interface CharValues {
   mixed_color: boolean
   direct_color: boolean
   strike: boolean
+  superscript: boolean
+  subscript: boolean
   /** `#rrggbb`; null is none (or several: see `mixed_background`). */
   background: string | null
   mixed_background: boolean
@@ -246,6 +337,60 @@ export interface CharValues {
 
 export type Align = 'start' | 'center' | 'end' | 'justify'
 
+/** Line spacing: `percent` (100 is single), or `exact` / `atleast` in points. */
+export interface LineSpec {
+  kind: 'percent' | 'exact' | 'atleast'
+  value: number
+}
+
+export type TabKind = 'left' | 'center' | 'right' | 'decimal'
+
+/** A paragraph's layout as the paragraph dialog shows it (lengths in cm). */
+export interface ParaValues {
+  line_kind: LineSpec['kind']
+  line_value: number
+  left: number
+  right: number
+  first: number
+  before: number
+  after: number
+  tabs: { pos: number; kind: TabKind }[]
+  keep_next: boolean
+  keep_together: boolean
+  page_break: boolean
+  list: boolean
+}
+
+/**
+ * A change to paragraph layout: what is left out stays, `null` goes back to
+ * the style's value. Lengths in cm.
+ */
+export interface ParaChange {
+  left?: number | null
+  right?: number | null
+  first?: number | null
+  before?: number | null
+  after?: number | null
+  line?: LineSpec | null
+  keep_next?: boolean | null
+  keep_together?: boolean | null
+  page_break?: boolean | null
+  /** Every tab stop the paragraphs get (none: no tab stops). */
+  tabs?: { pos: number; kind: TabKind }[] | null
+}
+
+/** What is chosen for text: `da`, `en`, `zxx` (no proofing) or `auto` (take the direct language off). */
+export type LangChoice = 'da' | 'en' | 'zxx' | 'auto'
+
+/** The language at a caret or over a selection. */
+export interface LangValue {
+  /** `da`, `en`, `zxx`, another language's code, or null: not set (Danish and English are proofed together). */
+  lang: string | null
+  mixed: boolean
+  /** Set on the text or paragraph itself, not by a style. */
+  direct: boolean
+}
+
 export interface Outcome {
   ok: boolean
   error?: string
@@ -254,6 +399,43 @@ export interface Outcome {
   structural: boolean
   caret: Pos
 }
+
+/** The link at a caret: its address and text, and where it sits in the paragraph (characters). */
+export interface LinkInfo {
+  href: string
+  text: string
+  from: number
+  to: number
+  /** A `#bookmark` of the document. */
+  internal: boolean
+  /** May be opened in a new tab: http, https or mailto. */
+  safe: boolean
+}
+
+/** What the core says about an address someone typed: the one to store, or why not. */
+/** One of the date and time formats of Indsæt › Dato og klokkeslæt, shown as the clock has it. */
+export interface DateFormat {
+  id: string
+  kind: 'date' | 'time'
+  sample: string
+}
+
+/**
+ * Tell the core the time automatic date and time fields show (the local
+ * time). Called before a document is opened and before it is printed.
+ */
+export function setClock(d: Date = new Date()): void {
+  set_clock(
+    d.getFullYear(),
+    d.getMonth() + 1,
+    d.getDate(),
+    d.getHours(),
+    d.getMinutes(),
+    d.getSeconds(),
+  )
+}
+
+export type LinkCheck = { href: string } | { error: 'empty' | 'space' | 'scheme' }
 
 /** What replacing many ranges did: the outcome, and how many were replaced and left alone. */
 export interface ReplaceOutcome extends Outcome {
@@ -292,7 +474,22 @@ export class Fonts {
   /** The document was laid out again because a face it needed arrived late. */
   onRelayout: () => void = () => {}
 
-  constructor(private readonly session: Session) {}
+  /** The faces this instance put in the page, taken out again by `dispose`. */
+  private faces: FontFace[] = []
+  private disposed = false
+
+  /** `base`: the URL the `fonts/` folder is under (ends with a slash). */
+  constructor(
+    private readonly session: Session,
+    private readonly base: string,
+  ) {}
+
+  /** Take the faces out of the page: they were added to `document.fonts`, which is the host's too. */
+  dispose(): void {
+    this.disposed = true
+    for (const f of this.faces) document.fonts.delete(f)
+    this.faces = []
+  }
 
   /** Every face is in. */
   get complete(): boolean {
@@ -311,12 +508,17 @@ export class Fonts {
       const face = FONTS.find((f) => f[0] === file)
       if (!face) return Promise.reject(new Error(`unknown font ${file}`))
       p = (async () => {
-        const r = await fetch(`${import.meta.env.BASE_URL}fonts/${file}`)
+        const r = await fetch(`${this.base}fonts/${file}`)
         if (!r.ok) throw new Error(`font ${file}: ${r.status}`)
         const buf = await r.arrayBuffer()
+        // Destroyed while it was coming: the session is gone with it.
+        if (this.disposed) return
         if (this.session.add_face(file, new Uint8Array(buf))) this.onRelayout()
         const f = new FontFace(face[1], buf, { weight: face[2], style: face[3] })
-        document.fonts.add(await f.load())
+        const loaded = await f.load()
+        if (this.disposed) return
+        document.fonts.add(loaded)
+        this.faces.push(loaded)
         this.done.add(file)
       })()
       // A failed fetch can be tried again.
@@ -354,13 +556,33 @@ export class Fonts {
 export interface Core {
   session: Session
   fonts: Fonts
+  /** Free the session's memory and take the faces out of the page. The core is not used after this. */
+  dispose(): void
 }
 
-/** Start the core (the wasm; the fonts come with the first document). */
-export async function start(): Promise<Core> {
-  await init()
+/**
+ * Start the core (the wasm; the fonts come with the first document).
+ * `assets`: the URL of the folder holding `fonts/` (ends with a slash);
+ * `wasm`: the core's wasm, where the bundler didn't put it beside the code;
+ * `docxWasm`: the same for the Word module, which is loaded when a DOCX is opened or written.
+ */
+export async function start(
+  assets: string,
+  wasm?: string | URL,
+  docxWasm?: string | URL,
+): Promise<Core> {
+  configureDocx(docxWasm)
+  await (wasm ? init({ module_or_path: wasm }) : init())
   const session = new Session()
-  return { session, fonts: new Fonts(session) }
+  const fonts = new Fonts(session, assets)
+  return {
+    session,
+    fonts,
+    dispose() {
+      fonts.dispose()
+      session.free()
+    },
+  }
 }
 
 /** An open document: what the view reads, kept in step with each edit. */
@@ -384,6 +606,9 @@ export class Doc {
   sizesVersion = 0
   /** Header and footer per page. */
   furniture: Furniture[] = []
+  /** The caret lines of live text boxes, per page (absolute coordinates). */
+  boxes: Furniture[] = []
+  private boxSigs: string[] = []
   private furnitureSigs: string[] = []
   /** Footnotes at the foot of each page, and the endnote pages: drawn like
    * the furniture, not part of the text. */
@@ -415,7 +640,18 @@ export class Doc {
    * for this same file: edits made since.
    */
   static async open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
-    const files: string[] = JSON.parse(core.session.begin(bytes, snapshot ?? new Uint8Array()))
+    setClock()
+    // A Word document is read through the ODT the Word module makes of it (the same ODT every time,
+    // so a snapshot of edits still fits); the core keeps the DOCX for writing it back.
+    const files: string[] = JSON.parse(
+      isDocx(bytes)
+        ? core.session.begin_with_origin(
+            (await loadDocx()).docx_to_odt(bytes),
+            snapshot ?? new Uint8Array(),
+            bytes,
+          )
+        : core.session.begin(bytes, snapshot ?? new Uint8Array()),
+    )
     await core.fonts.load(files)
     return new Doc(core.session)
   }
@@ -527,6 +763,11 @@ export class Doc {
       this.furniture[i] = JSON.parse(furnitureJson)
       this.cellsDirty.add(i)
     }
+    const boxesJson = this.s.page_boxes(i)
+    if (boxesJson !== this.boxSigs[i]) {
+      this.boxSigs[i] = boxesJson
+      this.boxes[i] = JSON.parse(boxesJson)
+    }
     const notesJson = this.s.page_notes(i)
     if (notesJson !== this.noteSigs[i]) {
       this.noteSigs[i] = notesJson
@@ -617,7 +858,8 @@ export class Doc {
     const type = IMAGE_TYPES.has(declared) ? declared : 'application/octet-stream'
     const url =
       bytes.length === 0 ? null : URL.createObjectURL(new Blob([bytes as BlobPart], { type }))
-    this.urls.set(href, url)
+    // A picture whose bytes are not here (yet) is asked for again next time.
+    if (url) this.urls.set(href, url)
     return url
   }
 
@@ -653,6 +895,8 @@ export class Doc {
     this.cellSigs.length = this.pages.length
     this.furniture.length = this.pages.length
     this.furnitureSigs.length = this.pages.length
+    this.boxSigs.length = this.pages.length
+    this.boxes.length = this.pages.length
     for (let i = out.pages; i < this.noteIds.length; i++) {
       for (const id of this.noteIds[i] ?? []) {
         touched.add(id)
@@ -723,7 +967,140 @@ export class Doc {
     if (c.length < 5) return undefined
     const page = c[0] as number
     const line = c[1] as number
+    if (c[5] === 2) return this.furniture[page]?.lines[line]
+    if (c[5] === 3) return this.boxes[page]?.lines[line]
     return c[5] ? this.notes[page]?.lines[line] : this.pages[page]?.[line]
+  }
+
+  /** The flat index of the first header or footer paragraph (they come after the notes'). */
+  get hfBase(): number {
+    return this.s.hf_base()
+  }
+
+  /** Header and footer paragraphs are drawn on every page: the one the caret is on, or -1. */
+  hfPage = -1
+
+  /** The caret's place at (`flat`, `offset`): `Session.locate`, on `hfPage` in a header or footer. */
+  locate(flat: number, offset: number): ArrayLike<number> {
+    return this.hfPage >= 0 && flat >= this.hfBase
+      ? this.s.locate_on(flat, offset, this.hfPage)
+      : this.s.locate(flat, offset)
+  }
+
+  /** `Session.selection_rects` (on `hfPage` in a header or footer). */
+  selectionRects(a: Pos, b: Pos): Float32Array {
+    return this.hfPage >= 0 && a[0] >= this.hfBase
+      ? this.s.selection_rects_on(a[0], a[1], b[0], b[1], this.hfPage)
+      : this.s.selection_rects(a[0], a[1], b[0], b[1])
+  }
+
+  /** Move the caret to a header or footer paragraph on `page` (or back to the body: -1). */
+  setHfPage(page: number): void {
+    this.hfPage = page
+    this.s.set_hf_page(page)
+  }
+
+  /** Whether `flat` is a header or footer paragraph. */
+  inHeaderFooter(flat: number): boolean {
+    return this.s.in_header_footer(flat)
+  }
+
+  /** The header or footer paragraph nearest (x, y) on `page`, in points. */
+  hitHf(page: number, x: number, y: number): Pos | null {
+    const h = this.s.hit_hf(page, x, y)
+    return h.length === 2 ? [h[0] as number, h[1] as number] : null
+  }
+
+  /** 1 when (x, y) on `page` is in the header's area, 2 in the footer's, else 0. */
+  hfZone(page: number, y: number): 0 | 1 | 2 {
+    return this.s.hf_zone(page, y) as 0 | 1 | 2
+  }
+
+  /** The page style (master page) of page `page`. */
+  pageStyle(page: number): string {
+    return this.s.page_style(page)
+  }
+
+  pageSetup(style: string): PageSetup | null {
+    return JSON.parse(this.s.page_setup(style))
+  }
+
+  /**
+   * A read-only document refuses every edit here, whatever asked for it: the
+   * session is never reached. (The interface hides what edits; this is the
+   * floor under it.)
+   */
+  readOnly = false
+
+  private refused(): Outcome {
+    return {
+      ok: false,
+      error: 'read-only',
+      pages: this.pages.length,
+      dirty: [],
+      structural: false,
+      caret: [0, 0],
+    }
+  }
+
+  /** Change a page style's setup: one undo step. */
+  setPageSetup(style: string, setup: PageSetup, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.set_page_setup(style, JSON.stringify(setup), now))
+  }
+
+  /** The date and time formats, as the clock has them now. */
+  dateFormats(): DateFormat[] {
+    setClock()
+    return JSON.parse(this.s.date_time_formats())
+  }
+
+  /** Whether the document has a table of contents. */
+  hasToc(): boolean {
+    return this.s.has_toc()
+  }
+
+  /** Whether paragraph `flat` is in a table of contents. */
+  tocAt(flat: number): boolean {
+    return this.s.toc_at(flat)
+  }
+
+  /** A table of contents (headings 1 to 3 with their pages) at `at`. One undo step. */
+  insertToc(at: Pos, now: number): Outcome {
+    setClock()
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_toc(at[0], at[1], now))
+  }
+
+  /** Make the entries of every table of contents again. One undo step; nothing changes if they are right. */
+  updateToc(now: number): Outcome {
+    setClock()
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.update_toc(now))
+  }
+
+  /** The date or time in format `id` at `at`: an automatic field, or (not `auto`) its text. One undo step. */
+  insertDateTime(at: Pos, id: string, auto: boolean, now: number): Outcome {
+    setClock()
+    return JSON.parse(this.s.insert_date_time(at[0], at[1], id, auto, now))
+  }
+
+  /**
+   * Show the clock in the automatic date and time fields again (before
+   * printing), and read the pages. Not an edit.
+   */
+  refreshFields(): void {
+    setClock()
+    JSON.parse(this.s.refresh_fields())
+    this.readStructure()
+    const n = this.s.page_count()
+    for (let i = 0; i < n; i++) this.readPage(i)
+  }
+
+  /** A page number (or, `count`, the page count) at the caret. */
+  insertPageField(at: Pos, count: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_page_field(at[0], at[1], count, now))
   }
 
   /** Where paragraph `flat` starts: page and y in points. */
@@ -743,6 +1120,7 @@ export class Doc {
 
   // Edits: `now` groups typing into undo steps (ms).
   insert(at: Pos, text: string, now: number, pending: Pending = {}): Outcome {
+    if (this.readOnly) return this.refused()
     if (Object.keys(pending).length === 0) return JSON.parse(this.s.insert(at[0], at[1], text, now))
     return JSON.parse(this.s.insert_formatted(at[0], at[1], text, JSON.stringify(pending), now))
   }
@@ -754,11 +1132,16 @@ export class Doc {
 
   /** Replace the range with clipboard blocks: one undo step. */
   pasteBlocks(a: Pos, b: Pos, blocks: Block[], now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.paste_blocks(a[0], a[1], b[0], b[1], JSON.stringify(blocks), now))
   }
 
-  /** Bold (0), italic (1), underline (2) or strikethrough (3) on or off over a range. */
-  format(a: Pos, b: Pos, prop: 0 | 1 | 2 | 3, on: boolean, now: number): Outcome {
+  /**
+   * Bold (0), italic (1), underline (2), strikethrough (3), superscript (4) or
+   * subscript (5) on or off over a range.
+   */
+  format(a: Pos, b: Pos, prop: 0 | 1 | 2 | 3 | 4 | 5, on: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.format(a[0], a[1], b[0], b[1], prop, on, now))
   }
 
@@ -773,13 +1156,81 @@ export class Doc {
     value: number | string | null,
     now: number,
   ): Outcome {
+    if (this.readOnly) return this.refused()
     const v = value === null ? '' : `${value}`
     return JSON.parse(this.s.format_value(a[0], a[1], b[0], b[1], prop, v, now))
   }
 
   /** Align paragraphs `a` to `b`. */
   setAlign(a: number, b: number, align: Align, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_align(a, b, align, now))
+  }
+
+  /** Paragraph `flat`'s layout, for the paragraph dialog. */
+  paraValues(flat: number): ParaValues {
+    return JSON.parse(this.s.para_values(flat))
+  }
+
+  /** Change the layout of paragraphs `a` to `b`: one undo step. */
+  setParagraph(a: number, b: number, change: ParaChange, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.set_paragraph(a, b, JSON.stringify(change), now))
+  }
+
+  /** Move paragraphs by `delta` cm (Increase and Decrease indent). */
+  changeIndent(a: number, b: number, delta: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.change_indent(a, b, delta, now))
+  }
+
+  /** 12 pt of space before (or after) the paragraphs, or none where there is some. */
+  toggleSpace(a: number, b: number, before: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.toggle_space(a, b, before, now))
+  }
+
+  setTabStop(a: number, b: number, pos: number, kind: TabKind, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.set_tab_stop(a, b, pos, kind, now))
+  }
+
+  clearTabStop(a: number, b: number, pos: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.clear_tab_stop(a, b, pos, now))
+  }
+
+  clearTabStops(a: number, b: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.clear_tab_stops(a, b, now))
+  }
+
+  /** A page break at the caret: the text after it starts a new page. */
+  insertPageBreak(at: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_page_break(at[0], at[1], now))
+  }
+
+  /** A tab at the caret. */
+  insertTab(at: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_tab(at[0], at[1], now))
+  }
+
+  /** Give a range a language; at a caret, the whole paragraph. One undo step. */
+  setLanguage(a: Pos, b: Pos, lang: LangChoice, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.set_language(a[0], a[1], b[0], b[1], lang, now))
+  }
+
+  /** The language at a caret or over a range. */
+  languageAt(a: Pos, b: Pos): LangValue {
+    return JSON.parse(this.s.language_at(a[0], a[1], b[0], b[1]))
+  }
+
+  /** The languages set in a paragraph: `[start, end, code, …]` in characters (1 da, 2 en, 3 not proofed). */
+  languageRuns(flat: number): Uint32Array {
+    return this.s.language_runs(flat)
   }
 
   /** Character formatting over a range (all of it) or at a caret. */
@@ -797,11 +1248,13 @@ export class Doc {
 
   /** Bulleted or numbered list on paragraphs `a` to `b` (on, switch, or off). */
   toggleList(a: number, b: number, numbered: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.toggle_list(a, b, numbered, now))
   }
 
   /** Tab (`deeper`) or Shift+Tab in a list item. */
   indent(flat: number, deeper: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.indent(flat, deeper, now))
   }
 
@@ -817,31 +1270,158 @@ export class Doc {
 
   /** A table of `rows` by `cols` after the block holding paragraph `flat`. */
   insertTable(flat: number, rows: number, cols: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_table(flat, rows, cols, now))
   }
 
   /** A picture (the bytes of an image file) at `at`, in the line; the caret ends after it. */
   insertPicture(at: Pos, bytes: Uint8Array, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_picture(at[0], at[1], bytes, now))
   }
 
   resizePicture(flat: number, ord: number, w: number, h: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.resize_picture(flat, ord, w, h, now))
   }
 
+  /** Trim a picture to these fractions of the whole picture; the frame keeps its scale. */
+  cropPicture(flat: number, ord: number, crop: Crop, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.crop_picture(flat, ord, crop[0], crop[1], crop[2], crop[3], now))
+  }
+
+  resetCrop(flat: number, ord: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.reset_crop(flat, ord, now))
+  }
+
+  /** Turn a picture to `deg` degrees clockwise. */
+  rotatePicture(flat: number, ord: number, deg: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.rotate_picture(flat, ord, deg, now))
+  }
+
+  /** Turn a picture by `delta` degrees clockwise. */
+  rotatePictureBy(flat: number, ord: number, delta: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.rotate_picture_by(flat, ord, delta, now))
+  }
+
+  /** What "Billedtekst…" offers for a picture or box (`ord` -1: the table at `flat`); null when it has a caption or cannot. */
+  captionDefaults(flat: number, ord: number): { label: string; above: boolean } | null {
+    return JSON.parse(this.s.caption_defaults(flat, ord))
+  }
+
+  /** Give a picture, box or table (`ord` -1) a numbered caption. One undo step. */
+  addCaption(
+    flat: number,
+    ord: number,
+    label: string,
+    above: boolean,
+    text: string,
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.add_caption(flat, ord, label, above, text, now))
+  }
+
+  /** What a reference can point at, in document order, with the number and text each has now. */
+  xrefTargets(): XrefTarget[] {
+    return JSON.parse(this.s.xref_targets())
+  }
+
+  /** Put a reference to `key` at (flat, offset). One undo step. */
+  insertReference(
+    flat: number,
+    offset: number,
+    key: string,
+    format: XrefFormat,
+    withWord: boolean,
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_reference(flat, offset, key, format, withWord, now))
+  }
+
+  /** The references whose target is gone: [flat, offset, text]. */
+  brokenReferences(): [number, number, string][] {
+    return JSON.parse(this.s.broken_references())
+  }
+
+  /** The reference at (flat, offset): null for none, 'broken', or where its target is. */
+  referenceTarget(flat: number, offset: number): null | 'broken' | [number, number] {
+    return JSON.parse(this.s.reference_target(flat, offset))
+  }
+
+  /** The clipboard token `%ref{Figur 3}` of the reference at (flat, offset), or ''. */
+  referenceToken(flat: number, offset: number): string {
+    return this.s.reference_token(flat, offset)
+  }
+
+  /** A pasted `%ref{label}`: a reference again when one target has that label; null when not. */
+  pasteReferenceToken(flat: number, offset: number, label: string, now: number): Outcome | null {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.paste_reference_token(flat, offset, label, now))
+  }
+
+  /** How far a picture is turned (degrees clockwise) and what is cut off it. */
+  pictureLook(flat: number, ord: number): { rotation: number; crop: Crop } {
+    const [rotation = 0, t = 0, r = 0, b = 0, l = 0] = this.s.picture_look(flat, ord)
+    return { rotation, crop: [t, r, b, l] }
+  }
+
   setPictureAlt(flat: number, ord: number, text: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_picture_alt(flat, ord, text, now))
   }
 
   removePicture(flat: number, ord: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.remove_picture(flat, ord, now))
+  }
+
+  /** Give a picture a placement (one undo step). */
+  setPicturePlacement(
+    flat: number,
+    ord: number,
+    mode: PictureMode,
+    anchor: PictureAnchor | '',
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.set_picture_placement(flat, ord, mode, anchor, now))
+  }
+
+  /** How a picture is placed; null for one placed by its file's own style. */
+  picturePlacement(flat: number, ord: number): PicturePlacement | null {
+    const p = JSON.parse(this.s.picture_placement(flat, ord))
+    return p.mode ? p : null
+  }
+
+  /** Move a picture's anchor to a place in the text (one undo step). */
+  movePicture(flat: number, ord: number, to: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.move_picture(flat, ord, to[0], to[1], now))
+  }
+
+  /** Nudge a wrapped picture by points (one undo step). */
+  nudgePicture(flat: number, ord: number, dx: number, dy: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.nudge_picture(flat, ord, dx, dy, now))
+  }
+
+  /** The picture a `%fig{label}` stands for, if this document has it. */
+  pictureForLabel(label: string): ClipPicture | null {
+    const p = JSON.parse(this.s.picture_for_label(label))
+    return p.frame ? p : null
   }
 
   /** The pictures of the body (not the header, footer or notes) paragraph `flat` has, with their pages. */
   picturesOf(flat: number): [PageImage, number][] {
     const out: [PageImage, number][] = []
     this.images.forEach((ims, page) => {
-      for (const im of ims) if (im.p === flat) out.push([im, page])
+      for (const im of ims) if (im.p === flat && (!im.bx || im.bx.l)) out.push([im, page])
     })
     return out.sort((a, b) => a[0].o - b[0].o)
   }
@@ -851,14 +1431,101 @@ export class Doc {
     const ims = this.images[page] ?? []
     for (let i = ims.length - 1; i >= 0; i--) {
       const im = ims[i] as PageImage
-      if (im.p >= 0 && x >= im.x && x <= im.x + im.w && y >= im.y && y <= im.y + im.h) return im
+      if (
+        im.p >= 0 &&
+        (!im.bx || im.bx.l) &&
+        x >= im.x &&
+        x <= im.x + im.w &&
+        y >= im.y &&
+        y <= im.y + im.h
+      )
+        return im
     }
     return null
   }
 
+  /** The number N of "Tekstboks N" for a live text box: its place among the text boxes in document order (0 for none). */
+  boxNumber(im: PageImage): number {
+    const seen = new Set<string>()
+    const all: PageImage[] = []
+    for (const ims of this.images)
+      for (const b of ims) {
+        const k = `${b.p}.${b.o}`
+        if (b.bx?.l && !b.bx.pic && b.p >= 0 && !seen.has(k)) {
+          seen.add(k)
+          all.push(b)
+        }
+      }
+    all.sort((a, b) => a.p - b.p || a.t - b.t)
+    return all.findIndex((b) => b.p === im.p && b.o === im.o) + 1
+  }
+
+  /** The caret place in a live text box at a point of a page (points), or null when none is there. */
+  hitBox(page: number, x: number, y: number): Pos | null {
+    const h = this.s.hit_box(page, x, y)
+    return h.length === 2 ? [h[0] as number, h[1] as number] : null
+  }
+
+  /** Insert a text box at `at`: a size (points), a placement and its first text; one undo step. */
+  insertTextBox(
+    at: Pos,
+    o: { w: number; h: number; mode: string; anchor: string; text: string },
+    now: number,
+  ): Outcome {
+    if (this.readOnly) return this.refused()
+    return JSON.parse(this.s.insert_text_box(at[0], at[1], o.w, o.h, o.mode, o.anchor, o.text, now))
+  }
+
+  /** The flat index of the first paragraph of text box `ord` of paragraph `flat`, or -1. */
+  boxFirst(flat: number, ord: number): number {
+    return this.s.box_first(flat, ord)
+  }
+
+  /** The text box paragraph `flat` is in, as [anchoring paragraph, ord, index in the box], or null. */
+  boxOf(flat: number): [number, number, number] | null {
+    const r = this.s.box_of(flat)
+    return r.length === 3 ? [r[0] as number, r[1] as number, r[2] as number] : null
+  }
+
+  /** `%tekstboks{label}`: the text box of this document with that label, if there is one. */
+  boxForLabel(label: string): ClipPicture | null {
+    const p = JSON.parse(this.s.box_for_label(label))
+    return p.frame ? p : null
+  }
+
   /** A new, empty footnote (or endnote) at `at`; the caret ends after its citation. */
   insertNote(at: Pos, endnote: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_note(at[0], at[1], endnote, now))
+  }
+
+  /** The link the caret is in or touches, with its extent; null if none. */
+  linkAt(at: Pos): LinkInfo | null {
+    return JSON.parse(this.s.link_at(at[0], at[1]))
+  }
+
+  /**
+   * Link `a` to `b` to `href`, showing `text` (empty: the selected text). The
+   * caret in a link and nothing selected: pass the link's extent. One undo step.
+   */
+  setLink(a: Pos, b: Pos, text: string, href: string, now: number): Outcome {
+    return JSON.parse(this.s.set_link(a[0], a[1], b[0], b[1], text, href, now))
+  }
+
+  /** Take the link off `a` to `b`, or, if they are the same place, off the link there. */
+  removeLink(a: Pos, b: Pos, now: number): Outcome {
+    return JSON.parse(this.s.remove_link(a[0], a[1], b[0], b[1], now))
+  }
+
+  /** The address to store for what was typed (`https://` added where it is missing), or why not. */
+  checkLink(raw: string): LinkCheck {
+    return JSON.parse(this.s.check_link(raw))
+  }
+
+  /** Where the document's bookmark `name` is; null if it has none. */
+  bookmark(name: string): Pos | null {
+    const p: number[] = JSON.parse(this.s.bookmark(name))
+    return p.length === 2 ? [p[0] as number, p[1] as number] : null
   }
 
   /** Which of paragraph `flat`'s notes is cited at `offset` (or right after it); -1 if none. */
@@ -867,18 +1534,22 @@ export class Doc {
   }
 
   insertRow(flat: number, below: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_row(flat, below, now))
   }
 
   deleteRow(flat: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.delete_row(flat, now))
   }
 
   insertCol(flat: number, right: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.insert_col(flat, right, now))
   }
 
   deleteCol(flat: number, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.delete_col(flat, now))
   }
 
@@ -888,25 +1559,55 @@ export class Doc {
    * `ok` is false outside tables.
    */
   tableTab(flat: number, back: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.table_tab(flat, back, now))
   }
 
   setStyle(a: number, b: number, name: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_style(a, b, name, now))
   }
 
   delete(a: Pos, b: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.delete(a[0], a[1], b[0], b[1], now))
   }
 
   /** Replace characters `a` to `b` of paragraph `flat` with `text`: one undo step. */
   replace(flat: number, a: number, b: number, text: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.replace(flat, a, b, text, now))
   }
 
-  /** Every paragraph's text, in order (one call across the wasm boundary). */
+  /**
+   * Every paragraph's text, in order: the body's, then the notes' (the flat
+   * numbering the editor uses; one call across the wasm boundary).
+   */
   allTexts(): string[] {
-    return this.s.texts().split('\0')
+    return this.s.find_texts().split('\0')
+  }
+
+  /** The paragraphs of every page's header and footer as drawn (page numbers filled in). */
+  furnitureTexts(): FurnitureText[] {
+    return JSON.parse(this.s.find_furniture())
+  }
+
+  /** Rectangles `[x, y, w, h, …]` in page points for characters `from` to `to` of a header or footer paragraph. */
+  furnitureRects(page: number, id: string, from: number, to: number): Float32Array {
+    return this.s.furniture_rects(page, id, from, to)
+  }
+
+  /**
+   * As `replaceAll`, with a text of its own for each range (regular
+   * expressions: `$1` and the like): `texts[i]` replaces `ranges[i]`.
+   */
+  replaceEach(ranges: [number, number, number][], texts: string[], now: number): ReplaceOutcome {
+    if (this.readOnly) return { ...this.refused(), replaced: 0, skipped: 0 }
+    const flat = new Uint32Array(ranges.length * 3)
+    ranges.forEach((r, i) => {
+      flat.set(r, i * 3)
+    })
+    return JSON.parse(this.s.replace_each(flat, texts.join('\0'), now))
   }
 
   /**
@@ -915,6 +1616,7 @@ export class Doc {
    * paragraphs that can't be edited are skipped.
    */
   replaceAll(ranges: [number, number, number][], text: string, now: number): ReplaceOutcome {
+    if (this.readOnly) return { ...this.refused(), replaced: 0, skipped: 0 }
     const flat = new Uint32Array(ranges.length * 3)
     ranges.forEach((r, i) => {
       flat.set(r, i * 3)
@@ -923,14 +1625,17 @@ export class Doc {
   }
 
   split(at: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.split(at[0], at[1], now))
   }
 
   undo(): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.undo())
   }
 
   redo(): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.redo())
   }
 }

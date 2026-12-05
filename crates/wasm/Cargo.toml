@@ -9,9 +9,18 @@ rust-version.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Word documents read and written inside this wasm (`begin` sniffs, `to_docx`
+# writes). The browser bundle builds without it and does the conversion in
+# its own, lazily loaded wasm (crates/docx-wasm): `begin_with_origin`,
+# `origin_docx`.
+default = ["docx"]
+docx = ["dep:skriv-docx"]
+
 [dependencies]
 skriv-model.workspace = true
 skriv-odf.workspace = true
+skriv-docx = { path = "../docx", optional = true }
 skriv-layout = { path = "../layout" }
 skriv-editor = { path = "../editor" }
 serde.workspace = true

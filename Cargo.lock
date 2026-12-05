@@ -2237,6 +2237,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "skriv-docx"
+version = "0.0.0"
+dependencies = [
+ "quick-xml",
+ "skriv-model",
+ "skriv-odf",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
+name = "skriv-docx-wasm"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "skriv-docx",
+ "uuid",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "skriv-editor"
 version = "0.0.0"
 dependencies = [
@@ -2244,6 +2265,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skriv-crdt",
+ "skriv-docx",
  "skriv-fidelity",
  "skriv-layout",
  "skriv-model",
@@ -2342,6 +2364,7 @@ dependencies = [
  "getrandom 0.4.3",
  "serde",
  "serde_json",
+ "skriv-docx",
  "skriv-editor",
  "skriv-layout",
  "skriv-model",

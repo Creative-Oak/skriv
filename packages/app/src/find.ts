@@ -8,16 +8,27 @@
 // the current match selected in the document and scrolled into view.
 //
 // Searching is in the page (search.ts): the core hands over every
-// paragraph's text in one call, and 1,600 paragraphs take a few
-// milliseconds, so results are simply made again after each edit (debounced)
-// rather than patched. Replacing is the core's: "Erstat alle" is one call,
-// one undo step, one derivation (`Editor::replace_all`).
+// paragraph's text in one call (the body's, then the footnotes' and
+// endnotes'), and 1,600 paragraphs take a few milliseconds, so results are
+// simply made again after each edit (debounced) rather than patched.
+// Replacing is the core's: "Erstat alle" is one call, one undo step, one
+// derivation (`Editor::replace_all`, or `replace_each` when each match has
+// a replacement of its own, as with regular-expression groups).
+//
+// Reading order: the body's paragraphs in order, each footnote right after
+// the paragraph that cites it (where the citation is met; not where the
+// page happens to put it, which an edit can change), and the endnotes after
+// the body, in citation order, where they are printed. Headers and footers
+// are searched too, counted once however many pages show them, and
+// highlighted where they are drawn, but they are not a stop for next and
+// previous (they can't be selected) and are not replaced.
 
-import { announce } from './a11y'
+import type { Announce } from './a11y'
 import type { Doc, Pos } from './core'
 import type { Editing } from './editing'
 import { GAP, PX, pageTop } from './geometry'
-import { type Match, search } from './search'
+import type { Scope } from './scope'
+import { expand, type Found, find as findIn, type Match, type Template, template } from './search'
 
 const DEBOUNCE_MS = 90
 const EDIT_DEBOUNCE_MS = 150
@@ -25,10 +36,21 @@ const EDIT_DEBOUNCE_MS = 150
 const PREFILL_MAX = 200
 
 const num = new Intl.NumberFormat('da')
-const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
 const plural = (n: number, one: string, many: string) => `${num.format(n)} ${n === 1 ? one : many}`
 
+/** A match in a header or footer paragraph, on one page. */
+interface HfHit {
+  page: number
+  id: string
+  a: number
+  b: number
+}
+
 export interface FindHost {
+  scope: Scope
+  announce: Announce
+  /** Search only: no replace row, no replacing (a read-only document). */
+  readOnly?: boolean
   overlay: HTMLElement
   scroller: HTMLElement
   docEl: HTMLElement
@@ -38,12 +60,17 @@ export interface FindHost {
   layout(): void
 }
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
-
 export class Find {
   /** For measuring: the last search and the last replace-all, in milliseconds. */
   stats = { searchMs: 0, searches: 0, replaceMs: 0, replaceCoreMs: 0, texts: 0 }
+  /** The matches in the text (body and notes), in reading order. */
   matches: Match[] = []
+  /** Matches in headers and footers, on every page that draws them. */
+  hf: HfHit[] = []
+  /** Matches in the headers' and footers' own text (flat indices after the notes'): replaced, not stepped to. */
+  private hfMatches: Match[] = []
+  /** How many there are in each (one for a paragraph that every page shows). */
+  hfCount = { header: 0, footer: 0, box: 0 }
   /** Index of the current match, or -1 (the selection is not on a match). */
   current = -1
   private doc: Doc | null = null
@@ -51,39 +78,69 @@ export class Find {
   private isOpen = false
   /** Searching starts here (the caret when the bar opened, then the last match). */
   private origin: Pos = [0, 0]
-  private readonly bar = $('find')
-  private readonly q = $<HTMLInputElement>('find-q')
-  private readonly r = $<HTMLInputElement>('find-r')
-  private readonly count = $('find-count')
-  private readonly caseBox = $<HTMLInputElement>('find-case')
-  private readonly wordBox = $<HTMLInputElement>('find-word')
-  private readonly toggle = $<HTMLButtonElement>('find-toggle')
-  private readonly row = $('find-replace-row')
+  /** Flat index → place in reading order (see the top). */
+  private rank: number[] = []
+  private found: Found | null = null
+  private tpl: Template | null = null
+  private lastError = ''
+  private readonly $: <T extends HTMLElement = HTMLElement>(id: string) => T
+  private readonly bar: HTMLElement
+  private readonly q: HTMLInputElement
+  private readonly r: HTMLInputElement
+  private readonly count: HTMLElement
+  private readonly caseBox: HTMLInputElement
+  private readonly wordBox: HTMLInputElement
+  private readonly regexBox: HTMLInputElement
+  private readonly qError: HTMLElement
+  private readonly rError: HTMLElement
+  private readonly toggle: HTMLButtonElement
+  private readonly row: HTMLElement
   private readonly layer = document.createElement('div')
   private searchTimer = 0
   private drawTimer = 0
 
   constructor(private readonly h: FindHost) {
+    const sc = h.scope
+    this.$ = (id) => sc.$(id)
+    this.bar = this.$('find')
+    this.q = this.$('find-q')
+    this.r = this.$('find-r')
+    this.count = this.$('find-count')
+    this.caseBox = this.$('find-case')
+    this.wordBox = this.$('find-word')
+    this.regexBox = this.$('find-regex')
+    this.qError = this.$('find-q-error')
+    this.rError = this.$('find-r-error')
+    this.toggle = this.$('find-toggle')
+    this.row = this.$('find-replace-row')
+    if (h.readOnly) this.toggle.hidden = true
     this.layer.className = 'finds'
     this.layer.setAttribute('aria-hidden', 'true')
     this.q.addEventListener('input', () => this.later(DEBOUNCE_MS, true, true))
-    for (const box of [this.caseBox, this.wordBox])
+    for (const box of [this.caseBox, this.wordBox, this.regexBox])
       box.addEventListener('change', () => this.run({ select: true, say: true }))
-    $('find-next').addEventListener('click', () => this.step(1))
-    $('find-prev').addEventListener('click', () => this.step(-1))
-    $('find-close').addEventListener('click', () => this.close(true))
-    $('find-replace-one').addEventListener('click', () => this.replaceOne())
-    $('find-replace-all').addEventListener('click', () => this.replaceAll())
+    this.r.addEventListener('input', () => this.checkReplacement())
+    this.$('find-next').addEventListener('click', () => this.step(1))
+    this.$('find-prev').addEventListener('click', () => this.step(-1))
+    this.$('find-close').addEventListener('click', () => this.close(true))
+    this.$('find-replace-one').addEventListener('click', () => this.replaceOne())
+    this.$('find-replace-all').addEventListener('click', () => this.replaceAll())
     this.toggle.addEventListener('click', () => this.showReplace(this.row.hasAttribute('hidden')))
     // Buttons act without taking focus away from the field being typed in.
     for (const b of this.bar.querySelectorAll('button'))
       b.addEventListener('mousedown', (e) => e.preventDefault())
     this.bar.addEventListener('keydown', (e) => this.onBarKey(e))
-    addEventListener('keydown', (e) => this.onKey(e), true)
+    sc.on(sc.window, 'keydown', (e) => this.onKey(e), true)
   }
 
   get open(): boolean {
     return this.isOpen
+  }
+
+  /** The editor is destroyed: no search or drawing is still waiting. */
+  dispose(): void {
+    clearTimeout(this.searchTimer)
+    clearTimeout(this.drawTimer)
   }
 
   /** A document is open (or opened again): no search carries over. */
@@ -92,6 +149,8 @@ export class Find {
     this.ed = ed
     if (this.isOpen) this.close(false)
     this.matches = []
+    this.hfMatches = []
+    this.hf = []
     this.current = -1
   }
 
@@ -107,7 +166,7 @@ export class Find {
       this.h.overlay.prepend(this.layer)
       this.origin = ed.ordered()[0]
     }
-    if (replace) this.showReplace(true)
+    if (replace && !this.h.readOnly) this.showReplace(true)
     // A short selection in one paragraph is what to look for.
     const [a, b] = ed.ordered()
     if (a[0] === b[0] && b[1] > a[1] && b[1] - a[1] <= PREFILL_MAX) {
@@ -120,6 +179,7 @@ export class Find {
   }
 
   private showReplace(on: boolean): void {
+    if (this.h.readOnly) on = false
     this.row.hidden = !on
     this.toggle.setAttribute('aria-expanded', `${on}`)
     this.toggle.setAttribute('aria-label', on ? 'Skjul erstat' : 'Vis erstat')
@@ -135,6 +195,8 @@ export class Find {
     this.bar.hidden = true
     this.layer.replaceChildren()
     this.matches = []
+    this.hfMatches = []
+    this.hf = []
     this.current = -1
     this.h.layout()
     if (focusDoc) this.ed?.focus()
@@ -162,7 +224,8 @@ export class Find {
   /** The shortcuts that work anywhere in the page while a document is open. */
   private onKey(e: KeyboardEvent): void {
     if (e.isComposing || !this.doc || !this.ed || e.altKey) return
-    if (document.querySelector('dialog[open]')) return
+    if (!this.h.scope.owns(e)) return
+    if (this.h.scope.query('dialog[open]')) return
     const mod = e.ctrlKey || e.metaKey
     const k = e.key.toLowerCase()
     if (mod && !e.shiftKey && k === 'f') {
@@ -211,26 +274,142 @@ export class Find {
     if (!doc || !ed || !this.isOpen) return
     const t0 = performance.now()
     const texts = doc.allTexts()
-    this.matches = search(
-      texts,
-      {
-        text: this.q.value.normalize('NFC'),
-        matchCase: this.caseBox.checked,
-        wholeWord: this.wordBox.checked,
-      },
-      (flat) => doc.paras[flat]?.hidden === true,
-    )
+    const query = {
+      text: this.q.value.normalize('NFC'),
+      matchCase: this.caseBox.checked,
+      wholeWord: this.wordBox.checked,
+      regex: this.regexBox.checked,
+    }
+    const found = findIn(texts, query, (flat) => doc.paras[flat]?.hidden === true)
+    this.found = found
+    this.rank = this.readingOrder(doc.paras.length, doc.noteParas, texts.length)
+    // Headers and footers come last in the flat numbering: they are edited
+    // (replaced) like the text, but stepped to and counted as their own.
+    const base = doc.hfBase
+    this.hfMatches = found.matches.filter((m) => m.flat >= base)
+    // Paragraphs come by flat index; the notes among them by reading order.
+    this.matches = found.matches
+      .filter((m) => m.flat < base)
+      .map((m, i) => [m, i] as const)
+      .sort((x, y) => (this.rank[x[0].flat] ?? 0) - (this.rank[y[0].flat] ?? 0) || x[1] - y[1])
+      .map(([m]) => m)
+    this.searchFurniture(doc, query, found)
     this.stats.searchMs = performance.now() - t0
     this.stats.searches++
     this.stats.texts = texts.length
+    this.showError(
+      found.error ??
+        (found.aborted
+          ? 'Søgningen tog for lang tid og blev afbrudt, så ikke alle resultater er med.'
+          : ''),
+      o.say,
+    )
+    this.checkReplacement()
     this.current = this.onSelection()
     if (o.select && this.matches.length) {
-      const from = this.matches.findIndex((m) => cmp([m.flat, m.a], this.origin) >= 0)
+      const from = this.matches.findIndex((m) => this.cmp([m.flat, m.a], this.origin) >= 0)
       this.go(Math.max(0, from), o.say)
       return
     }
     this.showCount(o.say)
     this.draw()
+  }
+
+  /** Where position `a` is against `b` in reading order. */
+  private cmp(a: Pos, b: Pos): number {
+    return (this.rank[a[0]] ?? a[0]) - (this.rank[b[0]] ?? b[0]) || a[1] - b[1]
+  }
+
+  /**
+   * Place of each paragraph in reading order: the body's in order, each
+   * footnote's right after the paragraph citing it, the endnotes last.
+   */
+  private readingOrder(body: number, notes: Doc['noteParas'], total: number): number[] {
+    const rank = new Array<number>(total)
+    const after = new Map<number, number[]>()
+    const ends: number[] = []
+    for (const n of notes) {
+      if (n.endnote) ends.push(n.flat)
+      else after.set(n.note[0], [...(after.get(n.note[0]) ?? []), n.flat])
+    }
+    let r = 0
+    for (let i = 0; i < body; i++) {
+      rank[i] = r++
+      for (const f of after.get(i) ?? []) rank[f] = r++
+    }
+    for (const f of ends) rank[f] = r++
+    // Anything not placed above (a note whose citation isn't in the body).
+    for (let f = 0; f < total; f++) if (rank[f] === undefined) rank[f] = r++
+    return rank
+  }
+
+  /**
+   * Headers and footers, as drawn on each page: every hit is kept for
+   * drawing, and counted once per paragraph and variant (a page number
+   * differs from page to page, so digits are not told apart).
+   */
+  private searchFurniture(doc: Doc, query: Parameters<typeof findIn>[1], found: Found): void {
+    this.hf = []
+    this.hfCount = { header: 0, footer: 0, box: 0 }
+    if (found.error || !query.text) return
+    const paras = doc.furnitureTexts()
+    if (paras.length === 0) return
+    const hits = findIn(
+      paras.map((p) => p[2]),
+      query,
+    ).matches
+    const seen = new Set<string>()
+    let last = -1
+    let ordinal = 0
+    for (const m of hits) {
+      const [page, id, text] = paras[m.flat] as [number, string, string]
+      ordinal = m.flat === last ? ordinal + 1 : 0
+      last = m.flat
+      this.hf.push({ page, id, a: m.a, b: m.b })
+      const key = `${id}|${text.replace(/\d+/g, '#')}|${ordinal}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      this.hfCount[id.startsWith('bx:') ? 'box' : id.startsWith('hf:h') ? 'header' : 'footer']++
+    }
+  }
+
+  /** The search pattern is wrong: say so, in words, on the field. */
+  private showError(msg: string, say: boolean): void {
+    this.mark(this.q, this.qError, msg)
+    if (msg && say && msg !== this.lastError) this.h.announce(msg)
+    this.lastError = msg
+  }
+
+  /** A message under a field, which is marked invalid and described by it. */
+  private mark(input: HTMLInputElement, el: HTMLElement, msg: string): void {
+    el.textContent = msg
+    el.hidden = msg === ''
+    if (msg) {
+      input.setAttribute('aria-invalid', 'true')
+      input.setAttribute('aria-describedby', el.id)
+    } else {
+      input.removeAttribute('aria-invalid')
+      input.removeAttribute('aria-describedby')
+    }
+  }
+
+  /** With regular expressions, the replacement's `$1` and `${navn}` must name groups the pattern has. */
+  private checkReplacement(): void {
+    const c = this.found?.compiled
+    this.tpl = null
+    let msg = ''
+    if (this.regexBox.checked && c) {
+      const t = template(this.r.value.normalize('NFC'), c.groups, c.names)
+      if (t.ok) this.tpl = t
+      else msg = t.message
+    }
+    this.mark(this.r, this.rError, msg)
+  }
+
+  /** Whether paragraph `flat` can't be edited (held as opaque, in the body or a note). */
+  private locked(flat: number): boolean {
+    const d = this.doc
+    return (d?.paras[flat] ?? d?.noteOf(flat))?.locked === true
   }
 
   /** The match the selection is exactly on, or -1. */
@@ -259,10 +438,14 @@ export class Find {
     const m = this.matches[k] as Match
     this.current = k
     this.origin = [m.flat, m.a]
-    const had = document.activeElement
+    const had = this.h.scope.document.activeElement
     ed.select([m.flat, m.a], [m.flat, m.b])
     // Selecting must not take the cursor out of the field being typed in.
-    if (had instanceof HTMLElement && had !== document.activeElement && this.bar.contains(had))
+    if (
+      had instanceof HTMLElement &&
+      had !== this.h.scope.document.activeElement &&
+      this.bar.contains(had)
+    )
       had.focus({ preventScroll: true })
     this.showCount(say)
     this.draw()
@@ -284,23 +467,37 @@ export class Find {
     }
     const [a, b] = ed.ordered()
     if (dir > 0) {
-      const i = this.matches.findIndex((m) => cmp([m.flat, m.a], b) >= 0)
+      const i = this.matches.findIndex((m) => this.cmp([m.flat, m.a], b) >= 0)
       this.go(Math.max(0, i))
     } else {
-      const i = this.matches.findLastIndex((m) => cmp([m.flat, m.b], a) <= 0)
+      const i = this.matches.findLastIndex((m) => this.cmp([m.flat, m.b], a) <= 0)
       this.go(i < 0 ? n - 1 : i)
     }
   }
 
   private showCount(say: boolean): void {
     const n = this.matches.length
+    const { header, footer, box } = this.hfCount
     let text = ''
-    if (this.q.value === '') text = ''
-    else if (n === 0) text = 'Ingen resultater'
-    else if (this.current >= 0) text = `${num.format(this.current + 1)} af ${num.format(n)}`
-    else text = plural(n, 'resultat', 'resultater')
+    if (this.q.value === '' || this.found?.error) text = ''
+    else if (header + footer + box === 0) {
+      if (n === 0) text = 'Ingen resultater'
+      else if (this.current >= 0) text = `${num.format(this.current + 1)} af ${num.format(n)}`
+      else text = plural(n, 'resultat', 'resultater')
+    } else {
+      // "12 i teksten, 1 i sidehoved": the text, then what no search can step to.
+      const parts: string[] = []
+      if (n === 0) parts.push('Ingen i teksten')
+      else if (this.current >= 0)
+        parts.push(`${num.format(this.current + 1)} af ${num.format(n)} i teksten`)
+      else parts.push(`${num.format(n)} i teksten`)
+      if (header) parts.push(`${num.format(header)} i sidehoved`)
+      if (footer) parts.push(`${num.format(footer)} i sidefod`)
+      if (box) parts.push(`${num.format(box)} i tekstbokse`)
+      text = parts.join(', ')
+    }
     this.count.textContent = text
-    if (say && text) announce(text)
+    if (say && text) this.h.announce(text)
   }
 
   // ------------------------------------------------------------- replacing
@@ -309,11 +506,33 @@ export class Find {
     return this.r.value.normalize('NFC')
   }
 
+  /**
+   * What `m` is replaced with: the text in the field, or with regular
+   * expressions that text with the match's groups put in. Null when it
+   * can't be made (a message says why).
+   */
+  private replacementFor(m: Match): string | null {
+    let text: string
+    if (this.regexBox.checked) {
+      if (!this.tpl) {
+        this.h.note('Erstatningen passer ikke til udtrykket: se under feltet.')
+        return null
+      }
+      text = expand(this.tpl as Template & { ok: true }, m)
+    } else text = this.replacement()
+    // Nothing in a replacement may be a line break or another control character.
+    if (/\p{Cc}/u.test(text)) {
+      this.h.note('Erstatningen må ikke have linjeskift eller andre styretegn.')
+      return null
+    }
+    return text
+  }
+
   /** "Erstat": the current match, then on to the next. */
   private replaceOne(): void {
     const ed = this.ed
     const doc = this.doc
-    if (!ed || !doc) return
+    if (!ed || !doc || this.h.readOnly) return
     this.flush()
     const on = this.onSelection()
     if (on < 0) {
@@ -322,12 +541,13 @@ export class Find {
       return
     }
     const m = this.matches[on] as Match
-    if (doc.paras[m.flat]?.locked) {
+    if (this.locked(m.flat)) {
       this.h.note('Den her tekst kan ikke redigeres endnu, så den er sprunget over.')
       this.step(1)
       return
     }
-    const text = this.replacement()
+    const text = this.replacementFor(m)
+    if (text === null) return
     const t0 = performance.now()
     const out = ed.replaceAll([[m.flat, m.a, m.b]], text, performance.now())
     this.stats.replaceMs = performance.now() - t0
@@ -339,7 +559,7 @@ export class Find {
       this.showCount(true)
       return
     }
-    const next = this.matches.findIndex((x) => cmp([x.flat, x.a], this.origin) >= 0)
+    const next = this.matches.findIndex((x) => this.cmp([x.flat, x.a], this.origin) >= 0)
     this.go(Math.max(0, next))
   }
 
@@ -347,22 +567,33 @@ export class Find {
   private replaceAll(): void {
     const ed = this.ed
     const doc = this.doc
-    if (!ed || !doc) return
+    if (!ed || !doc || this.h.readOnly) return
     this.flush()
-    const ranges = this.matches
-      .filter((m) => !doc.paras[m.flat]?.locked)
-      .map((m): [number, number, number] => [m.flat, m.a, m.b])
-    const locked = this.matches.length - ranges.length
+    const all = [...this.matches, ...this.hfMatches]
+    const todo = all.filter((m) => !this.locked(m.flat))
+    const ranges = todo.map((m): [number, number, number] => [m.flat, m.a, m.b])
+    const locked = all.length - ranges.length
     if (ranges.length === 0) {
       this.h.note(
-        this.matches.length === 0
+        all.length === 0
           ? 'Ingen resultater at erstatte.'
           : 'Teksten kan ikke redigeres endnu, så intet er erstattet.',
       )
       return
     }
+    const texts: string[] = []
+    for (const m of todo) {
+      const t = this.replacementFor(m)
+      if (t === null) return
+      texts.push(t)
+    }
     const t0 = performance.now()
-    const out = ed.replaceAll(ranges, this.replacement(), performance.now())
+    // The same text for all (the usual case, and a plain replacement) is the
+    // one-call path; a text of its own for each match is `replace_each`.
+    const same = texts.every((t) => t === texts[0])
+    const out = same
+      ? ed.replaceAll(ranges, texts[0] as string, performance.now())
+      : ed.replaceEach(ranges, texts, performance.now())
     this.stats.replaceMs = performance.now() - t0
     this.stats.replaceCoreMs = ed.lastCoreMs
     if (!out?.ok) return
@@ -390,22 +621,40 @@ export class Find {
     this.drawTimer = setTimeout(() => this.draw(), ms) as unknown as number
   }
 
-  /** Paragraphs on pages near the screen. */
-  private visible(): Set<number> {
+  /** The pages near the screen, and the paragraphs (body and notes) on them. */
+  private visible(): { paras: Set<number>; first: number; last: number } {
     const doc = this.doc
-    const out = new Set<number>()
-    if (!doc) return out
+    const paras = new Set<number>()
+    if (!doc) return { paras, first: 0, last: -1 }
     const sc = this.h.scroller
     const top = sc.scrollTop - this.h.docEl.offsetTop
     const ph = doc.spec.height * PX + GAP
     const first = Math.max(0, Math.floor((top - sc.clientHeight * 0.5) / ph))
     const last = Math.min(doc.pages.length - 1, Math.floor((top + sc.clientHeight * 1.5) / ph))
-    for (let p = first; p <= last; p++)
+    for (let p = first; p <= last; p++) {
       for (const l of doc.pages[p] ?? []) {
         const flat = doc.flatOf.get(l.id)
-        if (flat !== undefined) out.add(flat)
+        if (flat !== undefined) paras.add(flat)
       }
-    return out
+      // Footnotes and endnotes are drawn on their pages with the flat index of their paragraph.
+      for (const l of doc.notes[p]?.lines ?? []) if (l.p >= 0) paras.add(l.p)
+      // So are the paragraphs of text boxes.
+      for (const l of doc.boxes[p]?.lines ?? []) if (l.p >= 0) paras.add(l.p)
+    }
+    return { paras, first, last }
+  }
+
+  /** A tinted box at `rect` (`x, y, w, h` in page points) on `page`. */
+  private box(page: number, x: number, y: number, w: number, h: number, cls: string): HTMLElement {
+    const el = document.createElement('div')
+    el.className = cls
+    Object.assign(el.style, {
+      left: `${x * PX}px`,
+      top: `${pageTop(page) + y * PX}px`,
+      width: `${w * PX}px`,
+      height: `${h * PX}px`,
+    })
+    return el
   }
 
   /** Highlight the matches on and near the screen; the current one stronger. */
@@ -413,23 +662,39 @@ export class Find {
     const doc = this.doc
     if (!doc || !this.isOpen) return
     if (!this.layer.isConnected) this.h.overlay.prepend(this.layer)
-    const seen = this.visible()
+    const { paras: seen, first, last } = this.visible()
     const els: HTMLElement[] = []
     this.matches.forEach((m, i) => {
       if (!seen.has(m.flat)) return
       const rs = doc.s.selection_rects(m.flat, m.a, m.flat, m.b)
-      for (let k = 0; k + 4 < rs.length; k += 5) {
-        const el = document.createElement('div')
-        el.className = i === this.current ? 'find-hit cur' : 'find-hit'
-        Object.assign(el.style, {
-          left: `${(rs[k + 1] as number) * PX}px`,
-          top: `${pageTop(rs[k] as number) + (rs[k + 2] as number) * PX}px`,
-          width: `${(rs[k + 3] as number) * PX}px`,
-          height: `${(rs[k + 4] as number) * PX}px`,
-        })
-        els.push(el)
-      }
+      for (let k = 0; k + 4 < rs.length; k += 5)
+        els.push(
+          this.box(
+            rs[k] as number,
+            rs[k + 1] as number,
+            rs[k + 2] as number,
+            rs[k + 3] as number,
+            rs[k + 4] as number,
+            i === this.current ? 'find-hit cur' : 'find-hit',
+          ),
+        )
     })
+    // Headers and footers, on every page that draws them.
+    for (const h of this.hf) {
+      if (h.page < first || h.page > last) continue
+      const rs = doc.furnitureRects(h.page, h.id, h.a, h.b)
+      for (let k = 0; k + 3 < rs.length; k += 4)
+        els.push(
+          this.box(
+            h.page,
+            rs[k] as number,
+            rs[k + 1] as number,
+            rs[k + 2] as number,
+            rs[k + 3] as number,
+            'find-hit hf',
+          ),
+        )
+    }
     this.layer.replaceChildren(...els)
   }
 }

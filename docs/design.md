@@ -1,24 +1,162 @@
 # Design decisions for the app's chrome
 
-The UI design board is the source of truth for the app's chrome: the "Editor —
-page view" board (`project/Main.dc.html` in the design canvas). It defines:
+The source of truth for skriv's chrome is Birk's design, "Daylight": the
+tokens in `packages/tokens/src/tokens.css` and the components in
+`packages/ui/src` (`@birk/ui`) of the Birk repository, with
+`docs/design-daylight.md` there for what is built and what is not. skriv runs
+inside Birk and has to look like the rest of it. This replaces the earlier
+"Editor — page view" design board (IBM Plex Sans on `#ECEEF1`, a tonal tray, a
+dark `#1E2A36` pill), which is no longer the reference.
 
-- IBM Plex Sans chrome on `#ECEEF1`;
-- a tonal tray toolbar on `#F7F8FA`;
-- the outline pane ("Indhold");
-- white pages and a status footer;
-- the floating dark typography pill (`#1E2A36`);
-- Danish UI text.
+Daylight in one paragraph: birch-bark neutrals (every grey carries a trace of
+yellow), ink as the primary action, one blue (Fjord) for links, focus and
+selection and nothing else, radii 8 (control), 10 (card), 14 (overlay), two
+shadows (raised, overlay), Instrument Sans for the interface. Module hues say
+which app you are in and never fill a button or a background: skriv uses
+`documents` for the small tile beside the title and nowhere else.
 
 Decisions that a design checker or a reviewer might question are written down
 here, with the reason, rather than silenced quietly.
 
-## The chrome's type scale is flat on purpose (2026-11-19)
+## One theming layer: `--sk-*` (2026-12-04)
 
-The chrome uses 14, 13, 12 and 11 px, copied from the design board. skriv is a
-dense tool around a document, not a content page. The document carries the
+`packages/app/src/style.css` defines skriv's own custom properties, and the
+chrome uses nothing else (no hard-coded colour outside the page and the
+document's own colours). Each is Birk's token when the page defines it and
+Daylight's value otherwise:
+
+    --sk-surface: var(--birk-surface, var(--sk-d-surface));
+
+- Embedded in a Birk page, skriv follows Birk's live tokens, light and dark
+  switches included.
+- Standalone, `--sk-d-*` hold the Daylight values, copied from `tokens.css`.
+  Keep them in step when a Birk token changes (the file says so at the top).
+- Themes, as in `tokens.css`: light by default; dark under
+  `prefers-color-scheme: dark` unless `data-theme="light"`; explicitly with
+  `data-theme="dark"` or `"light"` on `<html>` or on skriv's root (`.app`).
+  A JS-made dialog (the personal dictionary) is appended to `<body>`, so a
+  theme set on an element below `<body>` does not reach it: set the theme on
+  `<html>`, or append the dialog to the root.
+- Shape, type, motion and the control height (`--sk-control`, 32, or 28 under
+  Birk's compact density) map to `--birk-radius-*`, `--birk-font-*`,
+  `--birk-duration-*` and `--birk-control-height` the same way.
+
+## The page is paper in both themes
+
+The document's page stays white with black text, light or dark: it stands for
+print, and the file's own colours are what is drawn. Only the chrome changes.
+The things drawn on the page (selection, caret, picture frame, find matches,
+spelling and grammar lines) have fixed colours (`--sk-page-*`, Fjord's light
+value for the blue ones), so they read on white in the dark theme too.
+
+## Co-editing: people's colours (2026-12-04)
+
+A remote caret, its name flag and its selection are in the person's Birk
+avatar tone (`--birk-avatar-N-*`), chosen from the name with Birk's own hash
+(`tone.ts`, as `toneIndex` in `@birk/ui`: seven tones, the eighth is the muted
+grey). They are drawn on the white page, so the values are fixed (the light
+theme's `--birk-avatar-N-fg` and `-bg`, as `--collab-N` and `--collab-N-text`
+in `collab.css`) and not the live tokens, which are pale in the dark theme.
+The sync service's colour index is a room's own numbering (twelve, lowest
+free) and says nothing of the name, so it is not what picks the tone. The
+version panel and the status row's co-editing state use `.keys`, `.keys-note`,
+the buttons and `--sk-*` like the other dialogs and the status row.
+
+## What is matched to what
+
+| skriv | Birk |
+|---|---|
+| title bar on paper, document tile | `editor-header.tsx`: `bg-paper`, `HueTile` (documents tint and ink) |
+| Åbn… / Gem, Annullér / OK, find buttons | `Button` secondary and primary (ink fill, `ink-inverse` text), 32 px, radius 8 |
+| toolbar band, text menus, icon buttons, pressed toggle | the Sheets editor's toolbar; `IconButton` (pressed: `accent-tint` / `accent-ink`) |
+| Filer, Formatér, Tabel, Indsæt, style menu, spelling menu | `Menu`, `MenuItem`, `MenuLabel`, `ContextMenu`, `MenuSeparator` (card radius, hairline, overlay shadow, sunken hover) |
+| Afsnit, Sideopsætning, Tastaturgenveje, Personlig ordbog | `Dialog` (overlay radius, display-face title, the 32 px X `IconButton` in the header, scrim, footer with the default action last) |
+| fields, selects, checkboxes | `field.tsx` (`Input`, `Select`, `Checkbox`: line-strong border, Fjord border on focus) |
+| "Indhold" outline | Google Docs' document outline, not `AppSidebar`: bare text on the canvas, see below |
+| find bar | a `surface` card with `Input`, `IconButton`, `Checkbox` and `Button` parts |
+| typography pill | the inverted surface (`inverse-*`: toasts, tooltips) |
+| status row, "Ikke vist" panel | footer strip; `Popover` |
+| start screen, "Fortsæt", errors | empty-state card; accent and danger tints |
+
+Icons keep their own paths but take Birk's drawing rules: a 24 grid, a 1.75
+stroke, round caps and joins, outline only (one CSS rule sets the stroke width
+over what the markup and `main.ts` spell out).
+
+## Type
+
+Birk's whole font set, self-hosted (SIL OFL 1.1, `packages/app/src/fonts/`,
+licences in `docs/licences.md`, the OFL texts in `fonts/OFL.txt`), the same families `apps/web/app/layout.tsx`
+loads, Latin and Latin Extended only (Danish æøå and the rest of Western and
+Central Europe):
+
+| Token | Family | Files | Used for |
+|---|---|---|---|
+| `--sk-font` | Instrument Sans, variable 400 to 700, upright and italic | 4 | the interface |
+| `--sk-font-display` | Familjen Grotesk, variable 400 to 700 | 2 | dialog titles, the start screen's title, the title bar |
+| `--sk-font-serif` | Source Serif 4, variable 200 to 900, upright and italic | 4 | nothing in the chrome yet; the token is there so a serif surface matches Birk |
+| `--sk-font-mono` | IBM Plex Mono 400 and 500 | 4 | keys (`kbd`), the shortcut slot |
+
+Each is a `@font-face` in `style.css` with `font-display: swap` and a
+`unicode-range` per file, so a face downloads only when text on the page uses
+it: an ASCII-only screen never fetches a `latin-ext` file, and the serif and
+the italic cost nothing until something asks for them. The files are vendored
+from the `@fontsource` and `@fontsource-variable` npm packages (not
+dependencies, so no install step and no version drift in the build); variable
+fonts keep the weights in one file per subset.
+
+The families are named in the `--sk-d-font-*` defaults, and `--sk-font-*` is
+`var(--birk-font-*, var(--sk-d-font-*))`: embedded in Birk the page's own
+tokens (and the fonts Next.js serves) win, standalone the shipped files do. The
+document is still drawn in the fonts the engine lays out with.
+
+## Focus
+
+Focus is a 2 px solid Fjord outline, with a soft halo in `--sk-focus-ring`
+(Birk's focus colour) where the control is not clipped. Birk's own ring is the
+halo alone; skriv keeps the solid line because the keyboard test
+(`a11y.spec.ts`) asks for an outline of at least 2 px, and a 28 % halo alone
+is under 3:1 on white. Items in a menu take the ring inside their edge.
+
+## Dialog close buttons
+
+Birk's `Dialog` has an X in the header and no "Luk" button; skriv's dialogs
+follow it. The button is 32 px, radius 8, `ink-2` on transparent and `sunken`
+on hover, with lucide `x` at 16 px and the shared 1.75 stroke, pulled into the
+corner (`-4px -8px 0 0`) so the glyph lines up with the content edge. It has
+`aria-label="Luk"` and a "Luk (Esc)" tooltip. Escape still closes every
+dialog (the browser's `cancel`). Afsnit and Sideopsætning have the X as well
+as Annullér and OK, as Birk's Dialog has the X beside its footer actions; the
+X cancels, like Annullér.
+
+## The outline ("Indhold") (2026-12-04)
+
+Redone like Google Docs' outline, because a sidebar that takes 240 px from the
+page makes the page jump every time it is toggled.
+
+- No background, border or card: heading text sits on the grey canvas, with a
+  hairline rail at the left. It is out of the layout (absolute, inside
+  `.viewport`, which wraps the scroller), at the top left of the editor
+  viewport below the toolbar, so it stays put while the document scrolls and
+  opening or closing it never moves or resizes the page. "Tilpas bredden"
+  does not count it.
+- Indentation follows the heading level (14 px a level, to level 6).
+- The current heading (the last one above the reading line) is `ink`,
+  medium weight, with a 2 px Fjord marker on the rail; the others are `ink-2`
+  and turn `ink` on hover. No filled tint.
+- Narrow windows and big zooms: when the page leaves less than the outline's
+  width plus 24 px free at its left (measured in `placeOutline()` on layout,
+  zoom, scroll and toggle), the outline would sit on the page's text. It then
+  gets a card (surface, hairline, overlay shadow) and floats over the page's
+  left edge. The page is never shifted: the user closes it with "Indhold" when
+  it is in the way. Below 760 px it is not shown at all, as before.
+
+## The chrome's type scale is flat on purpose (2026-11-19, reviewed 2026-12-04)
+
+The chrome uses Birk's interface sizes: 14 (body), 13 (control), 12 (meta),
+11 (keys), with the dialog title at 20 and the start screen's at 24. skriv is
+a dense tool around a document, not a content page. The document carries the
 real typographic hierarchy, and the chrome should stay quiet beside it. A
-larger display size in the chrome would compete with the page.
+larger display size in the toolbar or menus would compete with the page.
 
 The design checker (impeccable) flags this as `flat-type-hierarchy` on
 `packages/app/index.html`. It is ignored for that rule and that file only, in
@@ -27,4 +165,8 @@ that file. If the warning keeps appearing despite the ignore, the checker is
 not reading its own ignore list: fix that in the checker's configuration, not
 by changing the type scale.
 
-Change the scale only if the design board changes.
+Change the scale only if Birk's interface scale changes.
+
+## Not built yet
+
+- Styled tooltips: the toolbar's tooltips are the browser's `title`.

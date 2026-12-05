@@ -28,6 +28,9 @@ use crate::{Editor, Kind, LOCKED, Outcome, Pos, places};
 /// Prefix of every direct character property key in the CRDT.
 const TEXT_PROPS: &str = "Δstyle:text-properties|";
 
+/// Prefix of every direct paragraph property key in the CRDT.
+const PARA_PROPS: &str = "Δstyle:paragraph-properties|";
+
 /// Most cells a pasted table may have (the same limits as `insert_table`).
 const MAX_ROWS: usize = 200;
 const MAX_COLS: usize = 26;
@@ -65,6 +68,44 @@ pub struct PasteRun {
     /// between skriv documents; only `Δstyle:text-properties|…` keys count).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub marks: BTreeMap<String, String>,
+    /// The address the text links to (`http`, `https`, `mailto` or a
+    /// `#bookmark`; anything else is dropped when it is pasted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// A picture's anchor (the chip): this run is that one character. The
+    /// picture goes with it: its frame and its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pic: Option<PastePic>,
+    /// A reference field (`text:sequence-ref` and its kin): its object JSON.
+    /// `text` is what it showed. Pasted into a document that holds its
+    /// target it is a reference again; anywhere else it is that text. The
+    /// plain-text flavour has `%ref{text}` in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref: Option<String>,
+}
+
+/// A picture on the clipboard: its frame as the document holds it (the
+/// CRDT's object JSON, with `skriv:id`, the float rule and the size) and its
+/// bytes (base64), so it can be pasted into another document, window or tab.
+/// The plain-text flavour has `%fig{label}` in its place.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct PastePic {
+    pub frame: String,
+    #[serde(default)]
+    pub bytes: String,
+    /// Its caption, alternative text or name: what the token says.
+    #[serde(default)]
+    pub label: String,
+    /// The media type of the bytes (for an `<img>` in the HTML flavour).
+    #[serde(default)]
+    pub mime: String,
+    /// A text box (the frame names one): its paragraphs' text, for a document
+    /// that does not hold the box, and the ID of the box it was copied from
+    /// (so a copy within one document keeps its formatting).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub src: String,
 }
 
 /// A list item's place: kind and nesting level (0 is the outermost list).
@@ -91,6 +132,11 @@ pub struct PasteBlock {
     pub list: Option<PasteList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<Vec<Vec<Vec<PasteBlock>>>>,
+    /// Direct paragraph properties (indents, spacing, line spacing, tab
+    /// stops, alignment), as the CRDT keys them: copied between skriv
+    /// documents, with whole paragraphs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, String>,
 }
 
 impl PasteBlock {
@@ -99,17 +145,12 @@ impl PasteBlock {
     }
 }
 
-/// Text as the CRDT takes it: no controls, no object placeholders.
+/// Text as the CRDT takes it: no controls (a tab stays: it becomes a
+/// `text:tab`), no object placeholders.
 fn clean(text: &str) -> String {
     text.chars()
-        .map(|c| {
-            if matches!(c, '\t' | '\n' | '\r') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .filter(|c| !c.is_control() && *c != skriv_crdt::logical::OBJ)
+        .map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c })
+        .filter(|c| (*c == '\t' || !c.is_control()) && *c != skriv_crdt::logical::OBJ)
         .collect()
 }
 
@@ -137,6 +178,11 @@ fn known_keys() -> Vec<String> {
 /// The CRDT marks a run stands for.
 fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
+    if let Some(href) = r.link.as_deref().map(str::trim)
+        && crate::links::storable(href)
+    {
+        m.insert("link".to_owned(), crate::links::link_json(None, href));
+    }
     for (k, v) in &r.marks {
         if k.starts_with(TEXT_PROPS) && !k.contains("font-name") && !k.contains("rsid") {
             m.insert(k.clone(), v.clone());
@@ -180,6 +226,8 @@ fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
 fn paste_run(r: &Run, known: &[String]) -> PasteRun {
     let g = |attr: &str| r.marks.get(&format!("{TEXT_PROPS}{attr}"));
     PasteRun {
+        pic: None,
+        xref: None,
         text: clean(&r.text),
         b: g("fo:font-weight")
             .is_some_and(|v| v == "bold" || v.parse::<u32>().is_ok_and(|n| n >= 600)),
@@ -194,6 +242,11 @@ fn paste_run(r: &Run, known: &[String]) -> PasteRun {
             .filter(|c| c.starts_with('#'))
             .cloned(),
         font: g("style:font-name").cloned(),
+        link: r
+            .marks
+            .get("link")
+            .map(|j| crate::links::href_of(j))
+            .filter(|h| !h.is_empty()),
         marks: r
             .marks
             .iter()
@@ -219,10 +272,72 @@ fn slice(p: &Para, s: usize, e: usize, known: &[String]) -> Vec<PasteRun> {
         if lo >= hi {
             continue;
         }
-        let piece = Run {
-            text: r.text.chars().skip(lo - (at - n)).take(hi - lo).collect(),
-            marks: r.marks.clone(),
-        };
+        // A picture's anchor is a run of its own, with the picture in it.
+        if r.text.starts_with(skriv_crdt::logical::OBJ)
+            && lo == at - n
+            && let Some(j) = r.marks.get("obj")
+            && let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(j)
+            && (f
+                .children
+                .iter()
+                .any(|c| matches!(c, skriv_model::FrameChild::Image(_)))
+                || f.stripped_box().is_some())
+        {
+            out.push(PasteRun {
+                pic: Some(PastePic {
+                    frame: j.clone(),
+                    label: crate::pictures::picture_label(&f),
+                    ..PastePic::default()
+                }),
+                ..PasteRun::default()
+            });
+            continue;
+        }
+        // A reference travels as itself, with what it showed.
+        if r.text.starts_with(skriv_crdt::logical::OBJ)
+            && lo == at - n
+            && let Some(j) = r.marks.get("obj")
+            && let Some(skriv_model::Inline::Field(f)) = skriv_crdt::codec::parse_object(j)
+            && f.kind == skriv_model::FieldKind::Reference
+        {
+            let shown: String = f
+                .display
+                .iter()
+                .filter_map(|i| match i {
+                    skriv_model::Inline::Text(t) => Some(t.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            out.push(PasteRun {
+                text: shown,
+                xref: Some(j.clone()),
+                ..PasteRun::default()
+            });
+            continue;
+        }
+        // A tab object copies as a tab character.
+        let objs = r
+            .marks
+            .get("obj")
+            .is_some_and(|j| crate::parafmt::is_tab_json(j));
+        let mut marks = r.marks.clone();
+        let text: String = r
+            .text
+            .chars()
+            .skip(lo - (at - n))
+            .take(hi - lo)
+            .map(|c| {
+                if objs && c == skriv_crdt::logical::OBJ {
+                    '\t'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if objs {
+            marks.remove("obj");
+        }
+        let piece = Run { text, marks };
         let run = paste_run(&piece, known);
         if !run.text.is_empty() {
             out.push(run);
@@ -242,8 +357,7 @@ impl Editor {
     pub fn copy_blocks(&self, a: Pos, b: Pos) -> Vec<PasteBlock> {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
         let known = known_keys();
-        let paras = self.input.paras();
-        let last = b.0.min(paras.len().saturating_sub(1));
+        let last = b.0.min(self.input.all_paras().len().saturating_sub(1));
         let mut out = Vec::new();
         let mut f = a.0;
         let region = self.region(a.0);
@@ -268,13 +382,34 @@ impl Editor {
         let lp = self.crdt.para(&pid)?;
         let s = map.to_pos(lo, true, Snap::Before);
         let e = map.to_pos(hi, false, Snap::After).max(s);
-        let mut block = self.block_of_para(&lp, slice(&lp, s, e, known));
+        let mut runs = slice(&lp, s, e, known);
+        self.fill_pictures(&mut runs);
+        // A reference's cached text may be stale: what the layout shows now.
+        if runs.iter().any(|r| r.xref.is_some())
+            && let Some(p) = self.input.all_paras().get(f)
+        {
+            let mut shown =
+                p.xf.iter()
+                    .filter(|x| {
+                        matches!(x.kind, skriv_layout::input::XKind::Ref { .. })
+                            && x.at >= lo
+                            && x.at < hi.max(lo + 1)
+                    })
+                    .map(|x| p.text.chars().skip(x.at).take(x.len).collect::<String>());
+            for r in runs.iter_mut().filter(|r| r.xref.is_some()) {
+                if let Some(t) = shown.next() {
+                    r.text = t;
+                }
+            }
+        }
+        let mut block = self.block_of_para(&lp, runs);
         // Only a paragraph taken whole brings its style and list with it.
         if lo == 0 && hi >= self.para_len(f) {
             block.list = self.list_of(f, &pid);
         } else {
             block.style = None;
             block.heading = None;
+            block.props.clear();
         }
         Some(block)
     }
@@ -290,10 +425,18 @@ impl Editor {
                     .and_then(|l| l.parse().ok())
                     .filter(|l: &u8| (1..=6).contains(l))
             });
+        // A page break belongs to one place, not to the paragraph's text.
+        let props = lp
+            .props
+            .iter()
+            .filter(|(k, _)| k.starts_with(PARA_PROPS) && !k.ends_with("fo:break-before"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         PasteBlock {
             runs,
             style,
             heading,
+            props,
             ..PasteBlock::default()
         }
     }
@@ -408,7 +551,7 @@ impl Editor {
             return self.refuse("a selection can't go between the text and a note");
         }
         // A note takes plain paragraphs with character formatting only.
-        let in_note = self.input.note_at(a.0).is_some();
+        let in_note = self.region(a.0).is_some();
         let in_cell = in_note || self.place(a.0).is_some();
         let item = self.places.items.get(&pid).cloned();
         let mut blocks = flatten(blocks, in_cell, item.is_some());
@@ -423,9 +566,13 @@ impl Editor {
         if blocks.is_empty() {
             return self.refuse("nothing to paste");
         }
+        self.adopt_pictures(&mut blocks, in_note, in_cell || item.is_some());
 
         self.end_group();
         self.begin(Kind::Structure, a, now);
+        for c in std::mem::take(&mut self.pending_boxes) {
+            self.crdt.add_note(&c);
+        }
         let mut pos = map.to_pos(a.1.min(self.para_len(a.0)), true, Snap::After);
         if a != b {
             pos = self.cut(&pid, &map, a, b);
@@ -651,7 +798,7 @@ impl Editor {
         let hint = self.sync();
         let caret = self
             .input
-            .paras()
+            .all_paras()
             .iter()
             .position(|p| p.id == end.0)
             .map_or(a, |f| (f, self.map(f).to_offset(end.1)));
@@ -699,31 +846,48 @@ impl Editor {
     /// the position after them.
     fn put_runs(&mut self, pid: &str, mut at: usize, runs: &[PasteRun]) -> usize {
         for r in runs {
-            let text = clean(&r.text);
-            let n = text.chars().count();
-            if n == 0 {
+            if let Some(pic) = &r.pic {
+                if self.put_picture_anchor(pid, at, &pic.frame) {
+                    at += 1;
+                }
                 continue;
             }
-            self.crdt.insert_text(pid, at, &text);
+            if let Some(j) = self.live_xref(r)
+                && self.put_picture_anchor(pid, at, &j)
+            {
+                at += 1;
+                continue;
+            }
+            let text = clean(&r.text);
             let want = run_marks(r);
-            if let Some(p) = self.crdt.para(pid) {
-                let mut keys: Vec<String> = p
-                    .runs
-                    .iter()
-                    .flat_map(|r| r.marks.keys().cloned())
-                    .collect();
-                keys.sort();
-                keys.dedup();
-                for k in keys {
-                    if !want.contains_key(&k) {
-                        self.crdt.mark(pid, at, at + n, &k, None);
+            for (i, piece) in text.split('\t').enumerate() {
+                if i > 0 && self.put_tab(pid, at) {
+                    at += 1;
+                }
+                let n = piece.chars().count();
+                if n == 0 {
+                    continue;
+                }
+                self.crdt.insert_text(pid, at, piece);
+                if let Some(p) = self.crdt.para(pid) {
+                    let mut keys: Vec<String> = p
+                        .runs
+                        .iter()
+                        .flat_map(|r| r.marks.keys().cloned())
+                        .collect();
+                    keys.sort();
+                    keys.dedup();
+                    for k in keys {
+                        if !want.contains_key(&k) {
+                            self.crdt.mark(pid, at, at + n, &k, None);
+                        }
                     }
                 }
+                for (k, v) in &want {
+                    self.crdt.mark(pid, at, at + n, k, Some(v));
+                }
+                at += n;
             }
-            for (k, v) in &want {
-                self.crdt.mark(pid, at, at + n, k, Some(v));
-            }
-            at += n;
         }
         at
     }
@@ -783,18 +947,51 @@ impl Editor {
             }
             None => base.clone(),
         };
+        let mut props = props;
+        for (k, v) in &b.props {
+            if k.starts_with(PARA_PROPS) && !k.ends_with("fo:break-before") {
+                props.insert(k.clone(), v.clone());
+            }
+        }
         Para {
             id: NodeId::mint().0,
             props,
             runs: b
                 .runs
                 .iter()
-                .filter_map(|r| {
-                    let text = clean(&r.text);
-                    (!text.is_empty()).then(|| Run {
-                        text,
-                        marks: run_marks(r),
-                    })
+                .flat_map(|r| {
+                    if let Some(pic) = &r.pic {
+                        return vec![Run {
+                            text: skriv_crdt::logical::OBJ.to_string(),
+                            marks: BTreeMap::from([("obj".to_owned(), pic.frame.clone())]),
+                        }];
+                    }
+                    if let Some(j) = self.live_xref(r) {
+                        return vec![Run {
+                            text: skriv_crdt::logical::OBJ.to_string(),
+                            marks: BTreeMap::from([("obj".to_owned(), j.clone())]),
+                        }];
+                    }
+                    let marks = run_marks(r);
+                    let mut out = Vec::new();
+                    for (i, piece) in clean(&r.text).split('\t').enumerate() {
+                        if i > 0 {
+                            out.push(Run {
+                                text: skriv_crdt::logical::OBJ.to_string(),
+                                marks: BTreeMap::from([(
+                                    "obj".to_owned(),
+                                    crate::parafmt::tab_json(),
+                                )]),
+                            });
+                        }
+                        if !piece.is_empty() {
+                            out.push(Run {
+                                text: piece.to_owned(),
+                                marks: marks.clone(),
+                            });
+                        }
+                    }
+                    out
                 })
                 .collect(),
         }
@@ -879,4 +1076,377 @@ fn flatten(blocks: &[PasteBlock], in_cell: bool, in_item: bool) -> Vec<PasteBloc
         }
     }
     out
+}
+
+// ----------------------------------------------------------- pictures
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub(crate) fn b64_encode(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = u32::from(c[0]) << 16
+            | u32::from(*c.get(1).unwrap_or(&0)) << 8
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for ch in s.bytes().filter(|c| *c != b'=') {
+        let v = B64.iter().position(|b| *b == ch)? as u32;
+        acc = acc << 6 | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// What a text box is called in the plain-text flavour of the clipboard
+/// (`%tekstboks{...}`): the start of its text, else the name of its frame,
+/// on one line and without braces.
+pub(crate) fn box_label(texts: &[String], f: &skriv_model::Frame) -> String {
+    let raw = texts
+        .iter()
+        .map(|t| t.trim())
+        .find(|t| !t.is_empty())
+        .or_else(|| f.attrs.get("draw:name"))
+        .unwrap_or("Tekstboks");
+    let clean: String = raw
+        .chars()
+        .map(|c| match c {
+            '{' => '(',
+            '}' => ')',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .take(40)
+        .collect();
+    clean.trim().to_owned()
+}
+
+impl Editor {
+    /// The bytes of the pictures in `runs`, for the clipboard.
+    fn fill_pictures(&self, runs: &mut [PasteRun]) {
+        for r in runs {
+            let Some(pic) = &mut r.pic else { continue };
+            if let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(&pic.frame)
+                && let Some(tb) = f.stripped_box()
+            {
+                pic.src = tb.meta.id.0.clone();
+                pic.texts = self.box_lines(&pic.src);
+                pic.label = box_label(&pic.texts, &f);
+                continue;
+            }
+            if let Some(skriv_model::Inline::Frame(f)) = skriv_crdt::codec::parse_object(&pic.frame)
+                && let Some(href) = crate::pictures::frame_href(&f)
+                && let Some((bytes, mime)) = self.image(href)
+            {
+                pic.bytes = b64_encode(&bytes);
+                pic.mime = mime;
+            }
+        }
+    }
+
+    /// The picture whose label is `label` (its caption, alternative text or
+    /// name), as the clipboard would carry it: what a `%fig{label}` in pasted
+    /// text stands for, if this document has it. The first in the text.
+    pub fn picture_for_label(&self, label: &str) -> Option<PastePic> {
+        for (flat, p) in self.input.paras().into_iter().enumerate() {
+            for im in &p.images {
+                // Pictures only (not text boxes, captions and shapes).
+                if im.hidden || im.ord >= skriv_layout::from_model::CAPTION_ORD {
+                    continue;
+                }
+                let ord = im.ord;
+                let Some((pid, _)) = self.body_at(flat) else {
+                    continue;
+                };
+                let Some((_, f)) = self.picture_object_pub(&pid, ord) else {
+                    continue;
+                };
+                if crate::pictures::picture_label(&f) != label {
+                    continue;
+                }
+                let href = crate::pictures::frame_href(&f)?;
+                let (bytes, mime) = self.image(href)?;
+                return Some(PastePic {
+                    frame: skriv_crdt::codec::object_json(&skriv_model::Inline::Frame(f)),
+                    bytes: b64_encode(&bytes),
+                    label: label.to_owned(),
+                    mime,
+                    ..PastePic::default()
+                });
+            }
+        }
+        None
+    }
+
+    /// Make the pictures of the pasted `blocks` ready to put in: the bytes
+    /// go into the document (a picture it holds already is not stored
+    /// twice), the frame names them, a picture the document already has an
+    /// anchor for gets an id of its own (a copy is another picture; a cut
+    /// that is pasted keeps its id: it moved), and where floats have no
+    /// room (a table, a list item) the picture goes in the line. A picture
+    /// whose bytes are missing or not a picture is left out; in a note
+    /// there are none.
+    fn adopt_pictures(&mut self, blocks: &mut [PasteBlock], in_note: bool, no_floats: bool) {
+        let mut taken: std::collections::HashSet<String> = self
+            .input
+            .paras()
+            .iter()
+            .flat_map(|p| p.images.iter().map(|i| i.key.clone()))
+            .collect();
+        fn walk<'a>(bs: &'a mut [PasteBlock], out: &mut Vec<&'a mut PasteRun>) {
+            for b in bs {
+                out.extend(b.runs.iter_mut().filter(|r| r.pic.is_some()));
+                if let Some(t) = &mut b.table {
+                    for row in t {
+                        for cell in row {
+                            walk(cell, out);
+                        }
+                    }
+                }
+            }
+        }
+        let mut runs: Vec<&mut PasteRun> = Vec::new();
+        walk(blocks, &mut runs);
+        for r in runs {
+            let Some(pic) = r.pic.take() else { continue };
+            if in_note {
+                continue;
+            }
+            if let Some(frame) = self.adopt_picture(&pic, no_floats, &mut taken) {
+                r.pic = Some(PastePic {
+                    frame,
+                    label: pic.label,
+                    texts: pic.texts,
+                    src: pic.src,
+                    ..PastePic::default()
+                });
+            }
+        }
+    }
+
+    fn adopt_picture(
+        &mut self,
+        pic: &PastePic,
+        no_floats: bool,
+        taken: &mut std::collections::HashSet<String>,
+    ) -> Option<String> {
+        use skriv_model::{FrameChild, Inline};
+        let Some(Inline::Frame(mut f)) = skriv_crdt::codec::parse_object(&pic.frame) else {
+            return None;
+        };
+        if f.stripped_box().is_some() {
+            return self.adopt_box(f, pic, no_floats, taken);
+        }
+        let old = crate::pictures::frame_href(&f)?.to_owned();
+        // The bytes: the clipboard's, else the ones this document holds.
+        let bytes = if pic.bytes.is_empty() {
+            self.image(&old)?.0
+        } else {
+            b64_decode(&pic.bytes)?
+        };
+        if bytes.len() > crate::pictures::MAX_PICTURE_BYTES {
+            return None;
+        }
+        let s = crate::pictures::sniff(&bytes)?;
+        let name = self.add_picture_pub(bytes, &s);
+        for c in &mut f.children {
+            if let FrameChild::Image(i) = c {
+                i.attrs.set("xlink:href", name.clone());
+            }
+        }
+        let key = crate::pictures::frame_key(&f)?;
+        if !taken.insert(key) {
+            f.attrs.set("skriv:id", NodeId::mint().0);
+            taken.insert(crate::pictures::frame_key(&f)?);
+        }
+        if no_floats && crate::pictures::placement_of(&f) != Some(crate::Placement::Inline) {
+            self.place_frame_pub(&mut f, crate::Placement::Inline);
+        }
+        f.meta.dirty = true;
+        Some(skriv_crdt::codec::object_json(&Inline::Frame(f)))
+    }
+
+    /// A text box on the clipboard: cut and pasted it keeps its IDs (it
+    /// moved, and its paragraphs are still in the document); copied, or from
+    /// another document, it is a box of its own, with paragraphs made from
+    /// the original's (formatting kept when this document holds it) or from
+    /// the text on the clipboard.
+    fn adopt_box(
+        &mut self,
+        mut f: skriv_model::Frame,
+        pic: &PastePic,
+        no_floats: bool,
+        taken: &mut std::collections::HashSet<String>,
+    ) -> Option<String> {
+        use skriv_model::{FrameChild, Inline};
+        let old = f.stripped_box()?.meta.id.0.clone();
+        let key = f.attrs.get("skriv:id").map(str::to_owned);
+        let held = self.crdt.note_body(&old);
+        let moved = key.as_ref().is_some_and(|k| !taken.contains(k)) && held.is_some();
+        if moved {
+            taken.extend(key);
+        } else {
+            let id = NodeId::mint().0;
+            taken.insert(id.clone());
+            f.attrs.set("skriv:id", id);
+            let new = NodeId::mint();
+            for c in &mut f.children {
+                if let FrameChild::TextBox(tb) = c {
+                    tb.meta.id = new.clone();
+                }
+            }
+            let kids: Vec<LNode> = match held {
+                Some(v) => v
+                    .into_iter()
+                    .filter_map(|k| match k {
+                        LNode::Para(p) => Some(LNode::Para(Para {
+                            id: NodeId::mint().0,
+                            props: crate::places::copy_props(&p.props),
+                            runs: p.runs,
+                        })),
+                        _ => None,
+                    })
+                    .collect(),
+                None => pic
+                    .texts
+                    .iter()
+                    .map(|t| {
+                        LNode::Para(Para {
+                            id: NodeId::mint().0,
+                            props: Default::default(),
+                            runs: if t.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![Run {
+                                    text: clean(t),
+                                    marks: Default::default(),
+                                }]
+                            },
+                        })
+                    })
+                    .collect(),
+            };
+            let kids = if kids.is_empty() {
+                vec![LNode::Para(Para {
+                    id: NodeId::mint().0,
+                    props: Default::default(),
+                    runs: Vec::new(),
+                })]
+            } else {
+                kids
+            };
+            self.pending_boxes.push(LNode::Container {
+                id: new.0,
+                kind: skriv_crdt::codec::NOTE_KIND.into(),
+                props: Default::default(),
+                children: kids,
+            });
+        }
+        if no_floats && crate::pictures::placement_of(&f) != Some(crate::Placement::Inline) {
+            self.place_frame_pub(&mut f, crate::Placement::Inline);
+        }
+        f.meta.dirty = true;
+        Some(skriv_crdt::codec::object_json(&Inline::Frame(f)))
+    }
+
+    /// The text of each paragraph of the text box whose container is `id`
+    /// (objects in it left out).
+    pub(crate) fn box_lines(&self, id: &str) -> Vec<String> {
+        self.crdt
+            .note_body(id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|k| match k {
+                LNode::Para(p) => Some(
+                    p.runs
+                        .iter()
+                        .filter(|r| !r.marks.contains_key("obj"))
+                        .map(|r| r.text.as_str())
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The text box whose label is `label` (what `%tekstboks{label}` says),
+    /// as the clipboard would carry it: the first in the text.
+    pub fn box_for_label(&self, label: &str) -> Option<PastePic> {
+        for (flat, p) in self.input.paras().into_iter().enumerate() {
+            for im in &p.images {
+                if im.hidden || !crate::Editor::is_box_ord(im.ord) {
+                    continue;
+                }
+                let (pid, _) = self.body_at(flat)?;
+                let Some((_, f)) = self.picture_object_pub(&pid, im.ord) else {
+                    continue;
+                };
+                let id = f.stripped_box()?.meta.id.0.clone();
+                let texts = self.box_lines(&id);
+                if box_label(&texts, &f) != label {
+                    continue;
+                }
+                return Some(PastePic {
+                    frame: skriv_crdt::codec::object_json(&skriv_model::Inline::Frame(f)),
+                    label: label.to_owned(),
+                    texts,
+                    src: id,
+                    ..PastePic::default()
+                });
+            }
+        }
+        None
+    }
+
+    /// Put a picture's anchor character (with the frame `json`) into
+    /// paragraph `pid` at CRDT position `at`.
+    /// The object JSON of a pasted reference whose target this document
+    /// holds; a reference to anything else is pasted as its text.
+    fn live_xref(&self, r: &PasteRun) -> Option<String> {
+        let j = r.xref.as_ref()?;
+        let skriv_model::Inline::Field(f) = skriv_crdt::codec::parse_object(j)? else {
+            return None;
+        };
+        let what = crate::captions::xwhat_of(&f)?;
+        let name = f.attrs.get("text:ref-name")?;
+        self.xref_exists(what, name).then(|| j.clone())
+    }
+
+    fn put_picture_anchor(&mut self, pid: &str, at: usize, json: &str) -> bool {
+        if !self
+            .crdt
+            .insert_text(pid, at, &skriv_crdt::logical::OBJ.to_string())
+        {
+            return false;
+        }
+        if let Some(p) = self.crdt.para(pid) {
+            let keys: std::collections::BTreeSet<String> = p
+                .runs
+                .iter()
+                .flat_map(|r| r.marks.keys().cloned())
+                .filter(|k| k != "obj")
+                .collect();
+            for k in keys {
+                self.crdt.mark(pid, at, at + 1, &k, None);
+            }
+        }
+        self.crdt.mark(pid, at, at + 1, "obj", Some(json));
+        true
+    }
 }

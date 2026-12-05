@@ -24,12 +24,15 @@
 // document (nothing is ever inserted into the page) and mapped to the same
 // blocks: paragraphs, headings, nested lists (also Word's `mso-list`
 // paragraphs), tables, and bold, italic, underline, strikethrough, colour and
-// background (highlight) colour from tags and inline CSS. Everything else
-// (scripts, images, links, sizes, fonts, classes and unknown styles) is
+// background (highlight) colour from tags and inline CSS, and links
+// (`a href` to http, https, mailto or a bookmark). Everything else
+// (scripts, images, sizes, fonts, classes and unknown styles) is
 // dropped. An image *file* on the clipboard (a
 // screenshot, a copied picture) is not read here: `editing.ts` hands it to
 // the core as a picture (docs/phase1/m10-pictures.md). The core inserts the blocks at the caret,
 // replacing the selection, as one undo step.
+
+import type { ClipPicture } from './core'
 
 /** A stretch of text with one set of character formatting. */
 export interface Run {
@@ -49,6 +52,19 @@ export interface Run {
   font?: string
   /** Other direct character properties, as the document keys them (skriv to skriv). */
   marks?: Record<string, string>
+  /** The address the text links to: http, https, mailto or `#bookmark` (the core checks it again). */
+  link?: string
+  /**
+   * A picture's anchor (the chip): this run is that one character, and the
+   * picture goes with it, its frame and bytes (skriv to skriv).
+   */
+  pic?: ClipPicture
+  /**
+   * A reference (its field, as the core keeps it): `text` is what it showed.
+   * Pasted where its target is it is a reference again, else that text; the
+   * plain-text flavour has `%ref{text}`.
+   */
+  xref?: string
 }
 
 /** A paragraph (with style, heading level and list), or a table of cells of blocks. */
@@ -68,8 +84,48 @@ const escAttr = (s: string): string => esc(s).replace(/"/g, '&quot;')
 
 const FAMILY = 'Δstyle:text-properties|fo:font-family'
 
+/** An address that may leave or enter the document: http, https, mailto or a bookmark. */
+export function safeHref(href: string | null | undefined): string | undefined {
+  const h = (href ?? '').trim()
+  // White space and control characters can hide a scheme (`java\tscript:`).
+  if (
+    !h ||
+    h.length > 2000 ||
+    [...h].some((c) => /\s/.test(c) || c.charCodeAt(0) < 32 || (c >= '\u007f' && c <= '\u009f'))
+  )
+    return undefined
+  return /^(https?:\/\/[^/]|mailto:[^?]|#.)/i.test(h) ? h : undefined
+}
+
+/** The token the plain-text flavour has in place of a picture's chip. */
+export const figToken = (label: string): string => `%fig{${label.replace(/[{}\n\r]/g, ' ').trim()}}`
+
+/** A text box on the clipboard rides as a `pic` with its paragraphs' text (`texts`) or the box it was copied from (`src`). */
+export const isBoxClip = (p: ClipPicture): boolean => !!p.src || !!p.texts?.length
+
+/** The token that stands for a picture or a text box (`%tekstboks{...}`) in the plain-text flavour. */
+export const picToken = (p: ClipPicture): string =>
+  isBoxClip(p) ? `%tekstboks{${tokenLabel(p.label)}}` : figToken(p.label)
+
+/** The token a reference is in the plain-text flavour: `%ref{Figur 3}`. */
+export const refToken = (label: string): string => `%ref{${tokenLabel(label)}}`
+
+const tokenLabel = (label: string): string => label.replace(/[{}\n\r]/g, ' ').trim()
+
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'])
+
 function runHtml(r: Run): string {
+  // A picture is a real <img> (a data: URL: nothing is fetched, in or out).
+  if (r.pic && isBoxClip(r.pic))
+    return `<span>${esc((r.pic.texts ?? []).join(' ') || r.pic.label)}</span>`
+  if (r.pic) {
+    const mime = IMAGE_MIMES.has(r.pic.mime) ? r.pic.mime : 'image/png'
+    if (!/^[A-Za-z0-9+/=]*$/.test(r.pic.bytes)) return ''
+    return `<img src="data:${mime};base64,${r.pic.bytes}" alt="${escAttr(r.pic.label)}">`
+  }
   let h = esc(r.text)
+  // A tab keeps its width in another program only where white space is kept.
+  if (r.text.includes('\t')) h = `<span style="white-space:pre">${h}</span>`
   const css: string[] = []
   // Values come from the document: only well-formed ones reach the attribute.
   if (r.color && /^#[0-9a-fA-F]{3,8}$/.test(r.color)) css.push(`color:${r.color}`)
@@ -80,6 +136,8 @@ function runHtml(r: Run): string {
   if (family && /^[\w ,'"-]{1,80}$/.test(family))
     css.push(`font-family:${family.replace(/"/g, "'")}`)
   if (css.length) h = `<span style="${css.join(';')}">${h}</span>`
+  const href = safeHref(r.link)
+  if (href) h = `<a href="${escAttr(href)}">${h}</a>`
   if (r.s) h = `<s>${h}</s>`
   if (r.u) h = `<u>${h}</u>`
   if (r.i) h = `<i>${h}</i>`
@@ -156,7 +214,8 @@ export function blocksToText(blocks: Block[]): string {
   return lines.join('\n')
 }
 
-const blockText = (b: Block): string => (b.runs ?? []).map((r) => r.text).join('')
+const blockText = (b: Block): string =>
+  (b.runs ?? []).map((r) => (r.pic ? picToken(r.pic) : r.xref ? refToken(r.text) : r.text)).join('')
 
 // ------------------------------------------------------------------- in
 
@@ -198,7 +257,19 @@ export function isPlainText(blocks: Block[]): boolean {
     !b.style &&
     isPlainPara(b) &&
     (b.runs ?? []).every(
-      (r) => !r.b && !r.i && !r.u && !r.s && !r.size && !r.color && !r.bg && !r.font && !r.marks,
+      (r) =>
+        !r.xref &&
+        !r.b &&
+        !r.i &&
+        !r.u &&
+        !r.s &&
+        !r.size &&
+        !r.color &&
+        !r.bg &&
+        !r.font &&
+        !r.marks &&
+        !r.pic &&
+        !r.link,
     )
   )
 }
@@ -277,6 +348,7 @@ interface Fmt {
   s: boolean
   color?: string | undefined
   bg?: string | undefined
+  link?: string | undefined
 }
 
 interface Ctx {
@@ -355,6 +427,10 @@ function formatOf(el: Element, fmt: Fmt): Fmt {
     case 'FONT':
       out.color = colour(el.getAttribute('color')) ?? out.color
       break
+    case 'A':
+      // An address that isn't http, https, mailto or a bookmark is not kept (the text is).
+      if (el.hasAttribute('href')) out.link = safeHref(el.getAttribute('href'))
+      break
   }
   const s = (el as HTMLElement).style
   if (!s) return out
@@ -430,7 +506,15 @@ class Importer {
     this.blocks.push({ runs: [], ...props(ctx) })
   }
 
-  private append(text: string, fmt: Fmt, ctx: Ctx): void {
+  private append(text: string, fmt: Fmt, ctx: Ctx, tabs = false, raw = false): void {
+    // Where white space is kept, a tab stays one (the core makes it a `text:tab`).
+    if (tabs && !raw && text.includes('\t')) {
+      text.split('\t').forEach((piece, i) => {
+        if (i > 0) this.append('\t', fmt, ctx, false, true)
+        if (piece) this.append(piece, fmt, ctx, false)
+      })
+      return
+    }
     if (!this.cur) {
       if (/^[ \t\r\n\f]*$/.test(text)) return
       this.cur = { runs: [], ...props(ctx) }
@@ -438,10 +522,10 @@ class Importer {
     const runs = this.cur.runs ?? []
     this.cur.runs = runs
     const prev = runs[runs.length - 1]
-    let t = text.replace(/[ \t\r\n\f]+/g, ' ')
+    let t = raw ? text : text.replace(/[ \t\r\n\f]+/g, ' ')
     // Collapse a space after a space, and drop one that starts a paragraph.
     const before = prev ? prev.text : ''
-    if ((before === '' || before.endsWith(' ')) && t.startsWith(' ')) t = t.slice(1)
+    if (!raw && (before === '' || before.endsWith(' ')) && t.startsWith(' ')) t = t.slice(1)
     t = t.replace(/ /g, ' ')
     if (!t) return
     if (
@@ -451,7 +535,8 @@ class Importer {
       prev.u === (fmt.u || undefined) &&
       prev.s === (fmt.s || undefined) &&
       prev.color === fmt.color &&
-      prev.bg === fmt.bg
+      prev.bg === fmt.bg &&
+      prev.link === fmt.link
     ) {
       prev.text += t
       return
@@ -462,6 +547,7 @@ class Importer {
     if (fmt.u) run.u = true
     if (fmt.s) run.s = true
     if (fmt.bg) run.bg = fmt.bg
+    if (fmt.link) run.link = fmt.link
     // A heading's colour is its style's.
     if (fmt.color && !ctx.heading) run.color = fmt.color
     runs.push(run)
@@ -472,7 +558,7 @@ class Importer {
     if (node.nodeType === 3) {
       const data = node.nodeValue ?? ''
       if (!ctx.pre) {
-        this.append(data, fmt, ctx)
+        this.append(data, fmt, ctx, keepsWhite(node))
         return
       }
       const lines = data.replace(/\r\n?/g, '\n').split('\n')
@@ -481,7 +567,7 @@ class Importer {
           if (this.cur) this.flush()
           else this.blank(ctx)
         }
-        if (line) this.append(line.replace(/ /g, ' '), fmt, ctx)
+        if (line) this.append(line.replace(/ /g, ' '), fmt, ctx, true)
       })
       return
     }
@@ -529,6 +615,16 @@ class Importer {
     )
       this.blank(next)
   }
+}
+
+/** Whether an ancestor of `node` says `white-space: pre` (or `pre-wrap`): tabs stay tabs. */
+function keepsWhite(node: Node): boolean {
+  let el = node.parentElement
+  for (let i = 0; el && i < 8; i++, el = el.parentElement) {
+    const ws = el.style?.whiteSpace
+    if (ws) return ws.startsWith('pre') || ws === 'break-spaces'
+  }
+  return false
 }
 
 function props(ctx: Ctx): Pick<Block, 'heading' | 'list'> {
@@ -597,4 +693,52 @@ function tidy(blocks: Block[]): Block[] {
 export function htmlToBlocks(html: string): Block[] {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   return new Importer().run(doc.body, { b: false, i: false, u: false, s: false })
+}
+
+// ------------------------------------------------------------- tokens
+
+/** The pictures of the last copy made here, by the plain text it put out (same copy: bytes known). */
+let lastCopy: { text: string; pics: Map<string, ClipPicture> } | null = null
+
+/** Remember the pictures of a copy, so its plain text can bring them back. */
+export function rememberCopy(blocks: Block[], text: string): void {
+  const pics = new Map<string, ClipPicture>()
+  const walk = (bs: Block[]) => {
+    for (const b of bs) {
+      for (const r of b.runs ?? []) if (r.pic) pics.set(picToken(r.pic), r.pic)
+      for (const row of b.table ?? []) for (const cell of row) walk(cell)
+    }
+  }
+  walk(blocks)
+  lastCopy = pics.size > 0 ? { text, pics } : null
+}
+
+/**
+ * Plain text with `%fig{label}` tokens as blocks with the pictures they stand
+ * for, if the bytes are known: from the same copy (`rememberCopy`), else
+ * from the document (`find`). A token nothing knows stays text. Null when no
+ * token was resolved. Nothing is fetched.
+ */
+export function figBlocks(
+  text: string,
+  find: (label: string, box: boolean) => ClipPicture | null,
+): Block[] | null {
+  if (!text.includes('%fig{') && !text.includes('%tekstboks{')) return null
+  const same = lastCopy && lastCopy.text === text ? lastCopy.pics : null
+  let any = false
+  const blocks = text.split('\n').map((line): Block => {
+    const runs: Run[] = []
+    let at = 0
+    for (const m of line.matchAll(/%(fig|tekstboks)\{([^{}\n]*)\}/g)) {
+      const pic = same?.get(m[0]) ?? find(m[2] ?? '', m[1] === 'tekstboks')
+      if (!pic) continue
+      any = true
+      if (m.index > at) runs.push({ text: line.slice(at, m.index) })
+      runs.push({ text: '', pic })
+      at = m.index + m[0].length
+    }
+    if (at < line.length) runs.push({ text: line.slice(at) })
+    return { runs }
+  })
+  return any ? blocks : null
 }

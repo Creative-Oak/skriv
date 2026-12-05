@@ -30,6 +30,10 @@ use crate::logical::*;
 
 const ORDER: &str = "@order";
 
+/// The paragraph property that holds a style's tab stops: the source text of
+/// its `style:tab-stops` element (also the element's name).
+pub const TAB_STOPS: &str = "style:tab-stops";
+
 // ---------------------------------------------------------------------------
 // Styles: decomposition of automatic styles into parent + property delta.
 
@@ -65,6 +69,24 @@ fn decompose(s: &Style) -> Option<Sig> {
             StyleChild::Props(p) if p.children.is_empty() => {
                 for a in p.attrs.iter() {
                     delta.push((format!("Δ{}|{}", p.name, a.name), a.value.clone()));
+                }
+            }
+            // Tab stops are an element, not an attribute: they ride as one
+            // property holding the element's source text.
+            StyleChild::Props(p) if p.name == "style:paragraph-properties" => {
+                let mut stops = None;
+                for slot in &p.children {
+                    match slot.name.as_deref() {
+                        Some(TAB_STOPS) if stops.is_none() => stops = Some(slot.raw.clone()),
+                        None if slot.is_whitespace() => {}
+                        _ => return None,
+                    }
+                }
+                for a in p.attrs.iter() {
+                    delta.push((format!("Δ{}|{}", p.name, a.name), a.value.clone()));
+                }
+                if let Some(raw) = stops {
+                    delta.push((format!("Δ{}|{TAB_STOPS}", p.name), raw));
                 }
             }
             _ => return None,
@@ -160,23 +182,28 @@ impl Minter {
         if let Some(p) = parent {
             attrs.set("style:parent-style-name", p);
         }
-        let mut sets: BTreeMap<(u8, &str), Attrs> = BTreeMap::new();
+        let mut sets: BTreeMap<(u8, &str), (Attrs, Vec<Slot>)> = BTreeMap::new();
         for (k, v) in delta {
             let k = &k["Δ".len()..];
             if let Some(a) = k.strip_prefix('@') {
                 attrs.set(a, *v);
             } else if let Some((set, a)) = k.split_once('|') {
-                sets.entry((prop_rank(set), set)).or_default().set(a, *v);
+                let e = sets.entry((prop_rank(set), set)).or_default();
+                if a == TAB_STOPS {
+                    e.1.push(Slot::odf(Some(TAB_STOPS), *v));
+                } else {
+                    e.0.set(a, *v);
+                }
             }
         }
         let children = sets
             .into_iter()
-            .map(|((_, set), attrs)| {
+            .map(|((_, set), (attrs, children))| {
                 StyleChild::Props(PropertySet {
                     meta: NodeMeta::new(),
                     name: set.to_owned(),
                     attrs,
-                    children: Vec::new(),
+                    children,
                 })
             })
             .collect();
@@ -316,12 +343,21 @@ pub struct Baseline {
     /// and the note as read, so a note nobody edited is written from its
     /// source bytes (its origin does not travel in the JSON).
     notes: HashMap<String, (String, Note)>,
+    /// Text boxes whose paragraphs live in the CRDT's notes container, by
+    /// the text box's ID: the frame's JSON as the CRDT holds it (without
+    /// the paragraphs) and the frame as read, so a box nobody edited is
+    /// written from its source bytes. Their body paragraphs are in
+    /// `note_bodies` and the citing paragraphs' `para_notes`, like a note's.
+    frames: HashMap<String, (String, Frame)>,
     /// Notes whose body paragraphs live in the CRDT's notes container: note
     /// ID → the IDs of the body paragraphs as read.
     note_bodies: HashMap<String, Vec<String>>,
     /// Paragraph ID → the IDs of the notes it cites.
     para_notes: HashMap<String, Vec<String>>,
     containers: HashMap<String, (Props, NodeMeta, Vec<Sig1>)>,
+    /// Headers and footers of the master pages as read, by container ID:
+    /// whether shown, and the IDs of their paragraphs.
+    masters: HashMap<String, (bool, Vec<String>)>,
     tables: HashMap<String, (LTable, Table)>,
     rows: HashMap<String, (Props, Vec<LCell>, TableRow)>,
     cells: HashMap<String, (LCell, TableCell)>,
@@ -474,14 +510,27 @@ impl Baseline {
     pub fn rebase(&mut self, l: &LDoc) {
         self.adopt(l, &|_, _| true);
         self.rekey_styles(&l.styles);
-        // Notes: the JSON the CRDT holds, for notes of the same ID.
+        // Notes and text boxes: the JSON the CRDT holds, for those of the
+        // same ID.
         for p in l.paras() {
             for r in &p.runs {
-                if let Some(json) = r.marks.get("obj")
-                    && let Some(Inline::Note(n)) = from_json::<Inline>(json)
-                    && let Some(e) = self.notes.get_mut(&n.meta.id.0)
-                {
-                    e.0 = json.clone();
+                let Some(json) = r.marks.get("obj") else {
+                    continue;
+                };
+                match from_json::<Inline>(json) {
+                    Some(Inline::Note(n)) => {
+                        if let Some(e) = self.notes.get_mut(&n.meta.id.0) {
+                            e.0 = json.clone();
+                        }
+                    }
+                    Some(Inline::Frame(f)) => {
+                        if let Some(tb) = f.stripped_box()
+                            && let Some(e) = self.frames.get_mut(&tb.meta.id.0)
+                        {
+                            e.0 = json.clone();
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -616,8 +665,12 @@ struct Importer<'a> {
     ix: &'a StyleIndex,
     base: Baseline,
     embeds: usize,
-    /// One `note` container per note whose body is all paragraphs.
+    /// One `note` container per note whose body is all paragraphs (and per
+    /// text box: its paragraphs, see `Frame::live_box`).
     note_conts: Vec<LNode>,
+    /// Take the paragraphs of text boxes out into containers (not in the
+    /// headers and footers, which have no container for them).
+    split_boxes: bool,
 }
 
 /// The ID of the top-level container holding the notes' bodies, and its kind.
@@ -626,6 +679,101 @@ pub const NOTES_ID: &str = "skriv:notes";
 
 /// The kind of the container holding one note's body paragraphs.
 pub const NOTE_KIND: &str = "note";
+
+/// The top-level container holding the headers and footers of the master
+/// pages (after the notes), its ID, and the kind of each of them: an `hf`
+/// container per master page slot, its children the paragraphs.
+pub const MASTERS_KIND: &str = "masters";
+pub const MASTERS_ID: &str = "skriv:masters";
+pub const HF_KIND: &str = "hf";
+/// Prefix of the style-map keys that hold a page layout's edited
+/// properties, `playout:<layout name>`: a JSON object, attribute → value
+/// (null: removed).
+pub const LAYOUT_KEY: &str = "playout:";
+
+/// The ID of the `hf` container of master page `master`'s `slot`
+/// (`header`, `footer-first`, …).
+pub fn hf_id(master: &str, slot: &str) -> String {
+    format!("hf:{master}|{slot}")
+}
+
+/// An edited header or footer, for the writer: see [`Exported::hf`].
+#[derive(Clone, Debug)]
+pub struct HfEdit {
+    pub master: String,
+    pub slot: String,
+    pub display: bool,
+    /// `None`: the element is not in the file.
+    pub blocks: Option<Vec<Block>>,
+}
+
+/// The headers and footers of `masters` that the CRDT can edit (the ones
+/// that are paragraphs only), as the `masters` container, remembered in
+/// `base`. `styles` are the document's.
+pub fn import_masters(
+    masters: &[MasterPage],
+    styles: &Styles,
+    base: &mut Baseline,
+) -> Option<LNode> {
+    let ix = StyleIndex::new(styles);
+    let mut imp = Importer {
+        ix: &ix,
+        base: std::mem::take(base),
+        embeds: 0,
+        note_conts: Vec::new(),
+        split_boxes: false,
+    };
+    let mut conts = Vec::new();
+    for m in masters {
+        for (slot, hf) in [
+            ("header", &m.header),
+            ("header-left", &m.header_left),
+            ("header-first", &m.header_first),
+            ("footer", &m.footer),
+            ("footer-left", &m.footer_left),
+            ("footer-first", &m.footer_first),
+        ] {
+            let Some(hf) = hf else { continue };
+            let editable = hf.blocks.iter().all(|b| match b {
+                Block::Paragraph(_) => true,
+                Block::Opaque(s) => s.name.is_none() && s.raw.trim().is_empty(),
+                _ => false,
+            });
+            if !editable || !hf.blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+                continue;
+            }
+            let mut kids = Vec::new();
+            let mut ids = Vec::new();
+            for b in &hf.blocks {
+                if let Block::Paragraph(p) = b {
+                    ids.push(p.meta.id.0.clone());
+                    kids.push(LNode::Para(imp.para(p)));
+                }
+            }
+            let id = hf_id(&m.name, slot);
+            imp.base.masters.insert(id.clone(), (hf.display, ids));
+            let mut props = Props::new();
+            props.insert("@master".into(), m.name.clone());
+            props.insert("@slot".into(), slot.into());
+            if !hf.display {
+                props.insert("@display".into(), "0".into());
+            }
+            conts.push(LNode::Container {
+                id,
+                kind: HF_KIND.into(),
+                props,
+                children: kids,
+            });
+        }
+    }
+    *base = imp.base;
+    (!conts.is_empty()).then(|| LNode::Container {
+        id: MASTERS_ID.into(),
+        kind: MASTERS_KIND.into(),
+        props: Props::new(),
+        children: conts,
+    })
+}
 
 /// A note's body can live in the CRDT as paragraphs when it holds nothing
 /// but (at least one) paragraph.
@@ -644,6 +792,51 @@ fn stripped_json(n: &Note) -> String {
     to_json(&Inline::Note(s))
 }
 
+/// The frame without its text box's paragraphs, as the `obj` mark's JSON.
+fn stripped_frame_json(f: &Frame) -> String {
+    let mut s = f.clone();
+    for c in &mut s.children {
+        if let FrameChild::TextBox(tb) = c {
+            // A caption's picture stays in the frame, in a stub paragraph;
+            // the caption's text goes into the store.
+            let stub = tb.blocks.iter().find_map(|b| {
+                let Block::Paragraph(p) = b else { return None };
+                let i = Frame::caption_slot(p)?;
+                let above = i != 0;
+                Some((p.content[i].clone(), above, p.meta.clone()))
+            });
+            tb.blocks.clear();
+            if let Some((inner, above, meta)) = stub {
+                tb.blocks.push(caption_stub(meta, inner, above));
+            }
+        }
+    }
+    to_json(&Inline::Frame(s))
+}
+
+/// The stub paragraph that keeps a caption's picture in the frame while the
+/// caption's text is in the store. `meta` is the paragraph's own when there
+/// is one: the stub is part of the seed, so its ID must not be random.
+pub fn caption_stub(meta: NodeMeta, inner: Inline, above: bool) -> Block {
+    let mut attrs = Attrs::default();
+    attrs.set("skriv:stub", if above { "above" } else { "below" });
+    Block::Paragraph(Paragraph {
+        meta,
+        heading: false,
+        attrs,
+        content: vec![inner],
+    })
+}
+
+/// `p` without its caption picture (the picture rides in the frame's stub).
+fn without_caption_picture(p: &Paragraph) -> Paragraph {
+    let mut q = p.clone();
+    if let Some(i) = Frame::caption_slot(p) {
+        q.content.remove(i);
+    }
+    q
+}
+
 /// Turn a model document into the logical document a CRDT stores.
 pub fn import(doc: &Document) -> (LDoc, Baseline) {
     let ix = StyleIndex::new(&doc.styles);
@@ -652,6 +845,7 @@ pub fn import(doc: &Document) -> (LDoc, Baseline) {
         base: Baseline::default(),
         embeds: 0,
         note_conts: Vec::new(),
+        split_boxes: true,
     };
     let mut body: Vec<LNode> = doc.body.iter().map(|b| imp.block(b)).collect();
     if !imp.note_conts.is_empty() {
@@ -689,6 +883,11 @@ fn collect_notes(v: &[Inline], out: &mut Vec<String>) {
     for i in v {
         match i {
             Inline::Note(n) => out.push(n.meta.id.0.clone()),
+            Inline::Frame(f) => {
+                if let Some(tb) = f.live_box() {
+                    out.push(tb.meta.id.0.clone());
+                }
+            }
             Inline::Span(s) | Inline::Link(s) => collect_notes(&s.content, out),
             _ => {}
         }
@@ -839,6 +1038,36 @@ impl Importer<'_> {
         json
     }
 
+    /// A frame with a plain text box: its paragraphs become a container
+    /// (of the notes kind, under the text box's ID) and the object keeps the
+    /// frame without them.
+    fn frame(&mut self, f: &Frame) -> String {
+        let Some(tb) = f.live_box() else {
+            return to_json(&Inline::Frame(f.clone()));
+        };
+        let id = tb.meta.id.0.clone();
+        let mut kids = Vec::new();
+        let mut ids = Vec::new();
+        for b in &tb.blocks {
+            if let Block::Paragraph(p) = b {
+                ids.push(p.meta.id.0.clone());
+                kids.push(LNode::Para(self.para(&without_caption_picture(p))));
+            }
+        }
+        self.note_conts.push(LNode::Container {
+            id: id.clone(),
+            kind: NOTE_KIND.into(),
+            props: Props::new(),
+            children: kids,
+        });
+        let json = stripped_frame_json(f);
+        self.base
+            .frames
+            .insert(id.clone(), (json.clone(), f.clone()));
+        self.base.note_bodies.insert(id, ids);
+        json
+    }
+
     fn inlines(&mut self, v: &[Inline], marks: &BTreeMap<String, String>, out: &mut Vec<Run>) {
         for i in v {
             match i {
@@ -914,6 +1143,9 @@ impl Importer<'_> {
                     let mut m = marks.clone();
                     let json = match other {
                         Inline::Note(n) => self.note(n),
+                        Inline::Frame(f) if self.split_boxes && f.live_box().is_some() => {
+                            self.frame(f)
+                        }
                         _ => to_json(other),
                     };
                     m.insert("obj".into(), json);
@@ -1080,6 +1312,9 @@ impl Importer<'_> {
 // ---------------------------------------------------------------------------
 // Export.
 
+/// A page layout's name and the attributes to set (or, `None`, remove).
+pub type LayoutAttrs = (String, Vec<(String, Option<String>)>);
+
 /// The model rebuilt from the CRDT, and which source nodes changed.
 pub struct Exported {
     pub doc: Document,
@@ -1090,6 +1325,12 @@ pub struct Exported {
     pub reused: usize,
     /// Automatic styles minted for direct formatting the source never had.
     pub styles_added: usize,
+    /// Headers and footers whose content, visibility or presence changed
+    /// (see [`import_masters`]); the model blocks are for the writer.
+    pub hf: Vec<HfEdit>,
+    /// Page layouts with edited properties: layout name, attribute and its
+    /// new value (`None`: removed).
+    pub layouts: Vec<LayoutAttrs>,
 }
 
 /// Where the exporter finds a note's body paragraphs (by note ID): the
@@ -1181,6 +1422,27 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
         }
     }
     let lookup = |id: &str| bodies.get(id).cloned();
+    // The headers and footers: containers of their own, kept apart from the
+    // body.
+    let mut hfs: Vec<(String, Props, Vec<LNode>)> = Vec::new();
+    if let Some(at) = l
+        .body
+        .iter()
+        .position(|n| matches!(n, LNode::Container { kind, .. } if kind == MASTERS_KIND))
+        && let LNode::Container { children, .. } = l.body.remove(at)
+    {
+        for c in children {
+            if let LNode::Container {
+                id,
+                props,
+                children,
+                ..
+            } = c
+            {
+                hfs.push((id, props, children));
+            }
+        }
+    }
     let mut touched = Vec::new();
     let mut styles = export_styles(&l, base, &mut touched);
     let mut ex = Exporter {
@@ -1196,6 +1458,38 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
         reused: 0,
     };
     let body = ex.nodes(&l.body);
+    let mut hf = Vec::new();
+    for (id, props, kids) in &hfs {
+        let before = ex.regenerated;
+        let blocks = ex.nodes(kids);
+        let display = props.get("@display").is_none_or(|v| v != "0");
+        let removed = props.get("@removed").is_some_and(|v| v == "1");
+        let ids: Vec<String> = kids.iter().map(|k| k.id().to_owned()).collect();
+        let was = base.masters.get(id);
+        let same = was.is_some_and(|(d, b)| *d == display && *b == ids)
+            && ex.regenerated == before
+            && !removed;
+        if same || (removed && was.is_none()) {
+            continue;
+        }
+        let (Some(master), Some(slot)) = (props.get("@master"), props.get("@slot")) else {
+            continue;
+        };
+        hf.push(HfEdit {
+            master: master.clone(),
+            slot: slot.clone(),
+            display,
+            blocks: (!removed).then_some(blocks),
+        });
+    }
+    let mut layouts = Vec::new();
+    for (k, json) in &l.styles {
+        if let Some(name) = k.strip_prefix(LAYOUT_KEY)
+            && let Ok(m) = serde_json::from_str::<BTreeMap<String, Option<String>>>(json)
+        {
+            layouts.push((name.to_owned(), m.into_iter().collect()));
+        }
+    }
     let styles_added = ex.minter.created.len();
     styles.content_automatic.append(&mut ex.minter.created);
     let meta = if l.meta == base.meta.0 {
@@ -1215,6 +1509,8 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
         regenerated: ex.regenerated,
         reused: ex.reused,
         styles_added,
+        hf,
+        layouts,
     }
 }
 
@@ -1370,7 +1666,11 @@ impl Exporter<'_> {
                 props,
                 children,
             } => {
-                if kind == NOTES_KIND || kind == NOTE_KIND {
+                if kind == NOTES_KIND
+                    || kind == NOTE_KIND
+                    || kind == MASTERS_KIND
+                    || kind == HF_KIND
+                {
                     return None;
                 }
                 let orig = self.base.containers.get(id).map(|(p, m, _)| (p, m));
@@ -1553,7 +1853,11 @@ impl Exporter<'_> {
     /// exported through the paragraph baseline, so untouched ones are copied
     /// verbatim), and its source counts as touched.
     fn object(&mut self, obj: Inline, json: Option<&String>) -> Inline {
-        let Inline::Note(mut n) = obj else { return obj };
+        let mut n = match obj {
+            Inline::Note(n) => n,
+            Inline::Frame(f) => return self.frame_object(f, json),
+            other => return other,
+        };
         let id = n.meta.id.0.clone();
         let split = (self.notes)(&id);
         if let Some(kids) = &split {
@@ -1587,6 +1891,65 @@ impl Exporter<'_> {
                 Inline::Note(n)
             }
             None => Inline::Note(n),
+        }
+    }
+
+    /// A frame whose text box's paragraphs are in the CRDT: they are put
+    /// back, and a frame nobody edited (same JSON, same paragraphs) is the
+    /// one read (copied byte for byte); an edited one is written from the
+    /// model around its paragraphs (exported through the paragraph
+    /// baseline, so untouched ones are copied verbatim), and its source
+    /// counts as touched.
+    fn frame_object(&mut self, mut f: Frame, json: Option<&String>) -> Inline {
+        let Some(id) = f.stripped_box().map(|tb| tb.meta.id.0.clone()) else {
+            return Inline::Frame(f);
+        };
+        let Some(kids) = (self.notes)(&id) else {
+            return Inline::Frame(f);
+        };
+        let blocks: Vec<Block> = kids
+            .iter()
+            .filter_map(|k| match k {
+                LNode::Para(p) => Some(Block::Paragraph(self.para(p))),
+                _ => None,
+            })
+            .collect();
+        match self.base.frames.get(&id) {
+            Some((j, orig)) if Some(j) == json && self.note_clean(&id) => {
+                self.reused += 1;
+                Inline::Frame(orig.clone())
+            }
+            other => {
+                if let Some((_, orig)) = other
+                    && let Some(o) = orig.meta.origin
+                {
+                    self.touched.push(o);
+                }
+                for c in &mut f.children {
+                    if let FrameChild::TextBox(tb) = c {
+                        // A caption's picture goes back where it stood.
+                        let stub = match tb.blocks.as_slice() {
+                            [Block::Paragraph(p)] if p.attrs.get("skriv:stub").is_some() => p
+                                .content
+                                .first()
+                                .cloned()
+                                .map(|i| (i, p.attrs.get("skriv:stub") == Some("above"))),
+                            _ => None,
+                        };
+                        tb.blocks = blocks.clone();
+                        if let (Some((inner, above)), Some(Block::Paragraph(p))) =
+                            (stub, tb.blocks.first_mut())
+                        {
+                            if above {
+                                p.content.push(inner);
+                            } else {
+                                p.content.insert(0, inner);
+                            }
+                        }
+                    }
+                }
+                Inline::Frame(f)
+            }
         }
     }
 

@@ -30,13 +30,28 @@
 //! typing (or of deleting) is one step; Enter, a join, a paste or a change
 //! of formatting is one.
 
+mod collab;
+mod datetime;
 mod format;
+mod lang;
+mod links;
 mod lists;
+#[doc(hidden)]
+pub mod longdoc;
 mod notes;
+mod pagesetup;
+mod parafmt;
 mod paste;
 mod pictures;
+pub use pictures::{Anchor, Placement, placement_of};
 mod places;
 mod tables;
+mod textbox;
+pub use captions::{CAPTION_STYLE, CaptionOptions, sequence_name};
+pub use textbox::{BOX_STYLE, BoxOptions};
+mod captions;
+mod toc;
+mod xrefs;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -53,10 +68,15 @@ use skriv_layout::input::{self, Block, ParaMap, Snap};
 use skriv_layout::{EditHint, Engine, Pages};
 use skriv_model::{NodeId, Origin, Styles};
 
+pub use datetime::{FormatInfo, formats as date_time_formats};
 pub use format::{CharProp, CharSet, StyleInfo, ValueProp};
+pub use lang::{LangChoice, LangValue, proof_code};
+pub use links::{LinkError, LinkInfo, check_href, openable};
 pub use lists::ListKind;
 pub use loro::UndoManager;
-pub use paste::{PasteBlock, PasteList, PasteRun};
+pub use pagesetup::PageSetup;
+pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};
+pub use paste::{PasteBlock, PasteList, PastePic, PasteRun};
 pub use pictures::{MAX_PICTURE_BYTES, Sniffed, TOO_LARGE, UNSUPPORTED, sniff};
 use places::Places;
 
@@ -135,6 +155,8 @@ pub struct CharValues {
     pub mixed_color: bool,
     pub direct_color: bool,
     pub strike: bool,
+    pub superscript: bool,
+    pub subscript: bool,
     /// Background (highlight) `#rrggbb`; none is no background (or several).
     pub background: Option<String>,
     pub mixed_background: bool,
@@ -158,6 +180,29 @@ type CellAt = (usize, usize, usize);
 
 /// One undo step's carets: before it, and after it.
 type Step = (Pos, Pos);
+
+/// What an undo step changed, as two versions of the document (Loro
+/// frontiers, encoded): where it stood before the step and after it.
+#[derive(Clone, Debug, Default)]
+struct Mark {
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+/// The origin of commits that put the document back for an undo or redo of
+/// a persisted step: the undo manager leaves them out of its stack.
+const PERSISTED_ORIGIN: &str = "skriv:persisted-undo";
+
+/// What a snapshot keeps besides the Loro state: the undo steps and the
+/// document's lineage.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    undo: Vec<(Vec<u8>, Vec<u8>)>,
+    lineage: (u64, i32),
+}
+
+/// How many undo steps a snapshot keeps.
+const KEPT_STEPS: usize = 100;
 
 /// What an edit did, for the view.
 #[derive(Serialize, Debug, Default, Clone)]
@@ -203,12 +248,20 @@ pub struct Saved {
 
 pub struct Editor {
     odt: skriv_odf::Odt,
-    /// The master pages as read (page styles are read-only: they are not
-    /// in the CRDT, and stay in the source bytes when saving).
+    /// The master pages as the document has them now: as read, with the
+    /// page layout edits and the headers and footers the CRDT holds applied
+    /// (see [`Editor::refresh_masters`]).
     masters: Vec<skriv_model::MasterPage>,
+    /// The master pages as read from the file.
+    masters_src: Vec<skriv_model::MasterPage>,
     base: Baseline,
     crdt: LoroFlowDocument,
     undo: UndoManager,
+    /// Local commits as updates, once [`Editor::sync_start`] was called.
+    outbox: Option<collab::Outbox>,
+    /// The peer whose seed history this document grew from, and how many
+    /// ops of it the seed has (see [`Editor::sync_compatible`]).
+    lineage: (u64, i32),
     /// The styles the layout input was resolved against.
     styles: Styles,
     exporter: ParaExporter,
@@ -226,6 +279,14 @@ pub struct Editor {
     group: Option<Group>,
     undo_steps: Vec<Step>,
     redo_steps: Vec<Step>,
+    /// Where the document stood before and after each undo step, beside
+    /// `undo_steps` (see [`Editor::undo_persisted`]).
+    marks: Vec<Mark>,
+    redo_marks: Vec<Mark>,
+    /// Undo steps from before the snapshot this was opened from, oldest
+    /// first, and the ones of them undone since.
+    legacy: Vec<Mark>,
+    legacy_redo: Vec<Mark>,
     caret: Pos,
     /// Edits since the last save.
     edited: bool,
@@ -239,10 +300,9 @@ pub struct Editor {
     moved: HashMap<String, String>,
     /// Styles were added to the document (a list style) since opening.
     styles_added: bool,
-    /// Pictures put into the document since it was opened, by part name:
-    /// bytes and media type. A save writes the ones the document uses; a
-    /// snapshot carries them (see `pictures.rs`).
-    added: BTreeMap<String, (Vec<u8>, &'static str)>,
+    /// Named styles were added to the document since opening (the link
+    /// styles): `styles.xml` changes.
+    named_added: bool,
     /// Hash of the ODT's source parts: ties a snapshot to its file.
     source_hash: u64,
     /// After a save made the saved file the baseline: the IDs its nodes get
@@ -261,14 +321,28 @@ pub struct Editor {
     /// An edit inside a paragraph changed how many note paragraphs follow
     /// the body: the layout must renumber the notes after it.
     notes_shifted: bool,
+    /// How many paragraphs each text box the store holds has, in order: when
+    /// it changes the lines of the boxes' paragraphs are numbered again, so
+    /// everything is laid out again.
+    box_shape: Vec<usize>,
+    /// Containers of text boxes a paste made ready, put into the document
+    /// inside the paste's undo step.
+    pending_boxes: Vec<LNode>,
     /// How the document numbers its notes, and the citation each note
     /// shows (its number in the sequence): kept current by
     /// [`Editor::renumber_notes`] after every edit.
     numbering: from_model::NoteNumbering,
     note_labels: from_model::NoteLabels,
+    /// What caption numbers and cross-references show (see `xrefs.rs`), and
+    /// the analysis it came from.
+    refs: std::rc::Rc<skriv_layout::xref::Refs>,
+    xan: skriv_layout::xref::Analysis,
     /// How often the document was derived in pieces ([`Editor::sync`]) and
     /// whole, since opening (diagnosis and tests).
     derivations: (usize, usize),
+    /// A second anchor of a picture was hidden or shown again outside the
+    /// paragraph the edit was in: the layout starts over (see `fix_dups`).
+    dups_flipped: bool,
     /// Compare every edit's result with a fresh derivation (see
     /// [`Editor::check_derived`]).
     #[cfg(debug_assertions)]
@@ -280,7 +354,10 @@ pub struct Editor {
 /// and JSON) before the Loro state, and `SKS3`, which adds the pictures put
 /// in since the file was opened (a count, then for each a name, media type
 /// and bytes, each with its length) between the renames and the Loro state.
-const SNAP_MAGIC: &[u8; 4] = b"SKS3";
+/// `SKS4` adds the undo steps (a length and JSON: pairs of encoded Loro
+/// frontiers) between the pictures and the Loro state.
+const SNAP_MAGIC: &[u8; 4] = b"SKS4";
+const SNAP_MAGIC_V3: &[u8; 4] = b"SKS3";
 const SNAP_MAGIC_V2: &[u8; 4] = b"SKS2";
 const SNAP_MAGIC_V1: &[u8; 4] = b"SKS1";
 /// Magic plus the 8-byte source hash.
@@ -317,6 +394,8 @@ struct Unwrapped<'a> {
     loro: &'a [u8],
     renames: BTreeMap<String, String>,
     pictures: Vec<(String, Vec<u8>, &'static str)>,
+    undo: Vec<(Vec<u8>, Vec<u8>)>,
+    lineage: Option<(u64, i32)>,
 }
 
 /// A snapshot taken apart.
@@ -324,7 +403,8 @@ fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
     let bad = || "this is not a skriv snapshot".to_owned();
     let magic = snap.get(..4).ok_or_else(bad)?;
     let (v1, v2) = (magic == SNAP_MAGIC_V1, magic == SNAP_MAGIC_V2);
-    if snap.len() < SNAP_HEAD || (!v1 && !v2 && magic != SNAP_MAGIC) {
+    let v3 = magic == SNAP_MAGIC_V3;
+    if snap.len() < SNAP_HEAD || (!v1 && !v2 && !v3 && magic != SNAP_MAGIC) {
         return Err(bad());
     }
     let got = u64::from_le_bytes(snap[4..SNAP_HEAD].try_into().expect("8 bytes"));
@@ -336,6 +416,8 @@ fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
         loro: rest,
         renames: BTreeMap::new(),
         pictures: Vec::new(),
+        undo: Vec::new(),
+        lineage: None,
     };
     if v1 {
         return Ok(out);
@@ -364,6 +446,11 @@ fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
             out.pictures.push((name, bytes, mime));
         }
     }
+    if !v2 && !v3 {
+        let kept: Kept = serde_json::from_slice(take(&mut rest, &bad)?).map_err(|_| bad())?;
+        out.undo = kept.undo;
+        out.lineage = Some((kept.lineage.0, kept.lineage.1));
+    }
     out.loro = rest;
     Ok(out)
 }
@@ -387,7 +474,50 @@ fn rename_nodes(doc: &mut skriv_model::Document, renames: &BTreeMap<String, Stri
     });
 }
 
-/// A peer ID for this session of the CRDT.
+/// The second part of a text box's region (see `Editor::region`): past any
+/// note's index in its paragraph.
+const BOX_REGION: usize = 1 << 30;
+
+/// How documents are seeded: bump it whenever a build seeds the same file
+/// differently (`from_model`, the CRDT projection, the Loro layout of the
+/// seed), and update the pinned digest in `tests/collab.rs`. It is mixed into
+/// the seed peer, so such a build gets another lineage and
+/// [`Editor::sync_compatible`] refuses to merge with the old one. Without
+/// it two builds would make ops with the same (peer, counter) IDs and
+/// different content, which Loro takes for the same op.
+pub const SEED_FORMAT: u32 = 3;
+
+/// The peer that makes the document from a file: the same for everyone who
+/// opens the same file with a build that seeds alike, and another for any
+/// other file or seed format, so seeds that differ never share an op ID.
+fn seed_peer(source_hash: u64) -> u64 {
+    // FNV-1a over (format, source hash), then a splitmix64 finish so every
+    // input bit reaches the 63 bits that are kept. Stable: lineages outlive
+    // builds (snapshots keep theirs).
+    let mut h: u64 = 0xcbf29ce484222325;
+    for x in SEED_FORMAT
+        .to_le_bytes()
+        .into_iter()
+        .chain(source_hash.to_le_bytes())
+    {
+        h ^= u64::from(x);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d049bb133111eb);
+    h ^= h >> 31;
+    (h & (u64::MAX >> 1)).max(1)
+}
+
+/// The seed peer before `SEED_FORMAT` existed (format 0): the file's hash
+/// alone. A snapshot that does not name its lineage (`SKS1` to `SKS3`) was
+/// seeded under it, and keeps it.
+fn legacy_seed_peer(source_hash: u64) -> u64 {
+    (source_hash & (u64::MAX >> 1)).max(1)
+}
+
 fn fresh_peer() -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     NodeId::mint().0.hash(&mut h);
@@ -404,11 +534,13 @@ fn derive(
     crdt: &LoroFlowDocument,
     base: &Baseline,
     masters: &[skriv_model::MasterPage],
+    pages: &HashMap<String, usize>,
 ) -> (Places, Styles, input::Doc, Omissions) {
     let l = crdt.read();
     let places = Places::of(&l);
     let ex = codec::export(&l, base);
-    let (input, omitted) = from_model::build_with(&ex.doc, masters);
+    let (mut input, omitted) = from_model::build_with_pages(&ex.doc, masters, pages);
+    input.hide_duplicate_pictures();
     (places, ex.doc.styles, input, omitted)
 }
 
@@ -419,11 +551,19 @@ fn cited_notes(node: &LNode) -> Vec<String> {
         match n {
             LNode::Para(p) => {
                 for r in &p.runs {
-                    if let Some(j) = r.marks.get("obj")
-                        && j.starts_with("{\"Note\"")
-                        && let Some(skriv_model::Inline::Note(n)) = codec::parse_object(j)
+                    let Some(j) = r.marks.get("obj") else {
+                        continue;
+                    };
+                    if j.starts_with("{\"Note\"") {
+                        if let Some(skriv_model::Inline::Note(n)) = codec::parse_object(j) {
+                            out.push(n.meta.id.0);
+                        }
+                    } else if j.starts_with("{\"Frame\"")
+                        && let Some(skriv_model::Inline::Frame(f)) = codec::parse_object(j)
+                        && let Some(tb) = f.stripped_box()
                     {
-                        out.push(n.meta.id.0);
+                        // A text box whose paragraphs are in the store.
+                        out.push(tb.meta.id.0.clone());
                     }
                 }
             }
@@ -511,6 +651,12 @@ impl Editor {
                     para(q, need);
                 }
             }
+            // The text of boxes and captions.
+            for b in p.images.iter().filter_map(|i| i.look.boxed.as_ref()) {
+                for q in &b.paras {
+                    para(q, need);
+                }
+            }
         }
         fn blocks(bs: &[Block], need: &mut [bool; 8]) {
             for b in bs {
@@ -560,6 +706,12 @@ impl Editor {
     /// Lay the document out (after [`Editor::read`]).
     pub fn lay_out(&mut self) {
         self.relayout(&EditHint::Full);
+        for _ in 0..3 {
+            if !self.settle_pages() {
+                break;
+            }
+            self.relayout(&EditHint::Full);
+        }
         self.laid_out = true;
     }
 
@@ -606,27 +758,66 @@ impl Editor {
         let source_hash = source_hash(&odt);
         let mut renames = BTreeMap::new();
         let mut loro_bytes = None;
-        let mut added = BTreeMap::new();
+        let mut legacy_pictures = Vec::new();
+        let mut persisted_undo = Vec::new();
+        let mut snapshot_lineage = None;
         if let Some(snap) = snapshot {
             let u = unwrap_snapshot(snap, source_hash)?;
             loro_bytes = Some(u.loro);
+            snapshot_lineage = u.lineage;
+            persisted_undo = u
+                .undo
+                .into_iter()
+                .map(|(before, after)| Mark { before, after })
+                .collect();
             renames = u.renames;
-            for (n, b, m) in u.pictures {
-                added.insert(n, (b, m));
-            }
+            // `SKS3` and `SKS4` snapshots kept the pictures beside the Loro
+            // state; they now live in it (see `pictures.rs`).
+            legacy_pictures = u.pictures;
         }
         // A file saved by an earlier session reads with IDs of its own; the
         // snapshot knows its nodes by the IDs they had in the CRDT.
         let mut model = odt.doc.clone();
         rename_nodes(&mut model, &renames);
-        let (l, base) = codec::import(&model);
-        // Page styles, headers and footers: read from styles.xml, not edited.
-        let masters = odt.masters();
-        let crdt = match loro_bytes {
-            None => LoroFlowDocument::create(&l, 1),
+        let (mut l, mut base) = codec::import(&model);
+        // Page styles: read from styles.xml. Their headers and footers are
+        // paragraphs in a container of the CRDT (`codec::MASTERS_KIND`); the
+        // page layouts' edited properties are entries of its style map.
+        let masters_src = odt.masters();
+        if let Some(m) = codec::import_masters(&masters_src, &odt.doc.styles, &mut base) {
+            l.body.push(m);
+        }
+        let masters = masters_src.clone();
+        let mut crdt = match loro_bytes {
+            // Every peer opening this file makes the same seed, under the
+            // same peer: it is one history they share, so their edits
+            // merge. Edits are made under a peer of its own.
+            None => {
+                let mut c = LoroFlowDocument::create(&l, seed_peer(source_hash));
+                c.set_peer(fresh_peer());
+                c
+            }
             // A peer of its own: ops made now must not collide with an
             // earlier session's (or another tab's) under the same ID.
             Some(bytes) => LoroFlowDocument::load(bytes, fresh_peer()),
+        };
+        for (n, b, _) in &legacy_pictures {
+            if !odt.has_part(n) {
+                crdt.put_picture(n, b, pictures::BYTES_ORIGIN);
+            }
+        }
+        let lineage = match snapshot_lineage {
+            Some(l) => l,
+            // A snapshot that does not name its lineage was seeded before
+            // `SEED_FORMAT` existed; one that does has it in `Some` above.
+            None => {
+                let peer = if snapshot.is_some() {
+                    legacy_seed_peer(source_hash)
+                } else {
+                    seed_peer(source_hash)
+                };
+                (peer, crdt.seed_end(peer))
+            }
         };
         let styles = odt.doc.styles.clone();
         let numbering = from_model::NoteNumbering::of(&styles);
@@ -634,6 +825,8 @@ impl Editor {
         let places = Places::default();
         let mut undo = UndoManager::new(&crdt.doc);
         undo.set_merge_interval(0);
+        undo.add_exclude_origin_prefix(PERSISTED_ORIGIN);
+        undo.add_exclude_origin_prefix(pictures::BYTES_ORIGIN);
         let mut engine = Paginator::new(fonts);
         // Greedy breaking everywhere: LibreOffice's own (ADR 0007).
         engine.breaker = Breaker::Greedy;
@@ -641,9 +834,12 @@ impl Editor {
             exporter: ParaExporter::new(&styles),
             odt,
             masters,
+            masters_src,
             base,
             crdt,
             undo,
+            outbox: None,
+            lineage,
             styles,
             input,
             omitted,
@@ -656,22 +852,31 @@ impl Editor {
             group: None,
             undo_steps: Vec::new(),
             redo_steps: Vec::new(),
+            marks: Vec::new(),
+            redo_marks: Vec::new(),
+            legacy: persisted_undo,
+            legacy_redo: Vec::new(),
             caret: (0, 0),
             edited: false,
             places,
             locked: HashSet::new(),
             moved: HashMap::new(),
             styles_added: false,
-            added,
+            named_added: false,
             source_hash,
             renames,
             tops: Vec::new(),
             shell_omitted: Omissions::default(),
             derivations: (0, 0),
+            dups_flipped: false,
             note_sigs: HashMap::new(),
             notes_shifted: false,
+            box_shape: Vec::new(),
+            pending_boxes: Vec::new(),
             numbering,
             note_labels: from_model::NoteLabels::new(),
+            refs: Default::default(),
+            xan: Default::default(),
             #[cfg(debug_assertions)]
             verify: cfg!(test),
         };
@@ -692,29 +897,33 @@ impl Editor {
     pub fn snapshot(&mut self) -> Vec<u8> {
         let body = self.crdt.save();
         let renames = serde_json::to_vec(&self.renames).unwrap_or_default();
-        // Pictures the file doesn't have yet (one the package holds, a
-        // snapshot's file has too).
-        let pics: Vec<_> = self
-            .added
-            .iter()
-            .filter(|(n, _)| !self.odt.has_part(n))
-            .collect();
-        let extra: usize = pics
-            .iter()
-            .map(|(n, (b, m))| n.len() + b.len() + m.len() + 12)
-            .sum();
-        let mut out = Vec::with_capacity(body.len() + renames.len() + extra + SNAP_HEAD + 8);
+        // Pictures are in the Loro state (see `pictures.rs`); the section
+        // `SKS3` kept them in stays, empty, so older readers parse it.
+        let mut out = Vec::with_capacity(body.len() + renames.len() + SNAP_HEAD + 8);
         out.extend_from_slice(SNAP_MAGIC);
         out.extend_from_slice(&self.source_hash.to_le_bytes());
         out.extend_from_slice(&(renames.len() as u32).to_le_bytes());
         out.extend_from_slice(&renames);
-        out.extend_from_slice(&(pics.len() as u32).to_le_bytes());
-        for (n, (b, m)) in pics {
-            for part in [n.as_bytes(), m.as_bytes(), b.as_slice()] {
-                out.extend_from_slice(&(part.len() as u32).to_le_bytes());
-                out.extend_from_slice(part);
-            }
-        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        // A step still open (typing goes on) is kept as far as it has got.
+        let now = self.crdt.frontiers();
+        let mut steps: Vec<(Vec<u8>, Vec<u8>)> = self
+            .legacy
+            .iter()
+            .chain(self.marks.iter())
+            .map(|m| {
+                let after = if m.after.is_empty() { &now } else { &m.after };
+                (m.before.clone(), after.clone())
+            })
+            .collect();
+        steps.drain(..steps.len().saturating_sub(KEPT_STEPS));
+        let kept = Kept {
+            undo: steps,
+            lineage: self.lineage,
+        };
+        let undo = serde_json::to_vec(&kept).unwrap_or_default();
+        out.extend_from_slice(&(undo.len() as u32).to_le_bytes());
+        out.extend_from_slice(&undo);
         out.extend_from_slice(&body);
         out
     }
@@ -742,8 +951,9 @@ impl Editor {
     /// browser draws.
     pub fn image(&self, href: &str) -> Option<(Vec<u8>, String)> {
         let href = href.strip_prefix("./").unwrap_or(href);
-        if let Some((b, m)) = self.added.get(href) {
-            return Some((b.clone(), (*m).to_owned()));
+        if let Some(b) = self.crdt.picture(href) {
+            let mime = pictures::sniff(&b).map(|s| s.mime)?;
+            return Some((b, mime.to_owned()));
         }
         let bytes = self.odt.part(href)?;
         let mime = image_mime(href, &bytes, self.odt.media_type(href).as_deref())?;
@@ -760,18 +970,17 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.undo.can_undo() || self.group.is_some()
+        self.undo.can_undo() || self.group.is_some() || !self.legacy.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.undo.can_redo()
+        self.undo.can_redo() || !self.legacy_redo.is_empty()
     }
 
     /// Characters in paragraph `flat`'s layout text.
     pub fn para_len(&self, flat: usize) -> usize {
         self.input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .map_or(0, |p| p.text.chars().count())
     }
 
@@ -780,8 +989,7 @@ impl Editor {
     pub fn insert(&mut self, at: Pos, text: &str, now: f64) -> Outcome {
         let clean: String = text
             .chars()
-            .map(|c| if c == '\t' { ' ' } else { c })
-            .filter(|c| *c == '\n' || !c.is_control())
+            .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
             .collect::<String>()
             .replace("\r\n", "\n");
         if clean.is_empty() {
@@ -795,13 +1003,14 @@ impl Editor {
         };
         self.begin(Kind::Type, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
-        if !self.crdt.insert_text(&pid, pos, &clean) {
+        let took = self.put_text(&pid, pos, &clean);
+        if took == 0 {
             return self.refuse("the document refused the insertion");
         }
         self.textify(&pid);
         self.crdt.commit();
         self.rederive(at.0);
-        let caret = (at.0, self.map(at.0).to_offset(pos + clean.chars().count()));
+        let caret = (at.0, self.map(at.0).to_offset(pos + took));
         self.finish(self.hint(at.0), false, caret)
     }
 
@@ -903,26 +1112,52 @@ impl Editor {
     /// overlap an earlier one are skipped; the caret goes after the last
     /// replacement made.
     pub fn replace_all(&mut self, ranges: &[(Pos, Pos)], text: &str, now: f64) -> Replaced {
+        let items: Vec<_> = ranges.iter().map(|&(a, b)| (a, b, 0)).collect();
+        self.replace_with(&items, &[text], now)
+    }
+
+    /// As [`Editor::replace_all`], with a replacement of its own for each
+    /// range (regular-expression replacement: `$1` and the like): `each`
+    /// holds one text per range, in the order of `ranges`. Still one undo
+    /// step and one derivation.
+    pub fn replace_each(&mut self, ranges: &[(Pos, Pos)], each: &[&str], now: f64) -> Replaced {
+        if each.len() != ranges.len() {
+            return Replaced {
+                outcome: self.refuse("can't replace this"),
+                replaced: 0,
+                skipped: ranges.len(),
+            };
+        }
+        let items: Vec<_> = ranges
+            .iter()
+            .enumerate()
+            .map(|(i, &(a, b))| (a, b, i))
+            .collect();
+        self.replace_with(&items, each, now)
+    }
+
+    /// Ranges with the index of their text in `texts`.
+    fn replace_with(&mut self, ranges: &[(Pos, Pos, usize)], texts: &[&str], now: f64) -> Replaced {
         let fail = |ed: &Editor, why: &str| Replaced {
             outcome: ed.refuse(why),
             replaced: 0,
             skipped: ranges.len(),
         };
-        if text.chars().any(char::is_control) {
+        if texts.iter().any(|t| t.chars().any(char::is_control)) {
             return fail(self, "can't replace this");
         }
-        let mut sorted: Vec<(Pos, Pos)> = ranges
+        let mut sorted: Vec<(Pos, Pos, usize)> = ranges
             .iter()
-            .map(|&(a, b)| if a <= b { (a, b) } else { (b, a) })
-            .filter(|(a, b)| a.0 == b.0 && a != b)
+            .map(|&(a, b, k)| if a <= b { (a, b, k) } else { (b, a, k) })
+            .filter(|(a, b, _)| a.0 == b.0 && a != b)
             .collect();
         sorted.sort_unstable();
-        // Per paragraph: its ranges in CRDT positions.
-        type Plan = (usize, String, Vec<(usize, usize)>);
+        // Per paragraph: its ranges in CRDT positions, with their texts.
+        type Plan = (usize, String, Vec<(usize, usize, usize)>);
         let mut plans: Vec<Plan> = Vec::new();
         let mut last_end: Option<Pos> = None;
         let mut done = 0;
-        for (a, b) in sorted {
+        for (a, b, k) in sorted {
             if last_end.is_some_and(|l| a < l) {
                 continue;
             }
@@ -943,7 +1178,7 @@ impl Editor {
             if e <= s {
                 continue;
             }
-            plan.2.push((s, e));
+            plan.2.push((s, e, k));
             last_end = Some(b);
             done += 1;
         }
@@ -953,10 +1188,18 @@ impl Editor {
         }
         let first = plans.first().map_or((0, 0), |p| (p.0, p.2[0].0));
         self.begin(Kind::Structure, first, now);
-        let n = text.chars().count();
         // Back to front, so positions that are still to come stay valid.
         for (_, pid, rs) in plans.iter().rev() {
-            if !self.crdt.replace_ranges(pid, rs, text) {
+            let ok = if texts.len() == 1 {
+                // One text for all: one call per paragraph.
+                let spans: Vec<_> = rs.iter().map(|&(s, e, _)| (s, e)).collect();
+                self.crdt.replace_ranges(pid, &spans, texts[0])
+            } else {
+                rs.iter()
+                    .rev()
+                    .all(|&(s, e, k)| self.crdt.replace_ranges(pid, &[(s, e)], texts[k]))
+            };
+            if !ok {
                 self.end_group();
                 return fail(self, "the document refused the replacement");
             }
@@ -966,7 +1209,7 @@ impl Editor {
         let hint = self.sync();
         let (flat, at) = plans
             .last()
-            .and_then(|(f, _, rs)| rs.last().map(|r| (*f, r.0 + n)))
+            .and_then(|(f, _, rs)| rs.last().map(|r| (*f, r.0 + texts[r.2].chars().count())))
             .unwrap_or_default();
         let caret = (flat, self.map(flat).to_offset(at));
         Replaced {
@@ -981,6 +1224,11 @@ impl Editor {
     /// list. At the end of a paragraph, the new one takes its style's next
     /// style (a heading is followed by body text).
     pub fn split(&mut self, at: Pos, now: f64) -> Outcome {
+        self.split_with(at, now, false)
+    }
+
+    /// [`Editor::split`], the new paragraph starting a page if `page_break`.
+    fn split_with(&mut self, at: Pos, now: f64, page_break: bool) -> Outcome {
         let Some((pid, map)) = self.para_at(at.0) else {
             return self.refuse(LOCKED);
         };
@@ -1036,6 +1284,10 @@ impl Editor {
             return self.refuse("the paragraph can't be split here");
         }
         self.after_split(&lp, &id, at_end);
+        if page_break {
+            self.crdt
+                .set_para_prop(&id, parafmt::BREAK_KEY, Some("page"));
+        }
         self.textify(&pid);
         let hint = self.sync();
         let caret = self
@@ -1085,13 +1337,21 @@ impl Editor {
 
     pub fn undo(&mut self) -> Outcome {
         self.end_group();
-        let before = self.undo.can_undo();
-        if !before || !self.undo.undo().unwrap_or(false) {
+        if !self.undo.can_undo() {
+            return match self.legacy.last().cloned() {
+                Some(m) => self.undo_persisted(m, true),
+                None => self.refuse("nothing to undo"),
+            };
+        }
+        if !self.undo.undo().unwrap_or(false) {
             return self.refuse("nothing to undo");
         }
         let step = self.undo_steps.pop();
         if let Some(s) = step {
             self.redo_steps.push(s);
+        }
+        if let Some(m) = self.marks.pop() {
+            self.redo_marks.push(m);
         }
         let hint = self.sync();
         let caret = step.map_or(self.caret, |s| s.0);
@@ -1100,15 +1360,60 @@ impl Editor {
 
     pub fn redo(&mut self) -> Outcome {
         self.end_group();
-        if !self.undo.can_redo() || !self.undo.redo().unwrap_or(false) {
+        if !self.undo.can_redo() {
+            return match self.legacy_redo.last().cloned() {
+                Some(m) => self.undo_persisted(m, false),
+                None => self.refuse("nothing to redo"),
+            };
+        }
+        if !self.undo.redo().unwrap_or(false) {
             return self.refuse("nothing to redo");
         }
         let step = self.redo_steps.pop();
         if let Some(s) = step {
             self.undo_steps.push(s);
         }
+        if let Some(m) = self.redo_marks.pop() {
+            self.marks.push(m);
+        }
         let hint = self.sync();
         let caret = step.map_or(self.caret, |s| s.1);
+        self.finish(hint, true, caret)
+    }
+
+    /// Undo (or redo) a step from before the snapshot the document was
+    /// opened from. Loro's `UndoManager` can't be saved, so the step is
+    /// two versions of the document, and undoing it puts the document back
+    /// as it was before. That is only the step's own change while nothing
+    /// else happened since: the document must now be what it was right
+    /// after the step (redo: right before it). If it isn't (someone else
+    /// edited, in this session or since), nothing is changed and the
+    /// persisted steps are dropped, so an undo can never take back anyone
+    /// else's work.
+    fn undo_persisted(&mut self, m: Mark, undo: bool) -> Outcome {
+        let (from, to) = if undo {
+            (&m.after, &m.before)
+        } else {
+            (&m.before, &m.after)
+        };
+        let now = self.crdt.frontiers();
+        if !self.crdt.same_at(&now, from) {
+            self.legacy.clear();
+            self.legacy_redo.clear();
+            return self.refuse("the document changed since; the earlier steps can't be undone");
+        }
+        if self.crdt.revert_to(to, PERSISTED_ORIGIN).is_err() {
+            return self.refuse("nothing to undo");
+        }
+        if undo {
+            self.legacy.pop();
+            self.legacy_redo.push(m);
+        } else {
+            self.legacy_redo.pop();
+            self.legacy.push(m);
+        }
+        let hint = self.sync();
+        let caret = self.caret;
         self.finish(hint, true, caret)
     }
 
@@ -1222,6 +1527,12 @@ impl Editor {
             CharProp::Italic => s.italic,
             CharProp::Underline => s.underline,
             CharProp::Strike => s.strike,
+            CharProp::Superscript => {
+                matches!(s.script, input::Script::Shift { raise, .. } if raise > 0.0)
+            }
+            CharProp::Subscript => {
+                matches!(s.script, input::Script::Shift { raise, .. } if raise < 0.0)
+            }
         };
         if a == b {
             let Some(p) = paras.get(a.0) else {
@@ -1330,6 +1641,8 @@ impl Editor {
             italic: self.has(a, b, CharProp::Italic),
             underline: self.has(a, b, CharProp::Underline),
             strike: self.has(a, b, CharProp::Strike),
+            superscript: self.has(a, b, CharProp::Superscript),
+            subscript: self.has(a, b, CharProp::Subscript),
             ..CharValues::default()
         };
         // The spans the selection (or the character at the caret) covers.
@@ -1495,11 +1808,13 @@ impl Editor {
     pub fn save(&mut self) -> Result<Saved, String> {
         self.end_group();
         let l = self.crdt.read();
-        let ex = codec::export(&l, &self.base);
+        let mut ex = codec::export(&l, &self.base);
+        let frame_styles = self.resolve_frames(&mut ex.doc);
+        let decls_changed = self.resolve_fields(&mut ex.doc);
         let mut touched = ex.touched;
         // New automatic styles change their container, or, where the file
         // had none, the root the writer adds one to.
-        if (ex.styles_added > 0 || self.styles_added)
+        if (ex.styles_added > 0 || self.styles_added || frame_styles)
             && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
             && let Some(start) = src
                 .find("<office:automatic-styles")
@@ -1507,6 +1822,18 @@ impl Editor {
         {
             touched.push(Origin {
                 part: skriv_model::PartKind::Content,
+                start,
+                end: start + 1,
+                start_tag_end: start + 1,
+            });
+        }
+        // Named styles added (the link styles) change `office:styles`.
+        if self.named_added
+            && let Some(src) = self.odt.source(skriv_model::PartKind::Styles)
+            && let Some(start) = src.find("<office:styles")
+        {
+            touched.push(Origin {
+                part: skriv_model::PartKind::Styles,
                 start,
                 end: start + 1,
                 start_tag_end: start + 1,
@@ -1523,7 +1850,7 @@ impl Editor {
             skriv_model::Block::Section(x) => x.meta.origin.is_none(),
             _ => false,
         };
-        if ex.doc.body.iter().any(fresh)
+        if (decls_changed || ex.doc.body.iter().any(fresh))
             && let Some(src) = self.odt.source(skriv_model::PartKind::Content)
             && let Some(start) = src.find("<office:text")
         {
@@ -1537,10 +1864,47 @@ impl Editor {
         let (pictures, unused) = self.pictures_in_use(&ex.doc);
         self.odt.set_added_parts(pictures);
         self.odt.set_dropped_parts(unused);
+        // Headers, footers and page layouts: only what was edited is written
+        // (in place); `styles.xml` is the file's otherwise.
+        let pages_edited = !ex.hf.is_empty() || !ex.layouts.is_empty();
+        // They change the containers of the master pages and the page layouts.
+        if pages_edited && let Some(src) = self.odt.source(skriv_model::PartKind::Styles) {
+            for tag in ["<office:automatic-styles", "<office:master-styles"] {
+                if let Some(start) = src.find(tag) {
+                    touched.push(Origin {
+                        part: skriv_model::PartKind::Styles,
+                        start,
+                        end: start + 1,
+                        start_tag_end: start + 1,
+                    });
+                }
+            }
+        }
+        self.odt.set_page_edits(
+            ex.hf
+                .iter()
+                .map(|h| skriv_odf::MasterEdit {
+                    master: h.master.clone(),
+                    slot: h.slot.clone(),
+                    display: h.display,
+                    blocks: h.blocks.clone(),
+                })
+                .collect(),
+            ex.layouts
+                .iter()
+                .map(|(layout, attrs)| skriv_odf::LayoutEdit {
+                    layout: layout.clone(),
+                    attrs: attrs.clone(),
+                })
+                .collect(),
+        );
         self.odt.doc = ex.doc;
         let w = self.odt.write().map_err(|e| e.to_string())?;
         self.edited = false;
-        let rebased = self.rebase(&w.bytes, &l);
+        // A file whose page styles changed isn't read back as the baseline:
+        // the headers' places in it moved. The next save starts from the
+        // file as opened again, which gives the same result.
+        let rebased = !pages_edited && self.rebase(&w.bytes, &l);
         Ok(Saved {
             rebased,
             bytes: w.bytes,
@@ -1582,16 +1946,20 @@ impl Editor {
         }
         rename_nodes(&mut fresh.doc, &renames);
         let (_, mut base) = codec::import(&fresh.doc);
+        let fresh_masters = fresh.masters();
+        codec::import_masters(&fresh_masters, &fresh.doc.styles, &mut base);
         base.rebase(l);
         let ex = codec::export(l, &base);
         if ex.regenerated != 0 || !ex.touched.is_empty() {
             return false;
         }
         self.source_hash = source_hash(&fresh);
+        self.masters_src = fresh_masters;
         self.odt = fresh;
         self.base = base;
         self.renames = renames;
         self.styles_added = false;
+        self.named_added = false;
         // The styles an earlier save minted are the file's own now.
         self.rebuild();
         true
@@ -1607,9 +1975,10 @@ impl Editor {
             .count()
     }
 
-    /// Paragraphs that can't be edited (see [`Editor::editable`]).
+    /// Body and note paragraphs that can't be edited (see
+    /// [`Editor::editable`]); headers and footers are not counted.
     pub fn locked(&self) -> usize {
-        (0..self.input.all_paras().len())
+        (0..self.input.hf_base())
             .filter(|f| !self.editable(*f))
             .count()
     }
@@ -1721,15 +2090,49 @@ impl Editor {
     /// The region paragraph `flat` is in: `None` for the body, else the
     /// note (citing paragraph, index). A selection stays in one region.
     fn region(&self, flat: usize) -> Option<(usize, usize)> {
+        if let Some(h) = self.input.hf_at(flat) {
+            // A header or footer (its slot) is a region of its own.
+            return Some((usize::MAX, h.slot));
+        }
+        if let Some((c, ord, _)) = self.input.box_at(flat) {
+            // A text box (its `ord` is past any note's index).
+            return Some((c, BOX_REGION + ord));
+        }
         self.input.note_at(flat).map(|(c, k, _)| (c, k))
+    }
+
+    /// Where paragraph `flat` is if it is a text box's: the flat index of
+    /// the paragraph anchoring the box, the box's `ord` in it and the
+    /// paragraph's index in the box.
+    pub fn box_of(&self, flat: usize) -> Option<(usize, usize, usize)> {
+        self.input.box_at(flat)
+    }
+
+    /// Where paragraph `flat` is if it is a header's or footer's.
+    pub fn hf_of(&self, flat: usize) -> Option<skriv_layout::input::HfAt> {
+        self.input.hf_at(flat)
     }
 
     /// The first and last flat paragraphs of the region `flat` is in.
     pub fn region_bounds(&self, flat: usize) -> (usize, usize) {
+        if let Some(h) = self.input.hf_at(flat) {
+            return self.input.hf_slot_range(h.slot).unwrap_or((flat, flat));
+        }
         let body = self.input.body_len();
         let Some(r) = self.region(flat) else {
             return (0, body.saturating_sub(1));
         };
+        if r.1 >= BOX_REGION {
+            let base = body + self.input.note_para_count();
+            let (mut lo, mut hi) = (usize::MAX, 0);
+            for (i, (c, ord, ..)) in self.input.box_paras().into_iter().enumerate() {
+                if (c, BOX_REGION + ord) == r {
+                    lo = lo.min(base + i);
+                    hi = hi.max(base + i);
+                }
+            }
+            return (lo, hi);
+        }
         let mut lo = usize::MAX;
         let mut hi = 0;
         for (i, (c, k, ..)) in self.input.note_paras().into_iter().enumerate() {
@@ -1760,7 +2163,15 @@ impl Editor {
     /// If the edit changed how many note paragraphs there are, the notes
     /// after it are renumbered, so the blocks from there on are placed again.
     fn hint(&self, flat: usize) -> EditHint {
-        let f = self.input.note_at(flat).map_or(flat, |n| n.0);
+        if self.input.hf_at(flat).is_some() {
+            return EditHint::Full;
+        }
+        let f = self
+            .input
+            .note_at(flat)
+            .map(|n| n.0)
+            .or_else(|| self.input.box_at(flat).map(|n| n.0))
+            .unwrap_or(flat);
         if self.notes_shifted
             && let Some((b, _)) = self.block_of(f)
         {
@@ -1830,9 +2241,8 @@ impl Editor {
                 (pid, pos) = (id, 0);
             }
             if !line.is_empty() {
-                self.crdt.insert_text(&pid, pos, line);
+                pos += self.put_text(&pid, pos, line);
                 self.textify(&pid);
-                pos += line.chars().count();
             }
         }
         let hint = self.sync();
@@ -1863,6 +2273,16 @@ impl Editor {
                 let _ = self.undo.group_start();
                 self.undo_steps.push((caret, caret));
                 self.redo_steps.clear();
+                let before = self.crdt.frontiers();
+                self.marks.push(Mark {
+                    before,
+                    after: Vec::new(),
+                });
+                if self.marks.len() > KEPT_STEPS {
+                    self.marks.remove(0);
+                }
+                self.redo_marks.clear();
+                self.legacy_redo.clear();
                 self.group = Some(Group { kind, last: now });
             }
         }
@@ -1872,14 +2292,117 @@ impl Editor {
         if self.group.take().is_some() {
             self.crdt.commit();
             self.undo.group_end();
+            let after = self.crdt.frontiers();
+            if let Some(m) = self.marks.last_mut() {
+                m.after = after;
+            }
         }
     }
 
     /// Re-derive paragraph `flat` from the CRDT (after an edit inside it).
     fn rederive(&mut self, flat: usize) {
+        self.rederive_raw(flat);
+        self.fix_dups(Some(flat));
+    }
+
+    /// A picture anchored more than once counts once: the first anchor in
+    /// document order is the picture, the others are hidden until a local
+    /// edit takes them out (see `prune_dups`). Brings the hiding in line
+    /// with the document after a derivation. `own` is the paragraph the edit
+    /// was in: a change anywhere else needs the layout to start over.
+    fn fix_dups(&mut self, own: Option<usize>) {
+        for _ in 0..4 {
+            let (mut hide, mut show) = (Vec::new(), Vec::new());
+            let mut seen = HashSet::new();
+            for (flat, p) in self.input.paras().into_iter().enumerate() {
+                for (k, im) in p.images.iter().enumerate() {
+                    if im.key.is_empty() {
+                        continue;
+                    }
+                    let first = seen.insert(im.key.as_str());
+                    if first && im.hidden {
+                        show.push(flat);
+                    } else if !first && !im.hidden {
+                        hide.push((flat, k));
+                    }
+                }
+            }
+            if hide.is_empty() && show.is_empty() {
+                return;
+            }
+            if hide
+                .iter()
+                .map(|h| h.0)
+                .chain(show.iter().copied())
+                .any(|f| Some(f) != own)
+            {
+                self.dups_flipped = true;
+            }
+            for (flat, k) in hide {
+                if let Some(im) = self.input.para_mut(flat).and_then(|p| p.images.get_mut(k)) {
+                    im.hide();
+                }
+            }
+            show.dedup();
+            for flat in show {
+                self.rederive_raw(flat);
+            }
+        }
+    }
+
+    /// Take the hidden second anchors out of the CRDT, in the edit that is
+    /// open (so undo brings them back, hidden again by the rule). The caret
+    /// follows the text.
+    fn prune_dups(&mut self, caret: &mut Pos) {
+        let mut hidden: Vec<(usize, usize)> = Vec::new();
+        for (flat, p) in self.input.paras().into_iter().enumerate() {
+            hidden.extend(p.images.iter().filter(|i| i.hidden).map(|i| (flat, i.at)));
+        }
+        if hidden.is_empty() {
+            return;
+        }
+        // Later characters first, so earlier offsets stay good.
+        hidden.sort_by(|a, b| b.cmp(a));
+        let mut flats = Vec::new();
+        for (flat, at) in hidden {
+            let Some((pid, map)) = self.para_at(flat) else {
+                continue;
+            };
+            let pos = map.to_pos(at, true, Snap::Before);
+            let is_obj = self
+                .crdt
+                .para(&pid)
+                .is_some_and(|lp| lp.text().chars().nth(pos) == Some(skriv_crdt::logical::OBJ));
+            if is_obj && self.crdt.delete_text(&pid, pos, 1) {
+                if caret.0 == flat && caret.1 > at {
+                    caret.1 -= 1;
+                }
+                flats.push(flat);
+            }
+        }
+        flats.sort_unstable();
+        flats.dedup();
+        self.dups_flipped |= !flats.is_empty();
+        for flat in flats {
+            self.rederive_raw(flat);
+        }
+    }
+
+    fn rederive_raw(&mut self, flat: usize) {
+        from_model::set_refs(self.refs.clone());
+        // A header's or footer's paragraph: the master pages are derived
+        // again (the paragraph is on every page that has the header).
+        if self.input.hf_at(flat).is_some() {
+            return self.refresh_hf();
+        }
         // A note's paragraph: the paragraph citing the note is derived again
         // (the note's paragraphs are part of its layout input).
         if let Some((c, _, _)) = self.input.note_at(flat) {
+            return self.rederive(c);
+        }
+        // A text box's paragraph: the paragraph anchoring the box is derived
+        // again (the box's paragraphs are part of its layout input).
+        if let Some((c, _, _)) = self.input.box_at(flat) {
             return self.rederive(c);
         }
         let Some((pid, old)) = self.para_at(flat) else {
@@ -1909,8 +2432,7 @@ impl Editor {
         };
         let had = self
             .input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .map_or(0, |p| missing(self, p));
         let has = missing(self, &np);
         let mut counts = vec![&mut self.omitted];
@@ -1923,7 +2445,7 @@ impl Editor {
             o.images = (o.images + has).saturating_sub(had);
         }
         let note_paras = |p: &input::Para| p.notes.iter().map(|n| n.paras.len()).sum::<usize>();
-        if let Some(p) = self.input.all_paras().get(flat) {
+        if let Some(p) = self.input.para_at_flat(flat) {
             self.notes_shifted |= note_paras(p) != note_paras(&np);
         }
         if let Some(p) = self.input.para_mut(flat) {
@@ -2022,22 +2544,40 @@ impl Editor {
         }
     }
 
+    /// Show the clock's date and time in the automatic date and time fields
+    /// (the clock is set with `skriv_layout::from_model::set_clock`), as when
+    /// the document is opened or printed. Not an edit: nothing to undo, and
+    /// the document isn't marked as changed.
+    pub fn refresh_fields(&mut self) -> Outcome {
+        let edited = self.edited;
+        self.rebuild();
+        let caret = self.caret;
+        let out = self.finish(EditHint::Full, true, caret);
+        self.edited = edited;
+        out
+    }
+
     /// Derive everything from the CRDT, the whole body: top-level block by
     /// top-level block, as [`Editor::sync`] does for the ones that changed.
     fn rebuild(&mut self) {
+        from_model::set_refs(self.refs.clone());
         let head = self.crdt.read_head();
         self.styles = codec::styles_of(&head, &self.base);
+        self.exporter = ParaExporter::new(&self.styles);
+        self.refresh_masters();
         let (shell, omitted) = from_model::shell(&self.styles, &self.masters);
         self.input = shell;
         self.shell_omitted = omitted;
-        self.exporter = ParaExporter::new(&self.styles);
+        self.lock_hf();
         self.places = Places::default();
         self.locked.clear();
+        self.lock_hf();
         self.tops.clear();
         let mut blocks = Vec::new();
         let notes_root = self.crdt.notes_root();
+        let masters_root = self.crdt.masters_root();
         for root in self.crdt.top_nodes() {
-            if Some(root) == notes_root {
+            if Some(root) == notes_root || Some(root) == masters_root {
                 continue;
             }
             for node in self.crdt.read_top(root) {
@@ -2051,6 +2591,7 @@ impl Editor {
         self.notes_shifted = false;
         self.numbering = from_model::NoteNumbering::of(&self.styles);
         self.renumber_notes();
+        self.renumber_refs();
         self.sum_omitted();
         // Everything is fresh: whatever the events said is settled.
         self.crdt.take_touched();
@@ -2059,6 +2600,7 @@ impl Editor {
     /// What top-level node `node` (in tree node `root`) gives: its [`Top`]
     /// and layout input blocks. Puts its places and locked paragraphs in.
     fn derive_top(&mut self, node: &LNode, root: TreeID) -> (Top, Vec<Block>) {
+        from_model::set_refs(self.refs.clone());
         let crdt = &self.crdt;
         let lookup = |id: &str| crdt.note_body(id);
         let (blocks, created) =
@@ -2088,6 +2630,17 @@ impl Editor {
             // A note's paragraphs too (a note held inside its citation's
             // object, not as paragraphs, can't be edited in place).
             for n in p.notes.iter().flat_map(|n| n.paras.iter()) {
+                if n.hidden || self.crdt.para_len(&n.id).is_none() {
+                    self.locked.insert(n.id.clone());
+                }
+            }
+            // And a text box's, when the store doesn't hold them.
+            for n in p
+                .images
+                .iter()
+                .filter_map(|i| i.look.boxed.as_ref().filter(|b| b.live))
+                .flat_map(|b| b.paras.iter())
+            {
                 if n.hidden || self.crdt.para_len(&n.id).is_none() {
                     self.locked.insert(n.id.clone());
                 }
@@ -2145,17 +2698,142 @@ impl Editor {
     /// nothing outside their top-level block) and spliced in. If the events
     /// can't say (styles changed) everything is derived again.
     fn sync(&mut self) -> EditHint {
-        self.crdt.refresh();
+        self.sync_with_kind().0
+    }
+
+    /// [`Editor::sync`], and whether the body's structure changed (blocks
+    /// came, went or moved), not only what is inside paragraphs.
+    fn sync_with_kind(&mut self) -> (EditHint, bool) {
         let touched = self.crdt.take_touched();
-        if !touched.all
-            && let Some(hint) = self.resync(&touched.roots)
-        {
-            self.derivations.0 += 1;
-            return hint;
+        self.crdt.refresh();
+        if !touched.all {
+            // Edits inside paragraphs (typing, deleting, formatting): only
+            // those paragraphs are derived again, as for a local edit.
+            if touched.roots.is_empty()
+                && !touched.text.is_empty()
+                && let Some(hint) = self.resync_text(&touched.text)
+            {
+                self.derivations.0 += 1;
+                return (self.after_dups(hint), false);
+            }
+            let mut roots = touched.roots;
+            if !touched.text_roots.is_empty() {
+                // The text edits turned out to change the structure (or
+                // came with other changes): read their nodes again.
+                self.crdt.refresh_with(&touched.text_roots);
+                roots.extend(touched.text_roots.iter().copied());
+            }
+            if let Some(hint) = self.resync(&roots) {
+                self.derivations.0 += 1;
+                self.fix_dups(None);
+                let structural = !matches!(
+                    hint,
+                    EditHint::Splice {
+                        removed,
+                        inserted,
+                        flat_delta: 0,
+                        ..
+                    } if removed == inserted
+                );
+                return (self.after_dups(hint), structural);
+            }
         }
         self.derivations.1 += 1;
         self.rebuild();
-        EditHint::Full
+        self.fix_dups(None);
+        self.dups_flipped = false;
+        (EditHint::Full, true)
+    }
+
+    /// `hint`, or a full layout if hiding second anchors of pictures
+    /// changed something outside the edit.
+    fn after_dups(&mut self, hint: EditHint) -> EditHint {
+        if std::mem::take(&mut self.dups_flipped) {
+            EditHint::Full
+        } else {
+            hint
+        }
+    }
+
+    /// The flat index of paragraph `id` and the ID of the paragraph after it,
+    /// looked for in the body first (no list of paragraphs is made).
+    fn flat_and_next(&self, id: &str) -> Option<(usize, Option<String>)> {
+        let mut found: Option<usize> = None;
+        let mut next: Option<String> = None;
+        self.input.each_para(|f, p| match found {
+            None if p.id == id => found = Some(f),
+            Some(at) if f == at + 1 => next = Some(p.id.clone()),
+            _ => {}
+        });
+        if let Some(f) = found {
+            // The body's last paragraph is followed by the notes', and so on.
+            if next.is_none() {
+                next = self.input.all_paras().get(f + 1).map(|p| p.id.clone());
+            }
+            return Some((f, next));
+        }
+        let all = self.input.all_paras();
+        let f = all.iter().position(|p| p.id == id)?;
+        Some((f, all.get(f + 1).map(|p| p.id.clone())))
+    }
+
+    /// Derive again the paragraphs that edits inside their text touched
+    /// (the way a local edit does), if the structure is what it was: each
+    /// paragraph is still followed by the one that followed it. Gives the
+    /// layout hint; none if the edits changed more than text.
+    fn resync_text(
+        &mut self,
+        touches: &[skriv_crdt::loro_flow_backend::TextTouch],
+    ) -> Option<EditHint> {
+        let mut flats = Vec::with_capacity(touches.len());
+        for t in touches {
+            let (flat, after) = self.flat_and_next(&t.pid)?;
+            let follows = match (&t.next, after) {
+                (Some(n), Some(q)) => q == *n,
+                (None, Some(q)) => self.crdt.other_flow(&t.pid, &q),
+                (None, None) => true,
+                (Some(_), None) => false,
+            };
+            if !follows || self.locked.contains(&t.pid) {
+                return None;
+            }
+            flats.push(flat);
+        }
+        flats.sort_unstable();
+        flats.dedup();
+        self.notes_shifted = false;
+        for &f in &flats {
+            self.rederive(f);
+        }
+        if flats.iter().any(|f| self.input.hf_at(*f).is_some()) {
+            return Some(EditHint::Full);
+        }
+        // The body paragraphs they are in, or cite the note or box of.
+        let mut bodies: Vec<usize> = flats
+            .iter()
+            .map(|&f| {
+                self.input
+                    .note_at(f)
+                    .map(|n| n.0)
+                    .or_else(|| self.input.box_at(f).map(|n| n.0))
+                    .unwrap_or(f)
+            })
+            .collect();
+        bodies.dedup();
+        if let [one] = bodies[..] {
+            return Some(self.hint(one));
+        }
+        let blocks: Vec<usize> = bodies
+            .iter()
+            .filter_map(|&f| self.block_of(f).map(|b| b.0))
+            .collect();
+        let (first, last) = (*blocks.iter().min()?, *blocks.iter().max()?);
+        Some(EditHint::Splice {
+            first,
+            removed: last + 1 - first,
+            inserted: last + 1 - first,
+            flat_delta: 0,
+        })
     }
 
     fn resync(&mut self, touched: &HashSet<TreeID>) -> Option<EditHint> {
@@ -2169,6 +2847,12 @@ impl Editor {
         // Notes whose paragraphs changed: the paragraphs citing them are
         // derived again, though their own top-level node was not touched.
         let notes_root = self.crdt.notes_root();
+        // Headers and footers: derived again (on every page they are on).
+        let masters_root = self.crdt.masters_root();
+        let masters_touched = masters_root.is_some_and(|r| touched.contains(&r));
+        if masters_touched {
+            self.refresh_hf();
+        }
         let mut changed: HashSet<String> = HashSet::new();
         if notes_root.is_some_and(|r| touched.contains(&r))
             || (notes_root.is_none() && !self.note_sigs.is_empty())
@@ -2189,7 +2873,7 @@ impl Editor {
         let cites_changed = |t: &Top| t.notes.iter().any(|n| changed.contains(n));
         let mut cands: Vec<Cand> = Vec::new();
         for root in self.crdt.top_nodes() {
-            if Some(root) == notes_root {
+            if Some(root) == notes_root || Some(root) == masters_root {
                 continue;
             }
             match old.get(&root) {
@@ -2318,6 +3002,9 @@ impl Editor {
         if gone == 0 && came > 0 && at == total && at > 0 {
             (at, gone, came) = (at - 1, 1, came + 1);
         }
+        if masters_touched {
+            return Some(EditHint::Full);
+        }
         Some(EditHint::Splice {
             first: at,
             removed: gone,
@@ -2332,7 +3019,10 @@ impl Editor {
     /// error says what differs.
     #[cfg(debug_assertions)]
     pub fn check_derived(&self) -> Result<(), String> {
-        let (places, _, mut input, mut omitted) = derive(&self.crdt, &self.base, &self.masters);
+        // The same field texts as ours: what is compared is the derivation.
+        from_model::set_refs(self.refs.clone());
+        let (places, _, mut input, mut omitted) =
+            derive(&self.crdt, &self.base, &self.masters, &self.refs.pages);
         for p in input.paras() {
             omitted.images += p
                 .images
@@ -2399,6 +3089,16 @@ impl Editor {
         // events about them are settled.
         self.crdt.take_touched();
         self.notes_shifted = false;
+        let mut caret = caret;
+        // A local edit takes out the second anchors of pictures anchored twice.
+        if self.group.is_some() {
+            self.prune_dups(&mut caret);
+        }
+        let hint = if std::mem::take(&mut self.dups_flipped) {
+            EditHint::Full
+        } else {
+            hint
+        };
         // A note inserted, deleted or moved: the ones after it show new
         // numbers, so their pages are laid out again.
         let hint = if self.renumber_notes() {
@@ -2406,7 +3106,45 @@ impl Editor {
         } else {
             hint
         };
-        let dirty = self.relayout(&hint);
+        // A caption added, moved or deleted: the numbers after it, and the
+        // references to them, show what the document says now.
+        let hint = if self.renumber_refs() {
+            EditHint::Full
+        } else {
+            hint
+        };
+        // A text box gained or lost a paragraph (or a box came or went): the
+        // lines of the boxes after it are numbered again.
+        let shape = self
+            .input
+            .box_paras()
+            .iter()
+            .fold(Vec::new(), |mut v: Vec<usize>, t| {
+                if t.2 == 0 {
+                    v.push(0);
+                }
+                if let Some(n) = v.last_mut() {
+                    *n += 1;
+                }
+                v
+            });
+        let hint = if shape != self.box_shape {
+            self.box_shape = shape;
+            EditHint::Full
+        } else {
+            hint
+        };
+        let mut dirty = self.relayout(&hint);
+        // References to a page: the layout knows the pages now.
+        for _ in 0..3 {
+            if !self.settle_pages() {
+                break;
+            }
+            let mut more = self.relayout(&EditHint::Full);
+            dirty.append(&mut more);
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
         #[cfg(debug_assertions)]
         if self.verify
             && let Err(e) = self.check_derived()
@@ -2417,7 +3155,7 @@ impl Editor {
         if self.verify && matches!(hint, EditHint::Splice { .. }) {
             tests::assert_layout_fresh(self);
         }
-        let n = self.input.all_paras().len();
+        let n = self.input.total_paras();
         let caret = if n == 0 {
             (0, 0)
         } else {
@@ -2560,6 +3298,23 @@ fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
     }
     for i in &p.images {
         (&i.id, &i.href, &i.alt, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        // A text box's lines are drawn with it: what is typed in it changes the page.
+        if let Some(inner) = &i.look.inner {
+            inner.texts.hash(&mut h);
+            for l in &inner.lines {
+                (&l.id, l.range.start, l.range.end, q(l.y), q(l.height)).hash(&mut h);
+                for r in &l.runs {
+                    (q(r.x), r.bold, r.italic, q(r.size), &r.color).hash(&mut h);
+                }
+            }
+        }
+    }
+    p.boxes.texts.hash(&mut h);
+    for l in &p.boxes.lines {
+        (&l.id, l.range.start, l.range.end, q(l.y), q(l.height)).hash(&mut h);
+        for c in &l.carets {
+            q(*c).hash(&mut h);
+        }
     }
     (p.width.to_bits(), p.height.to_bits()).hash(&mut h);
     for l in &p.furniture.lines {

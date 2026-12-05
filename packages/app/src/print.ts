@@ -13,9 +13,14 @@
 
 import type { Doc, Line, PageImage, Run } from './core'
 import { cellsSvg, PX, PX_100, runLook, setScale } from './geometry'
+import { boxEl, imageStyle } from './picbox'
+import printCss from './print.css?inline'
+import type { Scope } from './scope'
 
 const ROOT_ID = 'print-root'
 const STYLE_ID = 'print-style'
+const rootId = (scope: Scope) => scope.id(ROOT_ID)
+const styleId = (scope: Scope) => scope.id(STYLE_ID)
 
 /** Where a glyph's baseline sits in a `line-height: 1` box (as in geometry.ts). */
 const BASELINE: Record<string, number> = {
@@ -31,7 +36,7 @@ function fontCss(r: Run): string {
 }
 
 function runStyle(l: Line, r: Run): string {
-  const top = l.b - (BASELINE[r[4]] ?? 0.84) * r[5]
+  const top = l.b - r[13] - (BASELINE[r[4]] ?? 0.84) * r[5]
   const ws = r[8] ? `;word-spacing:${px(r[8])}` : ''
   return `left:${px(r[0])};top:${px(top)};font:${fontCss(r)}${ws}${runLook(r)}`
 }
@@ -45,23 +50,25 @@ export interface Prepared {
   ms: number
 }
 
-export function isPrepared(): boolean {
-  return !!document.getElementById(ROOT_ID)
+export function isPrepared(scope: Scope): boolean {
+  return !!scope.document.getElementById(rootId(scope))
 }
 
 /** Take the print container away (after printing). */
-export function dispose(): void {
-  document.getElementById(ROOT_ID)?.remove()
-  document.getElementById(STYLE_ID)?.remove()
+export function dispose(scope: Scope): void {
+  scope.document.getElementById(rootId(scope))?.remove()
+  scope.document.getElementById(styleId(scope))?.remove()
 }
 
-function imageEl(doc: Doc, im: PageImage): HTMLImageElement | null {
+function imageEl(doc: Doc, im: PageImage): HTMLElement | null {
+  if (im.bx) return boxEl(im, PX_100, 0, 0, im.bx.pic ? doc.imageUrl(im.href) : null)
   const src = doc.imageUrl(im.href)
   if (!src) return null
   const el = document.createElement('img')
   el.src = src
   el.alt = ''
-  el.style.cssText = `left:${px(im.x)};top:${px(im.y)};width:${px(im.w)};height:${px(im.h)}`
+  if (im.f) el.classList.add('front')
+  el.style.cssText = imageStyle(im, PX_100)
   return el
 }
 
@@ -70,6 +77,11 @@ function span(cls: string, l: Line, r: Run, text: string): HTMLSpanElement {
   s.className = cls
   s.textContent = text
   s.style.cssText = runStyle(l, r)
+  if (r[14]) {
+    s.classList.add('leader')
+    s.dataset.leader = r[14]
+    s.style.cssText += `;width:${px(r[1])};--dot:${r[10] ?? '#000'}`
+  }
   return s
 }
 
@@ -78,14 +90,15 @@ function span(cls: string, l: Line, r: Run, text: string): HTMLSpanElement {
  * a `<style>` with an `@page` per distinct size. Synchronous (it runs in
  * `beforeprint`).
  */
-export function prepare(doc: Doc): Prepared {
+export function prepare(scope: Scope, doc: Doc): Prepared {
   const t0 = performance.now()
-  dispose()
+  dispose(scope)
   // The cells' SVG is written in px at the view's current scale: draw it at 100 %.
   const was = PX
   setScale(PX_100)
   const root = document.createElement('div')
-  root.id = ROOT_ID
+  root.id = rootId(scope)
+  root.setAttribute('data-skriv-print', '')
   root.setAttribute('aria-hidden', 'true')
   const named = new Map<string, number>()
   const sizes: [number, number][] = []
@@ -144,12 +157,14 @@ export function prepare(doc: Doc): Prepared {
             null,
             false,
             null,
+            0,
           ]
           // The label in the first run's font, without its lines or highlight (as on screen).
           const plain: Run = [...r0]
           plain[9] = false
           plain[11] = false
           plain[12] = null
+          plain[13] = 0
           const lab = span('lbl', l, plain, `${label} `)
           lab.style.left = px(r0[0] - 28)
           lab.style.width = px(22)
@@ -183,9 +198,9 @@ export function prepare(doc: Doc): Prepared {
   root.append(frag)
 
   const style = document.createElement('style')
-  style.id = STYLE_ID
+  style.id = styleId(scope)
   // Named pages `p0`, `p1` … one per distinct size, sizes in points.
-  style.textContent = `@page { margin: 0 }\n${sizes
+  style.textContent = `${printCss}\n@page { margin: 0 }\n${sizes
     .map(([w, h], n) => `@page p${n} { size: ${w}pt ${h}pt; margin: 0 }`)
     .join('\n')}`
   document.head.append(style)

@@ -17,6 +17,7 @@
 
 import type { BlockInfo, Doc, NotePara, PageImage, ParaInfo, Run } from './core'
 import { cellsSvg, drawPages, font, PX, pageAt, pageTop, runBox, runLook, runPos } from './geometry'
+import { boxEl, imageStyle } from './picbox'
 
 /** What a picture without alternative text is announced as. */
 export const NO_ALT = 'Billede uden alternativ tekst'
@@ -32,8 +33,15 @@ export class Flow {
   private queue = new Set<string>()
   private cellQueue = new Set<number>()
   private idle = 0
+  private disposed = false
   /** Pictures fixed to pages: above the paper, below the text. */
   private layer: HTMLElement
+  /** Pictures fixed to pages and drawn over the text ("Foran tekst"). */
+  private front: HTMLElement
+  /** The anchors of floating pictures: small chips at their place in the text (screen only). */
+  private chips: HTMLElement
+  /** A chip was pressed: select its picture. */
+  onChip: ((im: PageImage) => void) | null = null
   private layerVersion = -1
   private sizesSeen = 0
 
@@ -46,6 +54,12 @@ export class Flow {
     this.layer = document.createElement('div')
     this.layer.className = 'page-images'
     docEl.insertBefore(this.layer, flow)
+    this.front = document.createElement('div')
+    this.front.className = 'page-images front'
+    this.chips = document.createElement('div')
+    this.chips.className = 'anchor-layer'
+    this.chips.setAttribute('aria-hidden', 'true')
+    flow.after(this.front, this.chips)
     // No box of its own: the note paragraphs keep the flow as their
     // containing block, as list wrappers do.
     this.notesEl = document.createElement('div')
@@ -53,7 +67,25 @@ export class Flow {
   }
 
   /** A picture, placed on its page. */
-  private imageEl(im: PageImage, page: number): HTMLImageElement | null {
+  private imageEl(im: PageImage, page: number): HTMLElement | null {
+    if (im.bx) {
+      const el = boxEl(im, PX, 0, pageTop(page), im.bx.pic ? this.doc.imageUrl(im.href) : null)
+      if (!el) return null
+      // A box with text is a group a screen reader reads in turn, in reading
+      // order; a shape without text is a picture; what is not drawn says so.
+      if (im.bx.l || im.in?.length) {
+        el.setAttribute('role', 'group')
+        const n = this.doc.boxNumber(im)
+        el.setAttribute(
+          'aria-label',
+          im.bx.pic ? 'Billede med billedtekst' : n ? `Tekstboks ${n}` : 'Tekstboks',
+        )
+      } else {
+        el.setAttribute('role', 'img')
+        el.setAttribute('aria-label', im.bx.k === 'ph' ? 'Indhold, der ikke kan vises' : 'Tegning')
+      }
+      return el
+    }
     const src = this.doc.imageUrl(im.href)
     if (!src) return null
     const el = document.createElement('img')
@@ -62,8 +94,49 @@ export class Flow {
     // reader doesn't pass over it as if it were decoration.
     el.alt = im.alt || (im.p >= 0 ? NO_ALT : '')
     el.draggable = false
-    el.style.cssText = `left:${im.x * PX}px;top:${pageTop(page) + im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
+    if (im.f) el.classList.add('front')
+    el.style.cssText = imageStyle(im, PX, 0, pageTop(page))
     return el
+  }
+
+  /** The chips of the pictures that have one: "Figur N" in the order of the text, at their anchors. */
+  private drawChips(): void {
+    const out: HTMLElement[] = []
+    let n = 0
+    const all: [PageImage, number][] = []
+    this.doc.images.forEach((ims, page) => {
+      for (const im of ims) if (im.c && im.p >= 0) all.push([im, page])
+    })
+    // One chip per picture, in document order (a picture fixed to another page shows on its anchor's).
+    all.sort((a, b) => a[0].p - b[0].p || a[0].t - b[0].t)
+    const seen = new Set<string>()
+    for (const [im] of all) {
+      const key = `${im.p}.${im.o}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const box = !!im.bx?.l
+      if (!box) n++
+      const c = this.doc.locate(im.p, im.t)
+      if (c.length < 5) continue
+      const [page, , x, y] = c as unknown as number[]
+      const el = document.createElement('span')
+      el.className = 'anchor-chip'
+      el.textContent = box ? `Tekstboks ${this.doc.boxNumber(im)}` : `Figur ${n}`
+      el.title = box
+        ? 'Ankeret til en tekstboks'
+        : im.alt
+          ? `Anker: ${im.alt}`
+          : 'Ankeret til et billede'
+      el.style.left = `${(x as number) * PX}px`
+      el.style.top = `${pageTop(page as number) + (y as number) * PX}px`
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        this.onChip?.(im)
+      })
+      out.push(el)
+    }
+    this.chips.replaceChildren(...out)
   }
 
   /**
@@ -98,6 +171,11 @@ export class Flow {
         const { x, y } = runPos(l, r)
         const ws = r[8] ? `;word-spacing:${r[8] * PX}px` : ''
         span.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${runLook(r)}`
+        if (r[14]) {
+          span.classList.add('leader')
+          span.dataset.leader = r[14]
+          span.style.cssText += `;width:${r[1] * PX}px;--dot:${r[10] ?? 'var(--sk-doc-ink)'}`
+        }
         host.append(span)
       }
     }
@@ -108,7 +186,7 @@ export class Flow {
       el.src = src
       el.alt = ''
       el.draggable = false
-      el.style.cssText = `left:${im.x * PX}px;top:${im.y * PX}px;width:${im.w * PX}px;height:${im.h * PX}px`
+      el.style.cssText = imageStyle(im, PX)
       host.append(el)
     }
     for (const l of f?.lines ?? []) {
@@ -130,12 +208,21 @@ export class Flow {
     const out: HTMLElement[] = []
     this.doc.images.forEach((ims, page) => {
       for (const im of ims) {
-        if (im.a !== 'page') continue
+        if (im.a !== 'page' || im.f) continue
         const el = this.imageEl(im, page)
         if (el) out.push(el)
       }
     })
     this.layer.replaceChildren(...out)
+    const over: HTMLElement[] = []
+    this.doc.images.forEach((ims, page) => {
+      for (const im of ims) {
+        if (im.a !== 'page' || !im.f) continue
+        const el = this.imageEl(im, page)
+        if (el) over.push(el)
+      }
+    })
+    this.front.replaceChildren(...over)
   }
 
   /** Draw everything (a new document, or a new scale). */
@@ -149,6 +236,7 @@ export class Flow {
     this.reconcile()
     for (const id of this.paraEls.keys()) this.renderPara(id)
     this.drawLayer()
+    this.drawChips()
   }
 
   /** Start over with another document. */
@@ -361,8 +449,9 @@ export class Flow {
           null,
           false,
           null,
+          0,
         ]
-        const box = runBox(page, l, r0)
+        const box = runBox(page, l, [...r0.slice(0, 13), 0] as unknown as Run)
         Object.assign(lab.style, {
           left: `${box.x - 28 * PX}px`,
           top: `${box.y}px`,
@@ -411,9 +500,11 @@ export class Flow {
 
   /** Pages (indices) currently on screen, plus one either side. */
   visiblePages(): [number, number] {
-    const top = -this.docEl.getBoundingClientRect().top
+    // The scroller is what shows the pages (not the window: an embedded editor is somewhere in a page).
+    const s = this.docEl.parentElement
+    const top = (s ? s.getBoundingClientRect().top : 0) - this.docEl.getBoundingClientRect().top
     const a = Math.max(0, pageAt(top) - 1)
-    const b = pageAt(top + window.innerHeight) + 1
+    const b = pageAt(top + (s?.clientHeight || window.innerHeight)) + 1
     return [a, b]
   }
 
@@ -431,6 +522,7 @@ export class Flow {
       else this.cellQueue.add(i)
     }
     this.doc.cellsDirty.clear()
+    this.drawChips()
     // A paragraph that joined or left a list without a restructuring edit.
     for (const id of touched) {
       if (this.misplaced(id)) {
@@ -467,9 +559,21 @@ export class Flow {
     svg.innerHTML = cellsSvg(cells)
   }
 
+  /** Stop drawing in idle time (the editor is destroyed). */
+  dispose(): void {
+    this.disposed = true
+    if (this.idle) {
+      if ('cancelIdleCallback' in window) cancelIdleCallback(this.idle)
+      clearTimeout(this.idle)
+    }
+    this.idle = 0
+  }
+
   private scheduleIdle(): void {
+    if (this.disposed) return
     const run = (deadline?: IdleDeadline) => {
       this.idle = 0
+      if (this.disposed) return
       const until = performance.now() + 8
       const out = () => (deadline ? deadline.timeRemaining() < 1 : performance.now() > until)
       for (const i of this.cellQueue) {

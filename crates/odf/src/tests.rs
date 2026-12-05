@@ -476,3 +476,178 @@ fn master_pages_are_read_and_styles_xml_stays_untouched() {
     let w = odt.write().unwrap();
     assert_eq!(entry(&w.bytes, "styles.xml"), entry(&bytes, "styles.xml"));
 }
+
+fn plain_para(text: &str) -> Block {
+    Block::Paragraph(Paragraph {
+        meta: NodeMeta::default(),
+        heading: false,
+        attrs: Attrs::default(),
+        content: vec![Inline::Text(Text::new(text))],
+    })
+}
+
+fn written_styles(odt: &mut Odt) -> String {
+    odt.write().unwrap().styles_xml.unwrap()
+}
+
+/// A header added to a master page that had none is written in place,
+/// the page layout gets room for it, and reading it back gives the text.
+#[test]
+fn masters_apply_adds_a_header_and_reads_back() {
+    let mut odt = read(sample()).unwrap();
+    odt.set_page_edits(
+        vec![MasterEdit {
+            master: "Standard".into(),
+            slot: "header".into(),
+            display: true,
+            blocks: Some(vec![plain_para("Sidehoved")]),
+        }],
+        vec![],
+    );
+    let s = written_styles(&mut odt);
+    assert!(
+        s.contains("<style:header><text:p>Sidehoved</text:p></style:header>"),
+        "{s}"
+    );
+    assert!(
+        s.contains("<style:header-style>"),
+        "layout lacks a header area: {s}"
+    );
+    let w = odt.write().unwrap();
+    let back = read(w.bytes).unwrap();
+    let m = back.masters();
+    let h = m[0].header.as_ref().unwrap();
+    assert!(h.display);
+    assert_eq!(
+        h.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => p.plain_text(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>(),
+        ["Sidehoved"]
+    );
+    // Nothing else in styles.xml moved.
+    assert!(s.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
+    assert!(s.contains(r#"<style:style style:name="Heading_20_2""#));
+}
+
+/// An existing header is replaced; a slot given no blocks is left alone;
+/// the display flag is written as `style:display`.
+#[test]
+fn masters_apply_replaces_keeps_and_hides() {
+    let mut odt = read(sample()).unwrap();
+    odt.set_page_edits(
+        vec![MasterEdit {
+            master: "Standard".into(),
+            slot: "footer".into(),
+            display: true,
+            blocks: Some(vec![plain_para("one")]),
+        }],
+        vec![],
+    );
+    let bytes = odt.write().unwrap().bytes;
+    let mut odt2 = read(bytes).unwrap();
+    odt2.set_page_edits(
+        vec![
+            MasterEdit {
+                master: "Standard".into(),
+                slot: "footer".into(),
+                display: false,
+                blocks: Some(vec![plain_para("two")]),
+            },
+            MasterEdit {
+                master: "Standard".into(),
+                slot: "header".into(),
+                display: true,
+                blocks: None,
+            },
+        ],
+        vec![],
+    );
+    let s = written_styles(&mut odt2);
+    assert!(
+        s.contains(r#"<style:footer style:display="false"><text:p>two</text:p></style:footer>"#),
+        "{s}"
+    );
+    assert!(!s.contains("one</text:p>"));
+    assert!(!s.contains("<style:header>"), "{s}");
+    // Slots keep ODF order: header-first before footer.
+    let mut odt3 = read(odt2.write().unwrap().bytes).unwrap();
+    odt3.set_page_edits(
+        vec![MasterEdit {
+            master: "Standard".into(),
+            slot: "header-first".into(),
+            display: true,
+            blocks: Some(vec![plain_para("first")]),
+        }],
+        vec![],
+    );
+    let s = written_styles(&mut odt3);
+    assert!(
+        s.find("<style:header-first>").unwrap() < s.find("<style:footer ").unwrap(),
+        "{s}"
+    );
+}
+
+/// An unknown master page is skipped, not an error.
+#[test]
+fn masters_apply_ignores_an_unknown_master() {
+    let mut odt = read(sample()).unwrap();
+    odt.set_page_edits(
+        vec![MasterEdit {
+            master: "Nope".into(),
+            slot: "header".into(),
+            display: true,
+            blocks: Some(vec![plain_para("x")]),
+        }],
+        vec![],
+    );
+    assert_eq!(written_styles(&mut odt), styles_xml());
+}
+
+/// Layout attributes are set and removed on `style:page-layout-properties`,
+/// and the text is escaped.
+#[test]
+fn masters_apply_layout_attributes() {
+    let mut odt = read(sample()).unwrap();
+    odt.set_page_edits(
+        vec![],
+        vec![LayoutEdit {
+            layout: "pm1".into(),
+            attrs: vec![
+                ("fo:page-width".into(), Some("29.7cm".into())),
+                ("fo:page-height".into(), Some("21cm".into())),
+                ("style:print-orientation".into(), Some("landscape".into())),
+            ],
+        }],
+    );
+    let s = written_styles(&mut odt);
+    assert!(
+        s.contains(r#"fo:page-width="29.7cm""#) && s.contains(r#"fo:page-height="21cm""#),
+        "{s}"
+    );
+    let mut back = read(odt.write().unwrap().bytes).unwrap();
+    let l = back.masters()[0].layout.clone().unwrap();
+    assert_eq!(l.attrs.get("fo:page-width"), Some("29.7cm"));
+    // Remove one again.
+    back.set_page_edits(
+        vec![],
+        vec![LayoutEdit {
+            layout: "pm1".into(),
+            attrs: vec![("style:print-orientation".into(), None)],
+        }],
+    );
+    let s2 = written_styles(&mut back);
+    assert!(!s2.contains("print-orientation"), "{s2}");
+    assert!(s2.contains(r#"fo:page-width="29.7cm""#));
+}
+
+/// No edits: styles.xml is byte for byte the input.
+#[test]
+fn masters_apply_with_no_edits_is_untouched() {
+    let mut odt = read(sample()).unwrap();
+    odt.set_page_edits(vec![], vec![]);
+    assert_eq!(written_styles(&mut odt), styles_xml());
+}

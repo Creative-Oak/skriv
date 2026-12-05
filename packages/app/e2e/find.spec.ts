@@ -6,6 +6,8 @@
 // in the paper layer, the options, Danish letters, results that follow
 // edits, replacing one and all (one undo step), and how fast it is.
 
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: replacement syntax
+
 import type { Page } from '@playwright/test'
 import { type App, expect, MOD, test } from './fixtures'
 
@@ -311,6 +313,276 @@ test.describe('replace', () => {
     await page.getByRole('button', { name: 'Erstat alle' }).click()
     await expect.poll(() => app.text(SIGN)).toBe('Byggesagsafdelingen zork zork')
     await expect(count(page)).toContainText('2')
+  })
+})
+
+test.describe('regular expressions', () => {
+  test('"Regulære udtryk" finds with a pattern and "Erstat alle" puts groups in, in one undo step', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await typeAfterSign(app, ' sag 2024/117 og sag 2025/3')
+    await page.keyboard.press(`${MOD}+h`)
+    await page.locator('#find-regex').check()
+    await field(page).fill('(\\d{4})/(\\d+)')
+    await expect(count(page)).toHaveText('1 af 2')
+    await page.locator('#find-r').fill('$2-$1 ($$)')
+    await expect(page.locator('#find-r')).not.toHaveAttribute('aria-invalid', 'true')
+    await page.getByRole('button', { name: 'Erstat alle' }).click()
+    await expect
+      .poll(() => app.text(SIGN))
+      .toBe('Byggesagsafdelingen sag 117-2024 ($) og sag 3-2025 ($)')
+    await expect(page.locator('#st-note')).toHaveText('2 erstatninger')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => app.text(SIGN)).toBe('Byggesagsafdelingen sag 2024/117 og sag 2025/3')
+  })
+
+  test('named groups, "Erstat" one at a time, and a reference the pattern lacks is marked', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await typeAfterSign(app, ' sag 2024/117 og sag 2025/3')
+    await page.keyboard.press(`${MOD}+h`)
+    await page.locator('#find-regex').check()
+    await field(page).fill('(?<år>\\d{4})/(?<nr>\\d+)')
+    await expect(count(page)).toHaveText('1 af 2')
+    await page.locator('#find-r').fill('${nr}/${x}')
+    const r = page.locator('#find-r')
+    await expect(r).toHaveAttribute('aria-invalid', 'true')
+    await expect(page.locator('#find-r-error')).toContainText('gruppen «x»')
+    const id = await r.getAttribute('aria-describedby')
+    expect(id).toBe('find-r-error')
+    await r.fill('${nr}/${år}')
+    await expect(r).not.toHaveAttribute('aria-invalid', 'true')
+    await page.getByRole('button', { name: 'Erstat', exact: true }).click()
+    await expect.poll(() => app.text(SIGN)).toBe('Byggesagsafdelingen sag 117/2024 og sag 2025/3')
+    await expect(count(page)).toHaveText('1 af 1')
+  })
+
+  test('an invalid pattern marks the field, says why in Danish, and nothing crashes', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await page.keyboard.press(`${MOD}+f`)
+    await page.locator('#find-regex').check()
+    for (const bad of ['(', '[a', '*x', 'a\\', '(a+)+$']) {
+      await field(page).fill(bad)
+      await expect(field(page)).toHaveAttribute('aria-invalid', 'true')
+      const err = page.locator('#find-q-error')
+      await expect(err).toBeVisible()
+      await expect(err).toContainText(
+        bad === '(a+)+$' ? 'gentager en gentagelse' : 'Ugyldigt regulært udtryk',
+      )
+      expect(await field(page).getAttribute('aria-describedby')).toBe('find-q-error')
+      await expect(count(page)).toHaveText('')
+    }
+    await expect(page.locator('#doc .find-hit')).toHaveCount(0)
+    // A good pattern clears it, and so does leaving the option.
+    await field(page).fill('kommun[a-z]*')
+    await expect(field(page)).not.toHaveAttribute('aria-invalid', 'true')
+    await expect(page.locator('#find-q-error')).toBeHidden()
+    await expect(count(page)).toContainText('af')
+    await field(page).fill('(')
+    await expect(field(page)).toHaveAttribute('aria-invalid', 'true')
+    await page.locator('#find-regex').uncheck()
+    await expect(field(page)).not.toHaveAttribute('aria-invalid', 'true')
+    await expect(count(page)).toHaveText('Ingen resultater')
+    // The page still works.
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#find')).toBeHidden()
+  })
+
+  test('case and whole words combine with a pattern, with æøå', async ({ app, page }) => {
+    await app.open(LETTER)
+    await typeAfterSign(app, ' Ærø ærøsk ÆRØ')
+    await page.keyboard.press(`${MOD}+f`)
+    await page.locator('#find-regex').check()
+    await field(page).fill('ærø\\p{L}*')
+    await expect(count(page)).toHaveText('1 af 3')
+    await page.locator('#find-case').check()
+    await expect(count(page)).toHaveText('1 af 1')
+    await page.locator('#find-case').uncheck()
+    await page.locator('#find-word').check()
+    await field(page).fill('ærø')
+    // Two whole words (Ærø, ÆRØ; not ærøsk): the search goes on from the last match.
+    await expect(count(page)).toHaveText(/ af 2$/)
+  })
+})
+
+test.describe('notes', () => {
+  test('a footnote match is found, highlighted in the note area, and replaced with the rest as one undo step', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const note = await app.paraCount()
+    expect(await app.text(note)).toBe('Jf. byggelovens § 16.')
+    await typeAfterSign(app, ' Jf. her')
+    await page.keyboard.press(`${MOD}+h`)
+    await field(page).fill('jf.')
+    await expect(count(page)).toHaveText('1 af 2')
+    // The count says nothing about notes: they are text. The first match is
+    // where the footnote's citation is, the second in the signature.
+    const heads = []
+    heads.push((await app.head())[0])
+    await page.keyboard.press('Enter')
+    await expect(count(page)).toHaveText('2 af 2')
+    heads.push((await app.head())[0])
+    expect(heads).toEqual([note, SIGN])
+    // Highlights: the footnote's is drawn in the note area, below the body text of its page.
+    await expect(page.locator('#doc .find-hit')).not.toHaveCount(0)
+    await page.locator('#find-r').fill('Se')
+    await page.getByRole('button', { name: 'Erstat alle' }).click()
+    await expect(page.locator('#st-note')).toContainText('2 erstatninger')
+    await expect.poll(() => app.text(note)).toBe('Se byggelovens § 16.')
+    expect(await app.text(SIGN)).toBe('Byggesagsafdelingen Se her')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press(`${MOD}+z`)
+    await expect.poll(() => app.text(note)).toBe('Jf. byggelovens § 16.')
+    await expect.poll(() => app.text(SIGN)).toBe('Byggesagsafdelingen Jf. her')
+  })
+
+  test('next and previous read a footnote right after the paragraph that cites it', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const note = await app.paraCount()
+    const cite = await page.evaluate(() => window.skriv.doc.noteParas[0]?.note[0] ?? -1)
+    expect(cite).toBeGreaterThanOrEqual(0)
+    expect(cite).toBeLessThan(SIGN)
+    await typeAfterSign(app, ' zork')
+    await app.caretAtEnd(note)
+    await page.keyboard.type(' zork')
+    await expect.poll(() => app.text(note)).toContain('zork')
+    // The caret goes to the start, so the first match is the first in reading order.
+    await app.select([0, 0])
+    await page.keyboard.press(`${MOD}+f`)
+    await field(page).fill('zork')
+    await expect(count(page)).toHaveText('1 af 2')
+    // The citing paragraph is before the signature: its footnote comes first.
+    expect((await app.head())[0]).toBe(note)
+    await page.keyboard.press('Enter')
+    await expect(count(page)).toHaveText('2 af 2')
+    expect((await app.head())[0]).toBe(SIGN)
+    await page.keyboard.press('Shift+Enter')
+    expect((await app.head())[0]).toBe(note)
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Enter')
+    await expect(count(page)).toHaveText('1 af 2')
+  })
+
+  test('"Erstat" in a footnote replaces and goes on', async ({ app, page }) => {
+    await app.open(LETTER)
+    const note = await app.paraCount()
+    await page.keyboard.press(`${MOD}+h`)
+    await field(page).fill('byggelovens')
+    await expect(count(page)).toHaveText('1 af 1')
+    await page.locator('#find-r').fill('planloven')
+    await page.getByRole('button', { name: 'Erstat', exact: true }).click()
+    await expect.poll(() => app.text(note)).toBe('Jf. planloven § 16.')
+  })
+})
+
+test.describe('headers and footers', () => {
+  const SAMPLE = 'letterhead-letter-first-page.odt'
+
+  /** A word of a running header or footer, and what the bar should count for it. */
+  async function furnitureWord(
+    page: Page,
+  ): Promise<{ word: string; kind: 'sidehoved' | 'sidefod'; pages: number; expected: number }> {
+    return page.evaluate(() => {
+      type Furn = { furnitureTexts(): [number, string, string][] }
+      const paras = (window.skriv.doc as unknown as Furn).furnitureTexts()
+      const mask = (t: string) => t.replace(/\d+/g, '#')
+      for (const [, id, text] of paras) {
+        for (const word of text.match(/\p{L}{4,}/gu) ?? []) {
+          // Every paragraph that has the word is this same one (digits aside).
+          const all = paras.filter((p) => p[2].includes(word))
+          if (new Set(all.map((p) => `${p[1]}|${mask(p[2])}`)).size !== 1) continue
+          if (all.length < 2) continue
+          if (all.some((p) => p[2].split(word).length !== text.split(word).length)) continue
+          return {
+            word,
+            kind: id.startsWith('hf:h') ? ('sidehoved' as const) : ('sidefod' as const),
+            pages: new Set(all.map((p) => p[0])).size,
+            expected: text.split(word).length - 1,
+          }
+        }
+      }
+      throw new Error('no word that only a repeated header or footer paragraph has')
+    })
+  }
+
+  test('a match in a repeated header or footer is counted once and drawn on every page that shows it', async ({
+    app,
+    page,
+  }) => {
+    await app.open(SAMPLE)
+    const f = await furnitureWord(page)
+    expect(f.pages).toBeGreaterThan(1)
+    await page.keyboard.press(`${MOD}+h`)
+    await field(page).fill(f.word)
+    // Counted once, however many pages show it: "…i sidehoved" or "…i sidefod".
+    await expect(count(page)).toContainText(`${f.expected} i ${f.kind}`)
+    await expect(count(page)).toContainText('i teksten')
+    await expect(count(page)).not.toContainText(`${f.expected * f.pages} i ${f.kind}`)
+    // Drawn where the header or footer is, on the pages on screen.
+    await expect(page.locator('#doc .find-hit.hf').first()).toBeVisible()
+    expect(await page.locator('#doc .find-hit.hf').count()).toBeGreaterThanOrEqual(f.expected)
+    // They are replaced like the text: one step, on every page, and no note says otherwise.
+    await expect(page.locator('#find-hf-note')).toHaveCount(0)
+    await page.locator('#find-r').fill('xyz')
+    const furniture = () =>
+      page.evaluate(() =>
+        (window.skriv.doc as unknown as { furnitureTexts(): [number, string, string][] })
+          .furnitureTexts()
+          .map((p) => p[2])
+          .join('\n'),
+      )
+    const before = await furniture()
+    expect(before).toContain(f.word)
+    await page.getByRole('button', { name: 'Erstat alle' }).click()
+    await expect(page.locator('#st-note')).toContainText('erstatning')
+    await expect(page.locator('#st-note')).not.toContainText('erstattes ikke')
+    await expect.poll(furniture).not.toContain(f.word)
+    expect(await furniture()).toContain('xyz')
+    // The count follows: nothing left for the word.
+    await field(page).fill(f.word)
+    await expect(count(page)).toHaveText('Ingen resultater')
+    // One undo step puts it all back, on every page.
+    await app.undo.click()
+    await expect.poll(furniture).toBe(before)
+  })
+
+  test('"Erstat alle" counts the text and the header together', async ({ app, page }) => {
+    await app.open(SAMPLE)
+    const f = await furnitureWord(page)
+    // Every paragraph the core edits: the text's, the notes' and the master pages'.
+    const every = await page.evaluate(() =>
+      (window.skriv.doc as unknown as { allTexts(): string[] }).allTexts(),
+    )
+    await page.keyboard.press(`${MOD}+h`)
+    await field(page).fill(f.word)
+    await page.locator('#find-r').fill('xyz')
+    await page.getByRole('button', { name: 'Erstat alle' }).click()
+    const n = every.reduce((sum, t) => sum + t.split(f.word).length - 1, 0)
+    // Each occurrence in a master page's paragraph is one replacement, however many pages draw it.
+    expect(n).toBeGreaterThanOrEqual(f.expected)
+    await expect(page.locator('#st-note')).toHaveText(
+      `${n} ${n === 1 ? 'erstatning' : 'erstatninger'}`,
+    )
+  })
+
+  test('no header match, no note: the count is the plain one', async ({ app, page }) => {
+    await app.open(SAMPLE)
+    await page.keyboard.press(`${MOD}+h`)
+    await field(page).fill('zzzqqq')
+    await expect(count(page)).toHaveText('Ingen resultater')
   })
 })
 

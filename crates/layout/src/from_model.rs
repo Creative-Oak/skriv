@@ -8,7 +8,7 @@
 //!
 //! Spike scope: what the Danish municipal letter and the generated corpus
 //! use. Not handled: text frames (skipped; pictures are placed, see
-//! `Builder::image`), tab stops (a tab is a space), multi-column sections.
+//! `Builder::image`), multi-column sections (tab leaders are drawn).
 //! Footnote and endnote bodies are built as paragraphs (`input::Note`).
 
 use std::cell::RefCell;
@@ -18,7 +18,7 @@ use serde::Serialize;
 use skriv_model::*;
 
 use crate::fonts::family_for;
-use crate::input::{self, Align, LineHeight, PageSpec, ParaStyle};
+use crate::input::{self, Align, LineHeight, PageSpec, ParaStyle, Script, TabKind, TabStop};
 
 /// An ODF length in points. Percentages return None.
 pub fn length(v: &str) -> Option<f32> {
@@ -138,6 +138,120 @@ struct CharStyle {
     color: Option<String>,
     strike: bool,
     background: Option<String>,
+    script: Script,
+}
+
+/// `style:text-position` ("super 58%", "sub 58%", "33% 58%", "0% 100%"):
+/// how far the baseline moves (a share of the font size) and the share of
+/// the size the text is drawn at.
+pub fn text_position(v: &str) -> Script {
+    let mut it = v.split_whitespace();
+    let pct = |t: &str| percent(t);
+    let (raise, default_scale) = match it.next() {
+        Some("super") => (0.33, 0.58),
+        Some("sub") => (-0.33, 0.58),
+        Some(t) => match pct(t) {
+            Some(r) => (r, 1.0),
+            None => return Script::Normal,
+        },
+        None => return Script::Normal,
+    };
+    let scale = it.next().and_then(pct).unwrap_or(default_scale);
+    if raise == 0.0 && scale == 1.0 || scale <= 0.0 {
+        Script::Normal
+    } else {
+        Script::Shift { raise, scale }
+    }
+}
+
+/// The tab stops in the source of a `style:tab-stops` element, in the order
+/// they stand (positions in points; stops with no position are dropped).
+pub fn parse_tab_stops(raw: &str) -> Vec<TabStop> {
+    fn attr(tag: &str, name: &str) -> Option<String> {
+        let mut from = 0;
+        while let Some(i) = tag[from..].find(name) {
+            let at = from + i;
+            let before = tag[..at].chars().next_back();
+            let rest = &tag[at + name.len()..];
+            from = at + name.len();
+            if !before.is_some_and(char::is_whitespace) {
+                continue;
+            }
+            let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+            let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+            let body = &rest[1..];
+            let end = body.find(q)?;
+            return Some(
+                body[..end]
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
+            );
+        }
+        None
+    }
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while let Some(i) = rest.find("<style:tab-stop") {
+        rest = &rest[i + "<style:tab-stop".len()..];
+        // `<style:tab-stops>` is the container, not a stop.
+        if rest.starts_with('s') {
+            continue;
+        }
+        let end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..end];
+        let Some(pos) = attr(tag, "style:position").and_then(|v| length(&v)) else {
+            continue;
+        };
+        let kind = match attr(tag, "style:type").as_deref() {
+            Some("center") => TabKind::Center,
+            Some("right") => TabKind::Right,
+            Some("char") => TabKind::Decimal,
+            _ => TabKind::Left,
+        };
+        let decimal = attr(tag, "style:char")
+            .and_then(|c| c.chars().next())
+            .unwrap_or('.');
+        // `style:leader-text` is the character; otherwise the style names a
+        // line: dots, dashes or a solid rule.
+        let leader = attr(tag, "style:leader-text")
+            .and_then(|t| t.chars().next())
+            .or_else(|| match attr(tag, "style:leader-style").as_deref() {
+                Some("dotted") => Some('.'),
+                Some("dash" | "long-dash" | "dot-dash" | "dot-dot-dash") => Some('-'),
+                Some("solid") => Some('_'),
+                _ => None,
+            });
+        out.push(TabStop {
+            pos,
+            kind,
+            decimal,
+            leader,
+        });
+    }
+    out
+}
+
+/// The tab stops a paragraph's style chain gives: those of the nearest style
+/// that has any.
+fn chain_tab_stops(chain: &[&Style]) -> Vec<TabStop> {
+    for s in chain {
+        let Some(set) = s.props("style:paragraph-properties") else {
+            continue;
+        };
+        if let Some(slot) = set
+            .children
+            .iter()
+            .find(|c| c.name.as_deref() == Some("style:tab-stops"))
+        {
+            let mut v = parse_tab_stops(&slot.raw);
+            v.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+            return v;
+        }
+    }
+    Vec::new()
 }
 
 /// `fo:color` as `#rrggbb` (lower case); "transparent" and anything
@@ -147,6 +261,23 @@ fn colour(v: &str) -> Option<String> {
     (h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()))
         .then(|| format!("#{}", h.to_ascii_lowercase()))
 }
+
+/// A link looks like one even where its character style says nothing
+/// about it (a file without the "Internet link" style, a link made by
+/// another program): the link colour and an underline, unless the style
+/// sets its own.
+fn link_look(ch: &[&Style], cs: &mut CharStyle) {
+    let says = |attr| get(ch, "style:text-properties", attr).is_some();
+    if !says("fo:color") {
+        cs.color = Some(LINK_COLOR.to_owned());
+    }
+    if !says("style:text-underline-style") {
+        cs.underline = true;
+    }
+}
+
+/// LibreOffice's colour for "Internet link".
+pub const LINK_COLOR: &str = "#000080";
 
 fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
     let font = get(chain, "style:text-properties", "style:font-name")
@@ -175,6 +306,8 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
         Some(c) => colour(c),
         None => parent.background.clone(),
     };
+    let script = get(chain, "style:text-properties", "style:text-position")
+        .map_or(parent.script, text_position);
     CharStyle {
         font,
         size,
@@ -184,6 +317,7 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
         color,
         strike,
         background,
+        script,
     }
 }
 
@@ -487,6 +621,93 @@ struct Builder<'a> {
     hidden_section: std::cell::Cell<usize>,
 }
 
+thread_local! {
+    static REFS: RefCell<std::rc::Rc<crate::xref::Refs>> = RefCell::default();
+}
+
+/// The text caption numbers and cross-references show (see [`crate::xref`]),
+/// for the paragraphs built from now on in this thread. Without any, a field
+/// shows what its file cached.
+pub fn set_refs(r: std::rc::Rc<crate::xref::Refs>) {
+    REFS.with(|x| *x.borrow_mut() = r);
+}
+
+pub fn refs() -> std::rc::Rc<crate::xref::Refs> {
+    REFS.with(|x| x.borrow().clone())
+}
+
+/// The muted colour of a reference whose target is gone.
+pub const BROKEN_COLOR: &str = "#9a4a4a";
+
+/// How a field of the model is derived, if it is.
+fn xkind(f: &Field) -> Option<input::XKind> {
+    use input::{XKind, XWhat};
+    let at = |n: &str| f.attrs.get(n).map(str::to_owned);
+    match f.name.as_str() {
+        "text:sequence" => {
+            let name = at("text:name")?;
+            // `ooow:Figure+1` counts on; `ooow:Figure=5` sets the value.
+            let set = at("text:formula").and_then(|fm| {
+                let rest = fm.strip_prefix("ooow:")?;
+                let v = rest.rsplit_once('=')?.1;
+                v.trim().parse::<i64>().ok()
+            });
+            Some(XKind::Seq {
+                name,
+                ref_name: at("text:ref-name").unwrap_or_default(),
+                num_format: at("style:num-format").unwrap_or_else(|| "1".into()),
+                set,
+            })
+        }
+        "text:sequence-ref" | "text:bookmark-ref" | "text:reference-ref" | "text:note-ref" => {
+            let what = match f.name.as_str() {
+                "text:sequence-ref" => XWhat::Seq,
+                "text:note-ref" => XWhat::Note,
+                _ => XWhat::Bookmark,
+            };
+            let default = if what == XWhat::Seq {
+                "category-and-value"
+            } else {
+                "text"
+            };
+            Some(XKind::Ref {
+                what,
+                target: at("text:ref-name")?,
+                format: at("text:reference-format").unwrap_or_else(|| default.into()),
+            })
+        }
+        _ => None,
+    }
+}
+
+thread_local! {
+    static CLOCK: std::cell::Cell<Option<skriv_model::datefmt::Clock>> = const { std::cell::Cell::new(None) };
+}
+
+/// The date and time automatic date and time fields show (the host's local
+/// time). Without one they show what the file stored, which is what the
+/// fidelity harness and the tests that don't care about the clock see.
+pub fn set_clock(c: Option<skriv_model::datefmt::Clock>) {
+    CLOCK.with(|x| x.set(c));
+}
+
+pub fn clock() -> Option<skriv_model::datefmt::Clock> {
+    CLOCK.with(std::cell::Cell::get)
+}
+
+/// What an automatic date or time field shows now: its format applied to
+/// the clock. None for a fixed field, a field without a known format, or
+/// no clock.
+fn live_text(styles: &Styles, f: &Field) -> Option<String> {
+    if f.attrs.get("text:fixed") == Some("true") {
+        return None;
+    }
+    let c = clock()?;
+    let name = f.attrs.get("style:data-style-name")?;
+    let ds = skriv_model::datefmt::find(styles, name)?;
+    Some(ds.format(&c))
+}
+
 /// One paragraph's layout input (with its [`input::ParaMap`]), resolved
 /// against `styles`, as it would be built in place: `label` and
 /// `list_indent` are what its list gave it (see [`input::ParaMap`]). For
@@ -528,6 +749,16 @@ pub fn build_reporting(doc: &Document) -> (input::Doc, Omissions) {
 /// Notes are numbered in document order ([`note_labels`]), as LibreOffice
 /// does on opening, whatever citations the file stored.
 pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissions) {
+    build_with_pages(doc, masters, &HashMap::new())
+}
+
+/// [`build_with`], where the references to a page show `pages` (the page,
+/// from 0, of each target key: see [`crate::xref::Refs::pages`]).
+pub fn build_with_pages(
+    doc: &Document,
+    masters: &[MasterPage],
+    pages: &HashMap<String, usize>,
+) -> (input::Doc, Omissions) {
     let (mut out, mut omitted) = shell(&doc.styles, masters);
     let width = out.page.body_width();
     let (mut body, mut more) = blocks(&doc.styles, width, &doc.body, &NoteLabels::new());
@@ -536,6 +767,24 @@ pub fn build_with(doc: &Document, masters: &[MasterPage]) -> (input::Doc, Omissi
     let labels = note_labels(&body, &NoteNumbering::of(&doc.styles));
     if labels_differ(&body, &labels) {
         (body, more) = blocks(&doc.styles, width, &doc.body, &labels);
+    }
+    // Caption numbers and cross-references show what the document works
+    // out, not what the file cached.
+    let any = body.iter().flat_map(input::Block::paras).any(|p| {
+        !p.xf.is_empty()
+            || p.images.iter().any(|i| {
+                i.look
+                    .boxed
+                    .as_ref()
+                    .is_some_and(|b| b.paras.iter().any(|q| !q.xf.is_empty()))
+            })
+    });
+    if any {
+        let r = crate::xref::analyse(&body).refs(pages);
+        set_refs(std::rc::Rc::new(r));
+        let labels = note_labels(&body, &NoteNumbering::of(&doc.styles));
+        (body, more) = blocks(&doc.styles, width, &doc.body, &labels);
+        set_refs(Default::default());
     }
     out.blocks = body;
     omitted.add(&more);
@@ -1024,6 +1273,7 @@ impl Builder<'_> {
                 color: None,
                 strike: false,
                 background: None,
+                script: Script::Normal,
             },
         );
         let align = match pp("fo:text-align") {
@@ -1032,14 +1282,24 @@ impl Builder<'_> {
             Some("end") | Some("right") => Align::End,
             _ => Align::Start,
         };
-        let line_height = match pp("fo:line-height") {
-            Some(v) if percent(v).is_some() => LineHeight::Proportional(percent(v).unwrap()),
-            Some(v) if length(v).is_some() => LineHeight::Exact(length(v).unwrap()),
-            _ => match pp("style:line-height-at-least").and_then(length) {
-                Some(v) => LineHeight::AtLeast(v),
-                None => LineHeight::Proportional(1.0),
-            },
-        };
+        // The nearest style that says anything about line height decides.
+        let line_height = ch
+            .iter()
+            .find_map(|st| {
+                let set = st.props("style:paragraph-properties")?;
+                let exact = set.attrs.get("fo:line-height").and_then(|v| {
+                    percent(v)
+                        .map(LineHeight::Proportional)
+                        .or_else(|| length(v).map(LineHeight::Exact))
+                });
+                exact.or_else(|| {
+                    set.attrs
+                        .get("style:line-height-at-least")
+                        .and_then(length)
+                        .map(LineHeight::AtLeast)
+                })
+            })
+            .unwrap_or(LineHeight::Proportional(1.0));
         let style = ParaStyle {
             align,
             space_before: len("fo:margin-top"),
@@ -1048,10 +1308,23 @@ impl Builder<'_> {
             indent_right: len("fo:margin-right"),
             first_line: len("fo:text-indent"),
             line_height,
-            keep_with_next: pp("fo:keep-with-next") == Some("always") || p.heading,
+            keep_with_next: match pp("fo:keep-with-next") {
+                Some(v) => v == "always",
+                None => p.heading,
+            },
             page_break_before: pp("fo:break-before") == Some("page"),
+            tab_stops: chain_tab_stops(&ch),
+            tab_interval: pp("style:tab-stop-distance")
+                .and_then(length)
+                .filter(|d| *d > 0.5)
+                .unwrap_or(input::DEFAULT_TAB),
             widows: pp("fo:widows").and_then(|v| v.parse().ok()).unwrap_or(2),
-            orphans: pp("fo:orphans").and_then(|v| v.parse().ok()).unwrap_or(2),
+            // "Keep lines together": a paragraph that doesn't fit moves whole.
+            orphans: if pp("fo:keep-together") == Some("always") {
+                255
+            } else {
+                pp("fo:orphans").and_then(|v| v.parse().ok()).unwrap_or(2)
+            },
             hyphenate: get(&ch, "style:text-properties", "fo:hyphenate") == Some("true")
                 || align == Align::Justify,
             heading: p.outline_level(),
@@ -1059,7 +1332,10 @@ impl Builder<'_> {
             font: base.font.clone(),
             size: base.size,
         };
-        let mut acc = Acc::default();
+        let mut acc = Acc {
+            pid: p.meta.id.0.clone(),
+            ..Acc::default()
+        };
         acc.map.label = label_for_map;
         acc.map.list_indent = list_indent;
         self.inlines(&p.content, &base, &mut acc);
@@ -1079,6 +1355,7 @@ impl Builder<'_> {
             || self.all_hidden(&p.content, false) == Some(true);
         input::Para {
             hidden,
+            tabs: acc.tabs,
             id: p.meta.id.0.clone(),
             text: acc.text,
             spans: acc.spans,
@@ -1087,6 +1364,8 @@ impl Builder<'_> {
             images: acc.images,
             master,
             fields: acc.fields,
+            xf: acc.xf,
+            xm: acc.xm,
             map: acc.map,
         }
     }
@@ -1142,6 +1421,7 @@ impl Builder<'_> {
             && last.color == cs.color
             && last.strike == cs.strike
             && last.background == cs.background
+            && last.script == cs.script
             && last.range.end == start
         {
             last.range.end = end;
@@ -1157,6 +1437,7 @@ impl Builder<'_> {
             color: cs.color.clone(),
             strike: cs.strike,
             background: cs.background.clone(),
+            script: cs.script,
         });
     }
 
@@ -1198,13 +1479,23 @@ impl Builder<'_> {
                 }
                 Inline::Control(c) => match c.kind {
                     ControlKind::Space => Self::push(acc, &" ".repeat(c.count()), cs),
-                    ControlKind::Tab => Self::push(acc, " ", cs),
+                    ControlKind::Tab => {
+                        acc.tabs.push(acc.len);
+                        Self::push(acc, " ", cs)
+                    }
                     ControlKind::LineBreak => Self::push(acc, "\n", cs),
                     ControlKind::SoftPageBreak => {}
                 },
                 Inline::Span(s) | Inline::Link(s) => {
                     let ch = chain(self.styles, "text", s.style_name());
-                    let inner = char_style(&ch, cs);
+                    let mut inner = char_style(&ch, cs);
+                    // A link with another character style of its own (the
+                    // entries of a table of contents) looks as that says.
+                    if matches!(i, Inline::Link(_))
+                        && matches!(s.style_name(), None | Some("Internet_20_link"))
+                    {
+                        link_look(&ch, &mut inner);
+                    }
                     self.inlines(&s.content, &inner, acc);
                     // Its content carries its own map; an empty span is an object.
                     plain = !s.content.is_empty();
@@ -1212,9 +1503,54 @@ impl Builder<'_> {
                         continue;
                     }
                 }
+                Inline::Field(f) if xkind(f).is_some() => {
+                    let at = acc.len;
+                    let idx = acc.xf.len();
+                    let mut cached = String::new();
+                    for i in &f.display {
+                        i.push_plain_text(&mut cached);
+                    }
+                    let shown = REFS.with(|r| {
+                        r.borrow()
+                            .texts
+                            .get(&acc.pid)
+                            .and_then(|v| v.get(idx))
+                            .cloned()
+                    });
+                    let (text, broken) = match shown {
+                        Some(crate::xref::Shown {
+                            text: Some(t),
+                            broken,
+                        }) => (t, broken),
+                        _ => (cached.clone(), false),
+                    };
+                    if broken {
+                        let muted = CharStyle {
+                            color: Some(BROKEN_COLOR.to_owned()),
+                            ..cs.clone()
+                        };
+                        Self::push(acc, &text, &muted);
+                    } else {
+                        Self::push(acc, &text, cs);
+                    }
+                    if let Some(kind) = xkind(f) {
+                        acc.xf.push(input::XField {
+                            at,
+                            len: acc.len - at,
+                            kind,
+                            cached,
+                        });
+                    }
+                }
                 Inline::Field(f) => {
                     let at = acc.len;
-                    self.inlines(&f.display, cs, acc);
+                    match matches!(f.kind, FieldKind::Date | FieldKind::Time)
+                        .then(|| live_text(self.styles, f))
+                        .flatten()
+                    {
+                        Some(now) => Self::push(acc, &now, cs),
+                        None => self.inlines(&f.display, cs, acc),
+                    }
                     let kind = match f.kind {
                         FieldKind::PageNumber => Some(input::PageFieldKind::Number),
                         FieldKind::PageCount => Some(input::PageFieldKind::Count),
@@ -1347,16 +1683,146 @@ impl Builder<'_> {
                                 Self::push(acc, "\u{FFFC}", cs);
                                 acc.images.push(img);
                             }
+                            Some(img) if img.chip => {
+                                // The anchor of a float: one zero-width
+                                // character, shown as a chip on screen.
+                                Self::push(acc, "\u{FFFC}", cs);
+                                acc.images.push(img);
+                            }
                             Some(img) => acc.images.push(img),
                             None => self.omitted.borrow_mut().images += 1,
                         }
+                    } else if let Some(img) = self.caption_frame(f, acc.len) {
+                        // A captioned picture whose caption is held by the
+                        // store: one frame, with an `ord` of its own (the
+                        // editor reaches it like a text box).
+                        acc.text_boxes += 1;
+                        let ord = BOX_ORD + acc.text_boxes - 1;
+                        let chip = img.chip;
+                        if img.anchor == input::ImgAnchor::AsChar || chip {
+                            Self::push(acc, "\u{FFFC}", cs);
+                        }
+                        acc.images.push(input::Img { ord, chip, ..img });
                     } else {
-                        self.omitted.borrow_mut().frames += 1;
+                        // A picture with a caption (LibreOffice's "Insert
+                        // Caption": an outer frame whose text box holds the
+                        // picture frame and the caption's paragraph): the
+                        // picture is drawn where the outer frame is placed;
+                        // the caption's text is not drawn yet (it counts as
+                        // omitted). The picture has no `ord` of an editable
+                        // picture, so no edit reaches it.
+                        let shown = caption_picture(f).and_then(|c| self.image(&c, acc.len));
+                        if shown.is_none() {
+                            // A text box of its own, or something we only mark.
+                            let boxed = self.text_box(f, acc.len).or_else(|| {
+                                let mut img = self.placed(
+                                    f,
+                                    acc.len,
+                                    "",
+                                    Some(self.boxed(None, input::ShapeKind::Placeholder)),
+                                )?;
+                                img.look.boxed.as_mut()?.kind = input::ShapeKind::Placeholder;
+                                self.omitted.borrow_mut().frames += 1;
+                                Some(img)
+                            });
+                            if let Some(img) = boxed {
+                                // A text box the store holds has an `ord` of
+                                // its own (the editor reaches it), and an
+                                // anchor chip like a picture's.
+                                let live = img.look.boxed.as_ref().is_some_and(|b| b.live);
+                                let ord = if live {
+                                    acc.text_boxes += 1;
+                                    BOX_ORD + acc.text_boxes - 1
+                                } else {
+                                    acc.captions += 1;
+                                    CAPTION_ORD + acc.captions - 1
+                                };
+                                let chip = live && img.chip;
+                                if img.anchor == input::ImgAnchor::AsChar || chip {
+                                    Self::push(acc, "\u{FFFC}", cs);
+                                }
+                                acc.images.push(input::Img { ord, chip, ..img });
+                            } else {
+                                self.omitted.borrow_mut().frames += 1;
+                            }
+                        } else {
+                            self.omitted.borrow_mut().frames += 1;
+                            if let Some(img) = shown {
+                                let ord = CAPTION_ORD + acc.captions;
+                                acc.captions += 1;
+                                let img = input::Img {
+                                    ord,
+                                    chip: false,
+                                    ..img
+                                };
+                                if img.anchor == input::ImgAnchor::AsChar {
+                                    Self::push(acc, "\u{FFFC}", cs);
+                                }
+                                // The caption: the paragraphs of the text box that
+                                // are not the picture, in a box under it (not for a
+                                // picture in the line, which has no room of its own).
+                                let cap = (img.anchor != input::ImgAnchor::AsChar)
+                                    .then(|| self.caption_text(f, &img))
+                                    .flatten();
+                                acc.images.push(img);
+                                if let Some(c) = cap {
+                                    let ord = CAPTION_ORD + acc.captions;
+                                    acc.captions += 1;
+                                    acc.images.push(input::Img { ord, ..c });
+                                }
+                            }
+                        }
                     }
                 }
                 Inline::Annotation(_) => self.omitted.borrow_mut().comments += 1,
-                Inline::Opaque(slot) => self.omitted.borrow_mut().other(slot),
-                Inline::Bookmark(_) | Inline::ChangeMark(_) | Inline::AnnotationEnd(_) => {}
+                Inline::Opaque(slot) => match self.shape(slot, acc.len) {
+                    Some(img) => {
+                        if img
+                            .look
+                            .boxed
+                            .as_ref()
+                            .is_some_and(|b| b.kind == input::ShapeKind::Placeholder)
+                        {
+                            self.omitted.borrow_mut().other(slot);
+                        }
+                        let ord = CAPTION_ORD + acc.captions;
+                        acc.captions += 1;
+                        if img.anchor == input::ImgAnchor::AsChar {
+                            Self::push(acc, "\u{FFFC}", cs);
+                        }
+                        acc.images.push(input::Img {
+                            ord,
+                            chip: false,
+                            ..img
+                        });
+                    }
+                    None => self.omitted.borrow_mut().other(slot),
+                },
+                Inline::Bookmark(m) => {
+                    if let Some(name) = m.mark_name() {
+                        match m.kind {
+                            skriv_model::MarkKind::Start => {
+                                acc.open_marks.push((name.to_owned(), acc.len))
+                            }
+                            skriv_model::MarkKind::End => {
+                                if let Some(i) = acc.open_marks.iter().rposition(|o| o.0 == name) {
+                                    let (name, at) = acc.open_marks.remove(i);
+                                    acc.xm.push(input::XMark {
+                                        name,
+                                        at,
+                                        end: acc.len,
+                                    });
+                                }
+                            }
+                            skriv_model::MarkKind::Point => acc.xm.push(input::XMark {
+                                name: name.to_owned(),
+                                at: acc.len,
+                                end: acc.len,
+                            }),
+                        }
+                    }
+                }
+                Inline::ChangeMark(_) | Inline::AnnotationEnd(_) => {}
             }
             acc.map.segs.truncate(segs0);
             if let (Some(l), Some(s)) = (last0, acc.map.segs.last_mut()) {
@@ -1371,7 +1837,346 @@ impl Builder<'_> {
     }
 }
 
+/// A frame's rotation in degrees clockwise, 0 to 360 (0 for none): skriv's
+/// `skriv:rotate`, or the angle of the `rotate` in ODF's `draw:transform`
+/// (radians, counter-clockwise: LibreOffice writes `translate (-cx -cy) rotate
+/// (a) translate (cx cy)`, turning the frame about its centre).
+pub fn frame_rotation(f: &Frame) -> f32 {
+    let deg = if let Some(v) = f.attrs.get("skriv:rotate") {
+        v.trim().parse::<f32>().unwrap_or(0.0)
+    } else if let Some(t) = f.attrs.get("draw:transform") {
+        t.find("rotate")
+            .and_then(|i| {
+                let rest = t[i + 6..].trim_start().strip_prefix('(')?;
+                let num = rest.split(')').next()?.trim();
+                num.parse::<f32>().ok()
+            })
+            .map_or(0.0, |rad| -rad.to_degrees())
+    } else {
+        0.0
+    };
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let d = deg.rem_euclid(360.0);
+    // Within a thousandth of a degree of none is none.
+    if d < 0.001 || d > 359.999 { 0.0 } else { d }
+}
+
+/// What a frame trims off its picture: `skriv:crop` (four fractions, top right
+/// bottom left) wins over the graphic style's `fo:clip="rect(top, right,
+/// bottom, left)"` (lengths on the picture at its natural size).
+pub fn frame_clip<'a>(f: &Frame, gp: impl Fn(&str) -> Option<&'a str>) -> Option<input::Clip> {
+    let nonzero = |v: [f32; 4]| v.iter().any(|x| x.abs() > 1e-6);
+    if let Some(c) = f.attrs.get("skriv:crop") {
+        let v: Vec<f32> = c
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        return match v[..] {
+            [t, r, b, l] if nonzero([t, r, b, l]) => Some(input::Clip::Frac([t, r, b, l])),
+            _ => None,
+        };
+    }
+    let c = gp("fo:clip")?;
+    let inner = c
+        .trim()
+        .strip_prefix("rect")?
+        .trim()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let v: Vec<f32> = inner
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|x| !x.is_empty())
+        .map(|x| {
+            if x == "auto" {
+                0.0
+            } else {
+                length(x).unwrap_or(0.0)
+            }
+        })
+        .collect();
+    match v[..] {
+        [t, r, b, l] if nonzero([t, r, b, l]) => Some(input::Clip::Len([t, r, b, l])),
+        _ => None,
+    }
+}
+
+/// The `ord` of the first captioned picture of a paragraph: past any real one,
+/// so it names no picture the editor can change.
+pub const CAPTION_ORD: usize = 1 << 20;
+
+/// The `ord` of the first text box of a paragraph that the document store
+/// holds (see `Frame::live_box`): the editor moves, resizes and edits it
+/// like a picture, with this base in place of the pictures' 0.
+pub const BOX_ORD: usize = 1 << 21;
+
+/// The picture inside an outer frame with a text box, as a frame of its own
+/// placed like the outer one (its anchor, wrap and offsets) and as big as the
+/// picture: what LibreOffice's "Insert Caption" writes.
+fn caption_picture(outer: &Frame) -> Option<Frame> {
+    let tb = outer.children.iter().find_map(|c| match c {
+        FrameChild::TextBox(tb) => Some(tb),
+        _ => None,
+    })?;
+    let inner = tb.blocks.iter().find_map(|b| match b {
+        Block::Paragraph(p) => p.content.iter().find_map(|i| match i {
+            Inline::Frame(f) if f.children.iter().any(|c| matches!(c, FrameChild::Image(_))) => {
+                Some(f)
+            }
+            _ => None,
+        }),
+        _ => None,
+    })?;
+    let mut f = outer.clone();
+    f.children = inner
+        .children
+        .iter()
+        .filter(|c| matches!(c, FrameChild::Image(_)))
+        .cloned()
+        .collect();
+    for a in ["svg:width", "svg:height"] {
+        f.attrs.set(a, inner.attrs.get(a)?);
+    }
+    Some(f)
+}
+
 impl Builder<'_> {
+    /// A graphic property of the style `name`.
+    fn gfx(&self, name: Option<&str>, attr: &str) -> Option<String> {
+        self.styles
+            .resolve("graphic", name?, "style:graphic-properties", attr)
+            .map(|r| r.value.to_owned())
+    }
+
+    /// Fill, outline and padding of a box or shape, from its graphic style.
+    fn boxed(&self, style: Option<&str>, kind: input::ShapeKind) -> input::Boxed {
+        let g = |a: &str| self.gfx(style, a);
+        let fill = (g("draw:fill").as_deref() == Some("solid"))
+            .then(|| g("draw:fill-color"))
+            .flatten();
+        let mut stroke = (g("draw:stroke").as_deref().is_some_and(|v| v != "none"))
+            .then(|| g("svg:stroke-color").unwrap_or_else(|| "#000000".into()));
+        let mut stroke_w = g("svg:stroke-width")
+            .and_then(|v| length(&v))
+            .unwrap_or(0.0);
+        // A text box's border is a `fo:border` ("0.5pt solid #000000").
+        if stroke.is_none() {
+            let b = g("fo:border")
+                .or_else(|| g("fo:border-top"))
+                .filter(|b| !b.starts_with("none") && !b.starts_with("0 "));
+            if let Some(b) = b {
+                let mut it = b.split_whitespace();
+                stroke_w = it.next().and_then(length).unwrap_or(0.5);
+                stroke = Some(it.nth(1).unwrap_or("#000000").to_owned());
+            }
+        }
+        let all = g("fo:padding").and_then(|v| length(&v));
+        let side = |n: &str| {
+            g(&format!("fo:padding-{n}"))
+                .and_then(|v| length(&v))
+                .or(all)
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        input::Boxed {
+            kind,
+            fill,
+            stroke,
+            stroke_w: if kind == input::ShapeKind::Placeholder {
+                0.0
+            } else {
+                stroke_w.max(0.0)
+            },
+            pad: [side("top"), side("right"), side("bottom"), side("left")],
+            paras: Vec::new(),
+            live: false,
+            pic: None,
+        }
+    }
+
+    /// A frame with a text box (not a picture with a caption): the box and its
+    /// paragraphs.
+    fn text_box(&self, f: &Frame, at: usize) -> Option<input::Img> {
+        let tb = f.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let mut b = self.boxed(f.attrs.get("draw:style-name"), input::ShapeKind::Rect);
+        b.live = f.live_box().is_some();
+        for blk in &tb.blocks {
+            if let Block::Paragraph(p) = blk {
+                let mut para = self.para(p, None, 0.0);
+                para.notes.clear();
+                para.images.clear();
+                b.paras.push(para);
+            } else {
+                self.omitted.borrow_mut().frames += 1;
+            }
+        }
+        self.placed(f, at, "", Some(b))
+    }
+
+    /// A captioned picture whose caption the store holds (a frame with a text
+    /// box whose first paragraph holds the picture as a character): one frame
+    /// as wide as the picture and as high as the picture and its caption's
+    /// text. It is placed, floated and kept as one: the caption goes with the
+    /// picture. The text's height here is an estimate (the lines are broken
+    /// when the page is made).
+    fn caption_frame(&self, f: &Frame, at: usize) -> Option<input::Img> {
+        f.live_box()?;
+        let (_, above) = f.caption_inner()?;
+        let tb = f.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let pic = caption_picture(f)?;
+        let mut img = self.image(&pic, at)?;
+        let mut b = self.boxed(None, input::ShapeKind::Rect);
+        b.live = true;
+        b.pic = Some(input::CapPic { h: img.h, above });
+        for blk in &tb.blocks {
+            let Block::Paragraph(p) = blk else { continue };
+            if p.attrs.get("skriv:stub").is_some() {
+                continue;
+            }
+            let mut p = p.clone();
+            if let Some(i) = Frame::caption_slot(&p) {
+                p.content.remove(i);
+            }
+            let mut para = self.para(&p, None, 0.0);
+            para.notes.clear();
+            para.images.clear();
+            b.paras.push(para);
+        }
+        let mut text_h = 0.0;
+        for p in &b.paras {
+            let size = p.spans.first().map_or(p.style.size, |s| s.size);
+            let chars = p.text.chars().count().max(1) as f32;
+            let lines = (chars * size * 0.5 / img.w.max(20.0)).ceil().max(1.0);
+            text_h += lines * size * 1.2 + p.style.space_before + p.style.space_after;
+        }
+        // The frame is as high as its picture and the lines of its caption.
+        img.h += text_h;
+        img.look.boxed = Some(Box::new(b));
+        Some(img)
+    }
+
+    /// The caption of a LibreOffice caption frame (`outer`, whose picture is `pic`):
+    /// the text box's other paragraphs, in an unframed box that starts where the
+    /// picture ends and is as wide as the outer frame.
+    fn caption_text(&self, outer: &Frame, pic: &input::Img) -> Option<input::Img> {
+        let tb = outer.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let mut b = self.boxed(None, input::ShapeKind::Rect);
+        for blk in &tb.blocks {
+            let Block::Paragraph(p) = blk else { continue };
+            // The picture sits in the first paragraph, as a character: what is left
+            // of the paragraph is the caption ("Figur 1: ...").
+            let mut p = p.clone();
+            p.content.retain(|i| !matches!(i, Inline::Frame(_)));
+            if p.content.is_empty() {
+                continue;
+            }
+            let mut para = self.para(&p, None, 0.0);
+            para.notes.clear();
+            para.images.clear();
+            b.paras.push(para);
+        }
+        if b.paras.is_empty() {
+            return None;
+        }
+        let mut f = outer.clone();
+        f.children.clear();
+        let total = outer
+            .attrs
+            .get("svg:height")
+            .or_else(|| outer.attrs.get("fo:min-height"))
+            .and_then(length)
+            .unwrap_or(0.0);
+        let rest = (total - pic.h).max(14.0);
+        f.attrs.set("svg:height", format!("{rest}pt"));
+        let mut img = self.placed(&f, pic.at, "", Some(b))?;
+        img.float = None;
+        img.chip = false;
+        match img.y {
+            input::YPos::From(v) => img.y = input::YPos::From(v + pic.h),
+            _ => return None,
+        }
+        // The picture's own box is the one that keeps the text out of the way.
+        img.reserve = pic.reserve;
+        Some(img)
+    }
+
+    /// A drawing element of a paragraph (`draw:rect`, `draw:ellipse`,
+    /// `draw:line`, `draw:custom-shape`) as a box; one we do not draw
+    /// (`draw:g`, `draw:path`, a connector, ...) as a placeholder.
+    fn shape(&self, slot: &Slot, at: usize) -> Option<input::Img> {
+        let name = slot.name.as_deref()?;
+        if !name.starts_with("draw:") {
+            return None;
+        }
+        let tag = &slot.raw[..slot.raw.find('>').unwrap_or(slot.raw.len())];
+        let at_ = |n: &str| raw_attr(tag, n);
+        let mut attrs = Attrs::default();
+        for k in [
+            "draw:style-name",
+            "draw:name",
+            "text:anchor-type",
+            "text:anchor-page-number",
+            "svg:width",
+            "svg:height",
+            "svg:x",
+            "svg:y",
+        ] {
+            if let Some(v) = at_(k) {
+                attrs.set(k, v);
+            }
+        }
+        let kind = match name {
+            "draw:rect" if at_("draw:corner-radius").is_some() || at_("svg:rx").is_some() => {
+                input::ShapeKind::RoundRect
+            }
+            "draw:rect" => input::ShapeKind::Rect,
+            "draw:ellipse" | "draw:circle" => input::ShapeKind::Ellipse,
+            "draw:custom-shape" => {
+                let ty = slot.raw.find("draw:type=\"").map(|i| {
+                    let r = &slot.raw[i + 11..];
+                    &r[..r.find('"').unwrap_or(0)]
+                });
+                match ty {
+                    Some("rectangle" | "diamond-rect") => input::ShapeKind::Rect,
+                    Some("round-rectangle") => input::ShapeKind::RoundRect,
+                    Some("ellipse") => input::ShapeKind::Ellipse,
+                    _ => input::ShapeKind::Placeholder,
+                }
+            }
+            "draw:line" => {
+                let n = |k: &str| at_(k).and_then(|v| length(&v)).unwrap_or(0.0);
+                let (x1, y1, x2, y2) = (n("svg:x1"), n("svg:y1"), n("svg:x2"), n("svg:y2"));
+                attrs.set("svg:x", format!("{}pt", x1.min(x2)));
+                attrs.set("svg:y", format!("{}pt", y1.min(y2)));
+                attrs.set("svg:width", format!("{}pt", (x2 - x1).abs()));
+                attrs.set("svg:height", format!("{}pt", (y2 - y1).abs()));
+                input::ShapeKind::Line((x1 < x2) != (y1 < y2))
+            }
+            _ => input::ShapeKind::Placeholder,
+        };
+        // Sizeless shapes (groups, paths, connectors) have nothing to place by.
+        if attrs.get("svg:width").is_none() || attrs.get("svg:height").is_none() {
+            return None;
+        }
+        let f = Frame {
+            meta: NodeMeta::new(),
+            attrs,
+            children: Vec::new(),
+        };
+        let b = self.boxed(f.attrs.get("draw:style-name"), kind);
+        self.placed(&f, at, "", Some(b))
+    }
+
     /// A frame around a picture, placed as the file anchors it; none if we
     /// can't draw it (a linked file, no size, anchored to another frame).
     ///
@@ -1383,7 +2188,6 @@ impl Builder<'_> {
     /// (`run-through`) or fixed to the page takes no room. Contour wrap
     /// (`style:wrap-contour`) is not followed.
     fn image(&self, f: &Frame, at: usize) -> Option<input::Img> {
-        use input::{ImgAnchor, XPos, YPos};
         let href = f.children.iter().find_map(|c| match c {
             FrameChild::Image(i) => i.href(),
             _ => None,
@@ -1394,12 +2198,26 @@ impl Builder<'_> {
             return None;
         }
         let href = href.strip_prefix("./").unwrap_or(href);
+        self.placed(f, at, href, None)
+    }
+
+    /// A frame placed on the page: a picture (`href`), or a text box or shape
+    /// (`boxed`, with no `href`).
+    fn placed(
+        &self,
+        f: &Frame,
+        at: usize,
+        href: &str,
+        boxed: Option<input::Boxed>,
+    ) -> Option<input::Img> {
+        use input::{ImgAnchor, XPos, YPos};
         let w = f.attrs.get("svg:width").and_then(length)?;
         let h = f
             .attrs
             .get("svg:height")
             .or_else(|| f.attrs.get("fo:min-height"))
-            .and_then(length)?;
+            .and_then(length)
+            .or(boxed.as_ref().map(|_| 18.0))?;
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
@@ -1422,26 +2240,95 @@ impl Builder<'_> {
         let (vpos, vrel) = (gp("style:vertical-pos"), gp("style:vertical-rel"));
         let wrap = gp("style:wrap");
         let off = |attr| f.attrs.get(attr).and_then(length).unwrap_or(0.0);
+        // A float rule (`skriv:float`): placed by the layout, whatever the
+        // anchor and style say (they hold the placement last worked out).
+        let float = match f.attrs.get("skriv:float") {
+            Some("ht") if anchor != ImgAnchor::AsChar => Some(input::Float::Ht),
+            Some("hb") if anchor != ImgAnchor::AsChar => Some(input::Float::Hb),
+            _ => None,
+        };
+        if float.is_some() {
+            anchor = ImgAnchor::Para;
+        }
+        // A wrap skriv put on the frame (`skriv:wrap`): the file gets it as
+        // a graphic style when saved; until then the frame says it itself.
+        let skriv_wrap = f.attrs.get("skriv:wrap");
+        let wrap = match skriv_wrap {
+            Some("square") => Some("parallel"),
+            Some("topbottom") => Some("none"),
+            Some("behind" | "front") => Some("run-through"),
+            _ => wrap,
+        };
+        let front = skriv_wrap == Some("front")
+            || skriv_wrap.is_none() && gp("style:run-through") == Some("foreground");
+        let chip = float.is_some() || skriv_wrap.is_some();
         // Set against the page rather than the paragraph: fixed to the page.
-        if anchor == ImgAnchor::Para && matches!(vrel, Some("page" | "page-content")) {
+        if float.is_none()
+            && anchor == ImgAnchor::Para
+            && matches!(vrel, Some("page" | "page-content"))
+        {
             anchor = ImgAnchor::Page;
         }
-        let x = match hpos {
-            Some("center") => XPos::Center,
-            Some("right" | "outside") => XPos::End,
-            Some("left" | "inside") => XPos::From(0.0),
-            _ => XPos::From(off("svg:x")),
+        let x = if float.is_some() {
+            XPos::Center
+        } else {
+            match hpos {
+                Some("center") => XPos::Center,
+                Some("right" | "outside") => XPos::End,
+                Some("left" | "inside") => XPos::From(0.0),
+                _ => XPos::From(off("svg:x")),
+            }
         };
-        let y = match vpos {
-            Some("middle") => YPos::Middle,
-            Some("bottom") => YPos::End,
-            Some("top") => YPos::From(0.0),
-            _ => YPos::From(off("svg:y")),
+        let y = if float.is_some() {
+            YPos::From(0.0)
+        } else {
+            match vpos {
+                Some("middle") => YPos::Middle,
+                Some("bottom") => YPos::End,
+                Some("top") => YPos::From(0.0),
+                _ => YPos::From(off("svg:y")),
+            }
         };
-        let x_page = matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
-            || anchor == ImgAnchor::Page && hrel != Some("page-content");
-        let y_page = vrel != Some("page-content") && anchor == ImgAnchor::Page;
+        // Turned: the layout works with the bounding box of the turned picture, the
+        // way LibreOffice does (measured: the frame's centre stays where the unturned
+        // frame stood, and the text goes round the box).
+        let rot = if boxed.is_some() {
+            0.0
+        } else {
+            frame_rotation(f)
+        };
+        let mut look = input::Look {
+            clip: if boxed.is_some() {
+                None
+            } else {
+                frame_clip(f, |a| gp(a))
+            },
+            boxed: boxed.map(Box::new),
+            ..input::Look::default()
+        };
+        let (mut w, mut h) = (w, h);
+        let (mut x, mut y) = (x, y);
+        if rot != 0.0 {
+            let (bw, bh) = input::Look::bounds(rot, w, h);
+            look.rot = rot;
+            look.pw = w;
+            look.ph = h;
+            if let XPos::From(v) = x {
+                x = XPos::From(v + (w - bw) / 2.0);
+            }
+            if let YPos::From(v) = y {
+                y = YPos::From(v + (h - bh) / 2.0);
+            }
+            (w, h) = (bw, bh);
+        }
+        let x_page = float.is_none()
+            && (matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
+                || anchor == ImgAnchor::Page && hrel != Some("page-content"));
+        let y_page = float.is_none() && vrel != Some("page-content") && anchor == ImgAnchor::Page;
         Some(input::Img {
+            float,
+            chip,
+            front,
             anchor,
             at,
             w,
@@ -1450,17 +2337,25 @@ impl Builder<'_> {
             x_page,
             y,
             y_page,
-            reserve: anchor == ImgAnchor::Para && wrap != Some("run-through"),
-            wrap: match wrap {
-                Some("left") => input::Wrap::Left,
-                Some("right") => input::Wrap::Right,
-                Some("parallel") => input::Wrap::Parallel,
-                Some("dynamic") => input::Wrap::Dynamic,
-                Some("biggest") => input::Wrap::Biggest,
-                Some("run-through") => input::Wrap::RunThrough,
-                _ => input::Wrap::None,
+            reserve: anchor == ImgAnchor::Para && (float.is_some() || wrap != Some("run-through")),
+            wrap: if float.is_some() {
+                input::Wrap::None
+            } else {
+                match wrap {
+                    Some("left") => input::Wrap::Left,
+                    Some("right") => input::Wrap::Right,
+                    Some("parallel") => input::Wrap::Parallel,
+                    Some("dynamic") => input::Wrap::Dynamic,
+                    Some("biggest") => input::Wrap::Biggest,
+                    Some("run-through") => input::Wrap::RunThrough,
+                    _ => input::Wrap::None,
+                }
             },
-            margin: {
+            margin: if skriv_wrap == Some("square") {
+                [0.0, input::WRAP_MARGIN, 0.0, input::WRAP_MARGIN]
+            } else if skriv_wrap.is_some() || float.is_some() {
+                [0.0; 4]
+            } else {
                 let all = gp("fo:margin").and_then(length);
                 let side = |n: &str| {
                     gp(&format!("fo:margin-{n}"))
@@ -1476,6 +2371,12 @@ impl Builder<'_> {
                 .get("text:anchor-page-number")
                 .and_then(|n| n.parse::<usize>().ok())
                 .and_then(|n| n.checked_sub(1)),
+            key: match f.attrs.get("skriv:id") {
+                Some(id) => id.to_owned(),
+                None => format!("{href}|{}", f.attrs.get("draw:name").unwrap_or("")),
+            },
+            hidden: false,
+            look,
             href: href.to_owned(),
             alt: f.alt_text().unwrap_or("").to_owned(),
             ord: 0,
@@ -1494,6 +2395,33 @@ struct Acc {
     images: Vec<input::Img>,
     /// Frames holding a picture seen so far (see `input::Img::ord`).
     frames: usize,
+    /// Captioned pictures seen so far (see [`CAPTION_ORD`]).
+    captions: usize,
+    /// Text boxes the store holds seen so far (see [`BOX_ORD`]).
+    text_boxes: usize,
     fields: Vec<input::PageField>,
+    /// Where tabs stand in `text`.
+    tabs: Vec<usize>,
+    /// Derived fields and bookmarks (see [`input::Para::xf`]).
+    xf: Vec<input::XField>,
+    xm: Vec<input::XMark>,
+    open_marks: Vec<(String, usize)>,
+    /// The paragraph's ID, which the texts of derived fields are found by.
+    pid: String,
     map: input::ParaMap,
+}
+
+/// The value of attribute `name` in the start tag `tag` (text of `<...`).
+fn raw_attr(tag: &str, name: &str) -> Option<String> {
+    let key = format!(" {name}=\"");
+    let i = tag.find(&key)? + key.len();
+    let v = &tag[i..];
+    let v = &v[..v.find('"')?];
+    Some(
+        v.replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }

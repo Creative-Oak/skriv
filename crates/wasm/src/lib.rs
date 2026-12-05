@@ -23,12 +23,31 @@
 //! shapes follow Spike 2's view B (`prototypes/view/engine`), whose
 //! rendering and input handling the app reuses.
 
+mod pages;
+
 use serde::Serialize;
 use skriv_editor::{CharProp, CharSet, Editor, ListKind, Outcome, ValueProp};
 use skriv_layout::from_model::Omissions;
 use skriv_layout::input::Block;
 use skriv_layout::{Line, Pages};
 use wasm_bindgen::prelude::*;
+
+mod collab;
+mod find;
+
+/// The local date and time automatic date and time fields show. Set it
+/// before a document is opened and before it is printed.
+#[wasm_bindgen]
+pub fn set_clock(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) {
+    skriv_layout::from_model::set_clock(Some(skriv_model::datefmt::Clock {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    }));
+}
 
 #[wasm_bindgen]
 #[derive(Default)]
@@ -41,6 +60,14 @@ pub struct Session {
     next: Option<Editor>,
     /// The last save became the baseline (see [`Session::rebased`]).
     rebased: bool,
+    /// The DOCX the open document was read from, if it was one: a DOCX save
+    /// carries the parts skriv does not edit through from it.
+    origin_docx: Option<Vec<u8>>,
+    /// Same for the document read by [`Session::begin`].
+    next_docx: Option<Vec<u8>>,
+    /// The page a caret in a header or footer is on (they are drawn on
+    /// every page).
+    hf_page: Option<usize>,
 }
 
 /// What the view shows about an opened document.
@@ -99,9 +126,31 @@ impl Session {
     /// needs (JSON, file names): give those to [`Session::add_face`], then
     /// [`Session::finish`]. The open document stays as it was until then.
     pub fn begin(&mut self, bytes: Vec<u8>, snapshot: Vec<u8>) -> Result<String, JsError> {
+        // A Word document is read into the same model through an ODT the
+        // reader makes (deterministically, so a snapshot still fits).
+        #[cfg(feature = "docx")]
+        if skriv_docx::sniff(&bytes) == Some(skriv_docx::Format::Docx) {
+            let c = skriv_docx::docx_to_odt(&bytes).map_err(|e| JsError::new(&e.to_string()))?;
+            return self.begin_with_origin(c.odt, snapshot, bytes);
+        }
+        self.begin_with_origin(bytes, snapshot, Vec::new())
+    }
+
+    /// As [`Session::begin`] for an ODT that was made from a Word document
+    /// (by `docx_to_odt`, outside this module): `origin_docx` is that
+    /// document, kept so that saving as DOCX carries over every part skriv
+    /// does not edit. Empty for an ODT.
+    pub fn begin_with_origin(
+        &mut self,
+        bytes: Vec<u8>,
+        snapshot: Vec<u8>,
+        origin_docx: Vec<u8>,
+    ) -> Result<String, JsError> {
         let snap = (!snapshot.is_empty()).then_some(snapshot.as_slice());
+        let docx = (!origin_docx.is_empty()).then_some(origin_docx);
         let ed = Editor::read(bytes, snap, self.fonts.clone()).map_err(|e| JsError::new(&e))?;
         let files = face_names(ed.needed_faces());
+        self.next_docx = docx;
         self.next = Some(ed);
         Ok(json(&files))
     }
@@ -115,6 +164,7 @@ impl Session {
             .ok_or_else(|| JsError::new("no document begun"))?;
         ed.lay_out();
         self.ed = Some(ed);
+        self.origin_docx = self.next_docx.take();
         Ok(self.summary())
     }
 
@@ -288,7 +338,8 @@ impl Session {
     }
 
     /// One page's lines (JSON): `[{id, p, y, h, b, s, e, hy, x0, runs:[[x,
-    /// w, text, start, font, size, bold, italic, word_spacing]]}]`. A
+    /// w, text, start, font, size, bold, italic, word_spacing, underline,
+    /// color, strike, background, raise, leader]]}]`. A
     /// line's last run carries the whitespace collapsed at its end, so the
     /// DOM text reads continuously.
     pub fn page(&self, index: usize) -> String {
@@ -340,9 +391,9 @@ impl Session {
                 f.texts.extend(page.repeated.texts.iter().cloned());
                 f.images.extend(page.repeated.images.iter().cloned());
                 f.cells.extend(page.repeated.cells.iter().cloned());
-                furniture_json(&f)
+                furniture_json(&f, self.ed.as_ref())
             }
-            _ => furniture_json(&Default::default()),
+            _ => furniture_json(&Default::default(), None),
         }
     }
 
@@ -352,8 +403,8 @@ impl Session {
     /// of its own), or, on the pages after the body, the endnotes.
     pub fn page_notes(&self, index: usize) -> String {
         match (&self.ed, self.pages().pages.get(index)) {
-            (Some(_), Some(page)) => furniture_json(&page.notes),
-            _ => furniture_json(&Default::default()),
+            (Some(_), Some(page)) => furniture_json(&page.notes, self.ed.as_ref()),
+            _ => furniture_json(&Default::default(), None),
         }
     }
 
@@ -366,7 +417,11 @@ impl Session {
         let Some(page) = self.pages().pages.get(index) else {
             return "[]".into();
         };
-        let images: Vec<_> = page.images.iter().map(image_json).collect();
+        let images: Vec<_> = page
+            .images
+            .iter()
+            .map(|i| image_json(i, self.ed.as_ref()))
+            .collect();
         serde_json::Value::from(images).to_string()
     }
 
@@ -405,8 +460,12 @@ impl Session {
     /// or `[]`. `note` is 1 when the line is one of the page's note lines
     /// (`line` then indexes the lines of [`Session::page_notes`]), else 0.
     pub fn locate(&self, flat: usize, offset: usize) -> Vec<f32> {
+        if self.ed.as_ref().is_some_and(|e| flat >= e.hf_base()) {
+            return self.locate_hf(flat, offset, self.hf_page);
+        }
         let pages = self.pages();
-        match skriv_layout::locate(pages, flat, offset) {
+        let para = self.ed.as_ref().map_or(flat, |e| e.layout_para(flat));
+        match skriv_layout::locate(pages, para, offset) {
             Some(c) => {
                 let l = pages.line(&c);
                 vec![
@@ -415,10 +474,118 @@ impl Session {
                     c.x,
                     l.y,
                     l.height,
-                    f32::from(u8::from(c.note)),
+                    // 0 body, 1 note, 3 text box (2 is a header or footer).
+                    if c.boxed {
+                        3.0
+                    } else {
+                        f32::from(u8::from(c.note))
+                    },
                 ]
             }
             None => Vec::new(),
+        }
+    }
+
+    /// The text box paragraph and offset nearest to (x, y) on `page`, if the
+    /// point is in a text box the store holds: `[flat, offset]`, else `[]`.
+    pub fn hit_box(&self, page: usize, x: f32, y: f32) -> Vec<u32> {
+        match (&self.ed, skriv_layout::hit_box(self.pages(), page, x, y)) {
+            (Some(e), Some((p, o))) => vec![e.flat_of_layout(p) as u32, o as u32],
+            _ => Vec::new(),
+        }
+    }
+
+    /// One page's text box lines, for the caret (as `page_notes`' lines; `p`
+    /// is the flat index of the paragraph).
+    pub fn page_boxes(&self, index: usize) -> String {
+        let (Some(ed), Some(page)) = (&self.ed, self.pages().pages.get(index)) else {
+            return furniture_json(&Default::default(), None);
+        };
+        let mut f = page.boxes.clone();
+        for l in &mut f.lines {
+            l.para = ed.flat_of_layout(l.para);
+        }
+        let mut out: serde_json::Value =
+            serde_json::from_str(&furniture_json(&f, None)).unwrap_or_default();
+        // `lines_json` blanks a furniture line's `p`; here it is the flat index.
+        if let Some(a) = out["lines"].as_array_mut() {
+            for (v, l) in a.iter_mut().zip(&f.lines) {
+                v["p"] = l.para.into();
+            }
+        }
+        out.to_string()
+    }
+
+    /// Insert a floating text box at (flat, offset), `w` by `h` points (0:
+    /// the default), placed as `mode` and `anchor` (as `insert_picture_as`),
+    /// with `text` (line breaks make paragraphs). One undo step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_text_box(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        w: f32,
+        h: f32,
+        mode: &str,
+        anchor: &str,
+        text: &str,
+        now: f64,
+    ) -> String {
+        let Some(p) = skriv_editor::Placement::parse(mode, anchor) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("not a placement".into()),
+                ..Outcome::default()
+            });
+        };
+        let opts = skriv_editor::BoxOptions {
+            width: w,
+            height: h,
+            placement: p,
+            text: text.to_owned(),
+        };
+        self.edit(|e| e.insert_text_box((flat, offset), &opts, now))
+    }
+
+    /// The flat index of the first paragraph of text box `ord` of paragraph
+    /// `flat`, or -1.
+    pub fn box_first(&self, flat: usize, ord: usize) -> i32 {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.box_first_flat(flat, ord))
+            .map_or(-1, |f| f as i32)
+    }
+
+    /// The text boxes (JSON): `[{p, o, first, n}]`: the paragraph anchoring
+    /// each, its `ord`, the flat index of its first paragraph and how many
+    /// paragraphs it has.
+    pub fn text_boxes(&self) -> String {
+        let v: Vec<_> = self
+            .ed
+            .as_ref()
+            .map(|e| e.text_boxes())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(p, o, first, n)| serde_json::json!({"p": p, "o": o, "first": first, "n": n}))
+            .collect();
+        serde_json::Value::from(v).to_string()
+    }
+
+    /// Where flat paragraph `flat` is if it is a text box's: `[anchoring
+    /// paragraph, ord, index in the box]`, or `[]`.
+    pub fn box_of(&self, flat: usize) -> Vec<u32> {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.box_of(flat))
+            .map_or_else(Vec::new, |(p, o, j)| vec![p as u32, o as u32, j as u32])
+    }
+
+    /// The text box a `%tekstboks{label}` in pasted text stands for, if this
+    /// document has it (JSON, a clipboard picture; `{}` if not).
+    pub fn box_for_label(&self, label: &str) -> String {
+        match self.ed.as_ref().and_then(|e| e.box_for_label(label)) {
+            Some(p) => json(&p),
+            None => "{}".into(),
         }
     }
 
@@ -433,11 +600,68 @@ impl Session {
     /// The caret one line up (`dir` = -1) or down (+1) from (flat,
     /// offset), keeping `x`: `[flat, offset]`, crossing pages.
     pub fn vertical(&self, flat: usize, offset: usize, x: f32, dir: i32) -> Vec<u32> {
+        if self.ed.as_ref().is_some_and(|e| flat >= e.hf_base()) {
+            return self.vertical_hf(flat, offset, x, dir);
+        }
         let pages = self.pages();
-        let Some(c) = skriv_layout::locate(pages, flat, offset) else {
+        let Some(ed) = &self.ed else {
+            return Vec::new();
+        };
+        let Some(c) = skriv_layout::locate(pages, ed.layout_para(flat), offset) else {
             return Vec::new();
         };
         let here = pages.line(&c);
+        if c.boxed {
+            // Up and down stay in the text box: the line above or below in
+            // its own lines (the caret stays at the first and the last).
+            let (lo, hi) = ed.region_bounds(flat);
+            let mine = |l: &&Line| {
+                let f = ed.flat_of_layout(l.para);
+                f >= lo && f <= hi
+            };
+            let lines = pages.pages[c.page].boxes.lines.iter().filter(mine);
+            let target = if dir < 0 {
+                lines
+                    .filter(|l| l.y + l.height <= here.y + 0.01)
+                    .map(|l| l.y)
+                    .reduce(f32::max)
+            } else {
+                lines
+                    .filter(|l| l.y >= here.y + here.height - 0.01)
+                    .map(|l| l.y)
+                    .reduce(f32::min)
+            };
+            let Some(y) = target else {
+                return Vec::new();
+            };
+            let best = pages.pages[c.page]
+                .boxes
+                .lines
+                .iter()
+                .filter(mine)
+                .filter(|l| (l.y - y).abs() < 0.01)
+                .min_by(|a, b| {
+                    let d = |l: &Line| {
+                        l.carets
+                            .iter()
+                            .map(|c| (c - x).abs())
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    d(a).total_cmp(&d(b))
+                });
+            return match best {
+                Some(l) => {
+                    let i = l
+                        .carets
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+                        .map_or(0, |(i, _)| i);
+                    vec![ed.flat_of_layout(l.para) as u32, (l.range.start + i) as u32]
+                }
+                None => Vec::new(),
+            };
+        }
         let in_note = c.note;
         // The lines a caret can be on: the body's and the notes' (not the
         // citation labels); across a page break only the body's.
@@ -497,6 +721,9 @@ impl Session {
     /// Highlight rectangles for the selection from (fa, oa) to (fb, ob),
     /// in document order: `[page, x, y, w, h, ...]` flattened.
     pub fn selection_rects(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> Vec<f32> {
+        if self.ed.as_ref().is_some_and(|e| fa >= e.hf_base()) {
+            return self.selection_rects_on(fa, oa, fb, ob, self.hf_page.unwrap_or(0));
+        }
         let (fb, ob) = self.focus(fa, oa, fb, ob);
         let ((fa, oa), (fb, ob)) = if (fa, oa) <= (fb, ob) {
             ((fa, oa), (fb, ob))
@@ -504,18 +731,29 @@ impl Session {
             ((fb, ob), (fa, oa))
         };
         let mut out = Vec::new();
+        // A selection in a text box is in its lines; any other leaves them out.
+        let in_box = self.ed.as_ref().is_some_and(|e| e.box_of(fa).is_some());
         for (pi, page) in self.pages().pages.iter().enumerate() {
             let notes = page
                 .notes
                 .lines
                 .iter()
                 .filter(|l| l.para != skriv_layout::FURNITURE);
-            for l in page.lines.iter().chain(notes) {
-                if l.para < fa || l.para > fb {
+            let all: Vec<&Line> = if in_box {
+                page.boxes.lines.iter().collect()
+            } else {
+                page.lines.iter().chain(notes).collect()
+            };
+            for l in all {
+                let lpara = match (&self.ed, in_box) {
+                    (Some(e), true) => e.flat_of_layout(l.para),
+                    _ => l.para,
+                };
+                if lpara < fa || lpara > fb {
                     continue;
                 }
-                let lo = if l.para == fa { oa } else { 0 };
-                let hi = if l.para == fb { ob } else { usize::MAX };
+                let lo = if lpara == fa { oa } else { 0 };
+                let hi = if lpara == fb { ob } else { usize::MAX };
                 let a = lo.max(l.range.start);
                 let b = hi.min(l.range.end);
                 if a > b || (a == b && !(l.para < fb && b == l.range.end)) {
@@ -569,6 +807,8 @@ impl Session {
             ("italic", CharProp::Italic),
             ("underline", CharProp::Underline),
             ("strike", CharProp::Strike),
+            ("superscript", CharProp::Superscript),
+            ("subscript", CharProp::Subscript),
         ] {
             if let Some(on) = v.get(k).and_then(|x| x.as_bool()) {
                 props.push(CharSet::Flag(p, on));
@@ -592,8 +832,8 @@ impl Session {
         self.edit(|e| e.insert_formatted((flat, offset), text, &props, now))
     }
 
-    /// Switch bold (`prop` 0), italic (1), underline (2) or strikethrough
-    /// (3) on or off from (fa, oa) to (fb, ob).
+    /// Switch bold (`prop` 0), italic (1), underline (2), strikethrough (3),
+    /// superscript (4) or subscript (5) on or off from (fa, oa) to (fb, ob).
     #[allow(clippy::too_many_arguments)]
     pub fn format(
         &mut self,
@@ -609,6 +849,8 @@ impl Session {
             0 => CharProp::Bold,
             1 => CharProp::Italic,
             3 => CharProp::Strike,
+            4 => CharProp::Superscript,
+            5 => CharProp::Subscript,
             _ => CharProp::Underline,
         };
         let (fb, ob) = self.focus(fa, oa, fb, ob);
@@ -643,6 +885,114 @@ impl Session {
     /// Align paragraphs `a` to `b`: `start`, `center`, `end` or `justify`.
     pub fn set_align(&mut self, a: usize, b: usize, align: &str, now: f64) -> String {
         self.edit(|e| e.set_align(a, b, align, now))
+    }
+
+    /// Paragraph `flat`'s layout (JSON): `{line_kind, line_value, left,
+    /// right, first, before, after, tabs: [{pos, kind}], keep_next,
+    /// keep_together, page_break, list}`, lengths in centimetres.
+    pub fn para_values(&self, flat: usize) -> String {
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.para_values(flat)))
+            .unwrap_or_else(|| "null".into())
+    }
+
+    /// Change paragraphs `a` to `b` (JSON: any of `left`, `right`, `first`,
+    /// `before`, `after` in cm, `line: {kind: "percent"|"exact"|"atleast",
+    /// value}`, `keep_next`, `keep_together`, `page_break`; `null` goes
+    /// back to the style, what is absent stays) as one undo step.
+    pub fn set_paragraph(&mut self, a: usize, b: usize, change: &str, now: f64) -> String {
+        match serde_json::from_str::<skriv_editor::ParaChange>(change) {
+            Ok(c) => self.edit(|e| e.set_paragraph(a, b, &c, now)),
+            Err(err) => json(&Outcome {
+                ok: false,
+                error: Some(format!("not a paragraph change: {err}")),
+                ..Outcome::default()
+            }),
+        }
+    }
+
+    /// Move paragraphs `a` to `b` by `delta` cm (Increase and Decrease
+    /// indent; list items are left alone).
+    pub fn change_indent(&mut self, a: usize, b: usize, delta: f64, now: f64) -> String {
+        self.edit(|e| e.change_indent(a, b, delta, now))
+    }
+
+    /// Add 12 pt of space before (or after) paragraphs `a` to `b`, or take
+    /// away what the first has.
+    pub fn toggle_space(&mut self, a: usize, b: usize, before: bool, now: f64) -> String {
+        self.edit(|e| e.toggle_space(a, b, before, now))
+    }
+
+    /// A tab stop (`left`, `center`, `right`, `decimal`) at `pos` cm on
+    /// paragraphs `a` to `b`.
+    pub fn set_tab_stop(&mut self, a: usize, b: usize, pos: f64, kind: &str, now: f64) -> String {
+        self.edit(|e| e.set_tab_stop(a, b, pos, kind, now))
+    }
+
+    /// Take away the tab stop at `pos` cm on paragraphs `a` to `b`.
+    pub fn clear_tab_stop(&mut self, a: usize, b: usize, pos: f64, now: f64) -> String {
+        self.edit(|e| e.clear_tab_stop(a, b, pos, now))
+    }
+
+    /// Take away every tab stop on paragraphs `a` to `b`.
+    pub fn clear_tab_stops(&mut self, a: usize, b: usize, now: f64) -> String {
+        self.edit(|e| e.clear_tab_stops(a, b, now))
+    }
+
+    /// A page break at (flat, offset): the text after it starts a new page.
+    pub fn insert_page_break(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_page_break((flat, offset), now))
+    }
+
+    /// A tab (`text:tab`) at (flat, offset).
+    pub fn insert_tab(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_tab((flat, offset), now))
+    }
+
+    /// Give the text from (fa, oa) to (fb, ob) a language (`"da"`, `"en"`,
+    /// `"zxx"` for no proofing, `"auto"` to take the direct language off);
+    /// with a caret, the whole paragraph. One undo step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_language(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        lang: &str,
+        now: f64,
+    ) -> String {
+        let Some(choice) = skriv_editor::LangChoice::parse(lang) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some(format!("no such language: {lang}")),
+                ..Outcome::default()
+            });
+        };
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.set_language((fa, oa), (fb, ob), choice, now))
+    }
+
+    /// The language at (fa, oa)..(fb, ob), or at a caret (JSON): `{lang:
+    /// "da"|"en"|"zxx"|<code>|null, mixed, direct}`; null: none set, so
+    /// Danish and English are proofed together.
+    pub fn language_at(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.ed
+            .as_ref()
+            .map(|e| json(&e.language_at((fa, oa), (fb, ob))))
+            .unwrap_or_else(|| "null".into())
+    }
+
+    /// The languages set in paragraph `flat`, for the proofer: `[start,
+    /// end, code, …]` in characters, code 1 Danish, 2 English, 3 not
+    /// proofed; text with no language is not listed.
+    pub fn language_runs(&self, flat: usize) -> Vec<u32> {
+        self.ed
+            .as_ref()
+            .map(|e| e.language_runs(flat))
+            .unwrap_or_default()
     }
 
     /// How many edits were followed incrementally and how many derived the
@@ -691,7 +1041,8 @@ impl Session {
     /// The formatting from (fa, oa) to (fb, ob), or at a caret (JSON):
     /// `{bold, italic, underline, strike, size, mixed_size, direct_size,
     /// color, mixed_color, direct_color, background, mixed_background,
-    /// direct_background, font, mixed_font, direct_font, align}`.
+    /// direct_background, font, mixed_font, direct_font, superscript,
+    /// subscript, align}`.
     pub fn char_values(&self, fa: usize, oa: usize, fb: usize, ob: usize) -> String {
         let (fb, ob) = self.focus(fa, oa, fb, ob);
         self.ed
@@ -798,6 +1149,109 @@ impl Session {
         self.edit(|e| e.insert_note((flat, offset), endnote, now))
     }
 
+    /// The date and time formats, shown as the clock has them (JSON:
+    /// `[{id, kind: "date"|"time", sample}]`). Empty before the clock is set.
+    pub fn date_time_formats(&self) -> String {
+        match (self.ed.as_ref(), skriv_layout::from_model::clock()) {
+            (Some(e), Some(c)) => json(&e.date_time_formats(&c)),
+            _ => "[]".into(),
+        }
+    }
+
+    /// The date or time in format `id` at (flat, offset): an automatic field
+    /// (`auto`) or the text as it reads now. One undo step.
+    pub fn insert_date_time(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        id: &str,
+        auto: bool,
+        now: f64,
+    ) -> String {
+        let Some(c) = skriv_layout::from_model::clock() else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("the clock is not set".into()),
+                ..Outcome::default()
+            });
+        };
+        self.edit(|e| e.insert_date_time((flat, offset), id, auto, &c, now))
+    }
+
+    /// Whether the document has a table of contents.
+    pub fn has_toc(&self) -> bool {
+        self.ed.as_ref().is_some_and(Editor::has_toc)
+    }
+
+    /// Whether paragraph `flat` is in a table of contents.
+    pub fn toc_at(&self, flat: usize) -> bool {
+        self.ed.as_ref().is_some_and(|e| e.toc_at(flat))
+    }
+
+    /// A new table of contents at (flat, offset): the headings 1 to 3 with
+    /// their pages. One undo step.
+    pub fn insert_toc(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_toc((flat, offset), now))
+    }
+
+    /// Make the entries of every table of contents again from the headings
+    /// and the pages. One undo step; an up-to-date table is left as it is.
+    pub fn update_toc(&mut self, now: f64) -> String {
+        self.edit(|e| e.update_toc(now))
+    }
+
+    /// Show the clock in the automatic date and time fields (not an edit).
+    pub fn refresh_fields(&mut self) -> String {
+        self.edit(Editor::refresh_fields)
+    }
+
+    /// The link the caret at (flat, offset) is in or touches (JSON:
+    /// `{href, text, from, to, internal, safe}`, `from` and `to` offsets in
+    /// the paragraph), or `null`.
+    pub fn link_at(&self, flat: usize, offset: usize) -> String {
+        json(&self.ed.as_ref().and_then(|e| e.link_at((flat, offset))))
+    }
+
+    /// Link (fa, oa) to (fb, ob) to `href`, showing `text` (empty: the
+    /// selected text). See `skriv_editor::Editor::set_link`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_link(
+        &mut self,
+        fa: usize,
+        oa: usize,
+        fb: usize,
+        ob: usize,
+        text: &str,
+        href: &str,
+        now: f64,
+    ) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.set_link((fa, oa), (fb, ob), text, href, now))
+    }
+
+    /// Take the link off (fa, oa) to (fb, ob), or off the link at the caret.
+    pub fn remove_link(&mut self, fa: usize, oa: usize, fb: usize, ob: usize, now: f64) -> String {
+        let (fb, ob) = self.focus(fa, oa, fb, ob);
+        self.edit(|e| e.remove_link((fa, oa), (fb, ob), now))
+    }
+
+    /// The address to store for what was typed, or why not (JSON:
+    /// `{href}` or `{error}`, with `empty`, `space` or `scheme`).
+    pub fn check_link(&self, raw: &str) -> String {
+        match skriv_editor::check_href(raw) {
+            Ok(href) => json(&serde_json::json!({ "href": href })),
+            Err(e) => json(&serde_json::json!({ "error": e.code() })),
+        }
+    }
+
+    /// Where the bookmark `name` is (JSON `[flat, offset]`, or `[]`).
+    pub fn bookmark(&self, name: &str) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.bookmark(name))
+            .map_or_else(|| "[]".into(), |p| json(&p))
+    }
+
     /// The text of the `k`-th note cited in paragraph `flat`, one note
     /// paragraph per line.
     pub fn note_text(&self, flat: usize, k: usize) -> String {
@@ -821,9 +1275,7 @@ impl Session {
 
     /// How many note paragraphs follow the body's in flat numbering.
     pub fn note_para_count(&self) -> usize {
-        self.ed
-            .as_ref()
-            .map_or(0, |e| e.input().all_paras().len() - e.input().paras().len())
+        self.ed.as_ref().map_or(0, |e| e.input().note_paras().len())
     }
 
     /// The note paragraphs (JSON): `[{id, flat, note: [citing, k, j],
@@ -918,6 +1370,258 @@ impl Session {
         self.edit(|e| e.set_picture_alt(flat, ord, text, now))
     }
 
+    /// Trim picture `ord` of paragraph `flat` to the fractions `top`, `right`,
+    /// `bottom`, `left` of the whole picture (one undo step; the frame keeps the
+    /// picture's scale).
+    #[allow(clippy::too_many_arguments)]
+    pub fn crop_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        left: f32,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.crop_picture(flat, ord, [top, right, bottom, left], now))
+    }
+
+    /// Take the crop off a picture (one undo step).
+    pub fn reset_crop(&mut self, flat: usize, ord: usize, now: f64) -> String {
+        self.edit(|e| e.reset_crop(flat, ord, now))
+    }
+
+    /// Turn a picture to `deg` degrees clockwise (one undo step).
+    pub fn rotate_picture(&mut self, flat: usize, ord: usize, deg: f32, now: f64) -> String {
+        self.edit(|e| e.rotate_picture(flat, ord, deg, now))
+    }
+
+    /// Turn a picture by `delta` degrees clockwise (one undo step).
+    pub fn rotate_picture_by(&mut self, flat: usize, ord: usize, delta: f32, now: f64) -> String {
+        self.edit(|e| e.rotate_picture_by(flat, ord, delta, now))
+    }
+
+    /// What `Billedtekst…` offers for picture or box `ord` of paragraph `flat`
+    /// (a negative `ord` means the table the paragraph is in): `{label,
+    /// above}`, or `null` when it has a caption already or cannot have one.
+    pub fn caption_defaults(&self, flat: usize, ord: i32) -> String {
+        let o = usize::try_from(ord).ok();
+        match self.ed.as_ref().and_then(|e| e.caption_defaults(flat, o)) {
+            Some(c) => json(&serde_json::json!({ "label": c.label, "above": c.above })),
+            None => "null".into(),
+        }
+    }
+
+    /// Give picture or box `ord` of paragraph `flat` (a negative `ord`: the
+    /// table the paragraph is in) a numbered caption (one undo step).
+    pub fn add_caption(
+        &mut self,
+        flat: usize,
+        ord: i32,
+        label: &str,
+        above: bool,
+        text: &str,
+        now: f64,
+    ) -> String {
+        let o = usize::try_from(ord).ok();
+        let opts = skriv_editor::CaptionOptions {
+            label: label.to_owned(),
+            above,
+            text: text.to_owned(),
+        };
+        self.edit(|e| e.add_caption(flat, o, &opts, now))
+    }
+
+    /// What a reference can point at, in document order, for the picker:
+    /// `[{key, group, label, number, text, level}]`, `group` one of
+    /// `figures`, `tables`, `headings`, `notes`.
+    pub fn xref_targets(&self) -> String {
+        let Some(e) = self.ed.as_ref() else {
+            return "[]".into();
+        };
+        let v: Vec<_> = e
+            .xref_targets()
+            .iter()
+            .filter(|t| !matches!(t.kind, skriv_layout::xref::TKind::Bookmark))
+            .map(|t| {
+                serde_json::json!({
+                    "key": t.key,
+                    "group": skriv_editor::Editor::xref_group(t),
+                    "label": t.label,
+                    "number": t.number,
+                    "text": t.text,
+                    "level": t.level,
+                })
+            })
+            .collect();
+        json(&v)
+    }
+
+    /// Put a reference to target `key` at the caret place, shown as `format`
+    /// (`category-and-value`, `value`, `page`, `direction`, `text`,
+    /// `number`); `with_word` puts "side " before a page number (one undo
+    /// step).
+    pub fn insert_reference(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        key: &str,
+        format: &str,
+        with_word: bool,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.insert_reference((flat, offset), key, format, with_word, now))
+    }
+
+    /// The references whose target is gone: `[[flat, offset, text]]`.
+    pub fn broken_references(&self) -> String {
+        match self.ed.as_ref() {
+            Some(e) => json(&e.broken_references()),
+            None => "[]".into(),
+        }
+    }
+
+    /// The reference at `(flat, offset)`: `null` when there is none,
+    /// `"broken"` when its target is gone, else `[flat, offset]` of the
+    /// target.
+    pub fn reference_target(&self, flat: usize, offset: usize) -> String {
+        match self
+            .ed
+            .as_ref()
+            .and_then(|e| e.reference_target(flat, offset))
+        {
+            None => "null".into(),
+            Some(None) => "\"broken\"".into(),
+            Some(Some(p)) => json(&[p.0, p.1]),
+        }
+    }
+
+    /// The clipboard token (`%ref{Figur 3}`) of the reference at
+    /// `(flat, offset)`, or empty.
+    pub fn reference_token(&self, flat: usize, offset: usize) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.reference_token(flat, offset))
+            .unwrap_or_default()
+    }
+
+    /// Paste of a `%ref{label}` token: a reference again if one target has
+    /// that label (one undo step), else `null` and the caller pastes text.
+    pub fn paste_reference_token(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        label: &str,
+        now: f64,
+    ) -> String {
+        match self
+            .ed
+            .as_mut()
+            .and_then(|e| e.paste_reference_token((flat, offset), label, now))
+        {
+            Some(o) => json(&o),
+            None => "null".into(),
+        }
+    }
+
+    /// How far a picture is turned (degrees clockwise) and what is cut off it
+    /// (top, right, bottom, left, fractions): `[deg, t, r, b, l]`.
+    pub fn picture_look(&self, flat: usize, ord: usize) -> Vec<f32> {
+        let Some(e) = self.ed.as_ref() else {
+            return vec![0.0; 5];
+        };
+        let c = e.picture_crop(flat, ord).unwrap_or([0.0; 4]);
+        vec![e.picture_rotation(flat, ord), c[0], c[1], c[2], c[3]]
+    }
+
+    /// Insert a picture placed as `mode` (`inline`, `ht`, `hb`, `square`,
+    /// `topbottom`, `behind`, `front`; for the last four `anchor` is `char`,
+    /// `para` or `page`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_picture_as(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        bytes: Vec<u8>,
+        mode: &str,
+        anchor: &str,
+        now: f64,
+    ) -> String {
+        let Some(p) = skriv_editor::Placement::parse(mode, anchor) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("not a placement".into()),
+                ..Outcome::default()
+            });
+        };
+        self.edit(|e| e.insert_picture_as((flat, offset), bytes, p, now))
+    }
+
+    /// Give the `ord`-th picture of paragraph `flat` a placement (names as
+    /// for `insert_picture_as`): one undo step.
+    pub fn set_picture_placement(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        mode: &str,
+        anchor: &str,
+        now: f64,
+    ) -> String {
+        let Some(p) = skriv_editor::Placement::parse(mode, anchor) else {
+            return json(&Outcome {
+                ok: false,
+                error: Some("not a placement".into()),
+                ..Outcome::default()
+            });
+        };
+        self.edit(|e| e.set_picture_placement(flat, ord, p, now))
+    }
+
+    /// The placement of the `ord`-th picture of paragraph `flat`:
+    /// `{mode, anchor}` (see `insert_picture_as`), or `{}` for one placed by
+    /// its file's own style.
+    pub fn picture_placement(&self, flat: usize, ord: usize) -> String {
+        match self
+            .ed
+            .as_ref()
+            .and_then(|e| e.picture_placement(flat, ord))
+        {
+            Some(p) => {
+                let (mode, anchor) = p.names();
+                json(&serde_json::json!({ "mode": mode, "anchor": anchor }))
+            }
+            None => "{}".into(),
+        }
+    }
+
+    /// Move the `ord`-th picture of paragraph `flat` to the text position
+    /// (`to_flat`, `to_offset`): its anchor goes there. One undo step.
+    pub fn move_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        to_flat: usize,
+        to_offset: usize,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.move_picture(flat, ord, (to_flat, to_offset), now))
+    }
+
+    /// Nudge a floating picture (a wrap mode) by `dx`, `dy` points. One undo step.
+    pub fn nudge_picture(&mut self, flat: usize, ord: usize, dx: f32, dy: f32, now: f64) -> String {
+        self.edit(|e| e.nudge_picture(flat, ord, dx, dy, now))
+    }
+
+    /// The picture a `%fig{label}` in pasted text stands for, if this
+    /// document has it (JSON, a clipboard picture; `{}` if not).
+    pub fn picture_for_label(&self, label: &str) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.picture_for_label(label))
+            .map_or_else(|| "{}".into(), |p| json(&p))
+    }
+
     /// Take the `ord`-th picture of paragraph `flat` out (one undo step).
     pub fn remove_picture(&mut self, flat: usize, ord: usize, now: f64) -> String {
         self.edit(|e| e.remove_picture(flat, ord, now))
@@ -1003,6 +1707,38 @@ impl Session {
         let saved = ed.save().map_err(|e| JsError::new(&e))?;
         self.rebased = saved.rebased;
         Ok(saved.bytes)
+    }
+
+    /// The format the open document was read from: `"docx"` or `"odt"`.
+    pub fn origin_format(&self) -> String {
+        if self.origin_docx.is_some() {
+            "docx"
+        } else {
+            "odt"
+        }
+        .into()
+    }
+
+    /// The Word document the open one was read from (empty for an ODT): what
+    /// `odt_to_docx` takes to keep the parts skriv does not edit.
+    pub fn origin_docx(&self) -> Vec<u8> {
+        self.origin_docx.clone().unwrap_or_default()
+    }
+
+    /// DOCX bytes for the ODT a [`Session::save`] returned. A document
+    /// that was opened as DOCX keeps every part skriv does not edit; any
+    /// other gets a fresh package.
+    #[cfg(feature = "docx")]
+    pub fn to_docx(&self, odt: Vec<u8>) -> Result<Vec<u8>, JsError> {
+        skriv_docx::odt_to_docx(&odt, self.origin_docx.as_deref())
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// The document as DOCX bytes (a save, then [`Session::to_docx`]).
+    #[cfg(feature = "docx")]
+    pub fn save_docx(&mut self) -> Result<Vec<u8>, JsError> {
+        let odt = self.save()?;
+        self.to_docx(odt)
     }
 
     /// Whether the last [`Session::save`] made the saved bytes the baseline:
@@ -1096,7 +1832,9 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
                 r.underline,
                 r.color,
                 r.strike,
-                r.background
+                r.background,
+                r.raise,
+                r.leader.map(String::from)
             ])
         })
         .collect();
@@ -1107,39 +1845,54 @@ fn line_json(l: &Line, text: &[char], next: usize) -> serde_json::Value {
     })
 }
 
-fn furniture_json(f: &skriv_layout::Furniture) -> String {
-    let lines: Vec<_> = f
-        .lines
+/// Lines of a header, a footer, a note or a text box, as drawn: `texts[i]` is
+/// the text of line `i`'s paragraph.
+fn lines_json(lines: &[skriv_layout::Line], texts: &[String]) -> Vec<serde_json::Value> {
+    lines
         .iter()
-        .zip(&f.texts)
+        .zip(texts)
         .enumerate()
         .map(|(i, (l, t))| {
             let text: Vec<char> = t.chars().collect();
             // Where the next line of the same paragraph starts (lines of one
             // paragraph share an ID): a line's last run ends there, not at
             // the paragraph's end.
-            let next = f.lines[i + 1..]
+            let next = lines[i + 1..]
                 .iter()
                 .find(|m| m.id == l.id && m.para == l.para && m.range.start >= l.range.end)
                 .map_or(text.len(), |m| m.range.start);
             let mut v = line_json(l, &text, next);
-            v["p"] = if l.para == skriv_layout::FURNITURE {
+            v["p"] = if l.para == skriv_layout::FURNITURE || skriv_layout::hf_ord(l.para).is_some()
+            {
                 (-1).into()
             } else {
                 l.para.into()
             };
             v
         })
+        .collect()
+}
+
+fn furniture_json(f: &skriv_layout::Furniture, ed: Option<&skriv_editor::Editor>) -> String {
+    let lines = lines_json(&f.lines, &f.texts);
+    // A second anchor of a picture anchored twice has no size: not drawn.
+    let images: Vec<_> = f
+        .images
+        .iter()
+        .filter(|i| i.w > 0.0 || i.h > 0.0)
+        .map(|i| image_json(i, ed))
         .collect();
-    let images: Vec<_> = f.images.iter().map(image_json).collect();
     serde_json::json!({
         "lines": lines, "images": images, "cells": f.cells, "rule": f.rule,
     })
     .to_string()
 }
 
-fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {
-    serde_json::json!({
+fn image_json(
+    i: &skriv_layout::PlacedImage,
+    ed: Option<&skriv_editor::Editor>,
+) -> serde_json::Value {
+    let mut v = serde_json::json!({
         "id": i.id, "o": i.ord, "t": i.at, "p": if i.para == skriv_layout::FURNITURE { -1 } else { i.para as i64 },
         "a": match i.anchor {
             skriv_layout::input::ImgAnchor::AsChar => "char",
@@ -1147,7 +1900,42 @@ fn image_json(i: &skriv_layout::PlacedImage) -> serde_json::Value {
             skriv_layout::input::ImgAnchor::Page => "page",
         },
         "x": i.x, "y": i.y, "w": i.w, "h": i.h, "href": i.href, "alt": i.alt,
-    })
+        // The anchor is a character (a chip on screen); drawn over the text.
+        "c": i.chip, "f": i.front,
+    });
+    // Turned and trimmed. `r`: degrees clockwise; `pw`, `ph`: the picture's own size
+    // (it is drawn at the centre of the box `x, y, w, h`); `cl`: what is cut off,
+    // as fractions of the picture (top, right, bottom, left).
+    if i.look.rot != 0.0 {
+        v["r"] = i.look.rot.into();
+        v["pw"] = i.look.pw.into();
+        v["ph"] = i.look.ph.into();
+    }
+    if let Some(cl) = ed.and_then(|e| e.clip_fractions(&i.href, i.look.clip)) {
+        v["cl"] = serde_json::json!(cl);
+    }
+    // A text box or a shape: `bx` is its look (kind, fill, outline colour and
+    // width, padding), `in` the lines of its text from its top left corner.
+    if let Some(b) = &i.look.boxed {
+        use skriv_layout::input::ShapeKind as K;
+        v["bx"] = serde_json::json!({
+            "k": match b.kind {
+                K::Rect => "rect", K::RoundRect => "round", K::Ellipse => "ellipse",
+                K::Line(false) => "line", K::Line(true) => "line-up", K::Placeholder => "ph",
+            },
+            "f": b.fill, "s": b.stroke, "w": b.stroke_w, "pad": b.pad,
+            "l": b.live,
+        });
+        // A captioned picture: the picture is part of the frame, `h` points
+        // high, at the top (the text below it) or at the foot.
+        if let Some(c) = &b.pic {
+            v["bx"]["pic"] = serde_json::json!({ "h": c.h, "above": c.above });
+        }
+        if let Some(inner) = &i.look.inner {
+            v["in"] = serde_json::Value::Array(lines_json(&inner.lines, &inner.texts));
+        }
+    }
+    v
 }
 
 #[cfg(test)]
@@ -1188,6 +1976,44 @@ mod tests {
         let mut again = session();
         again.open(bytes).unwrap();
         assert!(again.para_text(flat).starts_with("Hej "));
+    }
+
+    /// Opening a reviewed Word file and typing in it must not accept the
+    /// reviewer's changes: they come back out of Gem as .docx.
+    #[test]
+    #[cfg(feature = "docx")]
+    fn typing_in_a_reviewed_docx_keeps_its_tracked_changes() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docx/tests/fixtures/tracked-changes-two-authors.docx"
+        );
+        let summary: serde_json::Value =
+            serde_json::from_str(&s.open(std::fs::read(path).unwrap()).unwrap()).unwrap();
+        // The app lists them under "Ikke vist".
+        assert_eq!(summary["omitted"]["tracked_changes"], true, "{summary}");
+        let plain = (0..s.para_count())
+            .find(|f| s.para_text(*f).starts_with("Uændret"))
+            .unwrap();
+        let tracked = (0..s.para_count())
+            .find(|f| s.para_text(*f).starts_with("Kommunen"))
+            .unwrap();
+        for f in [plain, tracked] {
+            let out: serde_json::Value =
+                serde_json::from_str(&s.insert(f, 0, "Nyt ", 0.0)).unwrap();
+            assert_eq!(out["ok"], true);
+        }
+        let docx = s.save_docx().unwrap();
+        let pkg = skriv_docx::pkg::Package::open(&docx).unwrap();
+        let d = pkg.get_str("word/document.xml").unwrap();
+        assert_eq!(d.matches("<w:ins ").count(), 3, "{d}");
+        assert_eq!(d.matches("<w:del ").count(), 3, "{d}");
+        assert!(d.contains("Nyt "));
+        assert!(d.contains("w:author=\"Anna Madsen\"") && d.contains("w:author=\"Bo Jensen\""));
+        // Reopened, still pending.
+        let mut again = session();
+        let summary: serde_json::Value = serde_json::from_str(&again.open(docx).unwrap()).unwrap();
+        assert_eq!(summary["omitted"]["tracked_changes"], true);
     }
 
     /// A note paragraph is a place the caret can be: its lines carry its
@@ -1246,6 +2072,44 @@ mod tests {
         assert_eq!(s.clamp(0, 0, flat, 3), vec![last as u32, end]);
     }
 
+    /// The language of text through the session's API: set on a selection
+    /// or a paragraph, read back, and handed on as runs for the proofer.
+    #[test]
+    fn language_is_set_read_and_listed_for_the_proofer() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flat = (0..s.para_count())
+            .find(|f| s.editable(*f) && s.para_text(*f).chars().count() > 40)
+            .unwrap();
+        assert!(s.language_runs(flat).is_empty());
+        let v = |r: String| serde_json::from_str::<serde_json::Value>(&r).unwrap();
+        assert_eq!(v(s.set_language(flat, 3, flat, 9, "en", 0.0))["ok"], true);
+        assert_eq!(s.language_runs(flat), vec![3, 9, 2]);
+        let at = v(s.language_at(flat, 3, flat, 9));
+        assert_eq!(
+            (&at["lang"], &at["direct"], &at["mixed"]),
+            (&"en".into(), &true.into(), &false.into())
+        );
+        assert_eq!(v(s.language_at(flat, 0, flat, 20))["mixed"], true);
+        // A caret takes the paragraph.
+        assert_eq!(
+            v(s.set_language(flat, 5, flat, 5, "zxx", 5000.0))["ok"],
+            true
+        );
+        let n = s.para_text(flat).chars().count() as u32;
+        assert_eq!(s.language_runs(flat), vec![0, n, 3]);
+        assert_eq!(
+            v(s.set_language(flat, 5, flat, 5, "auto", 9000.0))["ok"],
+            true
+        );
+        assert!(s.language_runs(flat).is_empty());
+        assert_eq!(v(s.set_language(flat, 0, flat, 3, "fr", 0.0))["ok"], false);
+    }
+
     /// Underline, size, colour and alignment through the session's API,
     /// and what `page()` tells the view about them.
     #[test]
@@ -1288,7 +2152,7 @@ mod tests {
             for l in page.as_array().unwrap() {
                 if l["p"] == flat && l["s"] == 0 {
                     let r = &l["runs"][0];
-                    assert_eq!(r.as_array().unwrap().len(), 13);
+                    assert_eq!(r.as_array().unwrap().len(), 15);
                     assert_eq!((&r[9], &r[10]), (&true.into(), &"#c9211e".into()));
                     assert_eq!(r[4], "Liberation Sans");
                     assert_eq!((&r[11], &r[12]), (&true.into(), &"#ffff00".into()));
@@ -1307,6 +2171,202 @@ mod tests {
         assert_eq!(v["strike"], true);
         assert_eq!(v["background"], "#00ff00");
         assert_eq!(v["font"], "Liberation Serif");
+    }
+
+    /// Superscript and subscript, indents, spacing, line spacing, tabs and a
+    /// page break through the session's API, and what `page()` tells the view.
+    /// Writes an ODT with every paragraph-layout property set, for a person to
+    /// open in LibreOffice (see docs/phase1/m3-formatting.md):
+    /// `SKRIV_SAMPLE_OUT=/tmp/layout.odt cargo test -p skriv-wasm -- --ignored sample_for_libreoffice`.
+    #[test]
+    #[ignore = "writes a file for a manual check"]
+    fn sample_for_libreoffice() {
+        let out = std::env::var("SKRIV_SAMPLE_OUT").expect("SKRIV_SAMPLE_OUT");
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flats: Vec<usize> = (0..s.para_count())
+            .filter(|f| s.editable(*f) && !s.in_table(*f) && s.para_text(*f).chars().count() > 25)
+            .take(7)
+            .collect();
+        assert!(flats.len() >= 7);
+        let mut now = 100.0;
+        let mut set = |s: &mut Session, f: usize, json: &str| {
+            now += 100.0;
+            let v: serde_json::Value =
+                serde_json::from_str(&s.set_paragraph(f, f, json, now)).unwrap();
+            assert_eq!(v["ok"], true, "{v}");
+        };
+        set(
+            &mut s,
+            flats[0],
+            r#"{"line": {"kind": "percent", "value": 150}}"#,
+        );
+        set(
+            &mut s,
+            flats[1],
+            r#"{"line": {"kind": "exact", "value": 24}}"#,
+        );
+        set(
+            &mut s,
+            flats[2],
+            r#"{"line": {"kind": "atleast", "value": 30}}"#,
+        );
+        set(&mut s, flats[3], r#"{"left": 2, "right": 2, "first": 1}"#);
+        set(
+            &mut s,
+            flats[4],
+            r#"{"left": 3, "first": -1.5, "before": 1, "after": 1}"#,
+        );
+        s.set_tab_stop(flats[5], flats[5], 6.0, "right", 900.0);
+        s.set_tab_stop(flats[5], flats[5], 3.0, "center", 910.0);
+        s.insert_tab(flats[5], 5, 920.0);
+        s.insert_tab(flats[5], 7, 930.0);
+        s.format(flats[6], 0, flats[6], 3, 4, true, 940.0);
+        s.format(flats[6], 5, flats[6], 8, 5, true, 950.0);
+        s.insert_page_break(flats[6], 12, 960.0);
+        std::fs::write(out, s.save().ok().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn paragraph_layout_reaches_the_lines_the_view_draws() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flat = (0..s.para_count())
+            .find(|f| s.editable(*f) && !s.in_table(*f) && s.para_text(*f).chars().count() > 80)
+            .unwrap();
+        let ok = |r: String| -> serde_json::Value {
+            let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+            assert_eq!(v["ok"], true, "{v}");
+            v
+        };
+        let lines_of = |s: &Session, flat: usize| -> Vec<serde_json::Value> {
+            let mut out = Vec::new();
+            for p in 0..s.page_count() {
+                let page: serde_json::Value = serde_json::from_str(&s.page(p)).unwrap();
+                for l in page.as_array().unwrap() {
+                    if l["p"] == flat {
+                        out.push(l.clone());
+                    }
+                }
+            }
+            out
+        };
+        let first = |s: &Session, flat: usize| lines_of(s, flat)[0].clone();
+        let (y0, x0) = (
+            first(&s, flat)["y"].as_f64().unwrap(),
+            first(&s, flat)["x0"].as_f64().unwrap(),
+        );
+        let n0 = lines_of(&s, flat).len();
+
+        // Superscript and subscript: smaller runs, raised and lowered.
+        ok(s.format(flat, 0, flat, 3, 4, true, 0.0));
+        ok(s.format(flat, 5, flat, 7, 5, true, 0.0));
+        let l = first(&s, flat);
+        let runs = l["runs"].as_array().unwrap();
+        let size = runs.iter().find(|r| r[3] == 3).unwrap()[5]
+            .as_f64()
+            .unwrap();
+        let up = &runs[0];
+        let down = runs.iter().find(|r| r[3] == 5).unwrap();
+        assert_eq!(up.as_array().unwrap().len(), 15);
+        assert!(up[5].as_f64().unwrap() < size, "smaller");
+        assert!(up[13].as_f64().unwrap() > 0.0, "raised");
+        assert!(down[5].as_f64().unwrap() < size);
+        assert!(down[13].as_f64().unwrap() < 0.0, "lowered");
+        assert_eq!(runs.iter().find(|r| r[3] == 3).unwrap()[13], 0.0);
+        let v: serde_json::Value = serde_json::from_str(&s.char_values(flat, 0, flat, 3)).unwrap();
+        assert_eq!(
+            (&v["superscript"], &v["subscript"]),
+            (&true.into(), &false.into())
+        );
+        ok(s.format(flat, 0, flat, 3, 4, false, 1.0));
+        ok(s.format(flat, 5, flat, 7, 5, false, 1.0));
+
+        // An indent moves the line; the right indent and a first-line indent too.
+        ok(s.set_paragraph(flat, flat, r#"{"left": 2, "first": 1}"#, 100.0));
+        let l = first(&s, flat);
+        assert!(
+            (l["x0"].as_f64().unwrap() - (x0 + 3.0 * 72.0 / 2.54)).abs() < 0.1,
+            "{l}"
+        );
+        ok(s.set_paragraph(
+            flat,
+            flat,
+            r#"{"left": 6, "right": 6, "first": null}"#,
+            200.0,
+        ));
+        assert!(lines_of(&s, flat).len() > n0, "narrower, so more lines");
+        // Spacing before pushes the paragraph down; line spacing the lines apart.
+        ok(s.set_paragraph(flat, flat, r#"{"left": null, "right": null}"#, 300.0));
+        let y1 = first(&s, flat)["y"].as_f64().unwrap();
+        ok(s.set_paragraph(flat, flat, r#"{"before": 2}"#, 400.0));
+        let y2 = first(&s, flat)["y"].as_f64().unwrap();
+        assert!(y2 > y1 + 40.0, "{y1} -> {y2}");
+        ok(s.set_paragraph(flat, flat, r#"{"before": null}"#, 500.0));
+        let h1 = lines_of(&s, flat)[0]["h"].as_f64().unwrap();
+        ok(s.set_paragraph(
+            flat,
+            flat,
+            r#"{"line": {"kind": "percent", "value": 200}}"#,
+            600.0,
+        ));
+        let h2 = lines_of(&s, flat)[0]["h"].as_f64().unwrap();
+        assert!(h2 > h1 * 1.5, "{h1} -> {h2}");
+        let _ = y0;
+        // Nonsense is refused, with nothing changed.
+        let bad: serde_json::Value =
+            serde_json::from_str(&s.set_paragraph(flat, flat, r#"{"left": 1e9}"#, 700.0)).unwrap();
+        assert_eq!(bad["ok"], false);
+        let bad: serde_json::Value =
+            serde_json::from_str(&s.set_paragraph(flat, flat, "42", 700.0)).unwrap();
+        assert_eq!(bad["ok"], false);
+        assert_eq!(h2, lines_of(&s, flat)[0]["h"].as_f64().unwrap());
+
+        // A tab and a tab stop: the text after the tab moves to the stop.
+        ok(s.set_paragraph(flat, flat, r#"{"line": null}"#, 800.0));
+        ok(s.insert(flat, 0, "ab", 900.0));
+        ok(s.insert_tab(flat, 2, 1000.0));
+        ok(s.set_tab_stop(flat, flat, 5.0, "left", 1100.0));
+        let l = first(&s, flat);
+        let after = l["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r[3] == 3)
+            .unwrap()[0]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (after - (l["x0"].as_f64().unwrap() + 5.0 * 72.0 / 2.54)).abs() < 0.1,
+            "{l}"
+        );
+        let pv: serde_json::Value = serde_json::from_str(&s.para_values(flat)).unwrap();
+        assert_eq!(pv["tabs"][0]["pos"], 5.0);
+        assert_eq!(pv["tabs"][0]["kind"], "left");
+        ok(s.clear_tab_stops(flat, flat, 1200.0));
+
+        // A page break: the rest starts the next page.
+        let pages = s.page_count();
+        ok(s.insert_page_break(flat, 30, 2000.0));
+        assert!(s.page_count() > pages);
+        let next = first(&s, flat + 1);
+        assert_eq!(next["s"], 0);
+        assert!((next["y"].as_f64().unwrap() - first(&s, 0)["y"].as_f64().unwrap()).abs() < 80.0);
+        // Saved and reopened, all of it is there.
+        let bytes = s.save().unwrap();
+        let mut again = session();
+        again.open(bytes).unwrap();
+        assert_eq!(again.page_count(), s.page_count());
+        let pv: serde_json::Value = serde_json::from_str(&again.para_values(flat + 1)).unwrap();
+        assert_eq!(pv["page_break"], true);
     }
 
     /// Cells for drawing, rows and columns through the session's API.
@@ -1349,5 +2409,178 @@ mod tests {
         let mut again = session();
         again.open(bytes).unwrap();
         assert!(again.page_cells(0).len() > 10);
+    }
+
+    /// After a page setup change the pages follow it: size, margins, and
+    /// where lines (and the header and footer) are placed.
+    #[test]
+    fn page_setup_moves_the_lines_to_the_new_margins() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let style = s.page_style(0);
+        let mut setup: serde_json::Value = serde_json::from_str(&s.page_setup(&style)).unwrap();
+        setup["left"] = 4.0.into();
+        setup["right"] = 3.5.into();
+        setup["landscape"] = true.into();
+        setup["width"] = 29.7.into();
+        setup["height"] = 21.0.into();
+        let out: serde_json::Value =
+            serde_json::from_str(&s.set_page_setup(&style, &setup.to_string(), 0.0)).unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        let pt = |cm: f64| cm * 72.0 / 2.54;
+        let spec: serde_json::Value = serde_json::from_str(&s.page_spec()).unwrap();
+        assert!(
+            (spec["width"].as_f64().unwrap() - pt(29.7)).abs() < 0.5,
+            "{spec}"
+        );
+        assert!(
+            (spec["left"].as_f64().unwrap() - pt(4.0)).abs() < 0.5,
+            "{spec}"
+        );
+        assert!(
+            (spec["right"].as_f64().unwrap() - pt(3.5)).abs() < 0.5,
+            "{spec}"
+        );
+        let width = spec["width"].as_f64().unwrap();
+        let page: serde_json::Value = serde_json::from_str(&s.page(0)).unwrap();
+        let lines = page.as_array().unwrap();
+        assert!(!lines.is_empty());
+        for l in lines {
+            let x0 = l["x0"].as_f64().unwrap();
+            assert!(x0 >= pt(4.0) - 0.5, "a line starts left of the margin: {l}");
+            let end = l["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r[0].as_f64().unwrap() + r[1].as_f64().unwrap())
+                .fold(0.0, f64::max);
+            assert!(
+                end <= width - pt(3.5) + 1.0,
+                "a line runs into the right margin: {l}"
+            );
+        }
+        // The header is drawn, inside the page and above the body's first line.
+        let furniture: serde_json::Value = serde_json::from_str(&s.page_furniture(0)).unwrap();
+        let header = furniture["lines"].as_array().unwrap();
+        assert!(!header.is_empty(), "{furniture}");
+        let body_top = lines
+            .iter()
+            .map(|l| l["y"].as_f64().unwrap())
+            .fold(f64::MAX, f64::min);
+        let head_y = header
+            .iter()
+            .map(|l| l["y"].as_f64().unwrap())
+            .fold(f64::MAX, f64::min);
+        assert!(head_y < body_top);
+        // Undo goes back to portrait.
+        let undone: serde_json::Value = serde_json::from_str(&s.undo()).unwrap();
+        assert_eq!(undone["ok"], true);
+        let spec: serde_json::Value = serde_json::from_str(&s.page_spec()).unwrap();
+        assert!(spec["width"].as_f64().unwrap() < spec["height"].as_f64().unwrap());
+    }
+
+    /// Header and footer paragraphs are flat paragraphs past the body and
+    /// notes: what counts the body (summary, outline, paragraph count) must
+    /// not change when they are edited, and the text of the body is not theirs.
+    #[test]
+    fn editing_a_header_leaves_the_bodys_counts_alone() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let before = (s.summary(), s.outline(), s.para_count());
+        let base = s.hf_base();
+        assert!(s.in_header_footer(base));
+        assert!(base >= s.para_count());
+        for flat in 0..base {
+            assert!(!s.in_header_footer(flat), "flat {flat} is not furniture");
+        }
+        let out: serde_json::Value =
+            serde_json::from_str(&s.insert(base, 0, " hvor mange ord mon", 0.0)).unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        assert!(s.para_text(base).contains("hvor mange ord mon"));
+        let after = (s.summary(), s.outline(), s.para_count());
+        assert_eq!(before, after);
+        for flat in 0..s.para_count() {
+            assert!(!s.para_text(flat).contains("hvor mange ord mon"));
+        }
+    }
+
+    /// The text of a text box is addressed by flat paragraph: `locate` says it
+    /// is a box line (3), `hit_box` finds it back, up and down stay in the
+    /// box, a selection in it is drawn from its lines, and inserting a box
+    /// gives it a first paragraph.
+    #[test]
+    fn text_box_paragraphs_are_located_hit_and_selected() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/text-box-and-shapes.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let boxes: serde_json::Value = serde_json::from_str(&s.text_boxes()).unwrap();
+        let first = boxes[0]["first"].as_u64().unwrap() as usize;
+        assert!(s.para_text(first).starts_with("Inside the box"));
+        let c = s.locate(first, 4);
+        assert_eq!(c.len(), 6);
+        assert_eq!(c[5], 3.0);
+        let page = c[0] as usize;
+        // The caret's own spot hits the same place.
+        let h = s.hit_box(page, c[2] + 0.1, c[3] + c[4] / 2.0);
+        assert_eq!(h, vec![first as u32, 4]);
+        // The box's lines are on the page, with the flat index.
+        let bl: serde_json::Value = serde_json::from_str(&s.page_boxes(page)).unwrap();
+        assert!(
+            bl["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["p"] == first)
+        );
+        // Down goes to the next line of the box; up from the first stays.
+        let down = s.vertical(first, 4, c[2], 1);
+        assert_eq!(down.len(), 2);
+        assert_eq!(down[0] as usize, first);
+        assert!(down[1] > 4);
+        assert!(s.vertical(first, 0, c[2], -1).is_empty());
+        let r = s.selection_rects(first, 2, first, 6);
+        assert!(r.len() >= 5 && r.len().is_multiple_of(5));
+        assert_eq!(s.region_bounds(first)[0] as usize, first);
+        // A body paragraph's selection leaves the box alone.
+        assert_eq!(s.locate(0, 0)[5], 0.0);
+    }
+
+    #[test]
+    fn a_text_box_can_be_inserted_and_typed_in() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let flat = (0..s.para_count())
+            .find(|f| s.editable(*f) && s.para_text(*f).len() > 40)
+            .unwrap();
+        let out: serde_json::Value =
+            serde_json::from_str(&s.insert_text_box(flat, 5, 0.0, 0.0, "ht", "char", "", 0.0))
+                .unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        let boxes: serde_json::Value = serde_json::from_str(&s.text_boxes()).unwrap();
+        assert_eq!(boxes.as_array().unwrap().len(), 1);
+        let first = boxes[0]["first"].as_u64().unwrap() as usize;
+        assert_eq!(
+            s.box_first(flat, boxes[0]["o"].as_u64().unwrap() as usize),
+            first as i32
+        );
+        let out: serde_json::Value = serde_json::from_str(&s.insert(first, 0, "Hej", 1.0)).unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(s.para_text(first), "Hej");
+        assert_eq!(s.locate(first, 2)[5], 3.0);
     }
 }

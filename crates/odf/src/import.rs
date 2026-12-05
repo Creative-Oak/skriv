@@ -85,9 +85,55 @@ impl<'a> Importer<'a> {
                 attrs: self.attrs(i),
                 blocks: self.blocks(i),
             }),
+            "text:table-of-content" => self.toc(i),
             "text:tracked-changes" => Block::TrackedChanges(self.tracked_changes(i)),
             _ => Block::Opaque(self.slot(i)),
         }
+    }
+
+    /// A table of contents (`text:table-of-content`) is a section of the
+    /// paragraphs of its index body: the title's marked [`TOC_TITLE`], the
+    /// source definition carried as text on the section ([`TOC_SOURCE`]).
+    /// One without a source or a body stays opaque.
+    fn toc(&self, i: usize) -> Block {
+        let kids = self.children(i);
+        let source = kids
+            .iter()
+            .find(|&&c| self.name(c) == "text:table-of-content-source");
+        let body = kids.iter().find(|&&c| self.name(c) == "text:index-body");
+        let (Some(&source), Some(&body)) = (source, body) else {
+            return Block::Opaque(self.slot(i));
+        };
+        let mut attrs = self.attrs(i);
+        attrs.set(TOC_SOURCE, &self.slot(source).raw);
+        let mut blocks = Vec::new();
+        for &c in self.children(body) {
+            if self.name(c) == "text:index-title" {
+                let n = self.tree.node(c);
+                let tag = &self.src[n.start..n.start_tag_end];
+                let open = tag
+                    .trim_start_matches("<text:index-title")
+                    .trim_end_matches('>')
+                    .trim_end_matches('/');
+                attrs.set(TOC_TITLE_ATTRS, open);
+                for t in self.blocks(c) {
+                    blocks.push(match t {
+                        Block::Paragraph(mut p) => {
+                            p.attrs.set(TOC_TITLE, "1");
+                            Block::Paragraph(p)
+                        }
+                        other => other,
+                    });
+                }
+            } else {
+                blocks.push(self.block(c));
+            }
+        }
+        Block::Section(Section {
+            meta: self.meta(i),
+            attrs,
+            blocks,
+        })
     }
 
     fn paragraph(&self, i: usize) -> Paragraph {

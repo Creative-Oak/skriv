@@ -28,6 +28,7 @@ interface Hook {
   doc: {
     copyBlocks(a: [number, number], b: [number, number]): Blk[]
     length(flat: number): number
+    languageRuns(flat: number): Uint32Array
     paras: { id: string; label: string | null; indent: number; h: number; locked: boolean }[]
     sizes: [number, number][]
     flatOf: Map<string, number>
@@ -270,6 +271,37 @@ export class App {
     await this.page.locator('#table-btn').click()
     await expect(this.page.locator('#table-menu')).toBeVisible()
     await this.page.locator('#table-menu').getByRole('menuitem', { name: label }).click()
+  }
+
+  /**
+   * Run a command from the palette, by keyboard: open it (Ctrl+/), type `query`,
+   * Enter on the first hit; for a command with a parameter, type `arg` and Enter.
+   */
+  async command(query: string, arg?: string): Promise<void> {
+    const page = this.page
+    await page.keyboard.press(`${MOD}+/`)
+    const q = page.locator('#palette-q')
+    await expect(q).toBeFocused()
+    await q.fill(query)
+    await expect(page.locator('#palette-list [role=option]').first()).toBeVisible()
+    await page.keyboard.press('Enter')
+    if (arg !== undefined) {
+      await expect(page.locator('#palette-prompt')).toBeVisible()
+      await q.fill(arg)
+      await page.keyboard.press('Enter')
+    }
+    await expect(page.locator('#palette-dialog')).toBeHidden()
+  }
+
+  /** Open the palette on `query` and return its first hit; the caller closes it with Escape. */
+  async paletteHit(query: string): Promise<Locator> {
+    const page = this.page
+    await page.keyboard.press(`${MOD}+/`)
+    await expect(page.locator('#palette-q')).toBeFocused()
+    await page.locator('#palette-q').fill(query)
+    const hit = page.locator('#palette-list [role=option]').first()
+    await expect(hit).toBeVisible()
+    return hit
   }
 
   /** Screen coordinates of a position in the text, via the caret the view draws. */

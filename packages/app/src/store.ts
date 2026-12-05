@@ -35,6 +35,11 @@ export interface Meta {
   size: number
   /** The file it came from (Chromium); structured-cloned by IndexedDB. */
   handle?: unknown
+  /**
+   * Embedded editor only: SHA-256 of the file the host gave when editing
+   * started (or last delivered). A record is only recovered for that file.
+   */
+  origin?: string
 }
 
 export interface Stored {
@@ -99,6 +104,11 @@ export class Store {
     } catch {
       return null
     }
+  }
+
+  /** Let go of the connection (the editor was destroyed). */
+  close(): void {
+    this.db.close()
   }
 
   /** Every document's meta, the most recently touched first. */

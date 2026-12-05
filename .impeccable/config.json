@@ -10,7 +10,7 @@
           "packages/app/index.html"
         ],
         "createdAt": "2026-11-18T13:19:17.076Z",
-        "reason": "intentional: app chrome sizes (14/13/12/11 px) copied from the user's UI design board 'Editor — page view' (Main.dc.html); a dense tool UI, not a content page"
+        "reason": "intentional: app chrome sizes (14/13/12/11 px) are Birk's Daylight interface scale (docs/design.md); a dense tool UI around a document, not a content page"
       }
     ]
   }

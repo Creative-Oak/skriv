@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { defineConfig, type Plugin } from 'vite'
+import skrivScope from './scripts/css-scope.mjs'
 
 /**
  * The one layout face (of eight) that virtually every document needs: the
@@ -96,5 +97,7 @@ export default defineConfig({
   // The proofing worker imports wasm: it needs modules, not a classic script.
   worker: { format: 'es' },
   plugins: [preload(), precompress()],
+  // The stylesheets are written for a page of their own and scoped to the editor's root here.
+  css: { postcss: { plugins: [skrivScope()] } },
   server: { port: 5190 },
 })

@@ -46,9 +46,11 @@ export class PictureFrame {
   constructor(
     private overlay: HTMLElement,
     private resize: (im: PageImage, w: number, h: number) => void,
+    handles = true,
   ) {
     this.el.className = 'pic-frame'
     this.el.hidden = true
+    this.setHandles(handles)
     for (const c of CORNERS) {
       const h = document.createElement('div')
       h.className = `pic-handle ${c}`
@@ -59,6 +61,11 @@ export class PictureFrame {
       h.addEventListener('pointercancel', (e) => this.cancel(e))
       this.el.append(h)
     }
+  }
+
+  /** Handles to resize with, or only the frame (a read-only document). */
+  setHandles(on: boolean): void {
+    this.el.classList.toggle('fixed', !on)
   }
 
   /** Whether a handle is being dragged. */

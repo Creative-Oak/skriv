@@ -20,11 +20,12 @@
 pub mod assign;
 pub mod corpus;
 pub mod detect;
+pub mod grammar;
 pub mod lang;
 pub mod spell;
 pub mod text;
 
-pub use lang::Lang;
+pub use lang::{Lang, Mode};
 
 use std::path::PathBuf;
 

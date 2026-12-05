@@ -74,7 +74,7 @@ test.describe('opening', () => {
       mimeType: 'text/plain',
       buffer: Buffer.from('hej'),
     })
-    await expect(page.locator('#error')).toContainText('er ikke en .odt-fil')
+    await expect(page.locator('#error')).toContainText('hverken en .odt- eller en .docx-fil')
   })
 })
 
@@ -568,6 +568,38 @@ test.describe('view', () => {
     await expect(page.locator('#toggle-outline')).toHaveAttribute('aria-pressed', 'false')
     expect(await app.outline.count()).toBe(1)
   })
+
+  test('the outline floats: toggling it never moves or resizes the page', async ({ app, page }) => {
+    await app.open(LETTER)
+    const box = () => page.locator('#doc').boundingBox()
+    const open = await box()
+    await page.locator('#toggle-outline').click()
+    expect(await box()).toEqual(open)
+    await page.locator('#toggle-outline').click()
+    expect(await box()).toEqual(open)
+    // Bare on the canvas where there is room, a card over the page when not.
+    await expect(page.locator('#outline')).not.toHaveClass(/over/)
+    await page.setViewportSize({ width: 900, height: 800 })
+    await expect(page.locator('#outline')).toHaveClass(/over/)
+  })
+
+  test('every dialog closes with its X ("Luk") and with Escape', async ({ app, page }) => {
+    await app.open(LETTER)
+    const keys = page.locator('#keys-dialog')
+    await app.command('Tastaturgenveje')
+    await expect(keys).toBeVisible()
+    await keys.getByRole('button', { name: 'Luk', exact: true }).click()
+    await expect(keys).toBeHidden()
+    await app.command('Tastaturgenveje')
+    await expect(keys).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(keys).toBeHidden()
+    // The palette closes with Escape too.
+    await page.keyboard.press(`${MOD}+/`)
+    await expect(page.locator('#palette-dialog')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#palette-dialog')).toBeHidden()
+  })
 })
 
 test.describe('page styles, headers and footers', () => {
@@ -759,12 +791,12 @@ test.describe('footnotes and endnotes', () => {
     const menu = page.locator('#insert-menu')
     // A note can't hold a note.
     await expect(menu.getByRole('menuitem', { name: 'Fodnote' })).toBeDisabled()
-    await menu.getByRole('menuitem', { name: 'Tilbage til teksten' }).click()
+    await page.keyboard.press('Escape')
+    await app.command('Tilbage til teksten')
     const [citing, off] = await app.head()
     expect(citing).toBeLessThan(flat)
     expect(await app.text(citing)).toContain('1')
-    await page.locator('#insert-btn').click()
-    await menu.getByRole('menuitem', { name: 'Gå til noten' }).click()
+    await app.command('Gå til noten')
     expect(await app.head()).toEqual([flat, [...'Jf. byggelovens § 16.'].length])
     expect(off).toBeGreaterThan(0)
   })
@@ -777,8 +809,7 @@ test.describe('footnotes and endnotes', () => {
     const before = await page.locator('.pages .page').count()
     const flat = await app.findPara(60)
     await app.select([flat, 5])
-    await page.locator('#insert-btn').click()
-    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Slutnote' }).click()
+    await app.command('Slutnote')
     await page.keyboard.type('Kilde: kommunens sagsdatabase.')
     await expect(page.locator('.pages .page')).toHaveCount(before + 1)
     // Numbered as the letter's settings say: i, ii, …

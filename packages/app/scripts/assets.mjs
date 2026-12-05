@@ -6,6 +6,7 @@
 // (crates/layout/fonts, the exact files the engine lays out with) and the
 // generated corpus as samples.
 
+import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -53,4 +54,20 @@ mkdirSync(samples, { recursive: true })
 const odt = readdirSync(corpus).filter((f) => f.endsWith('.odt'))
 for (const f of odt) copyFileSync(join(corpus, f), join(samples, f))
 writeFileSync(join(samples, 'index.json'), JSON.stringify(odt.sort()))
+
+// The long samples (`large/`) are generated, not committed: the corpus letter
+// repeated, by an example of the editor crate (no LibreOffice involved). The
+// tests that open them (find, clipboard and print timings, the perf script)
+// need it; without cargo they are skipped or fail on open, and say so here.
+const big = join(samples, 'large/letter-100.odt')
+if (!existsSync(big)) {
+  const run = spawnSync(
+    'cargo',
+    ['run', '--quiet', '--release', '-p', 'skriv-editor', '--example', 'gen_letter'],
+    { cwd: root, stdio: 'inherit', env: { ...process.env, CARGO_INCREMENTAL: '0' } },
+  )
+  if (run.status !== 0)
+    console.warn(`Could not generate ${big} (needs cargo); tests that open it will fail.`)
+}
+
 console.log(`assets: ${ttf.length} fonts, ${odt.length} samples, ${dicts} dictionary files`)

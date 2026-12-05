@@ -80,6 +80,12 @@ pub enum Content {
 impl Area {
     /// The content for a page: first page, then left page, then the rest.
     pub fn pick(&self, first: bool, left: bool) -> Option<&[Block]> {
+        self.pick_at(first, left).map(|(_, b)| b)
+    }
+
+    /// [`Area::pick`] with the variant it came from: 0 normal, 1 left, 2
+    /// first (the order of [`Doc::hf_paras`]).
+    pub fn pick_at(&self, first: bool, left: bool) -> Option<(usize, &[Block])> {
         fn one(c: &Content) -> Option<Option<&[Block]>> {
             match c {
                 Content::Blocks(b) => Some(Some(b.as_slice())),
@@ -88,12 +94,29 @@ impl Area {
             }
         }
         if first && let Some(r) = one(&self.first) {
-            return r;
+            return r.map(|b| (2, b));
         }
         if left && let Some(r) = one(&self.left) {
-            return r;
+            return r.map(|b| (1, b));
         }
-        one(&self.normal).flatten()
+        one(&self.normal).flatten().map(|b| (0, b))
+    }
+
+    /// The content of variant `v` (0 normal, 1 left, 2 first).
+    pub fn variant(&self, v: usize) -> &Content {
+        match v {
+            0 => &self.normal,
+            1 => &self.left,
+            _ => &self.first,
+        }
+    }
+
+    fn variant_mut(&mut self, v: usize) -> &mut Content {
+        match v {
+            0 => &mut self.normal,
+            1 => &mut self.left,
+            _ => &mut self.first,
+        }
     }
 
     /// Some variant shows a page count.
@@ -112,6 +135,52 @@ impl Area {
                 _ => false,
             })
     }
+}
+
+/// A field whose text the document works out: a caption's number
+/// (`text:sequence`) or a cross-reference.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct XField {
+    /// Where its text is in the paragraph's text, in characters.
+    pub at: usize,
+    pub len: usize,
+    pub kind: XKind,
+    /// The text the file cached.
+    #[serde(default)]
+    pub cached: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum XKind {
+    /// `text:sequence`: the `n`th of its `name`; `num_format` is
+    /// `style:num-format`; `set` is a value the formula sets (`ooow:Name=5`).
+    Seq {
+        name: String,
+        ref_name: String,
+        num_format: String,
+        set: Option<i64>,
+    },
+    /// A reference to a sequence, bookmark or note, shown as `format`.
+    Ref {
+        what: XWhat,
+        target: String,
+        format: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum XWhat {
+    Seq,
+    Bookmark,
+    Note,
+}
+
+/// A bookmark: a point (`end == at`) or a range of the paragraph's text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct XMark {
+    pub name: String,
+    pub at: usize,
+    pub end: usize,
 }
 
 /// A field in a header or footer whose text depends on the page.
@@ -213,6 +282,18 @@ pub struct Para {
     /// stays in the document but takes no room and has no lines.
     #[serde(default)]
     pub hidden: bool,
+    /// Where the text holds a tab (`text:tab`): character offsets. The text
+    /// has a space there.
+    #[serde(default)]
+    pub tabs: Vec<usize>,
+    /// Derived fields in the text (caption numbers, cross-references), left
+    /// to right: their text is worked out for the whole document by
+    /// [`crate::xref`], not stored.
+    #[serde(default)]
+    pub xf: Vec<XField>,
+    /// Bookmarks in the text (the targets of references), by character offset.
+    #[serde(default)]
+    pub xm: Vec<XMark>,
     /// How the text lines up with the paragraph's positions in the
     /// document store (see [`ParaMap`]). Not part of the layout.
     #[serde(skip)]
@@ -396,6 +477,23 @@ impl Wrap {
     }
 }
 
+/// The room kept clear around a picture the text goes round, which skriv
+/// puts on (0.3 cm, as LibreOffice does by default), in points.
+pub const WRAP_MARGIN: f32 = 8.5;
+
+/// A float rule, as in LaTeX's `[ht]` and `[hb]`: the picture sits at its
+/// anchor paragraph, and if it does not fit on the page there it goes to
+/// the top (`Ht`) or the bottom (`Hb`) of the next page while the text
+/// goes on filling this one. Kept in the frame as `skriv:float="ht"` or
+/// `"hb"`; the placement is worked out by the layout every time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Float {
+    /// Here, else at the top of the next page (`ht`).
+    Ht,
+    /// Here, else at the bottom of the next page (`hb`).
+    Hb,
+}
+
 /// A picture (`draw:frame` around a `draw:image`), sized and positioned in
 /// points. An `AsChar` picture is one U+FFFC in the paragraph's text, at
 /// `at`; the others take no text.
@@ -437,6 +535,162 @@ pub struct Img {
     /// the frame's object by it, also for one the layout can't draw).
     #[serde(default)]
     pub ord: usize,
+    /// A float rule: the picture is placed by it, not by `y`, `x_page`,
+    /// `wrap` (see [`Float`]). Such a picture is full width, centred, with
+    /// the text above and below.
+    #[serde(default)]
+    pub float: Option<Float>,
+    /// The anchor is a character in the text (a zero-width U+FFFC at
+    /// `at`), shown as a chip on screen. Set for pictures that have a
+    /// float rule.
+    #[serde(default)]
+    pub chip: bool,
+    /// Drawn over the text (`style:run-through="foreground"`), not under it.
+    #[serde(default)]
+    pub front: bool,
+    /// What names the picture across the document: the frame's `skriv:id`,
+    /// or (a picture of a file) its part and name. Two anchors with one key
+    /// are one picture (see [`Img::hide`]).
+    #[serde(default)]
+    pub key: String,
+    /// A second anchor of a picture that is anchored more than once (two
+    /// co-editors moved it at once): drawn as nothing.
+    #[serde(default)]
+    pub hidden: bool,
+    /// How the picture is turned and trimmed. `w` and `h` are then the
+    /// bounding box of the turned picture (what the text goes round); the
+    /// picture's own size is in `look`.
+    #[serde(default)]
+    pub look: Look,
+}
+
+/// Rotation and crop of a picture (see [`Img::look`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    /// Degrees clockwise, 0 to 360 (0 = not turned).
+    #[serde(default)]
+    pub rot: f32,
+    /// The picture's own (unturned) size in points; 0 when `rot` is 0.
+    #[serde(default)]
+    pub pw: f32,
+    #[serde(default)]
+    pub ph: f32,
+    /// What is cut off the picture, if anything.
+    #[serde(default)]
+    pub clip: Option<Clip>,
+    /// A text box or a drawn shape instead of a picture (`href` is empty).
+    #[serde(default)]
+    pub boxed: Option<Box<Boxed>>,
+    /// Its text, laid out (filled in by the layout once the box is on a page).
+    #[serde(default)]
+    pub inner: Option<Box<Inner>>,
+}
+
+/// The look of a text box or shape: its outline, fill and text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Boxed {
+    pub kind: ShapeKind,
+    /// CSS colour of the fill, if it has one.
+    pub fill: Option<String>,
+    /// CSS colour of the outline and its width in points, if it has one.
+    pub stroke: Option<String>,
+    pub stroke_w: f32,
+    /// Space between the outline and the text: top, right, bottom, left.
+    pub pad: [f32; 4],
+    /// The box's text, laid out in the width inside the padding.
+    pub paras: Vec<Para>,
+    /// The text is held by the document store, so the caret can be in it:
+    /// its paragraphs have flat indices after the notes' (see
+    /// [`Doc::box_paras`]).
+    #[serde(default)]
+    pub live: bool,
+    /// A captioned picture: the picture is part of the frame, `h` points high
+    /// (`Img::href` is its part), at the top with the text below it, or at the
+    /// foot with the text above it.
+    #[serde(default)]
+    pub pic: Option<CapPic>,
+}
+
+/// The picture of a captioned frame (see [`Boxed::pic`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CapPic {
+    pub h: f32,
+    /// The caption's text is above the picture.
+    pub above: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShapeKind {
+    Rect,
+    RoundRect,
+    Ellipse,
+    /// From the first corner of the box to the opposite one: `true` when it
+    /// runs from the bottom left to the top right.
+    Line(bool),
+    /// Something we do not draw: a light dashed box where it is.
+    Placeholder,
+}
+
+/// The lines of a box's text, relative to the box's top left corner (points).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Inner {
+    pub lines: Vec<crate::Line>,
+    /// For each line, the text of its paragraph.
+    pub texts: Vec<String>,
+    /// For each line, the index of its paragraph in the box.
+    #[serde(default)]
+    pub ix: Vec<usize>,
+}
+
+/// What is trimmed off a picture's edges: top, right, bottom, left.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Clip {
+    /// Fractions of the picture's own width and height (skriv's `skriv:crop`,
+    /// and DOCX's `a:srcRect`).
+    Frac([f32; 4]),
+    /// Lengths in points on the picture at its natural size (ODF's
+    /// `fo:clip`): turned into fractions where the picture's size is known.
+    Len([f32; 4]),
+}
+
+impl Look {
+    /// The size of the box a `w` by `h` picture turned `rot` degrees fills.
+    pub fn bounds(rot: f32, w: f32, h: f32) -> (f32, f32) {
+        let a = rot.to_radians();
+        let (s, c) = (a.sin().abs(), a.cos().abs());
+        // A quarter turn is exact, not 6e-8 off.
+        let (s, c) = if s < 1e-6 {
+            (0.0, 1.0)
+        } else if c < 1e-6 {
+            (1.0, 0.0)
+        } else {
+            (s, c)
+        };
+        (w * c + h * s, w * s + h * c)
+    }
+}
+
+impl Img {
+    /// The picture is one character of the paragraph's text, at `at`.
+    pub fn in_text(&self) -> bool {
+        self.anchor == ImgAnchor::AsChar || self.chip
+    }
+
+    /// Make this anchor draw as nothing: a zero-width character in the text
+    /// that takes no room and shows no picture. Its character stays in the
+    /// text, so offsets and the CRDT positions behind them do not move.
+    pub fn hide(&mut self) {
+        self.anchor = ImgAnchor::Para;
+        self.chip = true;
+        self.float = None;
+        self.reserve = false;
+        self.wrap = Wrap::RunThrough;
+        self.front = false;
+        self.w = 0.0;
+        self.h = 0.0;
+        self.margin = [0.0; 4];
+        self.hidden = true;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -481,6 +735,59 @@ pub struct Span {
     /// Background (highlight) colour as `#rrggbb`; none is no background.
     #[serde(default)]
     pub background: Option<String>,
+    /// Raised or lowered, and smaller (superscript, subscript).
+    #[serde(default)]
+    pub script: Script,
+}
+
+/// Where a span sits against the baseline (`style:text-position`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Script {
+    #[default]
+    Normal,
+    /// `raise` is a share of the font size (negative: lowered), `scale`
+    /// the share of the size the text is drawn at.
+    Shift { raise: f32, scale: f32 },
+}
+
+impl Script {
+    /// The size the text is drawn at, for a nominal `size`.
+    pub fn size(self, size: f32) -> f32 {
+        match self {
+            Script::Normal => size,
+            Script::Shift { scale, .. } => size * scale,
+        }
+    }
+
+    /// How far the baseline moves up, in points, for a nominal `size`.
+    pub fn raise(self, size: f32) -> f32 {
+        match self {
+            Script::Normal => 0.0,
+            Script::Shift { raise, .. } => size * raise,
+        }
+    }
+}
+
+/// A tab stop (`style:tab-stop`), position in points from the paragraph's
+/// left indent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabStop {
+    pub pos: f32,
+    pub kind: TabKind,
+    /// The character a decimal stop lines up on.
+    pub decimal: char,
+    /// What fills the space the tab leaves (a dot leader in a table of
+    /// contents): the view draws it between the text and the stop.
+    #[serde(default)]
+    pub leader: Option<char>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabKind {
+    Left,
+    Center,
+    Right,
+    Decimal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -499,6 +806,13 @@ pub enum LineHeight {
     AtLeast(f32),
 }
 
+/// LibreOffice's default: 1.25 cm.
+pub const DEFAULT_TAB: f32 = 1.25 / 2.54 * 72.0;
+
+fn default_tab() -> f32 {
+    DEFAULT_TAB
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParaStyle {
     pub align: Align,
@@ -510,6 +824,12 @@ pub struct ParaStyle {
     pub line_height: LineHeight,
     pub keep_with_next: bool,
     pub page_break_before: bool,
+    /// Tab stops, by position, from the left indent.
+    #[serde(default)]
+    pub tab_stops: Vec<TabStop>,
+    /// The distance between default tab stops, after the last explicit one.
+    #[serde(default = "default_tab")]
+    pub tab_interval: f32,
     pub widows: u8,
     pub orphans: u8,
     pub hyphenate: bool,
@@ -598,6 +918,66 @@ impl Para {
         p
     }
 
+    /// The fields of this paragraph, left to right, with the text each
+    /// shows on page `page` (from 0) of `total`.
+    fn shown_fields(&self, page: usize, total: usize) -> Vec<(usize, usize, usize)> {
+        let mut v: Vec<(usize, usize, usize)> = self
+            .fields
+            .iter()
+            .map(|f| {
+                let n = match f.kind {
+                    PageFieldKind::Number => {
+                        (page as i64 + 1 + i64::from(f.offset)).max(0) as usize
+                    }
+                    PageFieldKind::Count => total,
+                };
+                (f.at, f.len, number_text(n, &f.format).chars().count())
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Offset `o` in this paragraph's text (the cached one) as it is in
+    /// [`Para::on_page`]'s text.
+    pub fn shown_offset(&self, o: usize, page: usize, total: usize) -> usize {
+        let mut delta = 0i64;
+        for (at, len, new) in self.shown_fields(page, total) {
+            if o <= at {
+                break;
+            }
+            if o >= at + len {
+                delta += new as i64 - len as i64;
+            } else {
+                return (at as i64 + delta) as usize + (o - at).min(new);
+            }
+        }
+        (o as i64 + delta).max(0) as usize
+    }
+
+    /// The reverse of [`Para::shown_offset`]: an offset in the text as it
+    /// is on a page, in the cached text (inside a field: its start or its
+    /// end, whichever is nearer).
+    pub fn cached_offset(&self, shown: usize, page: usize, total: usize) -> usize {
+        let mut delta = 0i64;
+        for (at, len, new) in self.shown_fields(page, total) {
+            let start = at as i64 + delta;
+            let end = start + new as i64;
+            let s = shown as i64;
+            if s <= start {
+                break;
+            }
+            if s >= end {
+                delta += new as i64 - len as i64;
+            } else if (s - start) * 2 < new as i64 {
+                return at;
+            } else {
+                return at + len;
+            }
+        }
+        (shown as i64 - delta).max(0) as usize
+    }
+
     /// Replace `len` characters at `at` with `with`, keeping spans, pictures
     /// and notes in step: the new text takes the style of what was there.
     fn replace(&mut self, at: usize, len: usize, with: &str) {
@@ -631,6 +1011,9 @@ impl Para {
         for i in &mut self.images {
             i.at = map(i.at);
         }
+        for t in &mut self.tabs {
+            *t = map(*t);
+        }
         for n in &mut self.notes {
             n.at = map(n.at);
         }
@@ -648,8 +1031,13 @@ impl Para {
             .nth(offset)
             .map_or(self.text.len(), |(b, _)| b);
         self.text.insert(byte, c);
+        for t in &mut self.tabs {
+            if *t >= offset {
+                *t += 1;
+            }
+        }
         for i in &mut self.images {
-            if i.anchor == ImgAnchor::AsChar && i.at >= offset {
+            if i.in_text() && i.at >= offset {
                 i.at += 1;
             }
         }
@@ -691,9 +1079,23 @@ impl Para {
                 color: None,
                 strike: false,
                 background: None,
+                script: Script::Normal,
             });
         }
     }
+}
+
+/// Where a header or footer paragraph is: see [`Doc::hf_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HfAt {
+    /// Its slot's index in [`Doc::hf_contents`].
+    pub slot: usize,
+    pub format: usize,
+    pub footer: bool,
+    /// 0 normal, 1 left, 2 first.
+    pub variant: usize,
+    /// The paragraph's index in the slot.
+    pub index: usize,
 }
 
 impl Block {
@@ -712,6 +1114,33 @@ impl Block {
 }
 
 impl Doc {
+    /// A picture that has more than one anchor in the body (two co-editors
+    /// moved it at once) is the first anchor in document order: the later
+    /// ones are hidden (see [`Img::hide`]). Every peer computes the same.
+    pub fn hide_duplicate_pictures(&mut self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut any = false;
+        let mut one = |p: &mut Para| {
+            for i in &mut p.images {
+                if !i.key.is_empty() && !seen.insert(i.key.clone()) && !i.hidden {
+                    i.hide();
+                    any = true;
+                }
+            }
+        };
+        for b in &mut self.blocks {
+            match b {
+                Block::Para(p) => one(p),
+                Block::Table(t) => {
+                    for c in t.rows.iter_mut().flatten() {
+                        c.paras.iter_mut().for_each(&mut one);
+                    }
+                }
+            }
+        }
+        any
+    }
+
     /// The index of the page format with this name, if there is one.
     pub fn format_named(&self, name: Option<&str>) -> Option<usize> {
         let n = name?;
@@ -721,20 +1150,71 @@ impl Doc {
     /// Every paragraph in document order, tables row by row; the index in
     /// this list is the paragraph's flat index ([`crate::Line::para`]).
     pub fn paras(&self) -> Vec<&Para> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.body_len());
+        self.each_para(|_, p| out.push(p));
+        out
+    }
+
+    /// The paragraph with flat index `flat` ([`Doc::all_paras`]`[flat]`),
+    /// found without making the list when it is in the body.
+    pub fn para_at_flat(&self, flat: usize) -> Option<&Para> {
+        let mut i = 0;
         for b in &self.blocks {
             match b {
-                Block::Para(p) => out.push(p),
+                Block::Para(p) => {
+                    if i == flat {
+                        return Some(p);
+                    }
+                    i += 1;
+                }
                 Block::Table(t) => {
-                    for row in &t.rows {
-                        for c in row {
-                            out.extend(c.paras.iter());
+                    let n: usize = t.rows.iter().flatten().map(|c| c.paras.len()).sum();
+                    if flat < i + n {
+                        return t
+                            .rows
+                            .iter()
+                            .flatten()
+                            .flat_map(|c| c.paras.iter())
+                            .nth(flat - i);
+                    }
+                    i += n;
+                }
+            }
+        }
+        self.all_paras().get(flat).copied()
+    }
+
+    /// How many paragraphs [`Doc::all_paras`] lists.
+    pub fn total_paras(&self) -> usize {
+        let hf: usize = self
+            .hf_contents()
+            .iter()
+            .map(|c| c.3.iter().map(|b| b.paras().len()).sum::<usize>())
+            .sum();
+        self.body_len() + self.note_para_count() + self.box_para_count() + hf
+    }
+
+    /// Call `f` with each body paragraph and its flat index, in order,
+    /// without making a list of them (the lists are what an edit on a long
+    /// document would otherwise make over and over).
+    pub fn each_para<'a>(&'a self, mut f: impl FnMut(usize, &'a Para)) {
+        let mut flat = 0;
+        for b in &self.blocks {
+            match b {
+                Block::Para(p) => {
+                    f(flat, p);
+                    flat += 1;
+                }
+                Block::Table(t) => {
+                    for c in t.rows.iter().flatten() {
+                        for p in &c.paras {
+                            f(flat, p);
+                            flat += 1;
                         }
                     }
                 }
             }
         }
-        out
     }
 
     /// Paragraphs in the body (not the notes').
@@ -754,23 +1234,206 @@ impl Doc {
     /// body's: the first is `body_len()`.
     pub fn note_paras(&self) -> Vec<(usize, usize, usize, &Para)> {
         let mut out = Vec::new();
-        for (f, p) in self.paras().into_iter().enumerate() {
+        self.each_para(|f, p| {
             for (k, n) in p.notes.iter().enumerate() {
                 for (j, np) in n.paras.iter().enumerate() {
                     out.push((f, k, j, np));
+                }
+            }
+        });
+        out
+    }
+
+    /// How many paragraphs [`Doc::note_paras`] lists.
+    pub fn note_para_count(&self) -> usize {
+        let mut n = 0;
+        self.each_para(|_, p| n += p.notes.iter().map(|x| x.paras.len()).sum::<usize>());
+        n
+    }
+
+    /// Every paragraph of every text box the store holds, in the order of
+    /// the paragraphs that anchor them: `(flat index of the anchoring
+    /// paragraph, `ord` of the box in it, index in the box, paragraph)`.
+    /// Their flat indices follow the notes': the first is
+    /// `body_len() + note_paras().len()`.
+    pub fn box_paras(&self) -> Vec<(usize, usize, usize, &Para)> {
+        let mut out = Vec::new();
+        self.each_para(|f, p| {
+            for im in &p.images {
+                if im.hidden {
+                    continue;
+                }
+                if let Some(b) = im.look.boxed.as_ref().filter(|b| b.live) {
+                    for (j, bp) in b.paras.iter().enumerate() {
+                        out.push((f, im.ord, j, bp));
+                    }
+                }
+            }
+        });
+        out
+    }
+
+    /// How many paragraphs [`Doc::box_paras`] lists.
+    pub fn box_para_count(&self) -> usize {
+        let mut n = 0;
+        self.each_para(|_, p| {
+            n += p
+                .images
+                .iter()
+                .filter(|i| !i.hidden)
+                .filter_map(|i| i.look.boxed.as_ref().filter(|b| b.live))
+                .map(|b| b.paras.len())
+                .sum::<usize>();
+        });
+        n
+    }
+
+    /// The flat index of the first paragraph of each text box, by anchoring
+    /// paragraph and `ord`, and the box's number among the boxes (the
+    /// layout's `para` for its lines: [`crate::box_para`]).
+    pub fn box_firsts(&self) -> std::collections::HashMap<(usize, usize), (usize, usize)> {
+        let base = self.body_len() + self.note_para_count();
+        let mut out = std::collections::HashMap::new();
+        for (i, (f, ord, j, _)) in self.box_paras().into_iter().enumerate() {
+            if j == 0 {
+                out.insert((f, ord), (base + i, i));
+            }
+        }
+        out
+    }
+
+    /// Where flat paragraph `flat` is, if it is a text box's: the flat index
+    /// of the paragraph anchoring the box, the box's `ord` in it and the
+    /// paragraph's index in the box.
+    pub fn box_at(&self, flat: usize) -> Option<(usize, usize, usize)> {
+        let n = flat.checked_sub(self.body_len() + self.note_para_count())?;
+        self.box_paras().get(n).map(|t| (t.0, t.1, t.2))
+    }
+
+    /// The body's paragraphs, then the notes', then the text boxes', then
+    /// the headers' and footers' (see [`Doc::note_paras`],
+    /// [`Doc::box_paras`], [`Doc::hf_paras`]): the index in this list is the
+    /// flat index the caret and editing use.
+    pub fn all_paras(&self) -> Vec<&Para> {
+        let (notes, boxes, hf) = (self.note_paras(), self.box_paras(), self.hf_paras());
+        let mut out = Vec::with_capacity(self.body_len() + notes.len() + boxes.len() + hf.len());
+        self.each_para(|_, p| out.push(p));
+        out.extend(notes.into_iter().map(|n| n.3));
+        out.extend(boxes.into_iter().map(|n| n.3));
+        out.extend(hf);
+        out
+    }
+
+    /// The header and footer content of every page format: for each format
+    /// its header's normal, left and first content, then its footer's. Only
+    /// content that is there (`Content::Blocks`); `(format, footer,
+    /// variant, blocks)`.
+    pub fn hf_contents(&self) -> Vec<(usize, bool, usize, &[Block])> {
+        let mut out = Vec::new();
+        for (f, fmt) in self.formats.iter().enumerate() {
+            for (footer, area) in [(false, &fmt.header), (true, &fmt.footer)] {
+                for v in 0..3 {
+                    if let Content::Blocks(b) = area.variant(v) {
+                        out.push((f, footer, v, b.as_slice()));
+                    }
                 }
             }
         }
         out
     }
 
-    /// The body's paragraphs, then the notes' (see [`Doc::note_paras`]):
-    /// the index in this list is the flat index the caret and editing use.
-    pub fn all_paras(&self) -> Vec<&Para> {
-        let mut out = self.paras();
-        let notes = self.note_paras();
-        out.extend(notes.into_iter().map(|n| n.3));
-        out
+    /// Every paragraph of the headers and footers (tables row by row), in
+    /// the order of [`Doc::hf_contents`]. Their flat indices follow the
+    /// notes': the first is [`Doc::hf_base`].
+    pub fn hf_paras(&self) -> Vec<&Para> {
+        self.hf_contents()
+            .into_iter()
+            .flat_map(|c| c.3.iter().flat_map(Block::paras))
+            .collect()
+    }
+
+    /// The flat index of the first header or footer paragraph: after the
+    /// body's and the notes'.
+    pub fn hf_base(&self) -> usize {
+        self.body_len() + self.note_para_count() + self.box_para_count()
+    }
+
+    /// How many header and footer paragraphs come before the content of
+    /// `format`'s header (or footer) variant `variant`.
+    pub fn hf_ordinal(&self, format: usize, footer: bool, variant: usize) -> usize {
+        let mut n = 0;
+        for (f, ft, v, blocks) in self.hf_contents() {
+            if (f, ft, v) == (format, footer, variant) {
+                break;
+            }
+            n += blocks.iter().map(|b| b.paras().len()).sum::<usize>();
+        }
+        n
+    }
+
+    /// Where flat paragraph `flat` is, if it is a header's or footer's.
+    pub fn hf_at(&self, flat: usize) -> Option<HfAt> {
+        let mut n = flat.checked_sub(self.hf_base())?;
+        for (slot, (format, footer, variant, blocks)) in self.hf_contents().into_iter().enumerate()
+        {
+            let len: usize = blocks.iter().map(|b| b.paras().len()).sum();
+            if n < len {
+                return Some(HfAt {
+                    slot,
+                    format,
+                    footer,
+                    variant,
+                    index: n,
+                });
+            }
+            n -= len;
+        }
+        None
+    }
+
+    /// The flat indices of the first and last paragraph of header or
+    /// footer slot `slot` (the `slot` of [`HfAt`]).
+    pub fn hf_slot_range(&self, slot: usize) -> Option<(usize, usize)> {
+        let mut at = self.hf_base();
+        for (i, c) in self.hf_contents().into_iter().enumerate() {
+            let len: usize = c.3.iter().map(|b| b.paras().len()).sum();
+            if i == slot {
+                return (len > 0).then_some((at, at + len - 1));
+            }
+            at += len;
+        }
+        None
+    }
+
+    fn hf_para_mut(&mut self, flat: usize) -> Option<&mut Para> {
+        let at = self.hf_at(flat)?;
+        let area = match at.footer {
+            false => &mut self.formats.get_mut(at.format)?.header,
+            true => &mut self.formats.get_mut(at.format)?.footer,
+        };
+        let Content::Blocks(blocks) = area.variant_mut(at.variant) else {
+            return None;
+        };
+        let mut i = at.index;
+        for b in blocks {
+            match b {
+                Block::Para(p) => {
+                    if i == 0 {
+                        return Some(p);
+                    }
+                    i -= 1;
+                }
+                Block::Table(t) => {
+                    for p in t.rows.iter_mut().flatten().flat_map(|c| c.paras.iter_mut()) {
+                        if i == 0 {
+                            return Some(p);
+                        }
+                        i -= 1;
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Where flat paragraph `flat` is, if it is a note's: the flat index of
@@ -797,8 +1460,15 @@ impl Doc {
     pub fn para_mut(&mut self, flat: usize) -> Option<&mut Para> {
         let body = self.body_len();
         if flat >= body {
-            let (f, k, j) = self.note_at(flat)?;
-            return self.para_mut(f)?.notes.get_mut(k)?.paras.get_mut(j);
+            if flat >= self.hf_base() {
+                return self.hf_para_mut(flat);
+            }
+            if let Some((f, k, j)) = self.note_at(flat) {
+                return self.para_mut(f)?.notes.get_mut(k)?.paras.get_mut(j);
+            }
+            let (f, ord, j) = self.box_at(flat)?;
+            let im = self.para_mut(f)?.images.iter_mut().find(|i| i.ord == ord)?;
+            return im.look.boxed.as_mut()?.paras.get_mut(j);
         }
         let mut i = 0;
         for b in &mut self.blocks {

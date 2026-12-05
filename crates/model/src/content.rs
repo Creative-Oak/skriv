@@ -224,7 +224,45 @@ pub struct Section {
     pub blocks: Vec<Block>,
 }
 
+/// A table of contents is a [`Section`] whose attributes carry the
+/// definition it was built from (the source text of
+/// `text:table-of-content-source`), and whose paragraphs are the index body.
+/// These names are the model's own (the `skriv:` prefix is never written as
+/// an attribute): the source, the attributes of `text:index-title`, and the
+/// marker on the paragraphs that are the index's title.
+pub const TOC_SOURCE: &str = "skriv:toc-source";
+pub const TOC_TITLE_ATTRS: &str = "skriv:toc-title-attrs";
+pub const TOC_TITLE: &str = "skriv:toc-title";
+
+/// The source text of `text:table-of-content-source` for a table listing the
+/// headings up to `levels`, titled `title`: LibreOffice's own shape (a link
+/// from the text through a right tab with a dot leader to the page number).
+pub fn toc_source(levels: u8, title: &str) -> String {
+    let esc = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let mut s = format!("<text:table-of-content-source text:outline-level=\"{levels}\">");
+    s.push_str(&format!(
+        "<text:index-title-template text:style-name=\"Contents_20_Heading\">{}</text:index-title-template>",
+        esc(title)
+    ));
+    for l in 1..=levels {
+        s.push_str(&format!(
+            "<text:table-of-content-entry-template text:outline-level=\"{l}\" text:style-name=\"Contents_20_{l}\"><text:index-entry-link-start text:style-name=\"Index_20_Link\"/><text:index-entry-chapter/><text:index-entry-text/><text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\"/><text:index-entry-page-number/><text:index-entry-link-end/></text:table-of-content-entry-template>"
+        ));
+    }
+    s.push_str("</text:table-of-content-source>");
+    s
+}
+
 impl Section {
+    /// Whether this section is a table of contents.
+    pub fn is_toc(&self) -> bool {
+        self.attrs.get(TOC_SOURCE).is_some()
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.attrs.get("text:name")
     }
@@ -710,7 +748,135 @@ pub struct Frame {
     pub children: Vec<FrameChild>,
 }
 
+impl Inline {
+    /// Whether the inline holds a frame, however deep (a span, a link).
+    pub fn holds_frame(&self) -> bool {
+        match self {
+            Inline::Frame(_) => true,
+            Inline::Span(s) | Inline::Link(s) => s.content.iter().any(Inline::holds_frame),
+            _ => false,
+        }
+    }
+}
+
 impl Frame {
+    /// The frame's text box, if it is a plain one whose text skriv edits: no
+    /// picture beside it, and its text is paragraphs only (at least one),
+    /// none holding a frame of its own, except for a caption's picture (see
+    /// [`Frame::caption_slot`]: LibreOffice's "Insert Caption" puts the
+    /// picture in the first paragraph, as a character). The text of such a
+    /// box lives in the document store like a note's body (see
+    /// `skriv_crdt::codec`).
+    pub fn live_box(&self) -> Option<&TextBox> {
+        if self
+            .children
+            .iter()
+            .any(|c| matches!(c, FrameChild::Image(_)))
+        {
+            return None;
+        }
+        let tb = self.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb) => Some(tb),
+            _ => None,
+        })?;
+        let mut pictures = 0;
+        let ok = !tb.blocks.is_empty()
+            && tb.blocks.iter().all(|b| match b {
+                Block::Paragraph(p) => {
+                    let top = p
+                        .content
+                        .iter()
+                        .filter(|i| matches!(i, Inline::Frame(_)))
+                        .count();
+                    let nested = p.content.iter().filter(|i| i.holds_frame()).count();
+                    if top == 0 && nested == 0 {
+                        return true;
+                    }
+                    pictures += 1;
+                    top == 1 && nested == 1 && Self::caption_slot(p).is_some()
+                }
+                _ => false,
+            })
+            && pictures <= 1;
+        ok.then_some(tb)
+    }
+
+    /// Where a caption's picture stands in `p`: the index of the one frame
+    /// of its content when that is a picture anchored as a character and is
+    /// the first inline (the caption is below it) or the last (above).
+    pub fn caption_slot(p: &Paragraph) -> Option<usize> {
+        let i = p
+            .content
+            .iter()
+            .position(|i| matches!(i, Inline::Frame(_)))?;
+        let Inline::Frame(f) = &p.content[i] else {
+            return None;
+        };
+        let pic = f.children.iter().any(|c| matches!(c, FrameChild::Image(_)))
+            && !f
+                .children
+                .iter()
+                .any(|c| matches!(c, FrameChild::TextBox(_)))
+            && f.anchor() == Some("as-char");
+        (pic && (i == 0 || i + 1 == p.content.len())).then_some(i)
+    }
+
+    /// The picture of a captioned picture frame (the frame is a text box
+    /// holding it and the caption), and whether the caption stands above it.
+    pub fn caption_inner(&self) -> Option<(&Frame, bool)> {
+        let tb = self.live_box().or_else(|| self.stripped_box())?;
+        tb.blocks.iter().find_map(|b| {
+            let Block::Paragraph(p) = b else { return None };
+            let i = Self::caption_slot(p)?;
+            let Inline::Frame(f) = &p.content[i] else {
+                return None;
+            };
+            let above = match p.attrs.get("skriv:stub") {
+                Some(v) => v == "above",
+                None => i != 0,
+            };
+            Some((f, above))
+        })
+    }
+
+    /// The picture frame of a captioned frame in its stored form (the stub
+    /// paragraph of `skriv_crdt::codec`), to change it.
+    pub fn caption_stub_mut(&mut self) -> Option<&mut Frame> {
+        for c in &mut self.children {
+            if let FrameChild::TextBox(tb) = c
+                && let [Block::Paragraph(p)] = tb.blocks.as_mut_slice()
+                && p.attrs.get("skriv:stub").is_some()
+                && let Some(Inline::Frame(f)) = p.content.first_mut()
+            {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    /// The text box of a frame whose paragraphs were taken out into the
+    /// document store (its `blocks` are empty in the stored form; a
+    /// caption's picture stays in a stub paragraph of its own).
+    pub fn stripped_box(&self) -> Option<&TextBox> {
+        if self
+            .children
+            .iter()
+            .any(|c| matches!(c, FrameChild::Image(_)))
+        {
+            return None;
+        }
+        self.children.iter().find_map(|c| match c {
+            FrameChild::TextBox(tb)
+                if tb.blocks.is_empty()
+                    || matches!(tb.blocks.as_slice(),
+                        [Block::Paragraph(p)] if p.attrs.get("skriv:stub").is_some()) =>
+            {
+                Some(tb)
+            }
+            _ => None,
+        })
+    }
+
     pub fn anchor(&self) -> Option<&str> {
         self.attrs.get("text:anchor-type")
     }

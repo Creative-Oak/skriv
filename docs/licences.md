@@ -18,14 +18,14 @@ permissive option.
 | `image` 0.25.10 | MIT OR Apache-2.0 | skriv-fidelity |
 | `loro` 1.18.0 | MIT | skriv-crdt (feature `loro`; Spike 3) |
 | `proptest` 1.12.0 | MIT OR Apache-2.0 | skriv-odf (dev) |
-| `quick-xml` 0.42.0 | MIT | skriv-fidelity, skriv-odf |
+| `quick-xml` 0.42.0 | MIT | skriv-docx, skriv-fidelity, skriv-odf |
 | `rayon` 1.12.0 | MIT OR Apache-2.0 | skriv-fidelity |
 | `serde` 1.0.229 | MIT OR Apache-2.0 | skriv-crdt, skriv-fidelity, skriv-model |
 | `serde_json` 1.0.154 | MIT OR Apache-2.0 | skriv-crdt, skriv-fidelity |
-| `thiserror` 2.0.21 | MIT OR Apache-2.0 | skriv-odf |
+| `thiserror` 2.0.21 | MIT OR Apache-2.0 | skriv-docx, skriv-odf |
 | `uuid` 1.29.3 | Apache-2.0 OR MIT | skriv-model |
 | `walkdir` 2.5.0 | Unlicense/MIT | skriv-fidelity |
-| `zip` 9.6.1 | MIT | skriv-fidelity, skriv-odf |
+| `zip` 9.6.1 | MIT | skriv-docx, skriv-fidelity, skriv-odf |
 
 **Transitive:** 247 third-party crates in total (2026-11-17, after Spike 3).
 They are all MIT, Apache-2.0, Zlib, Unicode-3.0, BSD-2-Clause, BSD-3-Clause,
@@ -106,7 +106,7 @@ from the npm registry metadata.
 Tooling: `@biomejs/biome` (MIT OR Apache-2.0), `typescript`
 (Apache-2.0), `vitest` (MIT). `packages/app` adds `vite` 8.3.8 (MIT) for its
 dev server and build; its runtime dependencies are `@skriv/core`,
-`@skriv/proofing` and `@fontsource/ibm-plex-sans` (below).
+`@skriv/proofing` and the interface font (below).
 
 ## Core size (verified 2026-11-18)
 
@@ -123,11 +123,27 @@ No new Rust crates: the change takes features *out* (`zip` without
 only gets shorter. The app's build compresses with Node's built-in `zlib`
 (gzip and brotli), no package.
 
-## The app's UI font (verified 2026-12-04)
+## The app's fonts (verified 2026-12-04)
 
-| Dependency | Licence | Used by |
+All four are SIL OFL 1.1, the families Birk loads in `apps/web/app/layout.tsx`.
+Latin and Latin Extended subsets only, as woff2 in `packages/app/src/fonts/`,
+bundled by Vite and loaded lazily by `@font-face` (`unicode-range`,
+`font-display: swap`; `docs/design.md`, "Type"). The files for the three new
+families come from the `@fontsource-variable/familjen-grotesk` 5.3.0,
+`@fontsource-variable/source-serif-4` 5.3.1 and `@fontsource/ibm-plex-mono` 5.3.0
+npm packages (all OFL) and are vendored, not dependencies. The OFL's
+reserved-font-name rule is met by keeping the families' own names and not
+modifying the files.
+
+| Font | Licence | Used by |
 |---|---|---|
-| `@fontsource/ibm-plex-sans` 5.3.0 (IBM Plex Sans, Latin, 400/500/600) | SIL OFL 1.1 | `packages/app`: the interface font, bundled by Vite (the document is still drawn in Liberation) |
+| Instrument Sans, variable weight 400 to 700, upright (the files Birk serves) and italic (`@fontsource-variable/instrument-sans` 5.3.0); © The Instrument Sans Project Authors, https://github.com/Instrument/instrument-sans | SIL OFL 1.1 | `packages/app`: the interface font (`--sk-font`); the document is still drawn in Liberation |
+| Familjen Grotesk, variable weight 400 to 700; © 2021 The Familjen Grotesk Project Authors, https://github.com/Familjen-Sthlm/Familjen-Grotesk | SIL OFL 1.1 | `packages/app`: display face for dialog and start-screen titles (`--sk-font-display`) |
+| Source Serif 4, variable weight 200 to 900, upright and italic; © Adobe (the package's licence file names Google Inc. as the distributor), https://github.com/adobe-fonts/source-serif | SIL OFL 1.1 | `packages/app`: the serif token (`--sk-font-serif`) |
+| IBM Plex Mono, 400 and 500; © 2017 IBM Corp., https://github.com/IBM/plex | SIL OFL 1.1 | `packages/app`: keys and other mono bits (`--sk-font-mono`) |
+
+Instrument Sans replaced `@fontsource/ibm-plex-sans` 5.3.0 (also OFL), which
+is no longer a dependency.
 
 ## Phase 1, milestone 2: editing (verified 2026-11-18)
 
