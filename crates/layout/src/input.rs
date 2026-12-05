@@ -1150,20 +1150,71 @@ impl Doc {
     /// Every paragraph in document order, tables row by row; the index in
     /// this list is the paragraph's flat index ([`crate::Line::para`]).
     pub fn paras(&self) -> Vec<&Para> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.body_len());
+        self.each_para(|_, p| out.push(p));
+        out
+    }
+
+    /// The paragraph with flat index `flat` ([`Doc::all_paras`]`[flat]`),
+    /// found without making the list when it is in the body.
+    pub fn para_at_flat(&self, flat: usize) -> Option<&Para> {
+        let mut i = 0;
         for b in &self.blocks {
             match b {
-                Block::Para(p) => out.push(p),
+                Block::Para(p) => {
+                    if i == flat {
+                        return Some(p);
+                    }
+                    i += 1;
+                }
                 Block::Table(t) => {
-                    for row in &t.rows {
-                        for c in row {
-                            out.extend(c.paras.iter());
+                    let n: usize = t.rows.iter().flatten().map(|c| c.paras.len()).sum();
+                    if flat < i + n {
+                        return t
+                            .rows
+                            .iter()
+                            .flatten()
+                            .flat_map(|c| c.paras.iter())
+                            .nth(flat - i);
+                    }
+                    i += n;
+                }
+            }
+        }
+        self.all_paras().get(flat).copied()
+    }
+
+    /// How many paragraphs [`Doc::all_paras`] lists.
+    pub fn total_paras(&self) -> usize {
+        let hf: usize = self
+            .hf_contents()
+            .iter()
+            .map(|c| c.3.iter().map(|b| b.paras().len()).sum::<usize>())
+            .sum();
+        self.body_len() + self.note_para_count() + self.box_para_count() + hf
+    }
+
+    /// Call `f` with each body paragraph and its flat index, in order,
+    /// without making a list of them (the lists are what an edit on a long
+    /// document would otherwise make over and over).
+    pub fn each_para<'a>(&'a self, mut f: impl FnMut(usize, &'a Para)) {
+        let mut flat = 0;
+        for b in &self.blocks {
+            match b {
+                Block::Para(p) => {
+                    f(flat, p);
+                    flat += 1;
+                }
+                Block::Table(t) => {
+                    for c in t.rows.iter().flatten() {
+                        for p in &c.paras {
+                            f(flat, p);
+                            flat += 1;
                         }
                     }
                 }
             }
         }
-        out
     }
 
     /// Paragraphs in the body (not the notes').
@@ -1183,14 +1234,21 @@ impl Doc {
     /// body's: the first is `body_len()`.
     pub fn note_paras(&self) -> Vec<(usize, usize, usize, &Para)> {
         let mut out = Vec::new();
-        for (f, p) in self.paras().into_iter().enumerate() {
+        self.each_para(|f, p| {
             for (k, n) in p.notes.iter().enumerate() {
                 for (j, np) in n.paras.iter().enumerate() {
                     out.push((f, k, j, np));
                 }
             }
-        }
+        });
         out
+    }
+
+    /// How many paragraphs [`Doc::note_paras`] lists.
+    pub fn note_para_count(&self) -> usize {
+        let mut n = 0;
+        self.each_para(|_, p| n += p.notes.iter().map(|x| x.paras.len()).sum::<usize>());
+        n
     }
 
     /// Every paragraph of every text box the store holds, in the order of
@@ -1200,7 +1258,7 @@ impl Doc {
     /// `body_len() + note_paras().len()`.
     pub fn box_paras(&self) -> Vec<(usize, usize, usize, &Para)> {
         let mut out = Vec::new();
-        for (f, p) in self.paras().into_iter().enumerate() {
+        self.each_para(|f, p| {
             for im in &p.images {
                 if im.hidden {
                     continue;
@@ -1211,15 +1269,30 @@ impl Doc {
                     }
                 }
             }
-        }
+        });
         out
+    }
+
+    /// How many paragraphs [`Doc::box_paras`] lists.
+    pub fn box_para_count(&self) -> usize {
+        let mut n = 0;
+        self.each_para(|_, p| {
+            n += p
+                .images
+                .iter()
+                .filter(|i| !i.hidden)
+                .filter_map(|i| i.look.boxed.as_ref().filter(|b| b.live))
+                .map(|b| b.paras.len())
+                .sum::<usize>();
+        });
+        n
     }
 
     /// The flat index of the first paragraph of each text box, by anchoring
     /// paragraph and `ord`, and the box's number among the boxes (the
     /// layout's `para` for its lines: [`crate::box_para`]).
     pub fn box_firsts(&self) -> std::collections::HashMap<(usize, usize), (usize, usize)> {
-        let base = self.body_len() + self.note_paras().len();
+        let base = self.body_len() + self.note_para_count();
         let mut out = std::collections::HashMap::new();
         for (i, (f, ord, j, _)) in self.box_paras().into_iter().enumerate() {
             if j == 0 {
@@ -1233,7 +1306,7 @@ impl Doc {
     /// of the paragraph anchoring the box, the box's `ord` in it and the
     /// paragraph's index in the box.
     pub fn box_at(&self, flat: usize) -> Option<(usize, usize, usize)> {
-        let n = flat.checked_sub(self.body_len() + self.note_paras().len())?;
+        let n = flat.checked_sub(self.body_len() + self.note_para_count())?;
         self.box_paras().get(n).map(|t| (t.0, t.1, t.2))
     }
 
@@ -1242,11 +1315,12 @@ impl Doc {
     /// [`Doc::box_paras`], [`Doc::hf_paras`]): the index in this list is the
     /// flat index the caret and editing use.
     pub fn all_paras(&self) -> Vec<&Para> {
-        let mut out = self.paras();
-        let notes = self.note_paras();
+        let (notes, boxes, hf) = (self.note_paras(), self.box_paras(), self.hf_paras());
+        let mut out = Vec::with_capacity(self.body_len() + notes.len() + boxes.len() + hf.len());
+        self.each_para(|_, p| out.push(p));
         out.extend(notes.into_iter().map(|n| n.3));
-        out.extend(self.box_paras().into_iter().map(|n| n.3));
-        out.extend(self.hf_paras());
+        out.extend(boxes.into_iter().map(|n| n.3));
+        out.extend(hf);
         out
     }
 
@@ -1281,7 +1355,7 @@ impl Doc {
     /// The flat index of the first header or footer paragraph: after the
     /// body's and the notes'.
     pub fn hf_base(&self) -> usize {
-        self.body_len() + self.note_paras().len() + self.box_paras().len()
+        self.body_len() + self.note_para_count() + self.box_para_count()
     }
 
     /// How many header and footer paragraphs come before the content of

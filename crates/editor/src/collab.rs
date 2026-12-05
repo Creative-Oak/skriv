@@ -103,19 +103,41 @@ impl Editor {
                 ..Outcome::default()
             });
         }
-        let hint = self.sync();
+        let (hint, structural) = self.sync_with_kind();
         let caret = caret_cursor
             .and_then(|c| self.cursor_pos(&c))
             .unwrap_or(self.caret);
         // The document now differs from the file, so it counts as edited
         // (`finish` says so), whoever made the change.
-        Ok(self.finish(hint, true, caret))
+        Ok(self.finish(hint, structural, caret))
+    }
+
+    /// [`Editor::sync_import`] for several updates that arrived together
+    /// (a browser frame's worth), one outcome for the view: the pages any of
+    /// them changed, structural if any was. They are taken in one at a time:
+    /// Loro's `import_batch` empties the undo stack, and each is as cheap as a
+    /// local edit of the same size.
+    pub fn sync_import_batch(&mut self, updates: &[Vec<u8>]) -> Result<Outcome, String> {
+        let mut all = Outcome {
+            ok: true,
+            ..Outcome::default()
+        };
+        for u in updates {
+            let o = self.sync_import(u)?;
+            all.pages = o.pages;
+            all.caret = o.caret;
+            all.structural |= o.structural;
+            all.dirty.extend(o.dirty);
+        }
+        all.dirty.sort_unstable();
+        all.dirty.dedup();
+        Ok(all)
     }
 
     /// A stable cursor for a caret position: it follows the text when
     /// others edit around it.
     pub fn cursor_of(&self, at: Pos) -> Option<Vec<u8>> {
-        let (pid, map) = self.input.all_paras().get(at.0).map(|p| (&p.id, &p.map))?;
+        let (pid, map) = self.input.para_at_flat(at.0).map(|p| (&p.id, &p.map))?;
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         self.crdt.cursor_for(pid, pos)
     }

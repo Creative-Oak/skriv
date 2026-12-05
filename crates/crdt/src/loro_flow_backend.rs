@@ -59,6 +59,33 @@ struct Raw {
     nodes: HashSet<TreeID>,
     roots: HashSet<TreeID>,
     all: bool,
+    /// Edits inside a flow's text that put in or took out no paragraph
+    /// marker or object (only seen by the editor's reader).
+    edits: Vec<FlowEdit>,
+}
+
+/// What one event batch did to one flow's text, in the new text's positions.
+struct FlowEdit {
+    flow: TreeID,
+    spans: Vec<Span>,
+}
+
+/// A stretch of a flow's text that was typed, formatted or deleted at:
+/// `len` characters from `pos` (none for a plain deletion).
+struct Span {
+    pos: usize,
+    len: usize,
+}
+
+/// The paragraphs of a flow that edits inside its text touched, and what
+/// followed each in the text then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextTouch {
+    pub pid: String,
+    /// The paragraph (or embed) whose marker is the next after this one's
+    /// in the same text now; none if this is the last of its text. If a
+    /// deletion took a marker out, this is not what was there before.
+    pub next: Option<String>,
 }
 
 /// Two readers of the same events: the editor (what to re-derive) and the
@@ -77,6 +104,14 @@ struct Log {
 pub struct Touched {
     pub roots: HashSet<TreeID>,
     pub all: bool,
+    /// Set instead of `roots` when every change was an edit inside the
+    /// text of a paragraph flow that added no paragraph, embed or object:
+    /// the paragraphs it touched, in order (see [`TextTouch`]). `roots` is
+    /// then empty; `text_roots` has the top-level nodes the edits were in,
+    /// to fall back on when the caller finds the structure changed after
+    /// all (a deletion that took a paragraph marker out).
+    pub text: Vec<TextTouch>,
+    pub text_roots: HashSet<TreeID>,
 }
 
 /// Note down what an event batch changed.
@@ -101,6 +136,13 @@ fn record(log: &Mutex<Log>, e: &DiffEvent) {
         }
         if cd.is_unknown {
             raw.all = true;
+        }
+        if let Diff::Text(delta) = &cd.diff
+            && let Some(flow) = flow_of_text(cd.path)
+            && let Some(spans) = plain_spans(delta)
+        {
+            raw.edits.push(FlowEdit { flow, spans });
+            continue;
         }
         for (_, i) in cd.path {
             if let Index::Node(n) = i {
@@ -134,11 +176,48 @@ fn record(log: &Mutex<Log>, e: &DiffEvent) {
     }
     let mut guard = log.lock().unwrap();
     let log = &mut *guard;
+    log.editor.edits.append(&mut raw.edits);
     for r in [&mut log.editor, &mut log.index] {
         r.nodes.extend(raw.nodes.iter().copied());
         r.roots.extend(raw.roots.iter().copied());
         r.all |= raw.all;
     }
+}
+
+/// The flow node whose text container an event's path leads to
+/// (`blocks` tree → node → its meta map → key `t`).
+fn flow_of_text(path: &[(ContainerID, Index)]) -> Option<TreeID> {
+    let [.., (_, Index::Node(n)), (_, Index::Key(k))] = path else {
+        return None;
+    };
+    (&**k == "t").then_some(*n)
+}
+
+/// The stretches an edit to a text touched, or none if it put a paragraph
+/// marker or an object character in (that changes the structure).
+fn plain_spans(delta: &[TextDelta]) -> Option<Vec<Span>> {
+    let mut pos = 0;
+    let mut out = Vec::new();
+    for d in delta {
+        match d {
+            TextDelta::Retain { retain, attributes } => {
+                if attributes.as_ref().is_some_and(|a| !a.is_empty()) {
+                    out.push(Span { pos, len: *retain });
+                }
+                pos += retain;
+            }
+            TextDelta::Insert { insert, .. } => {
+                if insert.contains(MARKER) || insert.contains(crate::logical::OBJ) {
+                    return None;
+                }
+                let len = insert.chars().count();
+                out.push(Span { pos, len });
+                pos += len;
+            }
+            TextDelta::Delete { .. } => out.push(Span { pos, len: 0 }),
+        }
+    }
+    Some(out)
 }
 
 const MARKER: char = '\n';
@@ -168,10 +247,15 @@ struct Item {
 }
 
 fn read_items(t: &LoroText) -> Vec<Item> {
+    items_of(t.to_delta(), 0)
+}
+
+/// The items in `delta`, a stretch of a flow text that starts at `pos`.
+fn items_of(delta: Vec<TextDelta>, start: usize) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
-    let mut pos = 0;
+    let mut pos = start;
     let mut orphans = 0;
-    for d in t.to_delta() {
+    for d in delta {
         let TextDelta::Insert { insert, attributes } = d else {
             continue;
         };
@@ -246,6 +330,74 @@ fn read_markers(t: &LoroText) -> Vec<(usize, String)> {
         pos += insert.chars().count();
     }
     out
+}
+
+/// The position of the last paragraph marker before `pos`.
+fn marker_before(t: &LoroText, pos: usize) -> Option<usize> {
+    let mut to = pos;
+    while to > 0 {
+        let from = to.saturating_sub(256);
+        let chunk = t.slice(from, to).unwrap_or_default();
+        if let Some(i) = chunk.chars().rev().position(|c| c == MARKER) {
+            return Some(to - 1 - i);
+        }
+        to = from;
+    }
+    None
+}
+
+/// The position of the first paragraph marker at or after `from`.
+fn marker_after(t: &LoroText, from: usize, len: usize) -> Option<usize> {
+    let mut from = from;
+    while from < len {
+        let to = (from + 512).min(len);
+        let chunk = t.slice(from, to).unwrap_or_default();
+        if let Some(i) = chunk.chars().position(|c| c == MARKER) {
+            return Some(from + i);
+        }
+        from = to;
+    }
+    None
+}
+
+/// The positions of the paragraph markers in `from..to`.
+fn markers_in(t: &LoroText, from: usize, to: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = from;
+    while at < to {
+        let end = (at + 512).min(to);
+        let chunk = t.slice(at, end).unwrap_or_default();
+        out.extend(
+            chunk
+                .chars()
+                .enumerate()
+                .filter(|(_, c)| *c == MARKER)
+                .map(|(i, _)| at + i),
+        );
+        at = end;
+    }
+    out
+}
+
+/// The ID of the paragraph whose marker is at `pos`; none for an embed or
+/// if there is no marker there.
+fn marker_pid(t: &LoroText, pos: usize) -> Option<String> {
+    let delta = t
+        .slice_delta(pos, pos + 1, loro::cursor::PosType::Unicode)
+        .ok()?;
+    delta.into_iter().find_map(|d| match d {
+        TextDelta::Insert { insert, attributes } if insert.starts_with(MARKER) => {
+            let a = attributes?;
+            if a.contains_key("embed") {
+                return None;
+            }
+            match a.get("pid") {
+                Some(LoroValue::String(s)) => Some(s.to_string()),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
 }
 
 /// Text after an embed, or before the first marker, was left behind by a
@@ -385,6 +537,7 @@ impl LoroFlowDocument {
         Touched {
             roots,
             all: raw.all,
+            ..Touched::default()
         }
     }
 
@@ -393,8 +546,75 @@ impl LoroFlowDocument {
     /// events of every edit so far are in.
     pub fn take_touched(&self) -> Touched {
         self.doc.commit();
-        let raw = std::mem::take(&mut self.log.lock().unwrap().editor);
-        self.resolve(raw)
+        let mut raw = std::mem::take(&mut self.log.lock().unwrap().editor);
+        let edits = std::mem::take(&mut raw.edits);
+        let mut t = self.resolve(raw);
+        if edits.is_empty() {
+            return t;
+        }
+        // Edits inside paragraphs: found by position, if nothing else
+        // changed and each text was edited in one batch of events.
+        let mut text_roots = HashSet::new();
+        for e in &edits {
+            if let Some(r) = self.root_of(e.flow) {
+                text_roots.insert(r);
+            }
+        }
+        let mut touches = Vec::new();
+        let plain = !t.all
+            && t.roots.is_empty()
+            && edits
+                .iter()
+                .enumerate()
+                .all(|(i, e)| edits[..i].iter().all(|o| o.flow != e.flow))
+            && edits
+                .iter()
+                .all(|e| self.touched_paras(e, &mut touches).is_some());
+        if plain {
+            t.text = touches;
+            t.text_roots = text_roots;
+        } else {
+            t.roots.extend(text_roots);
+        }
+        t
+    }
+
+    /// The paragraphs of edit `e`'s flow that its spans touched, and what
+    /// follows each; none if the text can't say (a stretch with no marker
+    /// before it, an embed).
+    fn touched_paras(&self, e: &FlowEdit, out: &mut Vec<TextTouch>) -> Option<()> {
+        if !self.alive(e.flow) {
+            return None;
+        }
+        let t = get_text(&self.meta(e.flow), "t")?;
+        let len = t.len_unicode();
+        let mut seen: HashSet<usize> = HashSet::new();
+        for s in &e.spans {
+            let mut at = vec![marker_before(&t, s.pos.min(len))?];
+            if s.len > 0 {
+                at.extend(markers_in(&t, s.pos, (s.pos + s.len).min(len)));
+            }
+            for m in at {
+                if !seen.insert(m) {
+                    continue;
+                }
+                let pid = marker_pid(&t, m)?;
+                let next = match marker_after(&t, m + 1, len) {
+                    Some(n) => Some(marker_pid(&t, n)?),
+                    None => None,
+                };
+                out.push(TextTouch { pid, next });
+            }
+        }
+        Some(())
+    }
+
+    /// Whether paragraphs `a` and `b` are known to be in different flow
+    /// texts (false if either is not in the index: a paragraph that was
+    /// taken out is not).
+    pub fn other_flow(&self, a: &str, b: &str) -> bool {
+        let paras = self.paras.borrow();
+        matches!((paras.get(a), paras.get(b)), (Some(x), Some(y)) if x.0 != y.0)
     }
 
     /// The top-level nodes of the body, in order.
@@ -1075,13 +1295,23 @@ impl LoroFlowDocument {
     ///
     /// Only what the events since the last refresh touched is re-indexed.
     pub fn refresh(&self) {
+        self.refresh_with(&HashSet::new());
+    }
+
+    /// [`LoroFlowDocument::refresh`], also reading again the top-level
+    /// nodes `extra` (whose paragraphs changed without the events saying).
+    pub fn refresh_with(&self, extra: &HashSet<TreeID>) {
         self.doc.commit();
         let raw = std::mem::take(&mut self.log.lock().unwrap().index);
-        let t = self.resolve(raw);
+        let mut t = self.resolve(raw);
         if t.all || self.paras.borrow().is_empty() {
             self.reindex();
         } else {
-            self.reindex_roots(&t.roots);
+            t.roots.extend(extra.iter().copied());
+            // Edits inside paragraphs leave the index as it is.
+            if !t.roots.is_empty() {
+                self.reindex_roots(&t.roots);
+            }
         }
     }
 
@@ -1327,8 +1557,12 @@ impl CrdtDoc for LoroFlowDocument {
     }
 
     fn para(&self, pid: &str) -> Option<Para> {
-        let (_, t, _, _) = self.extent(pid)?;
-        read_items(&t).into_iter().find_map(|i| match i.node {
+        // Only the paragraph's own stretch of the text is read.
+        let (_, t, m, len) = self.extent(pid)?;
+        let delta = t
+            .slice_delta(m, m + 1 + len, loro::cursor::PosType::Unicode)
+            .ok()?;
+        items_of(delta, m).into_iter().find_map(|i| match i.node {
             LNode::Para(p) if p.id == pid => Some(p),
             _ => None,
         })

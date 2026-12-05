@@ -48,16 +48,44 @@ export class Replica {
    * in). False when the update was damaged.
    */
   apply(update: Uint8Array): boolean {
+    return this.applyAll([update])
+  }
+
+  /**
+   * Take in several updates that arrived together (a frame's worth): they go
+   * into the core one at a time (Loro's batch import would empty the undo
+   * stack), and the view is drawn once. False when an update was damaged.
+   */
+  applyAll(updates: Uint8Array[]): boolean {
     const { ctx } = this
     const s = ctx.session
     const sel = ctx.selection()
     const a = s.sync_cursor(sel.anchor[0], sel.anchor[1])
     const h = s.sync_cursor(sel.head[0], sel.head[1])
-    const out = JSON.parse(s.sync_import(update)) as Outcome
+    const only = updates.length === 1 ? updates[0] : undefined
+    const t0 = performance.now()
+    let json: string
+    if (only) json = s.sync_import(only)
+    else {
+      const size = updates.reduce((n, u) => n + 4 + u.length, 0)
+      const framed = new Uint8Array(size)
+      let at = 0
+      for (const u of updates) {
+        new DataView(framed.buffer).setUint32(at, u.length, true)
+        framed.set(u, at + 4)
+        at += 4 + u.length
+      }
+      json = s.sync_import_batch(framed)
+    }
+    const out = JSON.parse(json) as Outcome
+    const t1 = performance.now()
     if (!out.ok) return false
     // Nothing new in it (an update seen before).
     if (out.dirty.length === 0 && !out.structural) return true
     ctx.applyRemote(out)
+    // What the last remote edit cost: the core (import, derive, layout), then the view.
+    performance.measure('skriv:remote:core', { start: t0, end: t1 })
+    performance.measure('skriv:remote:view', { start: t1, end: performance.now() })
     const where = (c: Uint8Array, was: Pos): Pos => {
       const p = c.length ? s.sync_locate(c) : []
       return p.length === 2 ? [p[0] as number, p[1] as number] : was

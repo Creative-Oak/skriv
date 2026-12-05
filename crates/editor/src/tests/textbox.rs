@@ -114,6 +114,75 @@ fn two_peers_typing_in_one_box_converge() {
     assert_eq!(a.save().unwrap().content_xml, b.save().unwrap().content_xml);
 }
 
+#[test]
+fn undo_takes_back_only_ones_own_typing_in_a_shared_box() {
+    let bytes = std::fs::read(corpus_dir().join(FILE)).unwrap();
+    let mut a = open(&bytes);
+    let mut b = open(&bytes);
+    let flat = first_box(&a);
+    let len = box_text(&a, flat).chars().count();
+    assert!(a.insert((flat, len), " Anna", 1000.0).ok);
+    assert!(b.insert((flat, 0), "Ben ", 1000.0).ok);
+    let empty = loro::VersionVector::new().encode();
+    let ua = a.sync_updates_since(&empty).unwrap();
+    let ub = b.sync_updates_since(&empty).unwrap();
+    a.sync_import(&ub).unwrap();
+    b.sync_import(&ua).unwrap();
+    assert_eq!(box_text(&a, flat), box_text(&b, flat));
+    assert!(a.undo().ok);
+    let t = box_text(&a, flat);
+    assert!(t.starts_with("Ben ") && !t.ends_with(" Anna"), "{t:?}");
+    assert_eq!(a.map_mismatches(), 0);
+}
+
+#[test]
+fn a_batch_of_remote_updates_keeps_the_undo_stack() {
+    let mut a = open(&letter());
+    let mut b = open(&letter());
+    let f = long_para(&a, 40);
+    assert!(
+        a.insert_text_box((f, 10), &BoxOptions::default(), 1000.0)
+            .ok
+    );
+    let first = a.box_first_flat(f, BOX_ORD).unwrap();
+    for (k, c) in "midten".chars().enumerate() {
+        assert!(
+            a.insert((first, k), &c.to_string(), 2000.0 + 10.0 * k as f64)
+                .ok
+        );
+    }
+    let vb = b.sync_version();
+    let u = a.sync_updates_since(&vb).unwrap();
+    b.sync_import(&u).unwrap();
+    let fb = b.box_first_flat(f, BOX_ORD).unwrap();
+    assert!(a.can_undo());
+    for (k, c) in " Anna".chars().enumerate() {
+        assert!(
+            a.insert((first, 6 + k), &c.to_string(), 9000.0 + 10.0 * k as f64)
+                .ok
+        );
+    }
+    let mut ups = Vec::new();
+    let mut vb = a.sync_version();
+    for (k, c) in "Ben ".chars().enumerate() {
+        assert!(
+            b.insert((fb, k), &c.to_string(), 9000.0 + 10.0 * k as f64)
+                .ok
+        );
+        ups.push(b.sync_updates_since(&vb).unwrap());
+        vb = b.sync_version();
+    }
+    a.sync_import_batch(&ups).unwrap();
+    assert_eq!(a.box_text(f, BOX_ORD).as_deref(), Some("Ben midten Anna"));
+    assert!(
+        a.can_undo(),
+        "Loro's import_batch would have emptied the stack"
+    );
+    assert!(a.undo().ok);
+    let t = a.box_text(f, BOX_ORD).unwrap();
+    assert!(t.starts_with("Ben ") && !t.ends_with("Anna"), "{t:?}");
+}
+
 // ---------------------------------------------------------------- inserting
 
 use skriv_layout::from_model::BOX_ORD;

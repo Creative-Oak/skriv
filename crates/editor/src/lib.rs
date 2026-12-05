@@ -34,6 +34,8 @@ mod collab;
 mod datetime;
 mod format;
 mod lang;
+#[doc(hidden)]
+pub mod longdoc;
 mod links;
 mod lists;
 mod notes;
@@ -978,8 +980,7 @@ impl Editor {
     /// Characters in paragraph `flat`'s layout text.
     pub fn para_len(&self, flat: usize) -> usize {
         self.input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .map_or(0, |p| p.text.chars().count())
     }
 
@@ -2122,7 +2123,7 @@ impl Editor {
             return (0, body.saturating_sub(1));
         };
         if r.1 >= BOX_REGION {
-            let base = body + self.input.note_paras().len();
+            let base = body + self.input.note_para_count();
             let (mut lo, mut hi) = (usize::MAX, 0);
             for (i, (c, ord, ..)) in self.input.box_paras().into_iter().enumerate() {
                 if (c, BOX_REGION + ord) == r {
@@ -2424,8 +2425,7 @@ impl Editor {
         };
         let had = self
             .input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .map_or(0, |p| missing(self, p));
         let has = missing(self, &np);
         let mut counts = vec![&mut self.omitted];
@@ -2438,7 +2438,7 @@ impl Editor {
             o.images = (o.images + has).saturating_sub(had);
         }
         let note_paras = |p: &input::Para| p.notes.iter().map(|n| n.paras.len()).sum::<usize>();
-        if let Some(p) = self.input.all_paras().get(flat) {
+        if let Some(p) = self.input.para_at_flat(flat) {
             self.notes_shifted |= note_paras(p) != note_paras(&np);
         }
         if let Some(p) = self.input.para_mut(flat) {
@@ -2691,24 +2691,142 @@ impl Editor {
     /// nothing outside their top-level block) and spliced in. If the events
     /// can't say (styles changed) everything is derived again.
     fn sync(&mut self) -> EditHint {
-        self.crdt.refresh();
+        self.sync_with_kind().0
+    }
+
+    /// [`Editor::sync`], and whether the body's structure changed (blocks
+    /// came, went or moved), not only what is inside paragraphs.
+    fn sync_with_kind(&mut self) -> (EditHint, bool) {
         let touched = self.crdt.take_touched();
-        if !touched.all
-            && let Some(hint) = self.resync(&touched.roots)
-        {
-            self.derivations.0 += 1;
-            self.fix_dups(None);
-            return if std::mem::take(&mut self.dups_flipped) {
-                EditHint::Full
-            } else {
-                hint
-            };
+        self.crdt.refresh();
+        if !touched.all {
+            // Edits inside paragraphs (typing, deleting, formatting): only
+            // those paragraphs are derived again, as for a local edit.
+            if touched.roots.is_empty()
+                && !touched.text.is_empty()
+                && let Some(hint) = self.resync_text(&touched.text)
+            {
+                self.derivations.0 += 1;
+                return (self.after_dups(hint), false);
+            }
+            let mut roots = touched.roots;
+            if !touched.text_roots.is_empty() {
+                // The text edits turned out to change the structure (or
+                // came with other changes): read their nodes again.
+                self.crdt.refresh_with(&touched.text_roots);
+                roots.extend(touched.text_roots.iter().copied());
+            }
+            if let Some(hint) = self.resync(&roots) {
+                self.derivations.0 += 1;
+                self.fix_dups(None);
+                let structural = !matches!(
+                    hint,
+                    EditHint::Splice {
+                        removed,
+                        inserted,
+                        flat_delta: 0,
+                        ..
+                    } if removed == inserted
+                );
+                return (self.after_dups(hint), structural);
+            }
         }
         self.derivations.1 += 1;
         self.rebuild();
         self.fix_dups(None);
         self.dups_flipped = false;
-        EditHint::Full
+        (EditHint::Full, true)
+    }
+
+    /// `hint`, or a full layout if hiding second anchors of pictures
+    /// changed something outside the edit.
+    fn after_dups(&mut self, hint: EditHint) -> EditHint {
+        if std::mem::take(&mut self.dups_flipped) {
+            EditHint::Full
+        } else {
+            hint
+        }
+    }
+
+    /// The flat index of paragraph `id` and the ID of the paragraph after it,
+    /// looked for in the body first (no list of paragraphs is made).
+    fn flat_and_next(&self, id: &str) -> Option<(usize, Option<String>)> {
+        let mut found: Option<usize> = None;
+        let mut next: Option<String> = None;
+        self.input.each_para(|f, p| match found {
+            None if p.id == id => found = Some(f),
+            Some(at) if f == at + 1 => next = Some(p.id.clone()),
+            _ => {}
+        });
+        if let Some(f) = found {
+            // The body's last paragraph is followed by the notes', and so on.
+            if next.is_none() {
+                next = self.input.all_paras().get(f + 1).map(|p| p.id.clone());
+            }
+            return Some((f, next));
+        }
+        let all = self.input.all_paras();
+        let f = all.iter().position(|p| p.id == id)?;
+        Some((f, all.get(f + 1).map(|p| p.id.clone())))
+    }
+
+    /// Derive again the paragraphs that edits inside their text touched
+    /// (the way a local edit does), if the structure is what it was: each
+    /// paragraph is still followed by the one that followed it. Gives the
+    /// layout hint; none if the edits changed more than text.
+    fn resync_text(
+        &mut self,
+        touches: &[skriv_crdt::loro_flow_backend::TextTouch],
+    ) -> Option<EditHint> {
+        let mut flats = Vec::with_capacity(touches.len());
+        for t in touches {
+            let (flat, after) = self.flat_and_next(&t.pid)?;
+            let follows = match (&t.next, after) {
+                (Some(n), Some(q)) => q == *n,
+                (None, Some(q)) => self.crdt.other_flow(&t.pid, &q),
+                (None, None) => true,
+                (Some(_), None) => false,
+            };
+            if !follows || self.locked.contains(&t.pid) {
+                return None;
+            }
+            flats.push(flat);
+        }
+        flats.sort_unstable();
+        flats.dedup();
+        self.notes_shifted = false;
+        for &f in &flats {
+            self.rederive(f);
+        }
+        if flats.iter().any(|f| self.input.hf_at(*f).is_some()) {
+            return Some(EditHint::Full);
+        }
+        // The body paragraphs they are in, or cite the note or box of.
+        let mut bodies: Vec<usize> = flats
+            .iter()
+            .map(|&f| {
+                self.input
+                    .note_at(f)
+                    .map(|n| n.0)
+                    .or_else(|| self.input.box_at(f).map(|n| n.0))
+                    .unwrap_or(f)
+            })
+            .collect();
+        bodies.dedup();
+        if let [one] = bodies[..] {
+            return Some(self.hint(one));
+        }
+        let blocks: Vec<usize> = bodies
+            .iter()
+            .filter_map(|&f| self.block_of(f).map(|b| b.0))
+            .collect();
+        let (first, last) = (*blocks.iter().min()?, *blocks.iter().max()?);
+        Some(EditHint::Splice {
+            first,
+            removed: last + 1 - first,
+            inserted: last + 1 - first,
+            flat_delta: 0,
+        })
     }
 
     fn resync(&mut self, touched: &HashSet<TreeID>) -> Option<EditHint> {
@@ -3025,7 +3143,7 @@ impl Editor {
         if self.verify && matches!(hint, EditHint::Splice { .. }) {
             tests::assert_layout_fresh(self);
         }
-        let n = self.input.all_paras().len();
+        let n = self.input.total_paras();
         let caret = if n == 0 {
             (0, 0)
         } else {

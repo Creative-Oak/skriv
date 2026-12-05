@@ -77,6 +77,9 @@ class Collab implements CollabHandle {
   private readonly people = new Map<string, Person>()
   private readonly undo: (() => void)[] = []
   private sendFrame = 0
+  /** Updates received and not yet taken into the core: they go in once a frame, as one. */
+  private incoming: Uint8Array[] = []
+  private incomingFrame = 0
   private atTimer = 0
   private lastAt = ''
   private readyAt = 0
@@ -147,6 +150,8 @@ class Collab implements CollabHandle {
     clearTimeout(this.retry)
     clearTimeout(this.atTimer)
     cancelAnimationFrame(this.sendFrame)
+    cancelAnimationFrame(this.incomingFrame)
+    this.incoming = []
     for (const u of this.undo) u()
     this.ws?.close(1000)
     this.ws = null
@@ -191,6 +196,7 @@ class Collab implements CollabHandle {
       // service refuses them anyway).
       this.canWrite = !target.readOnly
       this.ctx.setReadOnly(target.readOnly)
+      this.takeIn()
       ws.send(frame(VERSION, this.replica.version()))
     })
     ws.addEventListener('message', (e) => this.message(ws, e))
@@ -237,6 +243,7 @@ class Collab implements CollabHandle {
       } catch {
         return
       }
+      this.takeIn()
       this.notice(n)
       return
     }
@@ -260,6 +267,7 @@ class Collab implements CollabHandle {
       }
       // What the service lacks: edits made offline, or before it saved.
       if (!this.canWrite) return
+      this.takeIn()
       let missing: Uint8Array
       try {
         missing = this.replica.since(body)
@@ -269,9 +277,21 @@ class Collab implements CollabHandle {
       if (missing.length > 0) ws.send(frame(UPDATE, missing))
     } else if (data[0] === UPDATE) {
       if (this.compatible !== true) return
-      this.replica.apply(body)
-      this.presence.redraw()
+      // Several updates can arrive in one frame (a burst from a fast typist, or the
+      // catch-up after a reconnect): they go in together, with one layout and one redraw.
+      this.incoming.push(body)
+      this.incomingFrame ||= requestAnimationFrame(() => this.takeIn())
     }
+  }
+
+  /** Import what has been received (now, for what needs the document as the service has it). */
+  private takeIn(): void {
+    cancelAnimationFrame(this.incomingFrame)
+    this.incomingFrame = 0
+    const batch = this.incoming.splice(0)
+    if (this.stopped || batch.length === 0) return
+    this.replica.applyAll(batch)
+    this.presence.redraw()
   }
 
   private notice(n: Notice): void {
@@ -347,6 +367,7 @@ class Collab implements CollabHandle {
   private flush(): void {
     // Always taken, so the buffer doesn't grow while offline: the next
     // connection's exchange sends what the service lacks.
+    this.takeIn()
     const updates = this.replica.take()
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN || !this.canWrite) return

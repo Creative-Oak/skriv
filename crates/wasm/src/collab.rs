@@ -94,6 +94,38 @@ impl Session {
         }
     }
 
+    /// [`Session::sync_import`] for several updates that arrived together,
+    /// framed as `sync_take` frames them (a `u32` length, little endian,
+    /// then the update): they go in one at a time, and the outcome is one.
+    pub fn sync_import_batch(&mut self, framed: Vec<u8>) -> String {
+        let mut updates = Vec::new();
+        let mut at = 0;
+        while at + 4 <= framed.len() {
+            let n = u32::from_le_bytes([framed[at], framed[at + 1], framed[at + 2], framed[at + 3]])
+                as usize;
+            let Some(u) = framed.get(at + 4..at + 4 + n) else {
+                break;
+            };
+            updates.push(u.to_vec());
+            at += 4 + n;
+        }
+        match self.ed.as_mut() {
+            Some(e) => match e.sync_import_batch(&updates) {
+                Ok(o) => crate::json(&o),
+                Err(error) => crate::json(&Outcome {
+                    ok: false,
+                    error: Some(error),
+                    ..Outcome::default()
+                }),
+            },
+            None => crate::json(&Outcome {
+                ok: false,
+                error: Some("no document".into()),
+                ..Outcome::default()
+            }),
+        }
+    }
+
     /// A stable cursor for the caret at `offset` of paragraph `flat`, or
     /// empty. It is what the service passes on as a person's place.
     pub fn sync_cursor(&self, flat: usize, offset: usize) -> Vec<u8> {

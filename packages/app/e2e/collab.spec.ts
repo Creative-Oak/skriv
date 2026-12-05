@@ -124,15 +124,18 @@ test.describe('co-editing', () => {
         timeout: 15_000,
       })
       .toEqual(['Ben midten Anna', 'Ben midten Anna'])
-    // Undo takes back only one's own typing: Ben's stays.
+    // Undo takes back only one's own typing: Ben's stays. (How much goes
+    // depends on how close in time Anna typed: a letter, " Anna", or all.)
     await anna.page.keyboard.press('Control+z')
     await expect
-      .poll(async () => [await boxOf(anna).textContent(), await boxOf(ben).textContent()], {
-        timeout: 15_000,
-      })
-      .toEqual([expect.stringMatching(/^Ben midten/), expect.stringMatching(/^Ben midten/)])
-    expect(await boxOf(ben).textContent()).toBe(await boxOf(anna).textContent())
-    expect(await boxOf(ben).textContent()).not.toBe('Ben midten Anna')
+      .poll(
+        async () => {
+          const [x, y] = [await boxOf(anna).textContent(), await boxOf(ben).textContent()]
+          return x === y && x !== 'Ben midten Anna' && /^Ben /.test(x ?? '')
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true)
   })
 
   test('a picture put in by one arrives at the other, bytes and all', async ({
@@ -372,6 +375,59 @@ test.describe('co-editing', () => {
     expect(
       axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`),
     ).toEqual([])
+  })
+})
+
+// Timed: runs after the rest of the suite, alone (`@timing` in playwright.config.ts).
+test.describe('co-editing a long document', { tag: '@timing' }, () => {
+  test('a remote character on the 100-page letter costs a local one, in core and view', async ({
+    browser,
+    input,
+  }) => {
+    test.setTimeout(120_000)
+    const r = newRoom()
+    const anna = await join(browser, input, 'large/letter-100.odt', r, 'Anna')
+    const ben = await join(browser, input, 'large/letter-100.odt', r, 'Ben')
+    // Far into the document: the layout from here on is what a remote edit must not redo.
+    const at = Math.floor((await ben.app.texts()).length / 2)
+    const target = await ben.page.evaluate(
+      ([from]) => {
+        const { doc } = window.skriv
+        for (let i = from as number; i < doc.paras.length; i++) {
+          const p = doc.paras[i]
+          if (p && !p.locked && !p.h && !p.label && [...doc.text(i)].length >= 40) return i
+        }
+        return -1
+      },
+      [at],
+    )
+    expect(target).toBeGreaterThan(0)
+    await ben.app.select([target, 3])
+    await anna.page.evaluate(() => performance.clearMeasures())
+    for (const ch of 'abcdefgh') {
+      await ben.page.keyboard.type(ch)
+      await ben.page.waitForTimeout(80)
+    }
+    await expect
+      .poll(async () => (await anna.app.texts())[target], { timeout: 15_000 })
+      .toContain('abcdefgh')
+    const ms = await anna.page.evaluate(() => {
+      const of = (name: string) =>
+        performance
+          .getEntriesByName(name)
+          .map((e) => e.duration)
+          .sort((a, b) => a - b)
+      const med = (v: number[]) => v[Math.floor(v.length / 2)] ?? Number.NaN
+      return { core: med(of('skriv:remote:core')), view: med(of('skriv:remote:view')) }
+    })
+    console.log(
+      `remote character on letter-100: core ${ms.core.toFixed(1)} ms, view ${ms.view.toFixed(1)} ms (median)`,
+    )
+    // A remote character took 180 ms in the core on a document this long (and the
+    // view read the structure again each time); now it is a few ms in each.
+    expect(ms.core).toBeLessThan(40)
+    expect(ms.view).toBeLessThan(40)
+    expect(await anna.app.texts()).toEqual(await ben.app.texts())
   })
 })
 
