@@ -124,15 +124,18 @@ test.describe('co-editing', () => {
         timeout: 15_000,
       })
       .toEqual(['Ben midten Anna', 'Ben midten Anna'])
-    // Undo takes back only one's own typing: Ben's stays.
+    // Undo takes back only one's own typing: Ben's stays. (How much goes
+    // depends on how close in time Anna typed: a letter, " Anna", or all.)
     await anna.page.keyboard.press('Control+z')
     await expect
-      .poll(async () => [await boxOf(anna).textContent(), await boxOf(ben).textContent()], {
-        timeout: 15_000,
-      })
-      .toEqual([expect.stringMatching(/^Ben midten/), expect.stringMatching(/^Ben midten/)])
-    expect(await boxOf(ben).textContent()).toBe(await boxOf(anna).textContent())
-    expect(await boxOf(ben).textContent()).not.toBe('Ben midten Anna')
+      .poll(
+        async () => {
+          const [x, y] = [await boxOf(anna).textContent(), await boxOf(ben).textContent()]
+          return x === y && x !== 'Ben midten Anna' && /^Ben /.test(x ?? '')
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true)
   })
 
   test('a picture put in by one arrives at the other, bytes and all', async ({
