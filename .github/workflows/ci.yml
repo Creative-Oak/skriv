@@ -71,6 +71,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @skriv/core build
+      # Word documents (crates/docx-wasm): the app imports @skriv/docx.
+      - run: pnpm --filter @skriv/docx build
       # Spell-checking: the checker (crates/proofing-wasm) and the da_DK and
       # en_US dictionaries (pinned, hash-checked; the app serves them).
       - run: crates/proofing/fetch-dicts.sh
