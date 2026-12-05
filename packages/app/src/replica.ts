@@ -53,8 +53,8 @@ export class Replica {
 
   /**
    * Take in several updates that arrived together (a frame's worth): they go
-   * into the core as one, which derives and lays out what changed once, and
-   * the view is drawn once. False when an update was damaged.
+   * into the core one at a time (Loro's batch import would empty the undo
+   * stack), and the view is drawn once. False when an update was damaged.
    */
   applyAll(updates: Uint8Array[]): boolean {
     const { ctx } = this

@@ -96,7 +96,7 @@ impl Session {
 
     /// [`Session::sync_import`] for several updates that arrived together,
     /// framed as `sync_take` frames them (a `u32` length, little endian,
-    /// then the update): they go in as one, and the layout is done once.
+    /// then the update): they go in one at a time, and the outcome is one.
     pub fn sync_import_batch(&mut self, framed: Vec<u8>) -> String {
         let mut updates = Vec::new();
         let mut at = 0;

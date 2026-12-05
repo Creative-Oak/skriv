@@ -86,19 +86,6 @@ impl LoroFlowDocument {
         })
     }
 
-    /// [`LoroFlowDocument::import_update`] for several updates at once:
-    /// Loro applies them together, so the events (and so what is derived
-    /// again) come as one batch.
-    pub fn import_batch(&mut self, updates: &[Vec<u8>]) -> Result<Imported, String> {
-        self.doc.commit();
-        let before = self.doc.oplog_vv();
-        let status = self.doc.import_batch(updates).map_err(|e| e.to_string())?;
-        Ok(Imported {
-            changed: self.doc.oplog_vv() != before,
-            pending: status.pending.is_some(),
-        })
-    }
-
     /// Record every local commit's update into `log`, until the returned
     /// subscription is dropped.
     pub fn record_local(&self, log: LocalLog) -> Subscription {

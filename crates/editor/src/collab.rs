@@ -90,21 +90,11 @@ impl Editor {
     /// nothing new. Changes that wait for others not yet seen are held by
     /// Loro and come in with them.
     pub fn sync_import(&mut self, bytes: &[u8]) -> Result<Outcome, String> {
-        self.sync_import_batch(&[bytes.to_vec()])
-    }
-
-    /// [`Editor::sync_import`] for several updates that arrived together
-    /// (a browser frame's worth): they go in as one, and what changed is
-    /// derived and laid out once.
-    pub fn sync_import_batch(&mut self, updates: &[Vec<u8>]) -> Result<Outcome, String> {
         // A typing burst in progress ends here: a step must hold only my
         // own edits (its versions are what a persisted undo goes back to).
         self.end_group();
         let caret_cursor = self.cursor_of(self.caret);
-        let got = match updates {
-            [one] => self.crdt.import_update(one)?,
-            many => self.crdt.import_batch(many)?,
-        };
+        let got = self.crdt.import_update(bytes)?;
         if !got.changed {
             return Ok(Outcome {
                 ok: true,
@@ -120,6 +110,28 @@ impl Editor {
         // The document now differs from the file, so it counts as edited
         // (`finish` says so), whoever made the change.
         Ok(self.finish(hint, structural, caret))
+    }
+
+    /// [`Editor::sync_import`] for several updates that arrived together
+    /// (a browser frame's worth), one outcome for the view: the pages any of
+    /// them changed, structural if any was. They are taken in one at a time:
+    /// Loro's `import_batch` empties the undo stack, and each is as cheap as a
+    /// local edit of the same size.
+    pub fn sync_import_batch(&mut self, updates: &[Vec<u8>]) -> Result<Outcome, String> {
+        let mut all = Outcome {
+            ok: true,
+            ..Outcome::default()
+        };
+        for u in updates {
+            let o = self.sync_import(u)?;
+            all.pages = o.pages;
+            all.caret = o.caret;
+            all.structural |= o.structural;
+            all.dirty.extend(o.dirty);
+        }
+        all.dirty.sort_unstable();
+        all.dirty.dedup();
+        Ok(all)
     }
 
     /// A stable cursor for a caret position: it follows the text when
