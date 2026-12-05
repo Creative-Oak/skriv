@@ -803,11 +803,11 @@ fn stripped_frame_json(f: &Frame) -> String {
                 let Block::Paragraph(p) = b else { return None };
                 let i = Frame::caption_slot(p)?;
                 let above = i != 0;
-                Some((p.content[i].clone(), above))
+                Some((p.content[i].clone(), above, p.meta.clone()))
             });
             tb.blocks.clear();
-            if let Some((inner, above)) = stub {
-                tb.blocks.push(caption_stub(inner, above));
+            if let Some((inner, above, meta)) = stub {
+                tb.blocks.push(caption_stub(meta, inner, above));
             }
         }
     }
@@ -815,12 +815,13 @@ fn stripped_frame_json(f: &Frame) -> String {
 }
 
 /// The stub paragraph that keeps a caption's picture in the frame while the
-/// caption's text is in the store.
-pub fn caption_stub(inner: Inline, above: bool) -> Block {
+/// caption's text is in the store. `meta` is the paragraph's own when there
+/// is one: the stub is part of the seed, so its ID must not be random.
+pub fn caption_stub(meta: NodeMeta, inner: Inline, above: bool) -> Block {
     let mut attrs = Attrs::default();
     attrs.set("skriv:stub", if above { "above" } else { "below" });
     Block::Paragraph(Paragraph {
-        meta: NodeMeta::new(),
+        meta,
         heading: false,
         attrs,
         content: vec![inner],

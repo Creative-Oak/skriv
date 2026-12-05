@@ -361,7 +361,7 @@ impl Editor {
                     ..NodeMeta::new()
                 },
                 attrs: Attrs::default(),
-                blocks: vec![codec::caption_stub(Inline::Frame(inner), opts.above)],
+                blocks: vec![codec::caption_stub(NodeMeta::new(), Inline::Frame(inner), opts.above)],
             })],
         };
         let json = codec::object_json(&Inline::Frame(outer));

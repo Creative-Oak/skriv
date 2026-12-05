@@ -483,7 +483,7 @@ const BOX_REGION: usize = 1 << 30;
 /// [`Editor::sync_compatible`] refuses to merge with the old one. Without
 /// it two builds would make ops with the same (peer, counter) IDs and
 /// different content, which Loro takes for the same op.
-pub const SEED_FORMAT: u32 = 2;
+pub const SEED_FORMAT: u32 = 3;
 
 /// The peer that makes the document from a file: the same for everyone who
 /// opens the same file with a build that seeds alike, and another for any
