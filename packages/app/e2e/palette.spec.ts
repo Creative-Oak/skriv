@@ -358,7 +358,9 @@ test.describe('inline % commands', () => {
     const before = await atSign(app)
     await page.keyboard.type('%d')
     await expect(menu(page)).toBeVisible()
-    await expect(page.locator(':is(.flow, textarea.input)[role=combobox][aria-expanded=true]')).toBeVisible()
+    await expect(
+      page.locator(':is(.flow, textarea.input)[role=combobox][aria-expanded=true]'),
+    ).toBeVisible()
     await page.keyboard.type('ato')
     await expect(rows(page)).toHaveCount(1)
     await expect(rows(page).first()).toContainText('Indsæt dato')
