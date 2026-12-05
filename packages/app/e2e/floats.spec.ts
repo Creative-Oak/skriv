@@ -175,7 +175,7 @@ test.describe('the chip', () => {
 })
 
 test.describe('clipboard', () => {
-  test('text/plain has the token, text/html a real <img>', async ({ app, page }) => {
+  test('text/plain has the token, text/html a real <img>', async ({ app }) => {
     await withPicture(app)
     await app.select([BODY, 10], [BODY, 11])
     const c = await app.copy()

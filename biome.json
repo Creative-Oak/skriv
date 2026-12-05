@@ -14,7 +14,9 @@
       "!**/target",
       "!packages/app/e2e/fixtures/clipboard",
       "!fidelity/reports",
-      "!fidelity/work"
+      "!fidelity/work",
+      "!docs/spikes/*-results-data",
+      "!.impeccable"
     ]
   },
   "formatter": {
