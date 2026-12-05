@@ -62,7 +62,13 @@ const colour = (c: string | null | undefined): string | null => (c && HEX.test(c
  * screen reader reads it where the box is in the paragraph. `px` is the CSS
  * pixels per point (the geometry's scale must be the same).
  */
-export function boxEl(im: PageImage, px: number, x0 = 0, y0 = 0): HTMLElement | null {
+export function boxEl(
+  im: PageImage,
+  px: number,
+  x0 = 0,
+  y0 = 0,
+  src: string | null = null,
+): HTMLElement | null {
   const b = im.bx
   if (!b) return null
   const el = document.createElement('span')
@@ -142,6 +148,17 @@ export function boxEl(im: PageImage, px: number, x0 = 0, y0 = 0): HTMLElement | 
       )
   }
   el.append(svg)
+  // A captioned picture: the picture is the top of the frame (the foot when the caption is above).
+  if (b.pic && src) {
+    const img = document.createElement('img')
+    img.src = src
+    img.alt = im.alt || ''
+    img.draggable = false
+    const ph = Math.min(b.pic.h, im.h)
+    const top = b.pic.above ? im.h - ph : 0
+    img.style.cssText = `position:absolute;left:0;top:${(top * px).toFixed(2)}px;width:${w.toFixed(2)}px;height:${(ph * px).toFixed(2)}px`
+    el.append(img)
+  }
   for (const l of im.in ?? []) {
     for (const r of l.runs) {
       const t = document.createElement('span')

@@ -215,9 +215,10 @@ describe('enabled', () => {
     expect(get('alt-text').enabled(ctx())).toBe('Markér et billede først')
   })
 
-  it('has "Henvisning" (%ref) off until the captions come', () => {
+  it('has "Henvisning" (%ref) and "Billedtekst" (%billedtekst)', () => {
     expect(get('ref').percent).toBe('ref')
-    expect(get('ref').enabled(ctx())).toBe('Kommer med billedtekster')
+    expect(get('caption').percent).toBe('billedtekst')
+    expect(get('broken-refs').da).toBe('Find brudte henvisninger')
   })
 })
 

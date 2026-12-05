@@ -1818,7 +1818,11 @@ impl Paginator {
         let (pt, pr, pl) = (b.pad[0], b.pad[1], b.pad[3]);
         let width = (im.w - pl - pr - 2.0 * inset).max(12.0);
         let mut inner = crate::input::Inner::default();
-        let mut y = pt + inset;
+        // A captioned picture: the text starts below the picture, unless the
+        // caption is above it.
+        let mut y = pt
+            + inset
+            + b.pic.filter(|c| !c.above).map_or(0.0, |c| c.h);
         for (n, p) in paras.iter().enumerate() {
             let bx = self.para_box(p, width);
             y += bx.space_before;
@@ -2648,6 +2652,8 @@ impl Paginator {
                     fields: Vec::new(),
                     hidden: false,
                     tabs: Vec::new(),
+                    xf: Vec::new(),
+                    xm: Vec::new(),
                     map: Default::default(),
                 };
                 let lbx = self.para_box(&lp, width);

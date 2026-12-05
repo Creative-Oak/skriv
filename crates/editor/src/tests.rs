@@ -2460,6 +2460,7 @@ mod notes;
 mod pages;
 
 mod captions;
+mod xref;
 mod chip;
 mod collab;
 mod datetime;

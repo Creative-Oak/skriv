@@ -488,7 +488,7 @@ impl Editor {
 
     /// Where the picture `ord` of paragraph `pid` sits among its CRDT
     /// positions, and its frame.
-    fn picture_object(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
+    pub(crate) fn picture_object(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
         let lp = self.crdt.para(pid)?;
         // A text box has an `ord` of its own (`BOX_ORD` and its place among
         // the paragraph's text boxes), a picture its place among the pictures.
@@ -551,6 +551,27 @@ impl Editor {
         let (w, h) = (w.clamp(4.0, 5000.0), h.clamp(4.0, 5000.0));
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
         self.rewrite_picture(flat, ord, now, |f| {
+            // A captioned picture: the picture inside is scaled to the width,
+            // the caption's lines follow.
+            if let Some(inner) = f.caption_stub_mut() {
+                let len = |a: &str| {
+                    inner
+                        .attrs
+                        .get(a)
+                        .and_then(skriv_layout::from_model::length)
+                };
+                let (Some(iw), Some(ih)) = (len("svg:width"), len("svg:height")) else {
+                    return false;
+                };
+                let nh = w * ih / iw.max(1.0);
+                if (iw - w).abs() < 0.01 {
+                    return false;
+                }
+                inner.attrs.set("svg:width", cm(w));
+                inner.attrs.set("svg:height", cm(nh));
+                f.attrs.set("svg:width", cm(w));
+                return true;
+            }
             let (nw, nh) = (cm(w), cm(h));
             if f.attrs.get("svg:width") == Some(nw.as_str())
                 && f.attrs.get("svg:height") == Some(nh.as_str())
@@ -1442,7 +1463,14 @@ fn resolve_frame(f: &mut Frame, at: Option<(usize, Option<FloatEdge>)>, cx: &mut
             let composite = format!("{name}Box{:08x}", fnv(&mine.join(";")));
             let refs: Vec<(&str, &str)> =
                 all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            (composite.clone(), graphic_style(&composite, &refs))
+            // LibreOffice reads a frame as a text frame (fields and pictures
+            // inside it work) only when its style descends from "Frame";
+            // without it the box becomes a drawing shape with plain text.
+            let mut entry = graphic_style(&composite, &refs);
+            if let StyleEntry::Style(s) = &mut entry {
+                s.attrs.set("style:parent-style-name", "Frame");
+            }
+            (composite.clone(), entry)
         } else {
             (name.to_owned(), graphic_style(name, &props))
         });

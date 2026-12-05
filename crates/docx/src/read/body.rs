@@ -171,6 +171,62 @@ fn toc_levels(sdt: &Node) -> u8 {
         .map_or(3, |l| l.clamp(1, 9))
 }
 
+/// The ODF element a Word `SEQ`, `REF`, `PAGEREF` or `NOTEREF` field is:
+/// the opening tag and the closing one; what Word cached goes between them.
+/// A `SEQ` is a `text:sequence` numbered by `ooow:<name>+1`; the others point
+/// at a bookmark (`text:bookmark-ref`), as the page, as the text it holds,
+/// as the paragraph number (`\r`, `\n`, `\w`) or as above or below (`\p`).
+fn word_field(instr: &str) -> Option<(String, &'static str)> {
+    let mut words = instr.split_whitespace();
+    let kind = words.next()?.to_ascii_uppercase();
+    let target = words.next()?.trim_matches('"');
+    if target.is_empty() {
+        return None;
+    }
+    let switches: Vec<&str> = words.collect();
+    let has = |s: &str| switches.iter().any(|w| w.eq_ignore_ascii_case(s));
+    let name = dom::attr(target);
+    match kind.as_str() {
+        "SEQ" => {
+            let fmt = switches
+                .iter()
+                .position(|w| *w == "\\*")
+                .and_then(|i| switches.get(i + 1))
+                .map_or("1", |f| match *f {
+                    "ROMAN" => "I",
+                    "roman" => "i",
+                    "ALPHABETIC" => "A",
+                    "alphabetic" => "a",
+                    _ => "1",
+                });
+            Some((
+                format!(
+                    "<text:sequence text:name=\"{name}\" text:formula=\"ooow:{name}+1\" style:num-format=\"{fmt}\">"
+                ),
+                "</text:sequence>",
+            ))
+        }
+        "REF" | "PAGEREF" | "NOTEREF" => {
+            let format = if kind == "PAGEREF" {
+                "page"
+            } else if has("\\p") {
+                "direction"
+            } else if has("\\r") || has("\\n") || has("\\w") {
+                "number"
+            } else {
+                "text"
+            };
+            Some((
+                format!(
+                    "<text:bookmark-ref text:reference-format=\"{format}\" text:ref-name=\"{name}\">"
+                ),
+                "</text:bookmark-ref>",
+            ))
+        }
+        _ => None,
+    }
+}
+
 fn instr_kind(instr: &str) -> &str {
     instr.split_whitespace().next().unwrap_or("")
 }
@@ -543,6 +599,16 @@ impl Ctx {
                             self.items(st, c, items, base);
                             items.push(Item::Raw("</text:a>".into()));
                         }
+                        "SEQ" | "REF" | "PAGEREF" | "NOTEREF" => {
+                            match word_field(&instr) {
+                                Some((open, close)) => {
+                                    items.push(Item::Raw(open));
+                                    self.items(st, c, items, base);
+                                    items.push(Item::Raw(close.into()));
+                                }
+                                None => self.items(st, c, items, base),
+                            }
+                        }
                         _ => self.items(st, c, items, base),
                     }
                 }
@@ -853,6 +919,7 @@ impl Ctx {
                         }),
                         Some("separate") => {
                             let mut open: Option<String> = None;
+                            let mut raw_open: Option<String> = None;
                             if let Some(f) = st.flds.last_mut() {
                                 f.in_result = true;
                                 match instr_kind(&f.instr) {
@@ -868,8 +935,18 @@ impl Ctx {
                                         open = Some(hyperlink_target(&f.instr));
                                         f.closer = Some("</text:a>");
                                     }
+                                    "SEQ" | "REF" | "PAGEREF" | "NOTEREF" => {
+                                        if let Some((o, cl)) = word_field(&f.instr) {
+                                            raw_open = Some(o);
+                                            f.closer = Some(cl);
+                                        }
+                                    }
                                     _ => {}
                                 }
+                            }
+                            if let Some(o) = raw_open {
+                                flush!();
+                                items.push(Item::Raw(o));
                             }
                             if let Some(h) = open {
                                 flush!();

@@ -797,10 +797,44 @@ fn stripped_frame_json(f: &Frame) -> String {
     let mut s = f.clone();
     for c in &mut s.children {
         if let FrameChild::TextBox(tb) = c {
+            // A caption's picture stays in the frame, in a stub paragraph;
+            // the caption's text goes into the store.
+            let stub = tb.blocks.iter().find_map(|b| {
+                let Block::Paragraph(p) = b else { return None };
+                let i = Frame::caption_slot(p)?;
+                let above = i != 0;
+                Some((p.content[i].clone(), above, p.meta.clone()))
+            });
             tb.blocks.clear();
+            if let Some((inner, above, meta)) = stub {
+                tb.blocks.push(caption_stub(meta, inner, above));
+            }
         }
     }
     to_json(&Inline::Frame(s))
+}
+
+/// The stub paragraph that keeps a caption's picture in the frame while the
+/// caption's text is in the store. `meta` is the paragraph's own when there
+/// is one: the stub is part of the seed, so its ID must not be random.
+pub fn caption_stub(meta: NodeMeta, inner: Inline, above: bool) -> Block {
+    let mut attrs = Attrs::default();
+    attrs.set("skriv:stub", if above { "above" } else { "below" });
+    Block::Paragraph(Paragraph {
+        meta,
+        heading: false,
+        attrs,
+        content: vec![inner],
+    })
+}
+
+/// `p` without its caption picture (the picture rides in the frame's stub).
+fn without_caption_picture(p: &Paragraph) -> Paragraph {
+    let mut q = p.clone();
+    if let Some(i) = Frame::caption_slot(p) {
+        q.content.remove(i);
+    }
+    q
 }
 
 /// Turn a model document into the logical document a CRDT stores.
@@ -1017,7 +1051,7 @@ impl Importer<'_> {
         for b in &tb.blocks {
             if let Block::Paragraph(p) = b {
                 ids.push(p.meta.id.0.clone());
-                kids.push(LNode::Para(self.para(p)));
+                kids.push(LNode::Para(self.para(&without_caption_picture(p))));
             }
         }
         self.note_conts.push(LNode::Container {
@@ -1891,7 +1925,25 @@ impl Exporter<'_> {
                 }
                 for c in &mut f.children {
                     if let FrameChild::TextBox(tb) = c {
+                        // A caption's picture goes back where it stood.
+                        let stub = match tb.blocks.as_slice() {
+                            [Block::Paragraph(p)] if p.attrs.get("skriv:stub").is_some() => p
+                                .content
+                                .first()
+                                .cloned()
+                                .map(|i| (i, p.attrs.get("skriv:stub") == Some("above"))),
+                            _ => None,
+                        };
                         tb.blocks = blocks.clone();
+                        if let (Some((inner, above)), Some(Block::Paragraph(p))) =
+                            (stub, tb.blocks.first_mut())
+                        {
+                            if above {
+                                p.content.push(inner);
+                            } else {
+                                p.content.insert(0, inner);
+                            }
+                        }
                     }
                 }
                 Inline::Frame(f)

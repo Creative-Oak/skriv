@@ -20,7 +20,13 @@ export interface PictureChoice {
 }
 
 /** What else the menu does with a picture: trim it and turn it. */
-export type PictureAction = 'crop' | 'reset-crop' | 'rotate-left' | 'rotate-right' | 'rotation'
+export type PictureAction =
+  | 'crop'
+  | 'reset-crop'
+  | 'rotate-left'
+  | 'rotate-right'
+  | 'rotation'
+  | 'caption'
 
 export const ACTIONS: { label: string; action: PictureAction }[] = [
   { label: 'Beskær', action: 'crop' },
@@ -28,6 +34,7 @@ export const ACTIONS: { label: string; action: PictureAction }[] = [
   { label: 'Rotér 90° til venstre', action: 'rotate-left' },
   { label: 'Rotér 90° til højre', action: 'rotate-right' },
   { label: 'Rotation…', action: 'rotation' },
+  { label: 'Billedtekst…', action: 'caption' },
 ]
 
 /** What the menu needs to know of the picture to switch entries off. */
@@ -39,6 +46,8 @@ export interface PictureState {
   turned: boolean
   /** A text box: no crop or turning (its text is not a picture). */
   box?: boolean
+  /** It has a caption ("Billedtekst…" has nothing to do). */
+  captioned?: boolean
 }
 
 /** What the menu offers, in order. */
@@ -162,23 +171,27 @@ export class PictureBar {
   openMenu(x: number, y: number, current: PictureState): void {
     this.current = current
     const at = choiceOf(current.placement)
-    const actions = (current.box ? [] : ACTIONS).map((a) => {
-      const b = document.createElement('button')
-      b.type = 'button'
-      b.setAttribute('role', 'menuitem')
-      b.textContent = a.label
-      const off =
-        (a.action === 'crop' && current.turned) || (a.action === 'reset-crop' && !current.cropped)
-      if (off) {
-        b.disabled = true
-        b.setAttribute('aria-disabled', 'true')
-      }
-      b.addEventListener('click', () => {
-        this.closeMenu(true)
-        this.act(a.action)
-      })
-      return b
-    })
+    const actions = (current.box ? ACTIONS.filter((a) => a.action === 'caption') : ACTIONS).map(
+      (a) => {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.setAttribute('role', 'menuitem')
+        b.textContent = a.label
+        const off =
+          (a.action === 'crop' && current.turned) ||
+          (a.action === 'reset-crop' && !current.cropped) ||
+          (a.action === 'caption' && current.captioned)
+        if (off) {
+          b.disabled = true
+          b.setAttribute('aria-disabled', 'true')
+        }
+        b.addEventListener('click', () => {
+          this.closeMenu(true)
+          this.act(a.action)
+        })
+        return b
+      },
+    )
     const rule = document.createElement('div')
     rule.setAttribute('role', 'separator')
     this.menu.replaceChildren(

@@ -76,6 +76,12 @@ pub struct PasteRun {
     /// picture goes with it: its frame and its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pic: Option<PastePic>,
+    /// A reference field (`text:sequence-ref` and its kin): its object JSON.
+    /// `text` is what it showed. Pasted into a document that holds its
+    /// target it is a reference again; anywhere else it is that text. The
+    /// plain-text flavour has `%ref{text}` in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref: Option<String>,
 }
 
 /// A picture on the clipboard: its frame as the document holds it (the
@@ -221,6 +227,7 @@ fn paste_run(r: &Run, known: &[String]) -> PasteRun {
     let g = |attr: &str| r.marks.get(&format!("{TEXT_PROPS}{attr}"));
     PasteRun {
         pic: None,
+        xref: None,
         text: clean(&r.text),
         b: g("fo:font-weight")
             .is_some_and(|v| v == "bold" || v.parse::<u32>().is_ok_and(|n| n >= 600)),
@@ -282,6 +289,28 @@ fn slice(p: &Para, s: usize, e: usize, known: &[String]) -> Vec<PasteRun> {
                     label: crate::pictures::picture_label(&f),
                     ..PastePic::default()
                 }),
+                ..PasteRun::default()
+            });
+            continue;
+        }
+        // A reference travels as itself, with what it showed.
+        if r.text.starts_with(skriv_crdt::logical::OBJ)
+            && lo == at - n
+            && let Some(j) = r.marks.get("obj")
+            && let Some(skriv_model::Inline::Field(f)) = skriv_crdt::codec::parse_object(j)
+            && f.kind == skriv_model::FieldKind::Reference
+        {
+            let shown: String = f
+                .display
+                .iter()
+                .filter_map(|i| match i {
+                    skriv_model::Inline::Text(t) => Some(t.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            out.push(PasteRun {
+                text: shown,
+                xref: Some(j.clone()),
                 ..PasteRun::default()
             });
             continue;
@@ -355,6 +384,21 @@ impl Editor {
         let e = map.to_pos(hi, false, Snap::After).max(s);
         let mut runs = slice(&lp, s, e, known);
         self.fill_pictures(&mut runs);
+        // A reference's cached text may be stale: what the layout shows now.
+        if runs.iter().any(|r| r.xref.is_some())
+            && let Some(p) = self.input.all_paras().get(f)
+        {
+            let mut shown = p
+                .xf
+                .iter()
+                .filter(|x| matches!(x.kind, skriv_layout::input::XKind::Ref { .. }) && x.at >= lo && x.at < hi.max(lo + 1))
+                .map(|x| p.text.chars().skip(x.at).take(x.len).collect::<String>());
+            for r in runs.iter_mut().filter(|r| r.xref.is_some()) {
+                if let Some(t) = shown.next() {
+                    r.text = t;
+                }
+            }
+        }
         let mut block = self.block_of_para(&lp, runs);
         // Only a paragraph taken whole brings its style and list with it.
         if lo == 0 && hi >= self.para_len(f) {
@@ -805,6 +849,12 @@ impl Editor {
                 }
                 continue;
             }
+            if let Some(j) = self.live_xref(r)
+                && self.put_picture_anchor(pid, at, &j)
+            {
+                at += 1;
+                continue;
+            }
             let text = clean(&r.text);
             let want = run_marks(r);
             for (i, piece) in text.split('\t').enumerate() {
@@ -911,6 +961,12 @@ impl Editor {
                         return vec![Run {
                             text: skriv_crdt::logical::OBJ.to_string(),
                             marks: BTreeMap::from([("obj".to_owned(), pic.frame.clone())]),
+                        }];
+                    }
+                    if let Some(j) = self.live_xref(r) {
+                        return vec![Run {
+                            text: skriv_crdt::logical::OBJ.to_string(),
+                            marks: BTreeMap::from([("obj".to_owned(), j.clone())]),
                         }];
                     }
                     let marks = run_marks(r);
@@ -1357,6 +1413,18 @@ impl Editor {
 
     /// Put a picture's anchor character (with the frame `json`) into
     /// paragraph `pid` at CRDT position `at`.
+    /// The object JSON of a pasted reference whose target this document
+    /// holds; a reference to anything else is pasted as its text.
+    fn live_xref(&self, r: &PasteRun) -> Option<String> {
+        let j = r.xref.as_ref()?;
+        let skriv_model::Inline::Field(f) = skriv_crdt::codec::parse_object(j)? else {
+            return None;
+        };
+        let what = crate::captions::xwhat_of(&f)?;
+        let name = f.attrs.get("text:ref-name")?;
+        self.xref_exists(what, name).then(|| j.clone())
+    }
+
     fn put_picture_anchor(&mut self, pid: &str, at: usize, json: &str) -> bool {
         if !self
             .crdt

@@ -61,7 +61,7 @@ export function dispose(scope: Scope): void {
 }
 
 function imageEl(doc: Doc, im: PageImage): HTMLElement | null {
-  if (im.bx) return boxEl(im, PX_100)
+  if (im.bx) return boxEl(im, PX_100, 0, 0, im.bx.pic ? doc.imageUrl(im.href) : null)
   const src = doc.imageUrl(im.href)
   if (!src) return null
   const el = document.createElement('img')

@@ -359,6 +359,7 @@ No pushing or GitHub repo creation unless asked.
   anchor (first in document order wins). `[hb]` stands above the page's
   footnotes. A LibreOffice "Insert Caption" picture is drawn (its caption text
   not yet) and saved as it was. `docs/phase1/m11-frames.md`.
+- 2026-12-05: Numbered captions and cross-references (M13). Indsæt › Billedtekst… on a picture, text box or table gives "Figur N: text" / "Tabel N: text" as a `text:sequence` field renumbered by document order (a caption frame is the LibreOffice form: picture and caption in one text frame, `[ht]`/`[hb]` as one unit); Indsæt › Henvisning… (`%ref`) points at figures, tables, headings and notes, shown as "Figur 3", the number, "side 4", ovenfor/nedenfor or the heading text, re-resolved in layout, "Fejl: henvisning ikke fundet" when the target is gone ("Find brudte henvisninger"), Ctrl/Cmd+click jumps. ODT `text:sequence-ref`/`bookmark-ref`/`note-ref` and DOCX `SEQ`/`REF`/`PAGEREF`/`NOTEREF` with `_Ref` bookmarks read and written; `%ref{Figur 3}` on the clipboard. `docs/phase1/m13-captions.md`.
 - 2026-12-04: Command palette and `%` commands (M12). One command registry
   behind every menu, toolbar button and the picture bar; Ctrl/Cmd+/ opens a
   palette (fuzzy over Danish and English names, parameters by keyboard,

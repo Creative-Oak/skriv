@@ -137,6 +137,52 @@ impl Area {
     }
 }
 
+/// A field whose text the document works out: a caption's number
+/// (`text:sequence`) or a cross-reference.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct XField {
+    /// Where its text is in the paragraph's text, in characters.
+    pub at: usize,
+    pub len: usize,
+    pub kind: XKind,
+    /// The text the file cached.
+    #[serde(default)]
+    pub cached: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum XKind {
+    /// `text:sequence`: the `n`th of its `name`; `num_format` is
+    /// `style:num-format`; `set` is a value the formula sets (`ooow:Name=5`).
+    Seq {
+        name: String,
+        ref_name: String,
+        num_format: String,
+        set: Option<i64>,
+    },
+    /// A reference to a sequence, bookmark or note, shown as `format`.
+    Ref {
+        what: XWhat,
+        target: String,
+        format: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum XWhat {
+    Seq,
+    Bookmark,
+    Note,
+}
+
+/// A bookmark: a point (`end == at`) or a range of the paragraph's text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct XMark {
+    pub name: String,
+    pub at: usize,
+    pub end: usize,
+}
+
 /// A field in a header or footer whose text depends on the page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageField {
@@ -240,6 +286,14 @@ pub struct Para {
     /// has a space there.
     #[serde(default)]
     pub tabs: Vec<usize>,
+    /// Derived fields in the text (caption numbers, cross-references), left
+    /// to right: their text is worked out for the whole document by
+    /// [`crate::xref`], not stored.
+    #[serde(default)]
+    pub xf: Vec<XField>,
+    /// Bookmarks in the text (the targets of references), by character offset.
+    #[serde(default)]
+    pub xm: Vec<XMark>,
     /// How the text lines up with the paragraph's positions in the
     /// document store (see [`ParaMap`]). Not part of the layout.
     #[serde(skip)]
@@ -550,6 +604,19 @@ pub struct Boxed {
     /// [`Doc::box_paras`]).
     #[serde(default)]
     pub live: bool,
+    /// A captioned picture: the picture is part of the frame, `h` points high
+    /// (`Img::href` is its part), at the top with the text below it, or at the
+    /// foot with the text above it.
+    #[serde(default)]
+    pub pic: Option<CapPic>,
+}
+
+/// The picture of a captioned frame (see [`Boxed::pic`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CapPic {
+    pub h: f32,
+    /// The caption's text is above the picture.
+    pub above: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

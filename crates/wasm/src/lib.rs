@@ -1405,6 +1405,119 @@ impl Session {
         self.edit(|e| e.rotate_picture_by(flat, ord, delta, now))
     }
 
+    /// What `Billedtekst…` offers for picture or box `ord` of paragraph `flat`
+    /// (a negative `ord` means the table the paragraph is in): `{label,
+    /// above}`, or `null` when it has a caption already or cannot have one.
+    pub fn caption_defaults(&self, flat: usize, ord: i32) -> String {
+        let o = usize::try_from(ord).ok();
+        match self.ed.as_ref().and_then(|e| e.caption_defaults(flat, o)) {
+            Some(c) => json(&serde_json::json!({ "label": c.label, "above": c.above })),
+            None => "null".into(),
+        }
+    }
+
+    /// Give picture or box `ord` of paragraph `flat` (a negative `ord`: the
+    /// table the paragraph is in) a numbered caption (one undo step).
+    pub fn add_caption(
+        &mut self,
+        flat: usize,
+        ord: i32,
+        label: &str,
+        above: bool,
+        text: &str,
+        now: f64,
+    ) -> String {
+        let o = usize::try_from(ord).ok();
+        let opts = skriv_editor::CaptionOptions {
+            label: label.to_owned(),
+            above,
+            text: text.to_owned(),
+        };
+        self.edit(|e| e.add_caption(flat, o, &opts, now))
+    }
+
+    /// What a reference can point at, in document order, for the picker:
+    /// `[{key, group, label, number, text, level}]`, `group` one of
+    /// `figures`, `tables`, `headings`, `notes`.
+    pub fn xref_targets(&self) -> String {
+        let Some(e) = self.ed.as_ref() else {
+            return "[]".into();
+        };
+        let v: Vec<_> = e
+            .xref_targets()
+            .iter()
+            .filter(|t| !matches!(t.kind, skriv_layout::xref::TKind::Bookmark))
+            .map(|t| {
+                serde_json::json!({
+                    "key": t.key,
+                    "group": skriv_editor::Editor::xref_group(t),
+                    "label": t.label,
+                    "number": t.number,
+                    "text": t.text,
+                    "level": t.level,
+                })
+            })
+            .collect();
+        json(&v)
+    }
+
+    /// Put a reference to target `key` at the caret place, shown as `format`
+    /// (`category-and-value`, `value`, `page`, `direction`, `text`,
+    /// `number`); `with_word` puts "side " before a page number (one undo
+    /// step).
+    pub fn insert_reference(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        key: &str,
+        format: &str,
+        with_word: bool,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.insert_reference((flat, offset), key, format, with_word, now))
+    }
+
+    /// The references whose target is gone: `[[flat, offset, text]]`.
+    pub fn broken_references(&self) -> String {
+        match self.ed.as_ref() {
+            Some(e) => json(&e.broken_references()),
+            None => "[]".into(),
+        }
+    }
+
+    /// The reference at `(flat, offset)`: `null` when there is none,
+    /// `"broken"` when its target is gone, else `[flat, offset]` of the
+    /// target.
+    pub fn reference_target(&self, flat: usize, offset: usize) -> String {
+        match self.ed.as_ref().and_then(|e| e.reference_target(flat, offset)) {
+            None => "null".into(),
+            Some(None) => "\"broken\"".into(),
+            Some(Some(p)) => json(&[p.0, p.1]),
+        }
+    }
+
+    /// The clipboard token (`%ref{Figur 3}`) of the reference at
+    /// `(flat, offset)`, or empty.
+    pub fn reference_token(&self, flat: usize, offset: usize) -> String {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.reference_token(flat, offset))
+            .unwrap_or_default()
+    }
+
+    /// Paste of a `%ref{label}` token: a reference again if one target has
+    /// that label (one undo step), else `null` and the caller pastes text.
+    pub fn paste_reference_token(&mut self, flat: usize, offset: usize, label: &str, now: f64) -> String {
+        match self
+            .ed
+            .as_mut()
+            .and_then(|e| e.paste_reference_token((flat, offset), label, now))
+        {
+            Some(o) => json(&o),
+            None => "null".into(),
+        }
+    }
+
     /// How far a picture is turned (degrees clockwise) and what is cut off it
     /// (top, right, bottom, left, fractions): `[deg, t, r, b, l]`.
     pub fn picture_look(&self, flat: usize, ord: usize) -> Vec<f32> {
@@ -1806,6 +1919,11 @@ fn image_json(
             "f": b.fill, "s": b.stroke, "w": b.stroke_w, "pad": b.pad,
             "l": b.live,
         });
+        // A captioned picture: the picture is part of the frame, `h` points
+        // high, at the top (the text below it) or at the foot.
+        if let Some(c) = &b.pic {
+            v["bx"]["pic"] = serde_json::json!({ "h": c.h, "above": c.above });
+        }
         if let Some(inner) = &i.look.inner {
             v["in"] = serde_json::Value::Array(lines_json(&inner.lines, &inner.texts));
         }
