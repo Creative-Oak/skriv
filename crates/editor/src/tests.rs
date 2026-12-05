@@ -1927,13 +1927,9 @@ fn random_structural_edits_match_a_fresh_derivation_on_the_corpus() {
 
 #[test]
 fn random_structural_edits_match_a_fresh_derivation_on_a_long_document() {
-    // The 100-page letter is a build asset (packages/app/public/samples/large/).
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/app/public/samples/large/letter-100.odt");
-    let Ok(bytes) = std::fs::read(path) else {
-        eprintln!("no letter-100.odt: skipped");
-        return;
-    };
+    // The 100-page letter is generated (`longdoc`, as `examples/gen_letter.rs`
+    // makes the app's sample), not committed.
+    let bytes = longdoc::letter(&letter(), 100, longdoc::Shape::default());
     let (done, (pieces, whole)) = random_edits("letter-100", &bytes, 0x5eed, 40);
     eprintln!("letter-100: {done} edits; {pieces} in pieces, {whole} whole");
     assert!(pieces > 10);

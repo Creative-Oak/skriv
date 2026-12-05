@@ -90,11 +90,21 @@ impl Editor {
     /// nothing new. Changes that wait for others not yet seen are held by
     /// Loro and come in with them.
     pub fn sync_import(&mut self, bytes: &[u8]) -> Result<Outcome, String> {
+        self.sync_import_batch(&[bytes.to_vec()])
+    }
+
+    /// [`Editor::sync_import`] for several updates that arrived together
+    /// (a browser frame's worth): they go in as one, and what changed is
+    /// derived and laid out once.
+    pub fn sync_import_batch(&mut self, updates: &[Vec<u8>]) -> Result<Outcome, String> {
         // A typing burst in progress ends here: a step must hold only my
         // own edits (its versions are what a persisted undo goes back to).
         self.end_group();
         let caret_cursor = self.cursor_of(self.caret);
-        let got = self.crdt.import_update(bytes)?;
+        let got = match updates {
+            [one] => self.crdt.import_update(one)?,
+            many => self.crdt.import_batch(many)?,
+        };
         if !got.changed {
             return Ok(Outcome {
                 ok: true,
@@ -103,19 +113,19 @@ impl Editor {
                 ..Outcome::default()
             });
         }
-        let hint = self.sync();
+        let (hint, structural) = self.sync_with_kind();
         let caret = caret_cursor
             .and_then(|c| self.cursor_pos(&c))
             .unwrap_or(self.caret);
         // The document now differs from the file, so it counts as edited
         // (`finish` says so), whoever made the change.
-        Ok(self.finish(hint, true, caret))
+        Ok(self.finish(hint, structural, caret))
     }
 
     /// A stable cursor for a caret position: it follows the text when
     /// others edit around it.
     pub fn cursor_of(&self, at: Pos) -> Option<Vec<u8>> {
-        let (pid, map) = self.input.all_paras().get(at.0).map(|p| (&p.id, &p.map))?;
+        let (pid, map) = self.input.para_at_flat(at.0).map(|p| (&p.id, &p.map))?;
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         self.crdt.cursor_for(pid, pos)
     }

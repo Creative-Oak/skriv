@@ -147,6 +147,49 @@ frame limit and Redis `proto-max-bulk-len` (512 MB by default) before raising
 the picture limit, and count the pictures in a room when sizing it. Bytes are
 never taken out of the map, so a room only grows with the pictures put into it.
 
+### What a remote edit costs
+
+Measured with `cargo run --release -p skriv-editor --example collab -- <odt>`
+(median ms, native). The 121-page letter is made by
+`cargo run --release -p skriv-editor --example gen_letter` (what
+`packages/app/scripts/assets.mjs` runs when `large/letter-100.odt` is missing;
+the file is not committed, the tests build the same document with
+`skriv_editor::longdoc`).
+
+| 121 pages | before | after |
+|---|---|---|
+| remote character | 6.24 | 0.66 |
+| remote Enter | 7.10 | 7.10 |
+| remote pasted two lines | 7.70 | 6.93 |
+| catch-up on 200 edits | 11.81 | 4.68 |
+| same character typed locally | 0.78 | 0.57 |
+
+One flow of 101 pages (the shape that made 90 ms): remote character 90.5 to
+about 1 ms. 330 pages: 22.3 to 1.3 ms (local 1.2).
+
+Where the time went: the import itself is small. A remote text edit was mapped
+to "some blocks changed" and the whole flow was re-read (`reindex_roots`,
+`para()` read the paragraph through a list of all of them, `locate` looped over
+paragraphs), then the paginator re-ran to the end of the document and the
+outcome was marked structural, so the view rebuilt its structure.
+Now Loro's text events (positions in a flow) are mapped to the paragraphs they
+touch (`Touched::text`), only those are derived again with the local
+`rederive` path, pagination stops at the first page that matches and later
+pages are renumbered in place, and the outcome is not structural, so the view
+only redraws dirty pages. A remote edit that adds or removes a paragraph marker,
+or an embed, still takes the structural path (Enter and paste above); it costs
+what a local Enter costs.
+
+`collab.ts` takes the updates that arrive in one animation frame together
+(`Replica.applyAll`, `Session.sync_import_batch`), so a burst is one import and
+one redraw. `skriv:remote:core` and `skriv:remote:view` performance measures
+time the two halves in the browser.
+
+The regression tests count work, not time
+(`a_remote_character_does_the_work_of_a_local_one_on_a_long_document`,
+`a_remote_catch_up_derives_only_the_paragraphs_it_touched`,
+`remote_structural_edits_on_one_long_flow_converge`).
+
 ### Undo
 
 Undo is **local**: Loro's `UndoManager` only undoes the ops of the peer it was

@@ -6,13 +6,12 @@
 //! since a version, importing a remote update, local updates as they are
 //! committed, stable cursors for carets, and going back to a version.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use loro::cursor::{Cursor, Side};
-use loro::{ContainerTrait, ExportMode, Frontiers, Subscription, TreeID, VersionVector};
+use loro::{ExportMode, Frontiers, Subscription, VersionVector};
 
-use super::{LoroFlowDocument, get_text};
+use super::LoroFlowDocument;
 use crate::CrdtDoc;
 
 /// What importing a remote update did.
@@ -87,6 +86,19 @@ impl LoroFlowDocument {
         })
     }
 
+    /// [`LoroFlowDocument::import_update`] for several updates at once:
+    /// Loro applies them together, so the events (and so what is derived
+    /// again) come as one batch.
+    pub fn import_batch(&mut self, updates: &[Vec<u8>]) -> Result<Imported, String> {
+        self.doc.commit();
+        let before = self.doc.oplog_vv();
+        let status = self.doc.import_batch(updates).map_err(|e| e.to_string())?;
+        Ok(Imported {
+            changed: self.doc.oplog_vv() != before,
+            pending: status.pending.is_some(),
+        })
+    }
+
     /// Record every local commit's update into `log`, until the returned
     /// subscription is dropped.
     pub fn record_local(&self, log: LocalLog) -> Subscription {
@@ -146,34 +158,11 @@ impl LoroFlowDocument {
         let c = Cursor::decode(bytes).ok()?;
         let q = self.doc.get_cursor_pos(&c).ok()?;
         let at = q.current.pos;
-        let container = c.container.clone();
         // The paragraph whose marker is the last before `at`, in the flow
         // that text is.
-        let mut best: Option<(usize, String)> = None;
-        let paras: Vec<(String, TreeID, Cursor)> = self
-            .paras
-            .borrow()
-            .iter()
-            .map(|(pid, (flow, cur, _))| (pid.clone(), *flow, cur.clone()))
-            .collect();
-        let mut flows: HashMap<TreeID, bool> = HashMap::new();
-        for (pid, flow, cur) in paras {
-            let is = *flows.entry(flow).or_insert_with(|| {
-                self.alive(flow)
-                    && get_text(&self.meta(flow), "t").is_some_and(|t| t.id() == container)
-            });
-            if !is {
-                continue;
-            }
-            let Ok(p) = self.doc.get_cursor_pos(&cur) else {
-                continue;
-            };
-            let m = p.current.pos;
-            if m < at && best.as_ref().is_none_or(|(b, _)| m > *b) {
-                best = Some((m, pid));
-            }
-        }
-        let (m, pid) = best?;
+        let t = self.doc.get_text(c.container.clone());
+        let m = super::marker_before(&t, at.min(t.len_unicode()))?;
+        let pid = super::marker_pid(&t, m)?;
         let (_, _, m2, len) = self.extent(&pid)?;
         if m2 != m {
             return None;

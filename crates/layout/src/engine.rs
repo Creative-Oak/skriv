@@ -1734,14 +1734,16 @@ impl Paginator {
         let after = first + removed;
         // The blocks after the splice keep their placement, renumbered.
         let from = after.min(self.placed.len());
-        for lines in &mut self.placed[from..] {
-            for (_, l) in lines {
-                l.para = (l.para as isize + flat_delta) as usize;
+        if flat_delta != 0 {
+            for lines in &mut self.placed[from..] {
+                for (_, l) in lines {
+                    l.para = (l.para as isize + flat_delta) as usize;
+                }
             }
-        }
-        for imgs in &mut self.placed_img[from..] {
-            for (_, i) in imgs {
-                i.para = (i.para as isize + flat_delta) as usize;
+            for imgs in &mut self.placed_img[from..] {
+                for (_, i) in imgs {
+                    i.para = (i.para as isize + flat_delta) as usize;
+                }
             }
         }
         self.starts
@@ -1761,9 +1763,32 @@ impl Paginator {
         }
         let state = if b < first { self.starts[b] } else { state };
         let last_new = (first + inserted).saturating_sub(1);
-        self.paginate_from(doc, b, state, Some(last_new));
-        // Pages after the splice hold renumbered lines: rebuild to the end.
-        self.rebuild_pages(doc, state.page, None);
+        let stop = self.paginate_from(doc, b, state, Some(last_new));
+        // The notes' paragraphs are numbered after the body's: a splice that
+        // added or took out note paragraphs renumbers the notes on every
+        // page after it, though the body is not renumbered.
+        let notes_moved = doc.note_flats() != self.note_flats;
+        if !notes_moved && stop < doc.blocks.len() {
+            // The blocks from `stop` on landed where they were: the pages
+            // after the one `stop` starts on are as they were, but for the
+            // paragraph numbers on them if the splice moved those.
+            let last = self.starts[stop].page;
+            self.rebuild_pages(doc, state.page, Some(last));
+            if flat_delta != 0 {
+                let after = doc
+                    .block_starts()
+                    .get(first + inserted)
+                    .copied()
+                    .unwrap_or_else(|| doc.body_len());
+                let from = (after as isize - flat_delta) as usize;
+                for page in self.pages.pages.iter_mut().skip(last + 1) {
+                    renumber_page(page, from, flat_delta);
+                }
+            }
+        } else {
+            // Pages after the splice hold renumbered lines: rebuild to the end.
+            self.rebuild_pages(doc, state.page, None);
+        }
         // The notes' paragraphs are numbered after the body's: those on the
         // pages before the splice (cited before it) moved with the body's
         // end.
@@ -1959,6 +1984,30 @@ impl Paginator {
         }
         self.stats.pages_rebuilt += last + 1 - first;
         self.rebuilt = first..last + 1;
+    }
+}
+
+/// Renumber the paragraphs on a page that was not laid out again: those
+/// numbered `from` or more (before the splice, in the old numbering; the
+/// notes' paragraphs come after the body's) move by `delta`. The numbers
+/// that are no flat index (furniture, text boxes) stay.
+fn renumber_page(page: &mut Page, from: usize, delta: isize) {
+    let moved = |p: &mut usize| {
+        if *p >= from && *p < usize::MAX / 4 {
+            *p = (*p as isize + delta) as usize;
+        }
+    };
+    for l in &mut page.lines {
+        moved(&mut l.para);
+    }
+    for i in &mut page.images {
+        moved(&mut i.para);
+    }
+    for l in &mut page.notes.lines {
+        moved(&mut l.para);
+    }
+    for l in &mut page.repeated.lines {
+        moved(&mut l.para);
     }
 }
 

@@ -635,3 +635,141 @@ fn a_snapshot_keeps_a_remote_picture() {
     let plain = open(&bytes).snapshot().len();
     assert!(snap.len() < plain + PNG.len() * 2 + 4096, "{} vs {}", snap.len(), plain);
 }
+
+// ---------------------------------------------------------------- the cost
+
+/// What a remote edit made the layout do: paragraphs laid out, blocks
+/// paginated and pages rebuilt, from the engine's counters.
+fn work(ed: &Editor) -> (usize, usize, usize) {
+    let s = &ed.engine.stats;
+    (s.paras_laid_out, s.blocks_paginated, s.pages_rebuilt)
+}
+
+fn long_pair(copies: usize, shape: longdoc::Shape) -> (Editor, Editor) {
+    let bytes = longdoc::letter(&letter(), copies, shape);
+    let (mut a, mut b) = (open(&bytes), open(&bytes));
+    a.sync_start();
+    b.sync_start();
+    (a, b)
+}
+
+/// A remote edit inside a paragraph costs the work of a local one: one
+/// paragraph read and laid out, the pagination stopping on the page where
+/// it came back to what it was, however long the document is. Counts, not
+/// time. (On a 120-page document the same edit took 178 ms when every
+/// remote edit read its whole flow again and laid out every page after it.)
+#[test]
+fn a_remote_character_does_the_work_of_a_local_one_on_a_long_document() {
+    for (name, shape) in [
+        ("sections", longdoc::Shape::default()),
+        (
+            "one flow",
+            longdoc::Shape {
+                text_only: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let mut worked = Vec::new();
+        for copies in [20, 80] {
+            let (mut a, mut b) = long_pair(copies, shape);
+            let n = a.input().paras().len();
+            let mid = (n / 2..n)
+                .find(|f| a.para_len(*f) > 30 && a.place(*f).is_none())
+                .unwrap();
+            let pages = a.pages().pages.len();
+            // Typed locally, for what an edit costs.
+            let l0 = work(&a);
+            assert!(a.insert((mid, 1), "q", 0.0).ok);
+            let l1 = work(&a);
+            let local = (l1.0 - l0.0, l1.1 - l0.1, l1.2 - l0.2);
+            // The same typed by the other peer.
+            assert!(b.insert((mid, 2), "x", 5000.0).ok);
+            let (pieces, whole) = a.derivations();
+            let mut done = 0;
+            for u in b.sync_take() {
+                let w0 = work(&a);
+                let o = a.sync_import(&u).unwrap();
+                let w1 = work(&a);
+                let remote = (w1.0 - w0.0, w1.1 - w0.1, w1.2 - w0.2);
+                assert!(o.ok);
+                assert!(!o.structural, "{name}: a typed character is not structural");
+                assert!(o.dirty.len() <= 2, "{name}: {:?}", o.dirty);
+                assert_eq!(o.pages, pages);
+                // One paragraph read and laid out; blocks paginated and pages
+                // rebuilt as a local edit's, never the rest of the document.
+                assert!(
+                    remote.0 <= local.0.max(1) + 1,
+                    "{name}: {remote:?} vs local {local:?}"
+                );
+                assert!(remote.1 <= 40, "{name}: {remote:?} on {copies} copies");
+                assert!(remote.2 <= 2, "{name}: {remote:?} on {copies} copies");
+                worked.push(remote);
+                done += 1;
+            }
+            assert!(done > 0);
+            // Derived in pieces, not the whole document again.
+            let (p2, w2) = a.derivations();
+            assert_eq!((p2 - pieces, w2 - whole), (1, 0), "{name}");
+            // And what was derived is what a fresh derivation gives.
+            a.check_derived().unwrap();
+            assert!(texts(&a)[mid].contains('x'));
+        }
+        // The cost does not grow with the document: four times the copies,
+        // the same paragraphs laid out and blocks paginated.
+        assert_eq!(worked[0].0, worked[1].0, "{name}: {worked:?}");
+        assert!(worked[1].1 <= worked[0].1 + 2, "{name}: {worked:?}");
+    }
+}
+
+/// Several edits arriving as one update (a catch-up), in several paragraphs
+/// of one flow: only those paragraphs are derived again.
+#[test]
+fn a_remote_catch_up_derives_only_the_paragraphs_it_touched() {
+    let shape = longdoc::Shape {
+        text_only: true,
+        ..Default::default()
+    };
+    let (mut a, mut b) = long_pair(60, shape);
+    let n = a.input().paras().len();
+    let first = (n / 2..n).find(|f| a.para_len(*f) > 30).unwrap();
+    for i in 0..30 {
+        assert!(b.insert((first + i * 3, 1), "z", 1000.0 * i as f64).ok);
+        b.end_group();
+    }
+    let all = b.sync_updates_since(&a.sync_version()).unwrap();
+    let w0 = work(&a);
+    let o = a.sync_import(&all).unwrap();
+    let w1 = work(&a);
+    assert!(o.ok && !o.structural);
+    assert!(w1.0 - w0.0 <= 31, "{} paragraphs laid out", w1.0 - w0.0);
+    a.check_derived().unwrap();
+    for i in 0..30 {
+        assert!(texts(&a)[first + i * 3].contains('z'), "{i}");
+    }
+    converged(&mut a, &mut b);
+}
+
+/// An Enter, a joined pair and a deleted paragraph from the other peer are
+/// structural: they are derived by the run of blocks that differs, and the
+/// result is the fresh one.
+#[test]
+fn remote_structural_edits_on_one_long_flow_converge() {
+    let shape = longdoc::Shape {
+        text_only: true,
+        ..Default::default()
+    };
+    let (mut a, mut b) = long_pair(30, shape);
+    let n = a.input().paras().len();
+    let f = (n / 2..n).find(|f| a.para_len(*f) > 30).unwrap();
+    assert!(b.split((f, 5), 0.0).ok);
+    let u = b.sync_updates_since(&a.sync_version()).unwrap();
+    let o = a.sync_import(&u).unwrap();
+    assert!(o.ok && o.structural);
+    converged(&mut a, &mut b);
+    assert!(b.delete((f, 0), (f + 2, 3), 9000.0).ok);
+    let u = b.sync_updates_since(&a.sync_version()).unwrap();
+    let o = a.sync_import(&u).unwrap();
+    assert!(o.ok && o.structural);
+    converged(&mut a, &mut b);
+}
