@@ -355,7 +355,7 @@ impl Editor {
     /// A selection across two or more cells of one table gives the table
     /// (whole cells, the rectangle the selection spans).
     pub fn copy_blocks(&self, a: Pos, b: Pos) -> Vec<PasteBlock> {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let known = known_keys();
         let last = b.0.min(self.input.all_paras().len().saturating_sub(1));
         let mut out = Vec::new();
@@ -532,7 +532,7 @@ impl Editor {
     /// paragraphs (a table's rows become one paragraph each, cells apart by a
     /// space); in a list item, paragraphs become items.
     pub fn paste_blocks(&mut self, a: Pos, b: Pos, blocks: &[PasteBlock], now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if blocks.is_empty() {
             return self.refuse("nothing to paste");
         }

@@ -146,7 +146,7 @@ impl Editor {
     /// The language at `a`..`b` (at a caret: of the character before it, or
     /// after it at a paragraph's start; an empty paragraph has its own).
     pub fn language_at(&self, a: Pos, b: Pos) -> LangValue {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let mut seen: Vec<(Option<String>, bool)> = Vec::new();
         for f in a.0..=b.0 {
             let Some((pid, map)) = self.para_at(f) else {
@@ -214,7 +214,7 @@ impl Editor {
     /// whole paragraph. One undo step. `Auto` takes the direct language off,
     /// so the style's shows.
     pub fn set_language(&mut self, a: Pos, b: Pos, choice: LangChoice, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let vals = choice.values();
         let set = |e: &mut Editor, pid: &str, s: usize, t: usize| {
             e.crdt.mark(pid, s, t, LANG_KEY, vals.map(|v| v.0));

@@ -163,7 +163,7 @@ impl Editor {
     /// are one of that kind, take them out of it. Lists of the other kind
     /// switch kind.
     pub fn toggle_list(&mut self, a: usize, b: usize, kind: ListKind, now: f64) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         let ids: Vec<String> = (a..=b)
             .filter_map(|f| self.body_at(f).map(|(id, _)| id))
             .collect();

@@ -288,7 +288,7 @@ impl Editor {
             Ok(h) => h,
             Err(e) => return self.refuse(e.code()),
         };
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a.0 != b.0 {
             let ranges = self.ranges(a, b);
             if ranges.is_empty() {
@@ -364,7 +364,7 @@ impl Editor {
     /// Take the link off `a` to `b`, or, with nothing selected, off the
     /// link at the caret (all of it). The text stays. One undo step.
     pub fn remove_link(&mut self, a: Pos, b: Pos, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let (a, b) = if a == b {
             match self.link_at(a) {
                 Some(l) => ((a.0, l.from), (a.0, l.to)),

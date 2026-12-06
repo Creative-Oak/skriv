@@ -300,7 +300,7 @@ impl Editor {
         now: f64,
         props_of: impl Fn(&Editor, usize, &str) -> Vec<Prop>,
     ) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         let region = self.region(a);
         let mut todo: Vec<(usize, String, Vec<Prop>)> = Vec::new();
         let mut any = false;
@@ -373,7 +373,7 @@ impl Editor {
     /// Add 12 pt of space before (or after) paragraphs `a` to `b`, or, if the
     /// first has some already, take it away.
     pub fn toggle_space(&mut self, a: usize, b: usize, before: bool, now: f64) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         let Some(first) = self.input.all_paras().get(a).copied() else {
             return self.refuse(LOCKED);
         };

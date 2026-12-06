@@ -1026,7 +1026,7 @@ impl Editor {
     /// first and last are joined where the document allows it (within one
     /// flow: the body, a section, a list item, a table cell).
     pub fn delete(&mut self, a: Pos, b: Pos, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a == b {
             return self.refuse("nothing to delete");
         }
@@ -1087,7 +1087,7 @@ impl Editor {
     /// Replace `a..b` (inside one paragraph) with `text` as one undo step:
     /// a spelling correction. `text` has no line breaks.
     pub fn replace(&mut self, a: Pos, b: Pos, text: &str, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a.0 != b.0 || a == b || text.is_empty() || text.chars().any(char::is_control) {
             return self.refuse("can't replace this");
         }
@@ -1429,7 +1429,7 @@ impl Editor {
     /// direct formatting; where the style itself sets the property, it is
     /// overridden ("normal").
     pub fn format(&mut self, a: Pos, b: Pos, prop: CharProp, on: bool, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a == b {
             return self.refuse("nothing selected");
         }
@@ -1528,7 +1528,7 @@ impl Editor {
     /// Whether every character from `a` to `b` has `prop` (with `a == b`,
     /// the character before the caret, or after it at a paragraph's start).
     pub fn has(&self, a: Pos, b: Pos, prop: CharProp) -> bool {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let paras = self.input.all_paras();
         let test = |s: &input::Span| match prop {
             CharProp::Bold => s.bold,
@@ -1581,7 +1581,7 @@ impl Editor {
         value: Option<&str>,
         now: f64,
     ) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a == b {
             return self.refuse("nothing selected");
         }
@@ -1616,7 +1616,7 @@ impl Editor {
 
     /// Align paragraphs `a` to `b`: `start`, `center`, `end` or `justify`.
     pub fn set_align(&mut self, a: usize, b: usize, align: &str, now: f64) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         if !format::ALIGNS.contains(&align) {
             return self.refuse("no such alignment");
         }
@@ -1642,7 +1642,7 @@ impl Editor {
 
     /// The formatting from `a` to `b` (at a caret: before it), for the UI.
     pub fn char_values(&self, a: Pos, b: Pos) -> CharValues {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let paras = self.input.all_paras();
         let mut v = CharValues {
             bold: self.has(a, b, CharProp::Bold),
@@ -1758,7 +1758,7 @@ impl Editor {
     /// Give paragraphs `a` to `b` the named style `name`. Their direct
     /// formatting stays; headings follow the style's outline level.
     pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         if self.styles.find("paragraph", name).is_none() {
             return self.refuse("no such style");
         }
@@ -2037,6 +2037,32 @@ impl Editor {
             caret: self.caret,
             ..Outcome::default()
         }
+    }
+
+    /// A range of positions as the callers hand it over (in either order,
+    /// maybe stale or hostile), put in order with its end paragraph no
+    /// further than the last one. Everything that walks `a.0..=b.0` takes it
+    /// from here, so a `b` of `u32::MAX` costs nothing. A start past the end
+    /// gives an empty range there, which the callers refuse as they refuse
+    /// any paragraph that isn't there.
+    fn span(&self, a: Pos, b: Pos) -> (Pos, Pos) {
+        let (a, mut b) = if a <= b { (a, b) } else { (b, a) };
+        let last = self.input.total_paras().saturating_sub(1);
+        if b.0 > last {
+            b = if a.0 > last {
+                a
+            } else {
+                (last, self.para_len(last))
+            };
+        }
+        (a, b)
+    }
+
+    /// [`Editor::span`] for paragraph indices alone.
+    fn rows(&self, a: usize, b: usize) -> (usize, usize) {
+        let (a, b) = (a.min(b), a.max(b));
+        let last = self.input.total_paras().saturating_sub(1);
+        (a, if b > last { last.max(a) } else { b })
     }
 
     /// Paragraph `flat`'s ID and map, if the document store can edit it.
