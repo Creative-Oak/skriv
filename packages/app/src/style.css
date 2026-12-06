@@ -572,15 +572,20 @@ button:disabled {
 /* Row 1: the title bar, on paper like Birk's editor header. */
 .bar {
   display: flex;
-  flex-wrap: wrap;
+  /* One row at any width: the title gives way (ellipsis), the buttons keep their size. */
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px 12px;
   padding: 8px 16px;
   min-height: 56px;
   background: var(--sk-paper);
 }
+.bar > :not(.ident, .grow) {
+  flex: none;
+}
 .ident {
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -644,10 +649,23 @@ button:disabled {
 }
 .tray {
   display: flex;
-  flex-wrap: wrap;
+  /* Never wraps: what does not fit goes into "Mere" (overflow.ts). */
+  flex-wrap: nowrap;
   align-items: center;
   gap: 2px;
   padding: 6px 12px;
+}
+.tray > * {
+  flex: none;
+  white-space: nowrap;
+}
+/* Moved into "Mere": gone from the row and from assistive technology alike. */
+.tray > [data-ov][data-overflowed] {
+  display: none;
+}
+.tray > .grow {
+  flex: 1 1 0;
+  min-width: 0;
 }
 .tray button {
   height: var(--sk-control);
@@ -1752,6 +1770,17 @@ button:disabled {
 .fmt-menu.file-menu {
   width: 280px;
 }
+/* "Mere" sits at the row's right end, so its menu opens leftwards. */
+.fmt-menu.more-menu {
+  left: auto;
+  right: 0;
+  width: 240px;
+}
+.fmt-menu .rule {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--sk-line-subtle);
+}
 .fmt-menu .group {
   padding: 6px 0;
 }
@@ -1853,7 +1882,9 @@ button:disabled {
 /* Status row: Birk's footer strip, a hairline over the surface. */
 .status {
   display: flex;
-  flex-wrap: wrap;
+  /* One line: the notes give way (ellipsis), the page and word counts do not. */
+  flex-wrap: nowrap;
+  overflow: hidden;
   align-items: center;
   gap: 4px 16px;
   padding: 6px 16px;
@@ -1862,8 +1893,21 @@ button:disabled {
   font-size: 12px;
   color: var(--sk-ink-2);
   min-height: 32px;
-  /* Wrapped onto a second row (zoomed text), it keeps its height; the page gives way. */
   flex: 0 0 auto;
+}
+.status > * {
+  flex: none;
+  white-space: nowrap;
+}
+.status > .grow {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.status > :is(.local, .note, .collab-state, .save, #st-lang, #st-format, #st-mode) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .status .note {
   color: var(--sk-warning-ink);
@@ -1950,6 +1994,92 @@ button:disabled {
   .viewport:has(.outline:not([hidden])) .find {
     width: min(560px, calc(100% - 40px));
   }
+}
+
+/* ------------------------------------------------------------- narrow windows */
+
+/* `data-phone` is set on the root when the editor is 600 px wide or less
+   (editor.ts, measured: the editor may sit in a column of a host page, so a
+   media query on the window would be wrong). The toolbar needs nothing here:
+   it moves what does not fit into "Mere" at any width (overflow.ts). */
+
+/* The title bar: Åbn is an icon, the save state is its dot (the words stay for
+   a screen reader), Gem keeps its place on the row, the title gives way. */
+.open-icon {
+  display: none;
+}
+.skriv-root[data-phone] .bar {
+  gap: 4px 8px;
+  padding-inline: 12px;
+}
+.skriv-root[data-phone] .chip#open {
+  width: var(--sk-control);
+  padding: 0;
+}
+.skriv-root[data-phone] .chip#open .open-icon {
+  display: block;
+}
+.skriv-root[data-phone] .chip#open .lbl,
+.skriv-root[data-phone] .state #state-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skriv-root[data-phone] .state {
+  position: relative;
+}
+
+/* The status row: the page and word counts and the notes stay; the language,
+   the spelling switch and the format name are in the palette and the file. */
+.skriv-root[data-phone] .status {
+  gap: 4px 12px;
+  padding-inline: 12px;
+}
+.skriv-root[data-phone] .status > :is(#st-lang, .st-proofing, #st-format) {
+  display: none;
+}
+
+/* The typography pill docks to the bottom edge, full width, over the page;
+   the scroller leaves room for its real height (set as --sk-pill-clear). */
+.skriv-root[data-phone] .pill {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  transform: none;
+  max-width: none;
+  justify-content: space-between;
+  gap: 0;
+  padding: 6px 8px;
+  border-radius: var(--sk-radius-card) var(--sk-radius-card) 0 0;
+}
+.skriv-root[data-phone] .pill .style-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.skriv-root[data-phone] .pill .pill-sep {
+  display: none;
+}
+.skriv-root[data-phone] .style-menu {
+  width: min(280px, calc(100vw - 16px));
+  bottom: calc(100% + 4px);
+}
+.skriv-root[data-phone] .scroller {
+  padding-bottom: var(--sk-pill-clear, 96px);
+}
+.skriv-root[data-phone][data-start] .scroller {
+  padding-bottom: 16px;
+}
+/* A phone's notch and home bar (the page asks for `viewport-fit=cover`). */
+.skriv-root[data-mode="standalone"] .app {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-top: env(safe-area-inset-top);
+}
+.skriv-root[data-mode="standalone"] .status {
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
 }
 
 /* ------------------------------------------------------------- accessibility */

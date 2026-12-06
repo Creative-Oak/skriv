@@ -153,7 +153,7 @@ test.describe('zoom', () => {
   // Browser zoom of 200 % on a 1280 x 900 window is a 640 x 450 viewport (WCAG 1.4.4, 1.4.10).
   test.use({ viewport: { width: 640, height: 450 } })
 
-  test('at 200 % the toolbar wraps, nothing is cut off, and axe is still clean', async ({
+  test('at 200 % the toolbar stays on one row, nothing is cut off, and axe is still clean', async ({
     app,
     page,
   }) => {
@@ -176,8 +176,8 @@ test.describe('zoom', () => {
     expect(fit.tray).toBeLessThanOrEqual(fit.width)
     expect(fit.pill).toBeLessThanOrEqual(fit.width)
     expect(fit.status).toBeLessThanOrEqual(fit.height)
-    // Wrapped onto a second row (a single row is 36 px).
-    expect(fit.trayHeight).toBeGreaterThan(40)
+    // One row (a row is 44 px with its padding): what does not fit is in "Mere".
+    expect(fit.trayHeight).toBeLessThan(50)
     await page.screenshot({ path: 'test-results/zoom-200.png' })
     await audit(page, 'the letter at 200 %')
   })

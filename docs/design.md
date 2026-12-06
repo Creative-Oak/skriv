@@ -291,3 +291,49 @@ is never missing). Each row is drawn after its style, in the interface font:
 headings 18 / 16 / 14.5 px bold, Titel and Undertitel a little larger, Citater
 italic, Billedtekst small; only weight, size and italics, never colour, and
 bounded so the menu stays 280 px wide.
+
+## Narrow windows (2026-12-06)
+
+The chrome is one row per band at any width, down to 320 px. Nothing wraps and
+nothing scrolls sideways. All of it is measured on the editor's root, not the
+window (`data-phone`, set in `editor.ts` at 600 px or less; the toolbar with a
+`ResizeObserver` on the row), because the editor runs in any column of Birk.
+
+- **Toolbar.** `nowrap`. Each control says in `data-ov` how long it stays; when
+  the row is too wide the highest numbers go first, into "Mere" (⋯, at the right
+  end): the mode switch (1), Vis ankre (2), the zoom group (3), Indhold (4),
+  Tabel (5), Indsæt (6), Formatér (7). Filer, undo, redo and the palette button
+  never go. `overflow.ts` measures from the full row each time (so what fits
+  does not depend on the way there) and again when a control appears or goes
+  (Vis ankre, the start screen) and when the fonts arrive. A control that moved
+  is `display: none` (`data-overflowed`): out of the row, the tab order and the
+  accessibility tree. Its item in "Mere" is built when the menu opens, from the
+  control that is still there: the same name, `menuitemcheckbox` with
+  `aria-checked` for a toggle (Indhold, Vis ankre, Skrivebeskyttet), a plain
+  `menuitem` for zoom (the zoom is shown as its hint, "47 %"), and choosing it
+  clicks the real control, so there is one behaviour, not two. Tabel, Indsæt and
+  Formatér cannot open their own menu from a control with no place on screen,
+  so their items (with a ›) open the palette in that menu's group, as each
+  menu's "Flere kommandoer…" does. "Mere" is a menu as the others: arrows, Home,
+  End, Escape (back to its button), Tab; opening one menu closes the others.
+- **Title bar.** The title gives way (ellipsis); Gem stays on the row. At a
+  phone's width Åbn… is an icon (its name stays, for a screen reader and as a
+  tip) and the save state is its dot or tick, the words kept for assistive
+  technology.
+- **Status row.** One line. Page and word count stay; the notes and the browser
+  copy give way with an ellipsis. On a phone the language, the spelling switch
+  and the format name are left out (the spelling switch is in the palette).
+- **Phone (600 px or less).** The typography pill docks to the bottom edge, full
+  width, with the top corners rounded, directly over the status row; the scroller's
+  bottom padding is the pill's real height plus 16 px (`--sk-pill-clear`,
+  observed), and `Editing.reveal` already asks for the pill's top, so the caret
+  stays clear of it. The page is "Tilpas bredden", with no lower limit: an A4 page
+  is about 47 % at 390 px, 38 % at 320, as Google Docs' mobile web does; text
+  is read by zooming in ("Mere" has Zoom ind and Tilpas til bredden), and the
+  browser's pinch zoom is not blocked. The page asks for `viewport-fit=cover`;
+  the standalone app keeps clear of a notch and the home bar with
+  `env(safe-area-inset-*)` on the app and the status row. The outline is not
+  shown below 760 px, as before.
+- **Dialogs and menus** were found to fit at 390 px (the Afsnit, Sideopsætning,
+  Tastaturgenveje and palette dialogs, the find bar, the `%` menu, the style
+  menu, Filer): `e2e/narrow.spec.ts` keeps them inside the window.

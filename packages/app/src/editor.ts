@@ -55,6 +55,7 @@ import { linkDialog } from './linkdialog'
 import { Local, type LocalState } from './local'
 import { mountMarkup } from './markup'
 import { asks, focusFirst, menuItems, menuKeys } from './menus'
+import { trayOverflow } from './overflow'
 import { pageSetupDialog } from './pagesetup'
 import { type Palette, palette, rememberCommand } from './palette'
 import { paragraphDialog } from './paragraph'
@@ -187,7 +188,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     coreRef?.dispose()
     root.replaceChildren()
     root.classList.remove('skriv-root')
-    for (const k of ['theme', 'mode', 'input', 'readonly', 'anchors', 'start'])
+    for (const k of ['theme', 'mode', 'input', 'readonly', 'anchors', 'start', 'phone'])
       delete root.dataset[k]
   }
 
@@ -258,6 +259,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       tableMenu: $('table-menu'),
       insertBtn: $<HTMLButtonElement>('insert-btn'),
       insertMenu: $('insert-menu'),
+      moreBtn: $<HTMLButtonElement>('more-btn'),
+      moreMenu: $('more-menu'),
       altEditor: $('alt-editor'),
       altText: $<HTMLTextAreaElement>('alt-text'),
       altSave: $<HTMLButtonElement>('alt-save'),
@@ -1120,11 +1123,13 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       btn: HTMLButtonElement
       el: HTMLElement
     }
-    const nav: Record<NavId, Nav> = {
+    const nav: Record<NavId | 'more', Nav> = {
       file: { btn: ui.fileBtn, el: ui.fileMenu },
       format: { btn: ui.formatBtn, el: ui.formatMenu },
       table: { btn: ui.tableBtn, el: ui.tableMenu },
       insert: { btn: ui.insertBtn, el: ui.insertMenu },
+      // What no longer fits in the toolbar's row (`overflow.ts` fills and keys it).
+      more: { btn: ui.moreBtn, el: ui.moreMenu },
     }
 
     /** Close the open menu (`only`: that one). */
@@ -1170,7 +1175,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       focusFirst(m.el, m.btn)
     }
 
-    for (const id of Object.keys(nav) as NavId[]) {
+    for (const id of Object.keys(MENUS) as NavId[]) {
       const m = nav[id]
       m.btn.addEventListener('click', () => {
         if (m.el.hidden) openNav(id)
@@ -1187,6 +1192,28 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           }
         }),
       )
+    }
+
+    // The toolbar is one row: what does not fit goes into "Mere".
+    const tray = scope.root.querySelector<HTMLElement>('.tray')
+    if (tray) {
+      const overflow = trayOverflow({
+        scope,
+        tray,
+        wrap: $('more-wrap'),
+        button: ui.moreBtn,
+        menu: ui.moreMenu,
+        opening() {
+          closeMenu(false)
+          closeNav()
+          pct.close()
+        },
+        openMenuOf(btn) {
+          const id = (Object.keys(MENUS) as NavId[]).find((k) => nav[k].btn === btn)
+          if (id) pal.open(MENUS[id].group)
+        },
+      })
+      cleanups.push(() => overflow.stop())
     }
 
     // ------------------------------------------------------------- printing
@@ -1752,6 +1779,27 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       clearTimeout(resizeTimer)
       resizeTimer = setTimeout(() => rezoom(null), 120) as unknown as number
     })
+
+    // A window of 600 px or less (the root's width, not the page's: the editor
+    // may sit in a column of a host) is a phone: the title bar and the status
+    // row drop what they can do without, and the typography pill docks to the
+    // bottom edge, full width, with the scroller leaving room for its real height.
+    const PHONE = 600
+    function fitWidth(): void {
+      const phone = root.clientWidth <= PHONE
+      if (phone) root.dataset.phone = ''
+      else delete root.dataset.phone
+      // The Åbn button is an icon here: it says what it is when pointed at.
+      if (phone) ui.open.dataset.tip = 'Åbn…'
+      else delete ui.open.dataset.tip
+      if (phone && !ui.pill.hidden)
+        root.style.setProperty('--sk-pill-clear', `${ui.pill.offsetHeight + 16}px`)
+      else root.style.removeProperty('--sk-pill-clear')
+    }
+    const widthWatch = new ResizeObserver(fitWidth)
+    widthWatch.observe(root)
+    widthWatch.observe(ui.pill)
+    cleanups.push(() => widthWatch.disconnect())
 
     function setViewControls(_on: boolean): void {
       syncButtons()
