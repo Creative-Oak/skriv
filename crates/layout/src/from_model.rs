@@ -1332,6 +1332,7 @@ impl Builder<'_> {
             label,
             font: base.font.clone(),
             size: base.size,
+            lang: input::HyphLang::from_code(get(&ch, "style:text-properties", "fo:language")),
         };
         let mut acc = Acc {
             pid: p.meta.id.0.clone(),

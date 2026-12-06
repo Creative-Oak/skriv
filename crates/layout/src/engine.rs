@@ -985,7 +985,17 @@ impl Paginator {
                 });
             }
         }
-        if self.hyphenate && p.style.hyphenate {
+        let lang = match p.style.lang {
+            crate::input::HyphLang::Unset | crate::input::HyphLang::Danish => {
+                Some(hypher::Lang::Danish)
+            }
+            crate::input::HyphLang::English => Some(hypher::Lang::English),
+            crate::input::HyphLang::Other => None,
+        };
+        if self.hyphenate
+            && p.style.hyphenate
+            && let Some(lang) = lang
+        {
             let chars: Vec<char> = p.text.chars().collect();
             let mut i = 0;
             while i < cls.len() {
@@ -1002,7 +1012,7 @@ impl Paginator {
                         .iter()
                         .collect();
                     let mut pos = 0;
-                    let syl: Vec<usize> = hypher::hyphenate(&word, hypher::Lang::Danish)
+                    let syl: Vec<usize> = hypher::hyphenate(&word, lang)
                         .map(|s| {
                             pos += s.chars().count();
                             pos

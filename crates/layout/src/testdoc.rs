@@ -72,6 +72,7 @@ fn para(id: &str, text: String, align: Align, heading: bool) -> Para {
             label: None,
             font: "Liberation Serif".into(),
             size,
+            lang: Default::default(),
         },
         notes: Vec::new(),
         images: Vec::new(),

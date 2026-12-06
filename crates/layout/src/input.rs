@@ -879,6 +879,34 @@ pub struct ParaStyle {
     /// The default character style (used for empty paragraphs and labels).
     pub font: String,
     pub size: f32,
+    /// The language hyphenation patterns to use.
+    #[serde(default)]
+    pub lang: HyphLang,
+}
+
+/// Which hyphenation patterns a paragraph gets, from its `fo:language`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HyphLang {
+    /// No language set: Danish, as this is a Danish word processor first.
+    #[default]
+    Unset,
+    Danish,
+    English,
+    /// A language we have no patterns for (or none, `zxx`): no hyphens,
+    /// rather than wrong ones.
+    Other,
+}
+
+impl HyphLang {
+    /// From an ODF language code (`da`, `en`, `und`, …).
+    pub fn from_code(code: Option<&str>) -> HyphLang {
+        match code.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("") | Some("und") => HyphLang::Unset,
+            Some("da") => HyphLang::Danish,
+            Some("en") => HyphLang::English,
+            Some(_) => HyphLang::Other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

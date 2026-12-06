@@ -427,6 +427,42 @@ fn knuth_plass_hyphenates_danish() {
     assert!(pages.pages.iter().flat_map(|p| &p.lines).any(|l| l.hyphen));
 }
 
+#[test]
+fn hyphenation_follows_the_paragraphs_language() {
+    use skriv_layout::input::{Block, HyphLang};
+    let run = |lang: HyphLang| {
+        let mut doc = small(40, true);
+        for b in &mut doc.blocks {
+            if let Block::Para(p) = b {
+                p.style.lang = lang;
+            }
+        }
+        let pages = Paginator::new(test_fonts())
+            .layout(&doc, &EditHint::Full)
+            .clone();
+        let hyphens = pages
+            .pages
+            .iter()
+            .flat_map(|p| &p.lines)
+            .filter(|l| l.hyphen)
+            .count();
+        (layout_hash(&pages), hyphens)
+    };
+    let (unset, n) = run(HyphLang::Unset);
+    assert!(n > 0);
+    assert_eq!(run(HyphLang::Danish), (unset, n), "unset is Danish");
+    assert_ne!(
+        run(HyphLang::English).0,
+        unset,
+        "English has its own patterns"
+    );
+    // No patterns for the language: no hyphens, rather than Danish ones.
+    assert_eq!(run(HyphLang::Other).1, 0);
+    assert_eq!(HyphLang::from_code(Some("DA")), HyphLang::Danish);
+    assert_eq!(HyphLang::from_code(Some("und")), HyphLang::Unset);
+    assert_eq!(HyphLang::from_code(Some("sv")), HyphLang::Other);
+}
+
 /// Every document in the generated corpus opens and lays out: model →
 /// layout input → pages, with a caret for every paragraph that has lines.
 #[test]
