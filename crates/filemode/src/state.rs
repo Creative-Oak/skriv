@@ -250,7 +250,12 @@ pub fn read(odt: &[u8]) -> Result<Found, Error> {
         let at = m.find(&format!("meta:name=\"{key}\""))?;
         let rest = &m[at..];
         let open = rest.find('>')? + 1;
-        let close = rest.find("</")?;
+        // A self-closing element has no text; a crafted one may also put
+        // `</` inside the start tag, so the slice is checked, not indexed.
+        if rest[..open].ends_with("/>") {
+            return None;
+        }
+        let close = open + rest.get(open..)?.find("</")?;
         Some(rest[open..close].to_owned())
     };
     let meta_doc_id = user_defined(DOC_ID_KEY);
@@ -307,5 +312,28 @@ mod tests {
         assert_eq!(literal(x, "snapshot").as_deref(), Some("QUJD"));
         assert_eq!(literal(x, "docId").as_deref(), Some("a&b"));
         assert_eq!(literal(x, "version"), None);
+    }
+
+    fn zip_with_meta(meta: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        w.start_file("meta.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(meta.as_bytes()).unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn crafted_meta_does_not_panic() {
+        // `</` inside the start tag used to give an inverted slice range.
+        let z = zip_with_meta(r#"<meta:user-defined meta:name="skriv:doc-id" x="</"/>"#);
+        assert_eq!(read(&z).unwrap().meta_doc_id, None);
+        // A self-closing element has no text; it must not borrow the next one's.
+        let z = zip_with_meta(
+            r#"<meta:user-defined meta:name="skriv:doc-id"/><meta:user-defined meta:name="k">x</meta:user-defined>"#,
+        );
+        assert_eq!(read(&z).unwrap().meta_doc_id, None);
+        let z = zip_with_meta(r#"<meta:user-defined meta:name="skriv:doc-id">abc</meta:user-defined>"#);
+        assert_eq!(read(&z).unwrap().meta_doc_id.as_deref(), Some("abc"));
     }
 }
