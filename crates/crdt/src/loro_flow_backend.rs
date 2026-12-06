@@ -44,6 +44,11 @@ pub struct LoroFlowDocument {
     /// Paragraph ID → (flow node, cursor on its marker, the flow's
     /// top-level ancestor).
     paras: RefCell<HashMap<String, (TreeID, Cursor, TreeID)>>,
+    /// Where each paragraph's marker was last seen in its flow's text. A
+    /// guess, checked against the text before it is used: finding a
+    /// marker from its cursor costs what the text is long, a look at a
+    /// position does not.
+    marker_pos: RefCell<HashMap<String, usize>>,
     /// Tree node ID (sections, tables…) → (node, its top-level ancestor).
     nodes: RefCell<HashMap<String, (TreeID, TreeID)>>,
     /// Paragraph IDs that two or more markers carry (what concurrent block
@@ -57,6 +62,10 @@ pub struct LoroFlowDocument {
     /// two peers that each added the first footnote (or header) at once
     /// made one each. The first holds all of them as far as readers see.
     merged_roots: RefCell<HashMap<TreeID, TreeID>>,
+    /// Flows this peer put a paragraph marker into, and already put in
+    /// `paras`, with the text's length after: the next refresh need not
+    /// read the whole flow again to find it (see `refresh_with`).
+    fresh: RefCell<HashMap<TreeID, usize>>,
     /// What changed, from Loro's events (see [`Touched`]).
     log: Arc<Mutex<Log>>,
     _sub: Subscription,
@@ -71,6 +80,10 @@ struct Raw {
     nodes: HashSet<TreeID>,
     roots: HashSet<TreeID>,
     all: bool,
+    /// Flows whose text had a paragraph marker or object put in or taken
+    /// out by this peer's own edit (only seen by the index's reader: the
+    /// editor's gets them as `nodes`).
+    local_flows: HashSet<TreeID>,
     /// Edits inside a flow's text that put in or took out no paragraph
     /// marker or object (only seen by the editor's reader).
     edits: Vec<FlowEdit>,
@@ -129,6 +142,7 @@ pub struct Touched {
 /// Note down what an event batch changed.
 fn record(log: &Mutex<Log>, e: &DiffEvent) {
     let mut raw = Raw::default();
+    let mut text_nodes: HashSet<TreeID> = HashSet::new();
     for cd in &e.events {
         let root = match cd.path.first() {
             Some((id, _)) => id,
@@ -156,10 +170,26 @@ fn record(log: &Mutex<Log>, e: &DiffEvent) {
             raw.edits.push(FlowEdit { flow, spans });
             continue;
         }
+        let local_text = matches!(&cd.diff, Diff::Text(_))
+            && matches!(e.triggered_by, loro::EventTriggerKind::Local)
+            && !cd.is_unknown;
+        let flow = if local_text {
+            flow_of_text(cd.path)
+        } else {
+            None
+        };
         for (_, i) in cd.path {
             if let Index::Node(n) = i {
-                raw.nodes.insert(*n);
+                match flow {
+                    // For the editor's reader, the index's looks at it
+                    // by itself.
+                    Some(_) => text_nodes.insert(*n),
+                    None => raw.nodes.insert(*n),
+                };
             }
+        }
+        if let Some(f) = flow {
+            raw.local_flows.insert(f);
         }
         if let Diff::Tree(t) = &cd.diff {
             for item in &t.diff {
@@ -189,6 +219,10 @@ fn record(log: &Mutex<Log>, e: &DiffEvent) {
     let mut guard = log.lock().unwrap();
     let log = &mut *guard;
     log.editor.edits.append(&mut raw.edits);
+    log.editor.nodes.extend(text_nodes.iter().copied());
+    log.index
+        .local_flows
+        .extend(raw.local_flows.iter().copied());
     for r in [&mut log.editor, &mut log.index] {
         r.nodes.extend(raw.nodes.iter().copied());
         r.roots.extend(raw.roots.iter().copied());
@@ -568,9 +602,11 @@ impl LoroFlowDocument {
             doc,
             paras: RefCell::new(HashMap::new()),
             nodes: RefCell::new(HashMap::new()),
+            marker_pos: RefCell::new(HashMap::new()),
             dups: RefCell::new(HashMap::new()),
             collided: Cell::new(false),
             merged_roots: RefCell::new(HashMap::new()),
+            fresh: RefCell::new(HashMap::new()),
             log,
             _sub: sub,
         }
@@ -671,6 +707,40 @@ impl LoroFlowDocument {
             }
         }
         Some(())
+    }
+
+    /// Whether the paragraph index holds exactly the paragraphs a fresh look
+    /// at every flow finds, each at its marker (for tests: lookups mend a
+    /// stale index on their own, which hides one).
+    #[doc(hidden)]
+    pub fn index_is_current(&self) -> bool {
+        let mut want: HashSet<String> = HashSet::new();
+        let mut stack = self.all_top_nodes();
+        while let Some(n) = stack.pop() {
+            if !self.alive(n) {
+                continue;
+            }
+            if self.kind(n).as_deref() == Some("flow")
+                && let Some(t) = get_text(&self.meta(n), "t")
+            {
+                want.extend(read_markers(&t).into_iter().map(|m| m.1));
+            }
+            stack.extend(
+                self.tree()
+                    .children(TreeParentId::Node(n))
+                    .unwrap_or_default(),
+            );
+        }
+        let paras = self.paras.borrow();
+        let have: HashSet<String> = paras.keys().cloned().collect();
+        want == have
+            && paras.iter().all(|(pid, (flow, c, _))| {
+                get_text(&self.meta(*flow), "t").is_some_and(|t| {
+                    self.doc
+                        .get_cursor_pos(c)
+                        .is_ok_and(|q| self.marker_at(&t, q.current.pos, pid))
+                })
+            })
     }
 
     /// Whether paragraphs `a` and `b` are known to be in different flow
@@ -938,6 +1008,7 @@ impl LoroFlowDocument {
         self.nodes.borrow_mut().clear();
         self.paras.borrow_mut().clear();
         self.dups.borrow_mut().clear();
+        self.marker_pos.borrow_mut().clear();
         self.find_merged_roots();
         for r in self.all_top_nodes() {
             let owner = self.merged_roots.borrow().get(&r).copied().unwrap_or(r);
@@ -954,10 +1025,12 @@ impl LoroFlowDocument {
             Some("flow") => {
                 if let Some(t) = get_text(&m, "t") {
                     let mut paras = self.paras.borrow_mut();
+                    let mut at = self.marker_pos.borrow_mut();
                     for it in read_markers(&t) {
                         let Some(c) = t.get_cursor(it.0, Side::Middle) else {
                             continue;
                         };
+                        at.insert(it.1.clone(), it.0);
                         // Two markers with one ID: a block insert or a move
                         // that two peers made at once copied the paragraph
                         // twice. The one last in the document is the
@@ -1095,13 +1168,21 @@ impl LoroFlowDocument {
             let Some(t) = get_text(&self.meta(flow), "t") else {
                 continue;
             };
-            let Ok(q) = self.doc.get_cursor_pos(&cursor) else {
-                continue;
+            let hint = self.marker_pos.borrow().get(pid).copied();
+            let m = match hint {
+                Some(h) if self.marker_at(&t, h, pid) => h,
+                _ => {
+                    let Ok(q) = self.doc.get_cursor_pos(&cursor) else {
+                        continue;
+                    };
+                    let m = q.current.pos;
+                    if !self.marker_at(&t, m, pid) {
+                        continue;
+                    }
+                    self.marker_pos.borrow_mut().insert(pid.to_owned(), m);
+                    m
+                }
             };
-            let m = q.current.pos;
-            if !self.marker_at(&t, m, pid) {
-                continue;
-            }
             let len = t.len_unicode();
             let mut end = len;
             let mut from = m + 1;
@@ -1509,7 +1590,21 @@ impl LoroFlowDocument {
     /// nodes `extra` (whose paragraphs changed without the events saying).
     pub fn refresh_with(&self, extra: &HashSet<TreeID>) {
         self.doc.commit();
-        let raw = std::mem::take(&mut self.log.lock().unwrap().index);
+        let mut raw = std::mem::take(&mut self.log.lock().unwrap().index);
+        // A flow this peer put a marker in, and `paras` has it already:
+        // nothing to read again, unless something else happened to the
+        // text too (its length is not what it was left at).
+        let fresh = std::mem::take(&mut *self.fresh.borrow_mut());
+        let clean = self.dups.borrow().is_empty() && self.merged_roots.borrow().is_empty();
+        for f in std::mem::take(&mut raw.local_flows) {
+            let known = clean
+                && self.alive(f)
+                && get_text(&self.meta(f), "t")
+                    .is_some_and(|t| fresh.get(&f) == Some(&t.len_unicode()));
+            if !known && let Some(r) = self.root_of(f) {
+                raw.roots.insert(r);
+            }
+        }
         let mut t = self.resolve(raw);
         if t.all || self.paras.borrow().is_empty() {
             self.reindex();
@@ -1897,6 +1992,8 @@ impl CrdtDoc for LoroFlowDocument {
             self.paras
                 .borrow_mut()
                 .insert(new_id.to_owned(), (flow, c, root));
+            self.fresh.borrow_mut().insert(flow, t.len_unicode());
+            self.marker_pos.borrow_mut().insert(new_id.to_owned(), at);
         }
         true
     }
@@ -1911,6 +2008,10 @@ impl CrdtDoc for LoroFlowDocument {
                 self.paras
                     .borrow_mut()
                     .insert(para.id.clone(), (flow, c, root));
+                self.fresh.borrow_mut().insert(flow, t.len_unicode());
+                self.marker_pos
+                    .borrow_mut()
+                    .insert(para.id.clone(), m + 1 + n);
             }
             return true;
         }
