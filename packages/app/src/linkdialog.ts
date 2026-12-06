@@ -10,7 +10,7 @@
 // (`check_href`: http, https, mailto and #bookmark; `javascript:` and other
 // schemes are refused); the dialog only says why in Danish.
 
-import type { Announce } from './a11y'
+import { type Announce, trapTab } from './a11y'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
 
@@ -85,17 +85,7 @@ export function linkDialog(
     const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
       (x) => !x.closest('[hidden]'),
     )
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (!first || !last) return
-    const at = scope.document.activeElement
-    if (e.shiftKey && (at === first || !dlg.contains(at))) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && (at === last || !dlg.contains(at))) {
-      e.preventDefault()
-      first.focus()
-    }
+    trapTab(e, dlg, items)
   })
   dlg.addEventListener('close', () => {
     const ed = getEditing()

@@ -6,6 +6,7 @@
 // "Tabel", your own), where the caption goes and its text. A modal <dialog>:
 // Enter applies, Escape cancels, focus goes back to the document.
 
+import { trapTab } from './a11y'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
 
@@ -56,17 +57,7 @@ export function captionDialog(
     const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
       (x) => !(x instanceof HTMLInputElement && x.type === 'radio' && !x.checked),
     )
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (!first || !last) return
-    const at = scope.document.activeElement
-    if (e.shiftKey && (at === first || !dlg.contains(at))) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && (at === last || !dlg.contains(at))) {
-      e.preventDefault()
-      first.focus()
-    }
+    trapTab(e, dlg, items)
   })
   dlg.addEventListener('close', () => {
     const ed = getEditing()

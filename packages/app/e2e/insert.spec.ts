@@ -46,14 +46,17 @@ function linkAt(page: Page, flat: number, offset: number): Promise<Link | null> 
 async function axe(page: Page): Promise<string[]> {
   // The buttons fade between the light and dark colours: axe reads the colours
   // it finds, so let the transitions end (a half-way colour fails contrast).
-  await page.evaluate(() =>
-    Promise.all(
+  // A theme switch (`emulateMedia`) starts its transitions only at the next
+  // style recalc, so wait two frames first or there is nothing yet to wait for.
+  await page.evaluate(async () => {
+    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r))
+    await Promise.all(
       document
         .getAnimations()
         .filter((a) => a instanceof CSSTransition)
         .map((a) => a.finished.catch(() => undefined)),
-    ),
-  )
+    )
+  })
   const r = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze()

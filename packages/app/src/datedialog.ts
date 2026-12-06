@@ -8,6 +8,7 @@
 // the document is shown or printed) or is the text as it reads now. A modal
 // <dialog>; the choice is a radio group, so the arrows move between formats.
 
+import { trapTab } from './a11y'
 import type { Editing } from './editing'
 import { pref, setPref } from './prefs'
 import type { Scope } from './scope'
@@ -49,17 +50,7 @@ export function dateDialog(
     const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
       (x) => !(x instanceof HTMLInputElement && x.type === 'radio' && !x.checked),
     )
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (!first || !last) return
-    const at = scope.document.activeElement
-    if (e.shiftKey && (at === first || !dlg.contains(at))) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && (at === last || !dlg.contains(at))) {
-      e.preventDefault()
-      first.focus()
-    }
+    trapTab(e, dlg, items)
   })
   dlg.addEventListener('close', () => {
     const ed = getEditing()

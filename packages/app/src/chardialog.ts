@@ -9,7 +9,7 @@
 // screen readers ("hårdt mellemrum, U+00A0"), Enter or a click inserts the
 // character as typed text (one undo step) and closes the dialog.
 
-import type { Announce } from './a11y'
+import { type Announce, trapTab } from './a11y'
 import { CHARS, type Char, codePoint, glyph, recents, remember, search } from './chars'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
@@ -186,17 +186,7 @@ export function charDialog(
     const items = [
       ...dlg.querySelectorAll<HTMLElement>('input, button:not([tabindex="-1"]):not(:disabled)'),
     ]
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (!first || !last) return
-    const at = scope.document.activeElement
-    if (e.shiftKey && (at === first || !dlg.contains(at))) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && (at === last || !dlg.contains(at))) {
-      e.preventDefault()
-      first.focus()
-    }
+    trapTab(e, dlg, items)
   })
   $('char-cancel').addEventListener('click', () => dlg.close())
   dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
