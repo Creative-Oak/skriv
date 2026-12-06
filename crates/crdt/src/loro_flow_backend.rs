@@ -53,6 +53,10 @@ pub struct LoroFlowDocument {
     dups: RefCell<HashMap<String, Vec<(TreeID, Cursor)>>>,
     /// A paragraph ID was met twice while indexing.
     collided: Cell<bool>,
+    /// Extra `notes` or `masters` containers, by the first of their kind:
+    /// two peers that each added the first footnote (or header) at once
+    /// made one each. The first holds all of them as far as readers see.
+    merged_roots: RefCell<HashMap<TreeID, TreeID>>,
     /// What changed, from Loro's events (see [`Touched`]).
     log: Arc<Mutex<Log>>,
     _sub: Subscription,
@@ -519,6 +523,7 @@ impl LoroFlowDocument {
             nodes: RefCell::new(HashMap::new()),
             dups: RefCell::new(HashMap::new()),
             collided: Cell::new(false),
+            merged_roots: RefCell::new(HashMap::new()),
             log,
             _sub: sub,
         }
@@ -529,7 +534,9 @@ impl LoroFlowDocument {
         let tree = self.tree();
         for _ in 0..4096 {
             match tree.parent(n)? {
-                TreeParentId::Root => return Some(n),
+                TreeParentId::Root => {
+                    return Some(self.merged_roots.borrow().get(&n).copied().unwrap_or(n));
+                }
                 TreeParentId::Node(p) => n = p,
                 _ => return None,
             }
@@ -629,7 +636,54 @@ impl LoroFlowDocument {
 
     /// The top-level nodes of the body, in order.
     pub fn top_nodes(&self) -> Vec<TreeID> {
+        let mut all = self.all_top_nodes();
+        let merged = self.merged_roots.borrow();
+        if !merged.is_empty() {
+            all.retain(|n| !merged.contains_key(n));
+        }
+        all
+    }
+
+    /// Every top-level node, the extra `notes` and `masters` containers
+    /// too.
+    fn all_top_nodes(&self) -> Vec<TreeID> {
         self.tree().children(TreeParentId::Root).unwrap_or_default()
+    }
+
+    /// The top-level node `root` and the extra containers merged into it.
+    fn parts_of(&self, root: TreeID) -> Vec<TreeID> {
+        let merged = self.merged_roots.borrow();
+        let mut out = vec![root];
+        out.extend(
+            self.all_top_nodes()
+                .into_iter()
+                .filter(|n| merged.get(n) == Some(&root)),
+        );
+        out
+    }
+
+    /// Find the extra `notes` and `masters` containers (see
+    /// `merged_roots`).
+    fn find_merged_roots(&self) {
+        let mut first: HashMap<String, TreeID> = HashMap::new();
+        let mut merged = HashMap::new();
+        for r in self.all_top_nodes() {
+            let Some(k) = self.kind(r) else {
+                continue;
+            };
+            if k != crate::codec::NOTES_KIND && k != crate::codec::MASTERS_KIND {
+                continue;
+            }
+            match first.entry(k) {
+                Entry::Vacant(v) => {
+                    v.insert(r);
+                }
+                Entry::Occupied(o) => {
+                    merged.insert(r, *o.get());
+                }
+            }
+        }
+        *self.merged_roots.borrow_mut() = merged;
     }
 
     /// The blocks one top-level node holds: a flow of paragraphs gives all
@@ -670,19 +724,25 @@ impl LoroFlowDocument {
     /// bodies were paragraphs, keeps its body in the citation's object).
     pub fn note_body(&self, id: &str) -> Option<Vec<LNode>> {
         let root = self.notes_root()?;
-        let tree = self.tree();
         let cached = self.nodes.borrow().get(id).map(|x| x.0);
         let n = cached
             .filter(|n| self.alive(*n) && self.kind(*n).as_deref() == Some(crate::codec::NOTE_KIND))
             .or_else(|| {
-                tree.children(TreeParentId::Node(root))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|c| {
-                        self.alive(*c) && get_str(&self.meta(*c), "id").as_deref() == Some(id)
-                    })
+                self.note_nodes(root).into_iter().find(|c| {
+                    self.alive(*c) && get_str(&self.meta(*c), "id").as_deref() == Some(id)
+                })
             })?;
         Some(self.read_children(TreeParentId::Node(n)))
+    }
+
+    /// The note containers in the notes container `root` (and in the extra
+    /// ones merged into it).
+    fn note_nodes(&self, root: TreeID) -> Vec<TreeID> {
+        let tree = self.tree();
+        self.parts_of(root)
+            .into_iter()
+            .flat_map(|p| tree.children(TreeParentId::Node(p)).unwrap_or_default())
+            .collect()
     }
 
     /// A hash of each note's body, by note ID (for finding which notes an
@@ -692,11 +752,7 @@ impl LoroFlowDocument {
         let Some(root) = self.notes_root() else {
             return out;
         };
-        for c in self
-            .tree()
-            .children(TreeParentId::Node(root))
-            .unwrap_or_default()
-        {
+        for c in self.note_nodes(root) {
             if !self.alive(c) {
                 continue;
             }
@@ -835,8 +891,10 @@ impl LoroFlowDocument {
         self.nodes.borrow_mut().clear();
         self.paras.borrow_mut().clear();
         self.dups.borrow_mut().clear();
-        for r in self.top_nodes() {
-            self.index_subtree(r, r);
+        self.find_merged_roots();
+        for r in self.all_top_nodes() {
+            let owner = self.merged_roots.borrow().get(&r).copied().unwrap_or(r);
+            self.index_subtree(r, owner);
         }
         self.collided.set(false);
     }
@@ -890,8 +948,23 @@ impl LoroFlowDocument {
     fn reindex_roots(&self, roots: &HashSet<TreeID>) {
         // Which copy of a doubled paragraph is the last depends on the
         // whole document, so with any about, look at all of it.
-        if !self.dups.borrow().is_empty() {
+        if !self.dups.borrow().is_empty() || !self.merged_roots.borrow().is_empty() {
             return self.reindex();
+        }
+        // A container of a kind there is only one of: see `merged_roots`.
+        for r in roots {
+            if self.alive(*r)
+                && matches!(
+                    self.kind(*r).as_deref(),
+                    Some(crate::codec::NOTES_KIND | crate::codec::MASTERS_KIND)
+                )
+                && self
+                    .top_nodes()
+                    .iter()
+                    .any(|n| n != r && self.kind(*n) == self.kind(*r))
+            {
+                return self.reindex();
+            }
         }
         let now: HashSet<TreeID> = self.top_nodes().into_iter().collect();
         let keep = |r: &TreeID| now.contains(r) && !roots.contains(r);
@@ -1118,12 +1191,22 @@ impl LoroFlowDocument {
                 let props = get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default();
                 out.push(LNode::Table(self.read_table(c, id, props)));
             }
-            _ => out.push(LNode::Container {
-                id: get_str(&m, "id").unwrap_or_default(),
-                kind,
-                props: get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default(),
-                children: self.read_children(TreeParentId::Node(c)),
-            }),
+            _ => {
+                // An extra `notes` container is read as part of the first.
+                if self.merged_roots.borrow().contains_key(&c) {
+                    return;
+                }
+                let mut children = Vec::new();
+                for part in self.parts_of(c) {
+                    children.extend(self.read_children(TreeParentId::Node(part)));
+                }
+                out.push(LNode::Container {
+                    id: get_str(&m, "id").unwrap_or_default(),
+                    kind,
+                    props: get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default(),
+                    children,
+                })
+            }
         }
     }
 
@@ -1175,6 +1258,21 @@ impl LoroFlowDocument {
                 (r, p)
             })
             .collect();
+        // Peers that each delete a different row (or a row and a column) of
+        // a small table leave none: a table that cannot be written out. It
+        // keeps one empty row or column, the same on every peer.
+        let (cols, rows) = (
+            if cols.is_empty() {
+                vec![(format!("{id}|c0"), Props::new())]
+            } else {
+                cols
+            },
+            if rows.is_empty() {
+                vec![(format!("{id}|r0"), Props::new())]
+            } else {
+                rows
+            },
+        );
         let nodes = self.cell_nodes(n);
         let cells = rows
             .iter()

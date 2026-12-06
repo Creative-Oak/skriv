@@ -265,3 +265,113 @@ fn damaged_snapshots_do_not_load_or_panic() {
         }
     }
 }
+
+fn two_by_two(id: &str) -> LNode {
+    let LNode::Table(mut t) = table(id) else {
+        unreachable!()
+    };
+    t.rows.push((format!("{id}-r2"), Props::new()));
+    t.cells.push(vec![LCell {
+        id: format!("{id}-cell2"),
+        props: Props::new(),
+        blocks: vec![para(&format!("{id}-cell2-p"), "")],
+    }]);
+    LNode::Table(t)
+}
+
+#[test]
+fn a_table_stays_a_table_when_peers_delete_every_row_or_column() {
+    let check = |a: &D, b: &D| {
+        let (la, lb) = (a.read(), b.read());
+        assert_eq!(la, lb);
+        let t = la.tables()[0].clone();
+        assert!(
+            !t.rows.is_empty() && !t.cols.is_empty(),
+            "{}x{}",
+            t.rows.len(),
+            t.cols.len()
+        );
+        assert_eq!(t.cells.len(), t.rows.len());
+        assert!(t.cells.iter().all(|r| r.len() == t.cols.len()));
+    };
+    // The only row against the only column.
+    let mut doc = D::create(
+        &LDoc {
+            body: vec![para("p1", "x"), table("T")],
+            ..Default::default()
+        },
+        1,
+    );
+    let (mut a, mut b) = (doc.fork(2), doc.fork(3));
+    assert!(a.delete_row("T", "T-r"));
+    assert!(b.delete_col("T", "T-c"));
+    exchange(&mut a, &mut b);
+    check(&a, &b);
+    // Each deletes a different row of two.
+    let mut doc = D::create(
+        &LDoc {
+            body: vec![para("p1", "x"), two_by_two("T")],
+            ..Default::default()
+        },
+        1,
+    );
+    let (mut a, mut b) = (doc.fork(2), doc.fork(3));
+    assert!(a.delete_row("T", "T-r"));
+    assert!(b.delete_row("T", "T-r2"));
+    exchange(&mut a, &mut b);
+    check(&a, &b);
+}
+
+fn note(id: &str) -> LNode {
+    LNode::Container {
+        id: id.into(),
+        kind: skriv_crdt::codec::NOTE_KIND.into(),
+        props: Props::new(),
+        children: vec![para(&format!("{id}-p"), "note text")],
+    }
+}
+
+#[test]
+fn two_first_footnotes_at_once_make_one_notes_container() {
+    let (mut a, mut b) = pair();
+    assert!(a.add_note(&note("n1")));
+    assert!(b.add_note(&note("n2")));
+    exchange(&mut a, &mut b);
+    for d in [&a, &b] {
+        let l = d.read();
+        let notes: Vec<_> = l
+            .body
+            .iter()
+            .filter_map(|n| match n {
+                LNode::Container { kind, children, .. }
+                    if kind == skriv_crdt::codec::NOTES_KIND =>
+                {
+                    Some(
+                        children
+                            .iter()
+                            .map(|c| c.id().to_owned())
+                            .collect::<Vec<_>>(),
+                    )
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", flat(&l));
+        let mut got = notes[0].clone();
+        got.sort();
+        assert_eq!(got, ["n1", "n2"]);
+        assert!(d.note_body("n1").is_some() && d.note_body("n2").is_some());
+        assert_eq!(d.note_sigs().len(), 2);
+        let tops: Vec<_> = d
+            .top_nodes()
+            .into_iter()
+            .filter(|t| Some(*t) == d.notes_root())
+            .collect();
+        assert_eq!(tops.len(), 1);
+    }
+    assert_eq!(a.read(), b.read());
+    // A third note goes in the same container.
+    assert!(a.add_note(&note("n3")));
+    let l = a.read();
+    assert_eq!(l.body.len(), 5, "{:?}", flat(&l));
+}
