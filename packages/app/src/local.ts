@@ -86,6 +86,8 @@ export class Local {
   private readonly key: string | undefined
   private closed = false
   private flushing = false
+  /** The core trapped: nothing more is read from it or written, what the store has is what there is. */
+  private halted = false
 
   private constructor(
     private readonly store: Store | null,
@@ -119,6 +121,41 @@ export class Local {
     // Writes already started finish first; the connection closes behind them.
     const store = this.store
     void this.chain.then(() => store?.close())
+  }
+
+  /**
+   * The core is dead (see `crash.ts`): stop reading snapshots from it. What
+   * is already in the browser copy stays as it is, and is what a reload
+   * recovers; writes already started still finish.
+   */
+  halt(): void {
+    this.halted = true
+    this.dirty = false
+    this.cancel()
+  }
+
+  /**
+   * A record whose snapshot would not open: keep a copy under an id of its
+   * own (never dropped from the list: it is marked unsaved) and, in keyed
+   * mode, take the original away so the next mount does not meet it again.
+   * Without a key the record stays where it is, listed, as it was. Returns
+   * whether the copy is safe.
+   */
+  async setAside(stored: Stored): Promise<boolean> {
+    const store = this.store
+    if (!store) return false
+    if (!this.key) return true
+    const id = `${stored.meta.id}~${Date.now()}`
+    const meta: Meta = {
+      ...stored.meta,
+      id,
+      name: `${stored.meta.name} (kunne ikke gendannes)`,
+      unsaved: true,
+    }
+    return this.run(async () => {
+      await store.put({ meta, odt: stored.odt, snapshot: stored.snapshot })
+      await store.remove(stored.meta.id)
+    })
   }
 
   /**
@@ -284,7 +321,7 @@ export class Local {
 
   /** The session's document was edited: keep it a second after the last edit. */
   edited(): void {
-    if (!this.rec) return
+    if (!this.rec || this.halted) return
     this.dirty = true
     if (!this.store) {
       if (!this.noted) this.note()
@@ -298,7 +335,7 @@ export class Local {
 
   /** Write what is pending now (the tab is hidden, the page is going away, another document opens). */
   flush(): void {
-    if (!this.dirty) return
+    if (!this.dirty || this.halted) return
     this.flushing = true
     try {
       this.snapshotNow()
@@ -383,7 +420,8 @@ export class Local {
     if (!rec || !store) return
     const now = Date.now()
     rec.storedIsBase = true
-    const snapshot = this.dirty && this.session.edited() ? this.session.snapshot() : null
+    const snapshot =
+      !this.halted && this.dirty && this.session.edited() ? this.session.snapshot() : null
     this.dirty = false
     rec.meta = { ...rec.meta, editedAt: now, unsaved: true, size: rec.base.length }
     const meta = rec.meta
@@ -415,6 +453,7 @@ export class Local {
     const rec = this.rec
     const store = this.store
     if (this.closed && !this.flushing) return
+    if (this.halted) return
     if (!rec || !store || !this.dirty || !this.session.edited()) {
       this.dirty = false
       return

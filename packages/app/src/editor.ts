@@ -34,6 +34,7 @@ import {
   type Pos,
   start,
 } from './core'
+import { isOurTrap } from './crash'
 import { dateDialog } from './datedialog'
 import { Editing } from './editing'
 import { Find } from './find'
@@ -370,6 +371,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
      * Open a document: `bytes` is the ODT. A document restored from the browser
      * copy (`restored`) also brings the snapshot with the edits the file lacks.
      */
+    /** Whether the last `open` brought the browser copy's edits (false when its snapshot would not open). */
+    let restoredEdits = false
     async function open(
       bytes: Uint8Array,
       name: string,
@@ -381,17 +384,40 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       // before the session is given another.
       local.flush()
       let doc: Doc
+      restoredEdits = false
       try {
         doc = await Doc.open(core, bytes, restored?.snapshot ?? undefined)
+        restoredEdits = !!restored
         doc.readOnly = readOnly
       } catch (e) {
         const why = explain(e instanceof Error ? e.message : String(e))
-        showError(
-          restored
-            ? `Kunne ikke gendanne «${name}» med ændringerne: ${why} Dem ligger stadig i browseren.`
-            : `Kunne ikke åbne «${name}»: ${why}`,
-        )
-        return false
+        // A snapshot that no longer opens (an older build's, or damaged) must not keep the file
+        // from opening: the record is kept aside, and the file opens as it was saved.
+        let fallback: Doc | null = null
+        if (restored?.snapshot && !core.guard.dead) {
+          const kept = await local.setAside(restored)
+          try {
+            fallback = await Doc.open(core, bytes)
+            fallback.readOnly = readOnly
+            note(
+              kept
+                ? `Ændringerne fra browseren kunne ikke gendannes (${why}). De ligger stadig i listen over seneste dokumenter.`
+                : `Ændringerne fra browseren kunne ikke gendannes (${why}).`,
+            )
+            restored = undefined
+          } catch {
+            // The file itself does not open either: the error below.
+          }
+        }
+        if (!fallback) {
+          showError(
+            restored
+              ? `Kunne ikke gendanne «${name}» med ændringerne: ${why} Dem ligger stadig i browseren.`
+              : `Kunne ikke åbne «${name}»: ${why}`,
+          )
+          return false
+        }
+        doc = fallback
       }
       const previous = current
       current = doc
@@ -416,7 +442,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       caretRegion = ''
       caretFlag = ''
       ui.stFormat.textContent = formatLabel(nativeFormat(session, name))
-      showOmissions(doc.summary.omitted)
+      showOmissions(doc.summary.omitted, doc.importNotes)
       updateWords()
       buildOutline()
       setScale(scaleNow())
@@ -1421,8 +1447,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     function scheduleAutosave(ms: number): void {
       clearTimeout(autosaveTimer)
+      if (core.guard.dead) return
       autosaveTimer = setTimeout(() => {
-        if (scope.isDisposed || readOnly) return
+        if (scope.isDisposed || readOnly || core.guard.dead) return
         // Not in the middle of a composition (an IME is still choosing).
         if (editing?.composing) return scheduleAutosave(1000)
         void deliver().catch(() => undefined)
@@ -1443,7 +1470,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
      * "Ikke gemt"; the next edit, Ctrl+S or the retry tries again).
      */
     async function deliver(): Promise<void> {
-      if (!embed || !current || readOnly) return
+      if (!embed || !current || readOnly || core.guard.dead) return
       while (inflight) await inflight.catch(() => undefined)
       if (!dirty() || destroyed) return
       const seq = editSeq
@@ -1510,7 +1537,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
      * Edge), otherwise as a download.
      */
     async function save(): Promise<void> {
-      if (!current) return
+      if (!current || core.guard.dead) return
       if (embed) return deliver().catch(() => undefined)
       const fmt = nativeFormat(session, fileName)
       let odt: Uint8Array
@@ -1766,8 +1793,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       'office:annotation': 'kommentar',
     }
 
-    function omissionItems(o: Omissions): string[] {
-      const out: string[] = []
+    function omissionItems(o: Omissions, notes: string[] = []): string[] {
+      const out: string[] = [...notes]
       if (o.images) out.push(plural(o.images, 'billede', 'billeder'))
       if (o.frames) out.push(plural(o.frames, 'tekstfelt eller ramme', 'tekstfelter eller rammer'))
       if (o.comments) out.push(plural(o.comments, 'kommentar', 'kommentarer'))
@@ -1781,8 +1808,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       return out
     }
 
-    function showOmissions(o: Omissions): void {
-      const items = omissionItems(o)
+    function showOmissions(o: Omissions, notes: string[] = []): void {
+      const items = omissionItems(o, notes)
       ui.omittedPanel.hidden = true
       ui.stOmitted.setAttribute('aria-expanded', 'false')
       ui.stOmitted.hidden = items.length === 0
@@ -1991,6 +2018,31 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     })
     applyReadOnly()
 
+    // The core trapped (a Rust panic): it is dead, so no more edits, snapshots or saves go into it.
+    // What the browser copy holds is what a reload brings back.
+    core.guard.onCrash(() => {
+      if (destroyed) return
+      local.halt()
+      clearTimeout(autosaveTimer)
+      readOnly = true
+      applyReadOnly()
+      const msg = local.safe()
+        ? 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden: ændringerne fra det seneste automatiske gem gendannes fra browseren.'
+        : 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden.'
+      saveError = msg
+      emitState()
+      showError(msg)
+      announce(msg)
+    })
+    // A trap nobody caught (thrown in an event handler, say) is the core's death all the same.
+    // The standalone app owns the page; an embed only counts traps that came from skriv's own wasm.
+    const onTrap = (e: unknown) => {
+      if (standalone ? isOurTrap(e, ['']) : isOurTrap(e, ['skriv_wasm_bg', 'skriv_wasm.wasm']))
+        core.guard.trap(e)
+    }
+    scope.on(window, 'error', (ev) => onTrap(ev.error))
+    scope.on(window, 'unhandledrejection', (ev) => onTrap(ev.reason))
+
     if (embed) {
       const { file } = embed
       const stored = embed.docId ? await local.recover(file.bytes) : null
@@ -2003,7 +2055,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         origin,
       )
       if (!opened) throw new Error(ui.error.textContent || 'skriv kunne ikke åbne filen')
-      if (stored) {
+      if (stored && restoredEdits) {
         // Edits a crash or a closed tab left: they are the document now, and unsaved.
         note('Ændringer, der ikke var gemt, er gendannet.')
         edited()
