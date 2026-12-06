@@ -113,7 +113,7 @@ export class Find {
     this.rError = this.$('find-r-error')
     this.toggle = this.$('find-toggle')
     this.row = this.$('find-replace-row')
-    if (h.readOnly) this.toggle.hidden = true
+    this.syncReadOnly(!!h.readOnly)
     this.layer.className = 'finds'
     this.layer.setAttribute('aria-hidden', 'true')
     this.q.addEventListener('input', () => this.later(DEBOUNCE_MS, true, true))
@@ -176,6 +176,21 @@ export class Find {
     this.q.focus()
     this.q.select()
     this.run({ select: this.q.value !== '', say: true })
+  }
+
+  /**
+   * The document became read-only or editable again (the person's toggle or a
+   * host's lock): the replace toggle and row follow, whether the bar is open or not.
+   */
+  syncReadOnly(readOnly: boolean): void {
+    this.toggle.hidden = readOnly
+    if (!readOnly || this.row.hidden) return
+    this.row.hidden = true
+    this.toggle.setAttribute('aria-expanded', 'false')
+    this.toggle.setAttribute('aria-label', 'Vis erstat')
+    // Focus inside the row that just went away would be lost.
+    if (this.bar.contains(document.activeElement) && !this.q.matches(':focus')) this.q.focus()
+    if (this.isOpen) this.h.layout()
   }
 
   private showReplace(on: boolean): void {

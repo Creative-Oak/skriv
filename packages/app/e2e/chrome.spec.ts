@@ -10,6 +10,7 @@
 
 import type { Page } from '@playwright/test'
 import { type App, expect, MOD, test } from './fixtures'
+import { FILE } from './pics'
 
 const LETTER = 'danish-municipal-letter.odt'
 /** In the letter: the signature, a plain paragraph near the end. */
@@ -80,11 +81,13 @@ test.describe('the typography pill', () => {
     const hit = await page.evaluate(
       ([x, y]) => {
         const el = document.elementFromPoint(x as number, y as number)
-        return el?.closest('#pill') ? 'pill' : (el?.id ?? el?.className ?? '')
+        if (el?.closest('#pill')) return 'pill'
+        // It has to be the page or the grey beside it, not just something other than the pill.
+        return el?.closest('#doc, #scroller') ? 'page' : (el?.id ?? el?.className ?? 'nothing')
       },
       [pill.x - 12, pill.y + pill.height / 2],
     )
-    expect(hit).not.toBe('pill')
+    expect(hit).toBe('page')
   })
 })
 
@@ -116,6 +119,8 @@ test.describe('the find bar floats', () => {
   test('keeps clear of the outline in a narrow window', async ({ app, page }) => {
     await page.setViewportSize({ width: 800, height: 700 })
     await app.open(LETTER)
+    // Shut by default where it would cover the page; here it is asked for.
+    await page.locator('#toggle-outline').click()
     await expect(page.locator('#outline')).toBeVisible()
     await page.keyboard.press(`${MOD}+f`)
     await expect(page.locator('#find')).toBeVisible()
@@ -194,6 +199,58 @@ test.describe('Skrivebeskyttet', () => {
 
   test('is off until a document is open', async ({ app, page }) => {
     await app.start()
-    await expect(page.locator('#mode')).toBeDisabled()
+    await expect(page.locator('#mode')).toBeHidden()
+  })
+
+  test('the find bar follows it: replace goes away when it is on and comes back when off', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await page.keyboard.press(`${MOD}+h`)
+    await expect(page.locator('#find-replace-row')).toBeVisible()
+    await expect(page.locator('#find-toggle')).toBeVisible()
+    const before = await box(page, '#doc')
+
+    await page.locator('#mode').click()
+    await expect(page.locator('#find')).toBeVisible()
+    await expect(page.locator('#find-replace-row')).toBeHidden()
+    await expect(page.locator('#find-toggle')).toBeHidden()
+    await expect(page.locator('#find-replace-one')).toBeHidden()
+    await expect(page.locator('#find-replace-all')).toBeHidden()
+    // The bar floats: the page did not move.
+    expect(await box(page, '#doc')).toEqual(before)
+    // Searching still works while read-only.
+    await page.locator('#find-q').fill('kommune')
+    await expect(page.locator('#find-count')).toHaveText(/^\d+ af \d+$/)
+
+    await page.locator('#mode').click()
+    await expect(page.locator('#find-toggle')).toBeVisible()
+    // It comes back closed, and opens by its toggle, and Ctrl+H.
+    await expect(page.locator('#find-replace-row')).toBeHidden()
+    await page.locator('#find-toggle').click()
+    await expect(page.locator('#find-replace-row')).toBeVisible()
+    await expect(page.locator('#find-replace-one')).toBeVisible()
+  })
+
+  test('half-typed picture text is saved by the switch, not thrown away', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([3, 10])
+    await page.locator('#insert-btn').click()
+    const chooser = page.waitForEvent('filechooser')
+    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billede…' }).click()
+    await (await chooser).setFiles(FILE)
+    await expect(page.locator('#alt-editor')).toBeVisible()
+    await page.keyboard.type('Et halvskrevet billede')
+    await page.locator('#mode').click()
+    await expect(page.locator('#alt-editor')).toBeHidden()
+    await expect(page.locator('#mode')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('#doc .flow img[alt="Et halvskrevet billede"]')).toHaveCount(1)
+  })
+
+  test('the switch has its tip when it can be used', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.locator('#mode').hover()
+    await expect(page.locator('.tip')).toHaveText(/Skift til skrivebeskyttet visning/)
   })
 })

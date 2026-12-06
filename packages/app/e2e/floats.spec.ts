@@ -144,9 +144,13 @@ test.describe('placement', () => {
 test.describe('the chip', () => {
   test('"Vis ankre" hides and shows it; it is never in print', async ({ app, page }) => {
     await withPicture(app)
-    await expect(chips(page)).toBeVisible()
+    // Off until asked for: the chips are noise to most people.
     const btn = page.locator('#toggle-anchors')
-    await expect(btn).toHaveAttribute('aria-pressed', 'true')
+    await expect(btn).toBeVisible()
+    await expect(btn).toHaveAttribute('aria-pressed', 'false')
+    await expect(chips(page)).toBeHidden()
+    await btn.click()
+    await expect(chips(page)).toBeVisible()
     await btn.click()
     await expect(chips(page)).toBeHidden()
     await btn.click()

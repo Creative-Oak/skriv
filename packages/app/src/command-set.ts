@@ -158,8 +158,86 @@ function bodyStyle(ctx: Ctx): string | undefined {
   )?.name
 }
 
+/** Styles that are the document's own machinery, not something to put on a paragraph. */
+const INTERNAL_STYLE =
+  /^(Header|Footer|Header_20_and_20_Footer|Heading|Footnote|Endnote|Index|Index_20_.*|Contents_20_.*|Table_20_Contents|Table_20_Heading|Frame_20_contents)$/
+const INTERNAL_DISPLAY =
+  /^(sidehoved|sidefod|sidehoved og sidefod|indeks|fodnote|slutnote|overskrift|header|footer|footnote text|endnote text)$/i
+
+/** How a style is drawn in the style menu: by its level, or by what it is for. */
+function stylePreview(s: { name: string; level: number | null }, body: string): string {
+  if (s.level) return `h${Math.min(s.level, 4)}`
+  if (s.name === body) return 'body'
+  if (s.name === 'Title') return 'title'
+  if (s.name === 'Subtitle') return 'subtitle'
+  if (s.name === 'Quotations') return 'quote'
+  if (s.name === 'Caption') return 'caption'
+  return 'plain'
+}
+
+/**
+ * The paragraph styles the style menu and the palette offer: the body style and
+ * Overskrift 1 to 3 first, always (a style the document lacks is made when it
+ * is chosen), then the document's other styles that are for people to use.
+ * The palette, where a style is looked for by name, takes `all` of them.
+ */
+export function styleChoices(ctx: Ctx, all = false): Choice[] {
+  const styles = ctx.doc?.styles() ?? []
+  const now = ctx.ed && ctx.doc?.paraStyle(ctx.ed.head[0])
+  const body = bodyStyle(ctx) ?? 'Text_20_body'
+  const used = new Set<string>()
+  const out: Choice[] = []
+  const add = (s: { name: string; display: string; level: number | null }, more = false) => {
+    used.add(s.name)
+    out.push({
+      value: s.name,
+      label: s.display,
+      on: s.name === now?.name,
+      preview: stylePreview(s, body),
+      ...(s.level ? { hint: `Niveau ${s.level}` } : {}),
+      ...(more ? { more: true } : {}),
+    })
+  }
+  add(styles.find((s) => s.name === body) ?? { name: body, display: 'Brødtekst', level: null })
+  for (const level of [1, 2, 3]) {
+    add(
+      styles.find((s) => s.level === level) ?? {
+        name: `Heading_20_${level}`,
+        display: `Overskrift ${level}`,
+        level,
+      },
+    )
+  }
+  for (const s of styles) {
+    if (used.has(s.name)) continue
+    // The paragraph's own style is shown even when it is one the menu leaves out.
+    if (
+      !all &&
+      s.name !== now?.name &&
+      (INTERNAL_STYLE.test(s.name) || INTERNAL_DISPLAY.test(s.display))
+    )
+      continue
+    add(s, true)
+  }
+  return out
+}
+
 export const COMMANDS: CommandDef[] = [
   // ----------------------------------------------------------------- Filer
+  // No shortcut: Ctrl/Cmd+N belongs to the browser (a new window), and a page cannot take it.
+  {
+    id: 'new',
+    da: 'Nyt dokument',
+    en: 'New document',
+    synonyms: ['ny', 'nyt', 'tomt dokument', 'blankt', 'new', 'blank', 'create'],
+    group: 'file',
+    needsDoc: false,
+    hidden: (ctx) => ctx.embed,
+    run: (ctx) => {
+      ctx.app.newDocument()
+      return null
+    },
+  },
   {
     id: 'open',
     da: 'Åbn…',
@@ -566,15 +644,7 @@ export const COMMANDS: CommandDef[] = [
     param: {
       kind: 'choice',
       prompt: 'Vælg typografi',
-      choices: (ctx) => {
-        const now = ctx.ed && ctx.doc?.paraStyle(ctx.ed.head[0])
-        return (ctx.doc?.styles() ?? []).map((s) => ({
-          value: s.name,
-          label: s.display,
-          ...(s.level ? { hint: `Niveau ${s.level}` } : {}),
-          on: s.name === now?.name,
-        }))
-      },
+      choices: (ctx) => styleChoices(ctx, true),
     },
     run: (ctx, arg) => (arg === undefined ? null : edit(ctx, (ed) => ed.setStyle(arg, now()))),
   },
@@ -592,14 +662,13 @@ export const COMMANDS: CommandDef[] = [
     group: 'format',
     percent: 'brødtekst',
     edits: true,
-    enabled: (ctx) => (bodyStyle(ctx) ? true : 'Dokumentet har ingen brødtekst-typografi'),
     check: {
       kind: 'radio',
       on: (ctx) => !!ctx.ed && ctx.doc?.paraStyle(ctx.ed.head[0])?.name === bodyStyle(ctx),
     },
     run: (ctx) => {
-      const name = bodyStyle(ctx)
-      return name ? edit(ctx, (ed) => ed.setStyle(name, now())) : null
+      const name = bodyStyle(ctx) ?? 'Text_20_body'
+      return edit(ctx, (ed) => ed.setStyle(name, now()))
     },
   },
   {
@@ -1290,7 +1359,7 @@ export interface MenuSpec {
 export const MENUS: Record<MenuId, MenuSpec> = {
   file: {
     group: 'file',
-    entries: ['open', 'save', 'save-docx', 'versions', 'print', 'keys'],
+    entries: ['new', 'open', 'save', 'save-docx', 'versions', 'print', 'keys'],
   },
   format: {
     group: 'format',

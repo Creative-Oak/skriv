@@ -231,7 +231,63 @@ The app already had a read-only state (`applyReadOnly`, set by an embed's
 (`aria-pressed`, the stable name "Skrivebeskyttet", the pressed style of the
 other toggles) that sets the person's own `viewOnly`. The effective state is
 `locked || viewOnly`: a lock from the host or the sync is not the person's to
-lift, so then the button is disabled and shows pressed. The name does not
+lift, so then the button is `aria-disabled` (not `disabled`, which would show
+no tip: the tip says "Skrivebeskyttet af værten" and `data-tip-locked` lets
+it show) and shows pressed. The switch follows through: the find bar's
+replace toggle and row go with it and come back when it is lifted
+(`Find.syncReadOnly`), edits made before a quick on and off are autosaved to
+an embed's host once it is off again, and half-typed picture text or size is
+saved by the person's switch (a host's lock may discard it). The name does not
 change with the state (a toggle whose label flips reads as two things); the
 status row's "Skrivebeskyttet" and the tooltip ("Skift til redigering" /
 "Skift til skrivebeskyttet visning") say the rest.
+
+## Defaults and the start screen (2026-12-06)
+
+- **Nothing open, nothing to press.** Until a document opens (`data-start` on
+  the root, standalone only) the tray shows Filer and the palette button and
+  nothing else: undo, zoom, Indhold, Vis ankre, Formatér, Tabel, Indsæt, the
+  mode switch and the pill all need a document, and a row of dead controls
+  reads as broken. Hidden by CSS, not removed, so the ids and the commands
+  stay as they are; axe and the tests see them hidden.
+- **"Vis ankre"** is off by default and the button is there only while the
+  document has anchors to show (the chips the view draws: pictures and
+  text boxes that float). A document read from a file only has them once a
+  picture or box has been given a float in skriv (the layout makes a chip for
+  a float rule, not for a file's own wrapped picture), so most documents do
+  not show the button. The choice is kept in the browser (`skriv.anchors`).
+- **"Indhold"** keeps the person's choice (`skriv.outline`). Until they have
+  made one it opens for a document with at least two headings, and only where
+  the page leaves room (`placeOutline` says it would not be `over` the page);
+  otherwise it is shut, and the button is still there. A choice is not
+  overridden by the window's width.
+- **"Nyt dokument"** is the start screen's primary (ink) action; "Åbn fil…" is
+  the secondary one (`chip`). It opens `public/blank.odt`: no core call makes
+  an empty document, and a bundled file is the whole of it (A4, 2.5 cm margins,
+  Liberation Sans 11 pt, Danish, one empty "Brødtekst" paragraph; made with
+  zipfile, checked by opening it in the core and in LibreOffice). It is
+  `Nyt dokument.odt`, unnamed until saved, so Gem downloads it (or asks where,
+  where the browser can). It is in Filer (first) and the palette. No shortcut:
+  Ctrl/Cmd+N is the browser's own (a new window) and a page cannot take it.
+  Hidden in an embed, whose document comes from the host.
+- **The card stays in the window.** It is a column with the samples' list as
+  the part that gives (it scrolls inside the card, a few rows always kept);
+  the page itself never scrolls on the start screen. Sample names are
+  capitalised ("Danish municipal letter").
+
+## The style menu (2026-12-06)
+
+Order: the body style (Brødtekst, or the document's own body style), Overskrift
+1, 2 and 3, always; then, under "Flere typografier" (a `group` with that label),
+the document's other styles. A document without Overskrift 3 still offers it:
+choosing a standard style the file lacks (`Heading_20_1` to `6`, `Text_20_body`)
+makes it in the core (`stdstyles.rs`, as LibreOffice's template has it, put in
+the store like the caption style so everyone has it), so the menu, the palette,
+Ctrl+Alt+1 to 3 and `%h3` all work in every document. Left out because they are
+the document's machinery: Sidehoved, Sidefod, Sidehoved og sidefod, Indeks,
+Fodnote, Slutnote, the abstract Overskrift, the contents styles, Tabelindhold
+and Rammeindhold (the paragraph's own style is always shown, so a checked item
+is never missing). Each row is drawn after its style, in the interface font:
+headings 18 / 16 / 14.5 px bold, Titel and Undertitel a little larger, Citater
+italic, Billedtekst small; only weight, size and italics, never colour, and
+bounded so the menu stays 280 px wide.

@@ -43,6 +43,7 @@ mod pagesetup;
 mod parafmt;
 mod paste;
 mod pictures;
+mod stdstyles;
 pub use pictures::{Anchor, Placement, placement_of};
 mod places;
 mod tables;
@@ -1751,7 +1752,7 @@ impl Editor {
     /// formatting stays; headings follow the style's outline level.
     pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> Outcome {
         let (a, b) = (a.min(b), a.max(b));
-        if self.styles.find("paragraph", name).is_none() {
+        if !self.ensure_standard_style(name) {
             return self.refuse("no such style");
         }
         let ids: Vec<String> = (a..=b)

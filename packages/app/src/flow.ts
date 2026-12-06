@@ -42,6 +42,8 @@ export class Flow {
   private chips: HTMLElement
   /** A chip was pressed: select its picture. */
   onChip: ((im: PageImage) => void) | null = null
+  /** Told how many anchors the document has whenever they are drawn (none: nothing for "Vis ankre" to show). */
+  onAnchors: ((n: number) => void) | null = null
   private layerVersion = -1
   private sizesSeen = 0
 
@@ -137,6 +139,7 @@ export class Flow {
       out.push(el)
     }
     this.chips.replaceChildren(...out)
+    this.onAnchors?.(out.length)
   }
 
   /**

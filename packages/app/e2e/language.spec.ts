@@ -95,7 +95,7 @@ test.describe('the language of text', () => {
     await ready(app)
     await app.caretAtEnd(SIGN)
     await sprog(app, 'Engelsk')
-    await expect(page.locator('#st-local')).toHaveText('Gemt i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
     await app.start()
     await page.locator('#resume-btn').click()
     await app.ready()

@@ -481,7 +481,7 @@ test.describe('keeping it', () => {
 
   test('a reload brings the picture back from the browser copy', async ({ app, page }) => {
     await withPicture(app)
-    await expect(page.locator('#st-local')).toHaveText('Gemt i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
     await app.start()
     await page.locator('#resume-btn').click()
     await app.ready()

@@ -776,6 +776,24 @@ fn styles_change_the_paragraph_and_headings_follow() {
 }
 
 #[test]
+fn a_standard_heading_the_document_lacks_is_made_when_chosen() {
+    let mut ed = open(&letter());
+    let flat = long_para(&ed, 40);
+    assert!(ed.styles().iter().all(|s| s.level != Some(3)));
+    let out = ed.set_style(flat, flat, "Heading_20_3", 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(ed.input().paras()[flat].style.heading, Some(3));
+    assert_eq!(ed.para_style(flat).display, "Overskrift 3");
+    assert!(ed.styles().iter().any(|s| s.level == Some(3)));
+    // It is the file's own after a save.
+    let back = save_and_reopen(&mut ed);
+    assert_eq!(back.input().paras()[flat].style.heading, Some(3));
+    // A name that is not a standard style is still refused.
+    assert!(!ed.set_style(flat, flat, "Heading_20_7", 5.0).ok);
+    assert!(!ed.set_style(flat, flat, "Nonsense", 6.0).ok);
+}
+
+#[test]
 fn enter_at_the_end_of_a_heading_gives_body_text() {
     let mut ed = open(&letter());
     let h = ed

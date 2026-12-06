@@ -82,7 +82,10 @@ export function tooltips(scope: Scope): void {
 
   /** Off, or in something hidden: no tip (a hidden pill's buttons have no box). */
   const unavailable = (el: HTMLElement): boolean =>
-    el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true' || !el.checkVisibility()
+    el.matches(':disabled') ||
+    // A button that is locked on purpose says why (`data-tip-locked`).
+    (el.getAttribute('aria-disabled') === 'true' && el.dataset.tipLocked === undefined) ||
+    !el.checkVisibility()
 
   const watch = new MutationObserver((records) => {
     for (const r of records) {

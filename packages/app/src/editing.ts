@@ -1594,8 +1594,8 @@ export class Editing {
   /** Heading level 1 to 6 (Ctrl+Alt+1 to 6): the document's own style of that level. */
   heading(level: number, now: number): void {
     const s = this.doc.styles().find((x) => x.level === level)
-    if (s) this.setStyle(s.name, now)
-    else this.host.announce(`Dokumentet har ingen overskrift ${level}`)
+    // A document without that level gets the standard style when it is first used.
+    this.setStyle(s?.name ?? `Heading_20_${level}`, now)
   }
 
   /** The formatting at the caret or over the selection (pending included). */

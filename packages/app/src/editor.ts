@@ -23,7 +23,7 @@ import type {
   EditorContext,
   StartCollab,
 } from './collab-api'
-import { MENUS } from './command-set'
+import { MENUS, styleChoices } from './command-set'
 import { type Actions, type Command, type Ctx, nameOf, registry } from './commands'
 import {
   type Core,
@@ -125,6 +125,29 @@ export interface Editor {
   setReadOnly(on: boolean): void
 }
 
+/** A sample's file name as a title: "danish-municipal-letter.odt" is "Danish municipal letter". */
+function sampleName(file: string): string {
+  const words = file.replace(/\.odt$/, '').replaceAll('-', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** A view choice kept in the browser (private mode and blocked storage just forget it). */
+function pref(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function setPref(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // The choice holds for this session only.
+  }
+}
+
 export async function createEditor(opts: EditorOptions): Promise<Editor> {
   const { assets, embed } = opts
   const standalone = !!opts.standalone
@@ -164,7 +187,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     coreRef?.dispose()
     root.replaceChildren()
     root.classList.remove('skriv-root')
-    for (const k of ['theme', 'mode', 'input', 'readonly', 'anchors']) delete root.dataset[k]
+    for (const k of ['theme', 'mode', 'input', 'readonly', 'anchors', 'start'])
+      delete root.dataset[k]
   }
 
   try {
@@ -177,6 +201,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
   // The rest is the editor. It is a function body (and not a module) so that
   // every editor has its own state, and so `destroy` can reach all of it.
   async function build(): Promise<Editor> {
+    // Until a document opens there is no toolbar to speak of (`style.css`).
+    if (standalone) root.dataset.start = ''
     const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
 
     const ui = {
@@ -186,6 +212,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       open: $<HTMLButtonElement>('open'),
       save: $<HTMLButtonElement>('save'),
       welcomeOpen: $<HTMLButtonElement>('welcome-open'),
+      welcomeNew: $<HTMLButtonElement>('welcome-new'),
       file: $<HTMLInputElement>('file'),
       zoomFit: $<HTMLButtonElement>('zoom-fit'),
       toggleOutline: $<HTMLButtonElement>('toggle-outline'),
@@ -302,6 +329,22 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     ui.open.addEventListener('click', () => void pick())
     ui.welcomeOpen.addEventListener('click', () => void pick())
+    ui.welcomeNew.addEventListener('click', () => void newDocument())
+
+    /** A blank document: the bundled empty ODT, unnamed until it is saved. */
+    async function newDocument(): Promise<void> {
+      if (!standalone || !confirmDiscard()) return
+      let bytes: Uint8Array
+      try {
+        const r = await fetch(`${assets}blank.odt`)
+        if (!r.ok) throw new Error(`${r.status}`)
+        bytes = new Uint8Array(await r.arrayBuffer())
+      } catch {
+        showError('Kunne ikke lave et nyt dokument.')
+        return
+      }
+      await open(bytes, 'Nyt dokument.odt')
+    }
     ui.file.addEventListener('change', () => {
       const f = ui.file.files?.[0]
       if (f) void openFile(f, null)
@@ -405,6 +448,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       handle = h
       ui.error.hidden = true
       ui.welcome.hidden = true
+      delete root.dataset.start
       ui.doc.hidden = false
       ui.save.hidden = false
       ui.pill.hidden = false
@@ -414,7 +458,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       closeAltEditor(false)
       ui.tableBtn.disabled = false
       ui.insertBtn.disabled = false
-      ui.mode.disabled = locked
+      ui.mode.disabled = false
       const title = doc.summary.title ?? stem(name)
       ui.title.textContent = title
       if (standalone) document.title = `${title} — skriv`
@@ -427,7 +471,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       updateWords()
       buildOutline()
       setScale(scaleNow())
-      if (!flow) flow = new Flow(doc, ui.doc, pagesEl, flowEl)
+      if (!flow) {
+        flow = new Flow(doc, ui.doc, pagesEl, flowEl)
+        flow.onAnchors = showAnchorsButton
+      }
       flow.reset(doc)
       showZoom()
       ui.scroller.scrollTop = 0
@@ -460,6 +507,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       if (!embed) setSaved(!session.edited())
       updateUndo()
       onScroll()
+      openOutline(doc)
       // The page is up: now the faces it did not need, then the dictionaries.
       core.fonts.startBackground()
       return true
@@ -518,7 +566,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
             const li = document.createElement('li')
             const a = document.createElement('a')
             a.href = `?doc=samples/${encodeURIComponent(f)}`
-            a.textContent = f.replace(/\.odt$/, '').replaceAll('-', ' ')
+            a.textContent = sampleName(f)
             li.append(a)
             return li
           }),
@@ -843,16 +891,19 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         note.textContent = `${st?.display || 'Afsnittet'} med direkte formatering: ${direct.join(', ')}.`
         items.push(note)
       }
-      const style = registry.get('style')
-      for (const s of style?.param?.kind === 'choice' ? style.param.choices(cmdCtx()) : []) {
+      // The rest of the document's styles sit under their own heading, after the everyday ones.
+      let more: HTMLElement | null = null
+      for (const s of styleChoices(cmdCtx())) {
         const b = document.createElement('button')
         b.type = 'button'
         b.setAttribute('role', 'menuitemradio')
         b.setAttribute('aria-checked', `${!!s.on}`)
         const label = document.createElement('span')
+        label.className = 'preview'
+        if (s.preview) label.dataset.preview = s.preview
         label.textContent = s.label
         b.append(label)
-        if (s.hint) {
+        if (s.hint && s.preview === 'h4') {
           const lvl = document.createElement('span')
           lvl.className = 'lvl'
           lvl.textContent = s.hint
@@ -863,7 +914,20 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           runById('style', s.value)
           editing?.focus()
         })
-        items.push(b)
+        if (s.more && !more) {
+          more = document.createElement('div')
+          more.className = 'more-styles'
+          more.setAttribute('role', 'group')
+          more.setAttribute('aria-labelledby', scope.id('style-more'))
+          const h = document.createElement('div')
+          h.className = 'heading'
+          h.id = scope.id('style-more')
+          h.textContent = 'Flere typografier'
+          more.append(h)
+          items.push(more)
+        }
+        if (s.more) more?.append(b)
+        else items.push(b)
       }
       ui.styleMenu.replaceChildren(...items)
       ui.styleMenu.hidden = false
@@ -916,6 +980,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     /** What only this editor can do for a command: files, dialogs, the view. */
     const actions: Actions = {
       open: () => void pick(),
+      newDocument: () => void newDocument(),
       save: () => void save(),
       saveAs: (f) => void saveAs(f),
       print: (pdf) => void printDocument(pdf),
@@ -1317,7 +1382,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       ui.stMode.hidden = !readOnly
       // The toggle is the person's own choice; a lock from the host or the sync is not theirs to lift.
       ui.mode.setAttribute('aria-pressed', `${readOnly}`)
-      ui.mode.disabled = locked || !current
+      // A host's lock is `aria-disabled`, not `disabled`: a disabled button shows no tip, and the tip says why.
+      ui.mode.disabled = !current
+      if (locked) ui.mode.setAttribute('aria-disabled', 'true')
+      else ui.mode.removeAttribute('aria-disabled')
       ui.mode.dataset.tip = locked
         ? 'Skrivebeskyttet af værten'
         : readOnly
@@ -1327,6 +1395,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       closeNav()
       pct.close()
       closeAltEditor(false)
+      find.syncReadOnly(readOnly)
+      // Edits made before a quick toggle on and off were not delivered while it was on.
+      if (embed && !readOnly && dirty()) scheduleAutosave(AUTOSAVE_MS)
       if (current) current.readOnly = readOnly
       editing?.setReadOnly()
       proofing.disabledChanged()
@@ -1344,6 +1415,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     ui.mode.addEventListener('click', () => {
       if (locked || !current) return
+      // Half-typed picture text or size is kept, not thrown away by the switch (a host's lock may discard it).
+      if (!viewOnly && !ui.altEditor.hidden) {
+        saveAlt()
+        if (!ui.altEditor.hidden) return
+      }
       viewOnly = !viewOnly
       readOnly = viewOnly
       applyReadOnly()
@@ -1683,21 +1759,57 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     // ------------------------------------------------------------- anchors
 
-    // "Vis ankre": the chips of floating pictures, on screen only (on by default).
-    function toggleAnchors(): void {
-      const on = ui.toggleAnchors.getAttribute('aria-pressed') !== 'true'
+    // "Vis ankre": the chips of floating pictures and text boxes, on screen only.
+    // Off unless the person turned it on (kept per browser); the button is there
+    // only while the document has anything anchored.
+    const ANCHORS_KEY = 'skriv.anchors'
+    function setAnchors(on: boolean): void {
       ui.toggleAnchors.setAttribute('aria-pressed', `${on}`)
       if (on) delete ui.doc.dataset.anchors
       else ui.doc.dataset.anchors = 'off'
     }
+    setAnchors(pref(ANCHORS_KEY) === '1')
+
+    function toggleAnchors(): void {
+      const on = ui.toggleAnchors.getAttribute('aria-pressed') !== 'true'
+      setAnchors(on)
+      setPref(ANCHORS_KEY, on ? '1' : '0')
+    }
+
+    function showAnchorsButton(n: number): void {
+      ui.toggleAnchors.hidden = n === 0
+    }
 
     // ------------------------------------------------------------- outline
 
-    function toggleOutline(): void {
-      const on = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
+    // "Indhold": the person's choice when they have made one (kept per browser);
+    // until then it opens with a document that has at least two headings, if
+    // the page leaves it room (`openOutline`).
+    const OUTLINE_KEY = 'skriv.outline'
+    let outlineChoice: boolean | null =
+      pref(OUTLINE_KEY) === null ? null : pref(OUTLINE_KEY) === '1'
+
+    function setOutline(on: boolean): void {
       ui.toggleOutline.setAttribute('aria-pressed', `${on}`)
       ui.outline.hidden = !on
       placeOutline()
+    }
+
+    function toggleOutline(): void {
+      outlineChoice = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
+      setPref(OUTLINE_KEY, outlineChoice ? '1' : '0')
+      setOutline(outlineChoice)
+    }
+
+    /** A document was opened and laid out: the outline's default, unless the person has chosen. */
+    function openOutline(doc: Doc): void {
+      if (outlineChoice !== null) {
+        setOutline(outlineChoice)
+        return
+      }
+      setOutline(doc.outline.length >= 2)
+      // Where it would cover the page it stays shut; the button opens it.
+      if (!ui.outline.hidden && ui.outline.classList.contains('over')) setOutline(false)
     }
 
     /**
@@ -1715,7 +1827,6 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     function buildOutline(): void {
       const doc = current
       if (!doc) return
-      ui.outline.hidden = ui.toggleOutline.getAttribute('aria-pressed') !== 'true'
       placeOutline()
       if (doc.outline.length === 0) {
         const li = document.createElement('li')

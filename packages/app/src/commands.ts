@@ -55,6 +55,7 @@ export interface Ctx {
 /** What only the editor itself can do: files, dialogs, the view. */
 export interface Actions {
   open(): void
+  newDocument(): void
   save(): void
   saveAs(format: 'docx' | 'odt'): void
   print(pdf: boolean): void
@@ -89,6 +90,10 @@ export interface Choice {
   swatch?: string
   /** It is the current value. */
   on?: boolean
+  /** The pill's style menu draws it in this style (`body`, `h1`, `title`…). */
+  preview?: string
+  /** It goes under the menu's "Flere typografier". */
+  more?: boolean
   /** More names to find it by. */
   synonyms?: readonly string[]
 }

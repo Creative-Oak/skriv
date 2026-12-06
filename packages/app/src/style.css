@@ -660,13 +660,19 @@ button:disabled {
     background-color var(--sk-state) var(--sk-ease),
     color var(--sk-state) var(--sk-ease);
 }
-.tray button:hover:not(:disabled) {
+.tray button:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--sk-sunken);
   color: var(--sk-ink);
 }
-.tray button:disabled {
+.tray button:disabled,
+.tray button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
+}
+/* Nothing is open: only what can act without a document stays (Filer and the palette). */
+.skriv-root[data-start] .tray > :not(.menu-wrap:first-child, #palette-btn),
+.skriv-root[data-start] .tray > .menu-wrap:not(:first-child) {
+  display: none;
 }
 .tray .icon {
   width: var(--sk-control);
@@ -820,10 +826,20 @@ button:disabled {
   box-shadow: inset 0 0 0 2px var(--sk-accent);
 }
 
-/* The start screen: a card on the ground, as Birk's empty states. */
+/* The start screen: a card on the ground, as Birk's empty states. It stays inside
+   the window: the list of samples scrolls in the card, the card does not run off. */
+.skriv-root[data-start] .scroller {
+  padding-bottom: 16px;
+}
 .welcome {
+  --welcome-top: clamp(0px, 6vh, 56px);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   max-width: 480px;
-  margin: 64px auto;
+  max-height: calc(100% - var(--welcome-top) - 16px);
+  margin: var(--welcome-top) auto 16px;
+  overflow: auto;
   padding: 28px 32px 24px;
   background: var(--sk-surface);
   border: 1px solid var(--sk-line);
@@ -849,7 +865,19 @@ button:disabled {
   font-weight: 600;
   color: var(--sk-ink-2);
 }
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+.welcome > * {
+  flex: none;
+}
 .samples {
+  flex: 0 1 auto;
+  min-height: 72px;
+  overflow: auto;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1354,6 +1382,59 @@ button:disabled {
 .pic-menu button[aria-checked="true"],
 .tray .fmt-menu button[aria-checked="true"] {
   font-weight: 600;
+}
+/* Each style drawn after itself, scaled down: weight and size only, in the interface font. */
+.style-menu .preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.style-menu .preview[data-preview="h1"] {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 24px;
+}
+.style-menu .preview[data-preview="h2"] {
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 22px;
+}
+.style-menu .preview[data-preview="h3"] {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.style-menu .preview[data-preview="h4"] {
+  font-weight: 600;
+}
+.style-menu .preview[data-preview="title"] {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 24px;
+}
+.style-menu .preview[data-preview="subtitle"] {
+  font-size: 15px;
+  color: var(--sk-ink-2);
+}
+.style-menu .preview[data-preview="quote"] {
+  font-style: italic;
+}
+.style-menu .preview[data-preview="caption"] {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--sk-ink-2);
+}
+.style-menu .more-styles {
+  margin-top: 4px;
+  padding-top: 2px;
+  border-top: 1px solid var(--sk-line-subtle);
+}
+.style-menu .more-styles .heading {
+  padding: 6px 10px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sk-ink-3);
 }
 .style-menu .lvl {
   font-size: 12px;

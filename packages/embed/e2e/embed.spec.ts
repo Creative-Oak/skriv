@@ -312,6 +312,44 @@ test.describe('read-only', () => {
     expect(host.errors).toEqual([])
   })
 
+  test('a host lock says why on hover, and the switch does not act', async ({ host }) => {
+    await host.open()
+    await host.mount({ readOnly: true })
+    const mode = host.root.locator('button[id$="mode"]')
+    await expect(mode).toHaveAttribute('aria-disabled', 'true')
+    await expect(mode).toHaveAttribute('aria-pressed', 'true')
+    await mode.hover()
+    await expect(host.root.locator('.tip')).toHaveText(/Skrivebeskyttet af værten/)
+    await mode.click({ force: true })
+    await expect(mode).toHaveAttribute('aria-pressed', 'true')
+    await expect(host.root.locator('[id$="find-toggle"]')).toBeHidden()
+
+    expect(host.errors).toEqual([])
+  })
+
+  test('edits made before a quick toggle on and off are still autosaved', async ({
+    host,
+    page,
+  }) => {
+    await host.open()
+    await host.mount()
+    await page.evaluate(() => window.birk.handle?.focus())
+    await page.keyboard.press(`${MOD}+Home`)
+    await page.keyboard.type('Før ')
+    const mode = host.root.locator('button[id$="mode"]')
+    await mode.click()
+    await expect(mode).toHaveAttribute('aria-pressed', 'true')
+    await mode.click()
+    await expect(mode).toHaveAttribute('aria-pressed', 'false')
+    await expect.poll(() => host.saveCount(), { timeout: 8000 }).toBe(1)
+    const f = await host.savedFile(0)
+    try {
+      expect(entry(f.path, 'content.xml')).toContain('Før ')
+    } finally {
+      f.done()
+    }
+  })
+
   test('menus show editing items disabled; print stays', async ({ host }) => {
     await host.open()
     await host.mount({ readOnly: true })
