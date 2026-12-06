@@ -52,6 +52,29 @@ pub enum Breaker {
     Greedy,
 }
 
+/// Hash what `v` prints with `{:?}` without making the string: a type with
+/// floats can't derive `Hash`, and its debug form shows every field, so a
+/// field added later is part of the key without anyone remembering to.
+fn debug_hash(v: &impl std::fmt::Debug, h: &mut impl std::hash::Hasher) {
+    use std::fmt::Write;
+    struct W<'a, H>(&'a mut H);
+    impl<H: std::hash::Hasher> Write for W<'_, H> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let _ = write!(W(h), "{v:?}");
+}
+
+/// The cache holds at least this many paragraph layouts before a sweep
+/// is considered, so small documents never sweep, and after a sweep it
+/// may grow to twice what survived (a sweep costs a full layout, so it
+/// has to be rare compared with the edits that fill the cache).
+const CACHE_FLOOR: usize = 2048;
+/// A sweep keeps the layouts used in this many of the latest layouts.
+const CACHE_KEEP: u64 = 8;
+
 pub struct Paginator {
     fcx: FontContext,
     lcx: LayoutContext<()>,
@@ -60,9 +83,18 @@ pub struct Paginator {
     /// Let Knuth–Plass shrink spaces (TeX does, to two thirds). LibreOffice
     /// never shrinks, so off is the LibreOffice-compatible setting.
     pub shrink: bool,
-    cache: HashMap<u64, Arc<ParaBox>>,
+    /// Paragraph layouts by key, each with the generation (the count of
+    /// `layout` calls) that last used it.
+    cache: HashMap<u64, (Arc<ParaBox>, u64)>,
+    /// The number of `layout` calls so far.
+    generation: u64,
+    /// The cache size past which the next layout is a full one that then
+    /// sweeps out the entries it did not use (see [`Paginator::sweep`]).
+    cache_limit: usize,
+    /// The smallest `cache_limit` (see [`CACHE_FLOOR`]).
+    pub cache_floor: usize,
     /// Ascent, descent and line gap of each (font, size), for the strut.
-    struts: HashMap<(String, u32), (f32, f32, f32)>,
+    struts: HashMap<String, HashMap<u32, (f32, f32, f32)>>,
     /// Per flat paragraph index: the key of its current layout.
     keys: Vec<u64>,
     /// Per block: where it started, and the lines it placed.
@@ -84,6 +116,11 @@ pub struct Paginator {
     /// The flat index of each note's first paragraph, by citing paragraph
     /// and note index (note paragraphs are numbered after the body's).
     note_flats: HashMap<(usize, usize), usize>,
+    /// The pages (lowest, highest) the pictures of blocks re-placed or
+    /// removed by this layout were on, before or after. A picture can be
+    /// fixed to a page other than its paragraph's, so the pages to rebuild
+    /// must reach it (to draw it, or to stop drawing it).
+    img_pages: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -297,6 +334,9 @@ impl Paginator {
             hyphenate: true,
             shrink: false,
             cache: HashMap::new(),
+            generation: 0,
+            cache_limit: 0,
+            cache_floor: CACHE_FLOOR,
             struts: HashMap::new(),
             keys: Vec::new(),
             starts: Vec::new(),
@@ -309,6 +349,7 @@ impl Paginator {
             stats: Stats::default(),
             rebuilt: 0..0,
             note_flats: HashMap::new(),
+            img_pages: None,
         }
     }
 
@@ -349,12 +390,12 @@ impl Paginator {
                 &s.background,
             )
                 .hash(&mut h);
-            format!("{:?}", s.script).hash(&mut h);
+            debug_hash(&s.script, &mut h);
         }
         p.tabs.hash(&mut h);
-        format!("{:?}", p.style).hash(&mut h);
+        debug_hash(&p.style, &mut h);
         p.hidden.hash(&mut h);
-        format!("{:?}", p.images).hash(&mut h);
+        debug_hash(&p.images, &mut h);
         width.to_bits().hash(&mut h);
         (self.breaker == Breaker::Greedy, self.hyphenate, self.shrink).hash(&mut h);
         h.finish()
@@ -363,13 +404,31 @@ impl Paginator {
     /// Lay out one paragraph at `width` (cached).
     pub fn para_box(&mut self, p: &Para, width: f32) -> Arc<ParaBox> {
         let k = self.key(p, width);
-        if let Some(b) = self.cache.get(&k) {
+        if let Some((b, used)) = self.cache.get_mut(&k) {
+            *used = self.generation;
             return b.clone();
         }
         self.stats.paras_laid_out += 1;
         let b = Arc::new(self.break_para(p, width, None));
-        self.cache.insert(k, b.clone());
+        self.cache.insert(k, (b.clone(), self.generation));
         b
+    }
+
+    /// How many paragraph layouts are cached (for tests and diagnostics).
+    pub fn cached_layouts(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Drop the cached layouts the layout just done did not use. The key
+    /// of a paragraph hashes its text, so every edit adds an entry and
+    /// leaves the previous one behind; without this the cache grows with
+    /// every keystroke. Only called after a full layout, which uses every
+    /// layout the document still needs, and it keeps the last few
+    /// generations as well so that undo still finds what it undoes to.
+    fn sweep(&mut self) {
+        let oldest = self.generation.saturating_sub(CACHE_KEEP);
+        self.cache.retain(|_, (_, used)| *used >= oldest);
+        self.cache_limit = (self.cache.len() * 2).max(self.cache_floor);
     }
 
     /// Lay out one paragraph at `width` with text going around the
@@ -429,7 +488,30 @@ impl Paginator {
         }
         let mut layout: Layout<()> = builder.build(text);
         layout.break_all_lines(None);
-        let span_of = |c: usize| spans.iter().position(|s| s.range.contains(&c)).unwrap_or(0);
+        // The span of each character: the first one whose range holds it
+        // (or the first span). Spans are normally in order and apart, and
+        // then one pass over them is all it takes; ones that overlap or
+        // are out of order (a stale range) are looked up the slow way.
+        let n_chars = byte_of.len() - 1;
+        let in_order = spans.windows(2).all(|w| w[0].range.end <= w[1].range.start)
+            && spans.iter().all(|s| s.range.start <= s.range.end);
+        let span_at: Vec<u32> = if in_order {
+            let mut v = vec![0u32; n_chars];
+            for (i, s) in spans.iter().enumerate() {
+                let (a, b) = (s.range.start.min(n_chars), s.range.end.min(n_chars));
+                v[a..b].fill(i as u32);
+            }
+            v
+        } else {
+            Vec::new()
+        };
+        let span_of = |c: usize| {
+            if in_order {
+                span_at.get(c).map_or(0, |&i| i as usize)
+            } else {
+                spans.iter().position(|s| s.range.contains(&c)).unwrap_or(0)
+            }
+        };
         let mut out = Vec::new();
         for line in layout.lines() {
             for run in line.runs() {
@@ -517,8 +599,7 @@ impl Paginator {
     /// as in LibreOffice (a line holding only a small footnote citation is
     /// still a full line).
     fn strut(&mut self, font: &str, size: f32) -> (f32, f32, f32) {
-        let key = (font.to_owned(), size.to_bits());
-        if let Some(v) = self.struts.get(&key) {
+        if let Some(v) = self.struts.get(font).and_then(|m| m.get(&size.to_bits())) {
             return *v;
         }
         let mut builder = self.lcx.ranged_builder(&mut self.fcx, " ", 1.0, false);
@@ -535,17 +616,16 @@ impl Paginator {
             let m = run.font_metrics();
             v = (m.ascent, m.descent, m.leading);
         }
-        self.struts.insert(key, v);
+        self.struts
+            .entry(font.to_owned())
+            .or_default()
+            .insert(size.to_bits(), v);
         v
     }
 
     fn hyphen_width(&mut self, p: &Para, span: usize) -> f32 {
-        let (font, size, bold, italic) = match p.spans.get(span) {
-            Some(s) => (s.font.clone(), s.size, s.bold, s.italic),
-            None => (p.style.font.clone(), p.style.size, false, false),
-        };
         // Liberation's hyphen is 0.333 em in Serif and Sans, regular and bold.
-        let _ = (font, bold, italic);
+        let size = p.spans.get(span).map_or(p.style.size, |s| s.size);
         size * 0.333
     }
 
@@ -905,7 +985,17 @@ impl Paginator {
                 });
             }
         }
-        if self.hyphenate && p.style.hyphenate {
+        let lang = match p.style.lang {
+            crate::input::HyphLang::Unset | crate::input::HyphLang::Danish => {
+                Some(hypher::Lang::Danish)
+            }
+            crate::input::HyphLang::English => Some(hypher::Lang::English),
+            crate::input::HyphLang::Other => None,
+        };
+        if self.hyphenate
+            && p.style.hyphenate
+            && let Some(lang) = lang
+        {
             let chars: Vec<char> = p.text.chars().collect();
             let mut i = 0;
             while i < cls.len() {
@@ -922,7 +1012,7 @@ impl Paginator {
                         .iter()
                         .collect();
                     let mut pos = 0;
-                    let syl: Vec<usize> = hypher::hyphenate(&word, hypher::Lang::Danish)
+                    let syl: Vec<usize> = hypher::hyphenate(&word, lang)
                         .map(|s| {
                             pos += s.chars().count();
                             pos
@@ -1057,6 +1147,23 @@ impl Paginator {
         }
     }
 
+    /// Note that pictures on these pages are being replaced or removed.
+    fn note_img_pages(&mut self, imgs: &[(usize, PlacedImage)]) {
+        for (pg, _) in imgs {
+            let (lo, hi) = self.img_pages.unwrap_or((*pg, *pg));
+            self.img_pages = Some((lo.min(*pg), hi.max(*pg)));
+        }
+    }
+
+    /// Widen the pages to rebuild, `first..=last` (`None`: to the end),
+    /// over the pages of the pictures this layout touched.
+    fn widen_for_imgs(&self, first: usize, last: Option<usize>) -> (usize, Option<usize>) {
+        match self.img_pages {
+            Some((lo, hi)) => (first.min(lo), last.map(|l| l.max(hi))),
+            None => (first, last),
+        }
+    }
+
     /// Paginate blocks from `from`, starting at `state`. Stops early once a
     /// block starts where it started in the previous layout. Returns the
     /// first block not re-placed.
@@ -1116,6 +1223,9 @@ impl Paginator {
                 }
             }
             self.placed[b] = out.lines;
+            let old_imgs = std::mem::take(&mut self.placed_img[b]);
+            self.note_img_pages(&old_imgs);
+            self.note_img_pages(&out.imgs);
             self.placed_img[b] = out.imgs;
             self.placed_cells[b] = out.cells;
             self.placed_rep[b] = out.rep;
@@ -1757,6 +1867,10 @@ impl Paginator {
                 }
             }
         }
+        for b in first..from {
+            let imgs = std::mem::take(&mut self.placed_img[b]);
+            self.note_img_pages(&imgs);
+        }
         self.starts
             .splice(first..after, std::iter::repeat_n(state, inserted));
         self.placed
@@ -1784,7 +1898,8 @@ impl Paginator {
             // after the one `stop` starts on are as they were, but for the
             // paragraph numbers on them if the splice moved those.
             let last = self.starts[stop].page;
-            self.rebuild_pages(doc, state.page, Some(last));
+            let (from_page, to_page) = self.widen_for_imgs(state.page, Some(last));
+            self.rebuild_pages(doc, from_page, to_page);
             if flat_delta != 0 {
                 let after = doc
                     .block_starts()
@@ -1798,7 +1913,8 @@ impl Paginator {
             }
         } else {
             // Pages after the splice hold renumbered lines: rebuild to the end.
-            self.rebuild_pages(doc, state.page, None);
+            let (from_page, _) = self.widen_for_imgs(state.page, None);
+            self.rebuild_pages(doc, from_page, None);
         }
         // The notes' paragraphs are numbered after the body's: those on the
         // pages before the splice (cited before it) moved with the body's
@@ -2209,6 +2325,11 @@ impl Engine for Paginator {
     }
 
     fn layout(&mut self, doc: &Doc, hint: &EditHint) -> &Pages {
+        self.generation += 1;
+        // A cache that outgrew the document is swept by a full layout,
+        // which touches every layout still in use.
+        let sweeping = self.cache.len() > self.cache_limit.max(self.cache_floor);
+        let hint = if sweeping { &EditHint::Full } else { hint };
         let before = self.pages.pages.len();
         self.layout_core(doc, hint);
         // Endnotes: pages after the body.
@@ -2241,6 +2362,11 @@ impl Engine for Paginator {
                 self.rebuilt = 0..n;
             }
         }
+        if sweeping {
+            // Only a full layout reaches every live entry; one that was
+            // widened to it is the same.
+            self.sweep();
+        }
         &self.pages
     }
 }
@@ -2255,6 +2381,7 @@ const NOTE_RULE: f32 = 0.018 * 72.0 / 2.54;
 impl Paginator {
     /// [`Engine::layout`] without the page furniture's follow-up.
     fn layout_core(&mut self, doc: &Doc, hint: &EditHint) {
+        self.img_pages = None;
         if let EditHint::Splice {
             first,
             removed,
@@ -2262,8 +2389,12 @@ impl Paginator {
             flat_delta,
         } = *hint
             && !self.starts.is_empty()
-            && self.starts.len() + inserted == doc.blocks.len() + removed
-            && first + removed <= self.starts.len()
+            // `first` must name an existing block (a splice at the very end
+            // has none to start from: it is laid out in full), and the
+            // sums are saturating as the numbers come from the caller.
+            && first < self.starts.len()
+            && self.starts.len().saturating_add(inserted) == doc.blocks.len().saturating_add(removed)
+            && first.saturating_add(removed) <= self.starts.len()
         {
             self.splice(doc, first, removed, inserted, flat_delta);
             return;
@@ -2323,7 +2454,8 @@ impl Paginator {
                     None
                 };
                 let _ = old_last_page;
-                self.rebuild_pages(doc, state.page, last);
+                let (from_page, to_page) = self.widen_for_imgs(state.page, last);
+                self.rebuild_pages(doc, from_page, to_page);
             }
         }
         let _ = &self.keys;
@@ -2777,6 +2909,20 @@ impl Paginator {
     fn endnote_pages(&mut self, doc: &Doc, body_pages: usize) {
         self.pages.pages.truncate(body_pages);
         self.page_info.truncate(body_pages);
+        // Nearly no document has endnotes: don't list its paragraphs to
+        // find that out on every keystroke. (`note_flats` is kept by
+        // `rebuild_pages`, which every layout runs.)
+        if !doc.blocks.iter().any(|b| match b {
+            Block::Para(p) => p.notes.iter().any(|n| n.endnote),
+            Block::Table(t) => t
+                .rows
+                .iter()
+                .flatten()
+                .flat_map(|c| &c.paras)
+                .any(|p| p.notes.iter().any(|n| n.endnote)),
+        }) {
+            return;
+        }
         let paras = doc.paras();
         self.note_flats = doc.note_flats();
         let notes: Vec<NoteRef> = paras
