@@ -47,7 +47,13 @@ export const SHORTCUTS = {
   alignCenter: { key: 'e', mod: true },
   alignRight: { key: 'r', mod: true },
   justify: { key: 'j', mod: true },
-  /** Matched on the key's place: Shift+8 is `*`, `(` or something else by layout. */
+  /**
+   * Matched on the key's place: Shift+8 is `*`, `(` or something else by layout.
+   * On a Danish keyboard Shift+7 is `/`, so Ctrl/Cmd+Shift+7 is the palette
+   * (taken first, in the window's capture phase) and `numbers` cannot be
+   * reached by this key there; the toolbar, the Formatér menu, `%numbers` and
+   * the palette do the same. Moving the palette would break its documented key.
+   */
   bullets: { key: '8', mod: true, shift: true, code: 'Digit8' },
   numbers: { key: '7', mod: true, shift: true, code: 'Digit7' },
   pageBreak: { key: 'enter', mod: true, text: 'Enter' },
@@ -87,17 +93,19 @@ const keyText = (k: string): string =>
 /**
  * The one way a shortcut is written, for menus, the palette, tooltips and the
  * keys dialog. A Mac gets the symbols joined without plus ("⌘B", "⌘⇧8", "⌘⌥1"),
- * anywhere else the names ("Ctrl+B", "Ctrl+Shift+8", "Ctrl+Alt+1").
+ * anywhere else the Danish names ("Ctrl+B", "Ctrl+Skift+8", "Ctrl+Alt+1").
  */
 export function formatKeys(k: Keys, mac: boolean = isMac()): string {
   const key = keyText(k.key)
-  if (mac) return `${k.mod ? '⌘' : ''}${k.shift ? '⇧' : ''}${k.alt ? '⌥' : ''}${key}`
-  return [k.mod && 'Ctrl', k.alt && 'Alt', k.shift && 'Shift', key].filter(Boolean).join('+')
+  // Apple's order: Control, Option, Shift, Command (Ctrl is the Mac's own, never `mod`).
+  if (mac) return `${k.alt ? '⌥' : ''}${k.shift ? '⇧' : ''}${k.mod ? '⌘' : ''}${key}`
+  return [k.mod && 'Ctrl', k.alt && 'Alt', k.shift && 'Skift', key].filter(Boolean).join('+')
 }
 
 /** The same for `aria-keyshortcuts` ("Meta+Shift+8", "Control+Shift+8"). */
 export function ariaKeys(k: Keys, mac: boolean = isMac()): string {
-  const key = keyText(k.key)
+  // The names `aria-keyshortcuts` knows: "Escape", not "Esc".
+  const key = k.key.toLowerCase() === 'esc' ? 'Escape' : keyText(k.key)
   return [k.mod && (mac ? 'Meta' : 'Control'), k.alt && 'Alt', k.shift && 'Shift', key]
     .filter(Boolean)
     .join('+')

@@ -94,4 +94,43 @@ test.describe('tooltips', () => {
     expect(bg).not.toBe(fg)
     expect(bg).not.toBe('rgba(0, 0, 0, 0)')
   })
+
+  test('aria-keyshortcuts uses spec names, and the find buttons name only keys that work anywhere', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await expect(page.locator('#find-close')).toHaveAttribute('aria-keyshortcuts', 'Escape')
+    await expect(page.locator('#find-next')).toHaveAttribute('aria-keyshortcuts', 'F3')
+    await expect(page.locator('#find-prev')).toHaveAttribute('aria-keyshortcuts', 'Shift+F3')
+    // The tip still shows the Enter keys the field takes.
+    expect(await page.locator('#find-next').getAttribute('data-tip-keys')).toContain('enter')
+  })
+
+  test('buttons added later get their aria-keyshortcuts', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.evaluate(() => {
+      const b = document.createElement('button')
+      b.id = 'late'
+      b.dataset.tip = 'Sent'
+      b.dataset.tipKeys = 'mod+shift+x'
+      document.querySelector('#find-next')?.parentElement?.append(b)
+    })
+    await expect(page.locator('#late')).toHaveAttribute('aria-keyshortcuts', /\+Shift\+X$/)
+  })
+
+  test('the tip goes when its button is disabled or hidden', async ({ app, page }) => {
+    await withPill(app)
+    const bold = page.locator('#bold')
+    await bold.hover()
+    await expect(tip(page)).toBeVisible()
+    await bold.evaluate((e) => e.setAttribute('disabled', ''))
+    await expect(tip(page)).toBeHidden()
+    await bold.evaluate((e) => e.removeAttribute('disabled'))
+    await page.mouse.move(5, 300)
+    await bold.hover()
+    await expect(tip(page)).toBeVisible()
+    await page.locator('#pill').evaluate((e) => e.setAttribute('hidden', ''))
+    await expect(tip(page)).toBeHidden()
+  })
 })

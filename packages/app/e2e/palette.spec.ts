@@ -477,7 +477,7 @@ test.describe('inline % commands', () => {
     await expect(rows(page).first()).toContainText('Overskrift 1')
     await expect(rows(page).first()).toHaveAttribute('aria-selected', 'true')
     await expect(menu(page).locator('.pct-foot')).toContainText(
-      'Skriv for at filtrere · Enter indsætter · Mellemrum eller Esc lukker · %% skriver %',
+      'Skriv for at filtrere · ↑↓ vælger · Enter indsætter · Esc lukker · %% skriver %',
     )
     await expect(page.locator('#announce')).toContainText(/kommandoer: Overskrift 1/)
     // The list scrolls; the hints stay.
@@ -496,6 +496,44 @@ test.describe('inline % commands', () => {
     await page.keyboard.type(' ')
     await expect(menu(page)).toBeHidden()
     expect(await app.text(SIGN)).toBe(`${before}% `)
+  })
+
+  test('Enter after a lone % is a new line: the menu closes and the % stays', async ({
+    app,
+    page,
+  }) => {
+    const before = await atSign(app)
+    const n = await app.paraCount()
+    await page.keyboard.type('%')
+    await expect(menu(page)).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(menu(page)).toBeHidden()
+    expect(await app.paraCount()).toBe(n + 1)
+    expect(await app.text(SIGN)).toBe(`${before}%`)
+    expect(await page.evaluate((i) => window.skriv.doc.paras[i]?.h, SIGN)).toBe(0)
+  })
+
+  test('Tab after a lone % is not a command either', async ({ app, page }) => {
+    const before = await atSign(app)
+    await page.keyboard.type('%')
+    await expect(menu(page)).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(menu(page)).toBeHidden()
+    expect(await page.evaluate((i) => window.skriv.doc.paras[i]?.h, SIGN)).toBe(0)
+    expect(await app.text(SIGN)).toContain(`${before}%`)
+  })
+
+  test('after an arrow key, or a typed letter, Enter runs the highlighted command', async ({
+    app,
+    page,
+  }) => {
+    const before = await atSign(app)
+    await page.keyboard.type('%')
+    await page.keyboard.press('ArrowDown')
+    await expect(rows(page).nth(1)).toHaveAttribute('aria-selected', 'true')
+    await page.keyboard.press('Enter')
+    expect(await page.evaluate((i) => window.skriv.doc.paras[i]?.h, SIGN)).toBe(2)
+    expect(await app.text(SIGN)).toBe(before)
   })
 
   test('a digit or punctuation right after a bare % closes it', async ({ app, page }) => {
@@ -518,6 +556,13 @@ test.describe('inline % commands', () => {
     await page.keyboard.type(' og 50%')
     await expect(menu(page)).toBeHidden()
     expect(await app.text(SIGN)).toBe(`${before}25 % og 50%`)
+  })
+
+  test('%% after "25 %" types a second %', async ({ app, page }) => {
+    const before = await atSign(app)
+    await page.keyboard.type('25 %%')
+    await expect(menu(page)).toBeHidden()
+    expect(await app.text(SIGN)).toBe(`${before}25 %%`)
   })
 
   test('%f lists what starts with f, not what has an f somewhere', async ({ app, page }) => {
@@ -547,6 +592,29 @@ test.describe('inline % commands', () => {
     await page.keyboard.type('%h1')
     await page.keyboard.press('Enter')
     await expect(hint).toBeHidden()
+  })
+
+  test('the hint is only in start-aligned paragraphs, where it fits on the page', async ({
+    app,
+    page,
+  }) => {
+    await atSign(app)
+    await page.keyboard.press('Enter')
+    const hint = page.locator('#doc .caret-hint')
+    await expect(hint).toBeVisible()
+    await page.keyboard.press(`${MOD}+r`)
+    await expect(hint).toBeHidden()
+    await page.keyboard.press(`${MOD}+e`)
+    await expect(hint).toBeHidden()
+    await page.keyboard.press(`${MOD}+l`)
+    await expect(hint).toBeVisible()
+    // When it shows, it is inside the page.
+    const [h, pg] = await Promise.all([
+      hint.boundingBox(),
+      page.locator('#doc .page').first().boundingBox(),
+    ])
+    if (!h || !pg) throw new Error('no boxes')
+    expect(h.x + h.width).toBeLessThanOrEqual(pg.x + pg.width)
   })
 
   test('Escape closes it and leaves the text as typed', async ({ app, page }) => {

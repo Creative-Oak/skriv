@@ -127,6 +127,30 @@ test.describe('typing a marker starts a list', () => {
   })
 })
 
+test.describe('typing a marker only starts a list in body text', () => {
+  for (const style of ['Billedtekst', 'Fodnote', 'Indeks', 'Liste']) {
+    test(`not in ${style}`, async ({ app, page }) => {
+      await app.open(LETTER)
+      const f = await run(app, 1)
+      await app.select([f, 0])
+      await app.command('Typografi', style)
+      const before = await app.text(f)
+      await page.keyboard.type('- ')
+      expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('none')
+      expect(await app.text(f)).toBe(`- ${before}`)
+    })
+  }
+
+  test('still in Brødtekst and Standard', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app, 1)
+    await app.select([f, 0])
+    await app.command('Typografi', 'Standard')
+    await page.keyboard.type('- ')
+    await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('bullet')
+  })
+})
+
 test.describe('Backspace at the start of a list item', () => {
   test('takes the bullet off, keeping the text; the next one merges', async ({ app, page }) => {
     await app.open(LETTER)
@@ -181,7 +205,7 @@ test.describe('list shortcuts', () => {
   test('they are in the palette and the shortcuts dialog', async ({ app, page }) => {
     await app.open(LETTER)
     const hit = await app.paletteHit('punktliste')
-    await expect(hit).toContainText(/(Ctrl\+Shift\+|⌘⇧)8/)
+    await expect(hit).toContainText(/(Ctrl\+Skift\+|⇧⌘)8/)
     await page.keyboard.press('Escape')
     const cells = page.locator(
       '#keys-dialog [data-shortcut="bullets"], #keys-dialog [data-shortcut="numbers"]',

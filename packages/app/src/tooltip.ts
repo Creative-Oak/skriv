@@ -8,7 +8,8 @@
 // `shortcuts.ts`) or `data-tip-keys="shift+enter shift+f3"` (keys written out).
 // The tip shows after half a second of hovering with a mouse, or at once when
 // the button gets the focus from the keyboard; Escape, a press, a scroll or
-// the pointer leaving take it away. The button keeps its `aria-label` as its
+// the pointer leaving take it away, and so does the button turning off or
+// going away under it. The button keeps its `aria-label` as its
 // name and gets its shortcut as `aria-keyshortcuts`: the tip itself is hidden
 // from assistive technology, so nothing is said twice.
 
@@ -38,11 +39,15 @@ export function tipKeys(el: HTMLElement): string[] {
     .map((k) => formatKeys(parseKeys(k)))
 }
 
-/** The same for `aria-keyshortcuts` (a space-separated list). */
+/**
+ * The same for `aria-keyshortcuts` (a space-separated list). `data-tip-aria`
+ * names the keys that work anywhere, where the tip also shows keys that work
+ * only in a field (Enter in the find field).
+ */
 function tipAria(el: HTMLElement): string {
   const id = el.dataset.tipKey
   if (id && id in SHORTCUTS) return ariaLabel(id as ShortcutId)
-  return (el.dataset.tipKeys ?? '')
+  return (el.dataset.tipAria ?? el.dataset.tipKeys ?? '')
     .split(/\s+/)
     .filter(Boolean)
     .map((k) => ariaKeys(parseKeys(k)))
@@ -61,10 +66,11 @@ export function tooltips(scope: Scope): void {
     tip.remove()
   })
 
-  for (const el of scope.root.querySelectorAll<HTMLElement>('[data-tip]')) {
+  const applyAria = (el: HTMLElement): void => {
     const aria = tipAria(el)
     if (aria) el.setAttribute('aria-keyshortcuts', aria)
   }
+  for (const el of scope.root.querySelectorAll<HTMLElement>('[data-tip]')) applyAria(el)
 
   let timer = 0
   let current: HTMLElement | null = null
@@ -74,6 +80,30 @@ export function tooltips(scope: Scope): void {
   const target = (e: Event): HTMLElement | null =>
     e.target instanceof Element ? (e.target.closest<HTMLElement>('[data-tip]') ?? null) : null
 
+  /** Off, or in something hidden: no tip (a hidden pill's buttons have no box). */
+  const unavailable = (el: HTMLElement): boolean =>
+    el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true' || !el.checkVisibility()
+
+  const watch = new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.type === 'childList') {
+        for (const n of r.addedNodes) {
+          if (!(n instanceof HTMLElement)) continue
+          if (n.matches('[data-tip]')) applyAria(n)
+          for (const el of n.querySelectorAll<HTMLElement>('[data-tip]')) applyAria(el)
+        }
+      }
+    }
+    if (current && unavailable(current)) hide()
+  })
+  watch.observe(scope.root, {
+    attributes: true,
+    attributeFilter: ['disabled', 'hidden', 'aria-disabled'],
+    childList: true,
+    subtree: true,
+  })
+  scope.onDispose(() => watch.disconnect())
+
   function hide(): void {
     clearTimeout(timer)
     tip.hidden = true
@@ -81,7 +111,7 @@ export function tooltips(scope: Scope): void {
   }
 
   function show(el: HTMLElement): void {
-    if (el === dismissed || el.matches(':disabled')) return
+    if (el === dismissed || unavailable(el)) return
     current = el
     tip.replaceChildren()
     const name = doc.createElement('span')

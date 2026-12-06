@@ -152,6 +152,34 @@ export interface TextBoxOptions {
   text?: string
 }
 
+/** Paragraph styles that are plain body text (as the file names them, or as the menu shows them). */
+const PLAIN_STYLES = new Set([
+  'standard',
+  'default',
+  'default paragraph style',
+  'normal',
+  'text body',
+  'body text',
+  'text body indent',
+  'first line indent',
+  'brødtekst',
+  'table contents',
+  'tabelindhold',
+  'list paragraph',
+  'list contents',
+])
+
+/**
+ * Whether a paragraph in this style is body text, where "- " or "1. " typed
+ * first may start a list: not a title, caption, quotation, heading or any style
+ * with an outline level. No style at all counts as plain.
+ */
+export function plainBody(style: { name: string | null; display: string } | null): boolean {
+  if (!style?.name) return true
+  const norm = (n: string) => n.replace(/_20_/g, ' ').replace(/[_-]+/g, ' ').trim().toLowerCase()
+  return PLAIN_STYLES.has(norm(style.name)) || PLAIN_STYLES.has(norm(style.display))
+}
+
 export class Editing {
   doc: Doc
   view: Flow
@@ -398,7 +426,10 @@ export class Editing {
       this.doc.listKind(p) === 'none' &&
       !this.doc.inTable(p) &&
       !this.doc.noteOf(p) &&
-      !this.inHeaderFooter()
+      !this.inHeaderFooter() &&
+      // Only where it fits: the text is placed at the caret, and in a centred or
+      // right-aligned paragraph the caret is somewhere it would run off the page.
+      this.state().align === 'start'
     this.hintEl.hidden = !show
     if (!show || !at) return
     Object.assign(this.hintEl.style, {
@@ -977,9 +1008,7 @@ export class Editing {
     const kind = /^[-*] $/.test(marker) ? 'bullet' : /^1[.)] $/.test(marker) ? 'number' : null
     if (!kind) return false
     if (this.doc.listKind(p) !== 'none' || this.doc.inTable(p)) return false
-    const style = this.doc.paraStyle(p)
-    if (style?.name && this.doc.styles().some((s) => s.name === style.name && s.level !== null))
-      return false
+    if (!plainBody(this.doc.paraStyle(p))) return false
     let done = false
     this.compound('Liste', () => {
       if (!this.removeText(p, 0, o, now)) return

@@ -94,10 +94,10 @@
         </button>
         <input type="text" class="find-input" id="find-q" aria-label="Søg" placeholder="Søg" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" />
         <span class="find-count" id="find-count"></span>
-        <button type="button" class="find-icon" id="find-prev" aria-label="Forrige" data-tip="Forrige" data-tip-keys="shift+enter shift+f3">
+        <button type="button" class="find-icon" id="find-prev" aria-label="Forrige" data-tip="Forrige" data-tip-keys="shift+enter shift+f3" data-tip-aria="shift+f3">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"></path></svg>
         </button>
-        <button type="button" class="find-icon" id="find-next" aria-label="Næste" data-tip="Næste" data-tip-keys="enter f3">
+        <button type="button" class="find-icon" id="find-next" aria-label="Næste" data-tip="Næste" data-tip-keys="enter f3" data-tip-aria="f3">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
         <label class="find-opt"><input type="checkbox" id="find-case" /> <span>Forskel på store og små bogstaver</span></label>
@@ -282,7 +282,7 @@
           <tr><td><kbd data-keys="mod+alt+1">Ctrl+Alt+1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>
           <tr><td><kbd data-keys="mod+L">Ctrl+L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
           <tr><td><kbd data-keys="mod+shift+=">Ctrl+Skift+=</kbd> / <kbd data-keys="mod+=">Ctrl+=</kbd></td><td>Hævet skrift, sænket skrift</td></tr>
-          <tr><td><kbd data-shortcut="bullets">Ctrl+Skift+8</kbd> / <kbd data-shortcut="numbers">Ctrl+Skift+7</kbd></td><td>Punktliste, nummereret liste (til og fra). Skriv "- " eller "1. " først i et afsnit for det samme; Backspace først i et listepunkt tager punktet af, eller flytter det ét niveau ud</td></tr>
+          <tr><td><kbd data-shortcut="bullets">Ctrl+Skift+8</kbd> / <kbd data-shortcut="numbers">Ctrl+Skift+7</kbd></td><td>Punktliste, nummereret liste (til og fra; på dansk tastatur er Ctrl+Skift+7 kommandoerne, så brug knappen eller <kbd>%numbers</kbd> til nummereret liste). Skriv "- " eller "1. " først i et afsnit for det samme; Backspace først i et listepunkt tager punktet af, eller flytter det ét niveau ud</td></tr>
           <tr><td><kbd data-keys="mod+enter">Ctrl+Enter</kbd></td><td>Sideskift</td></tr>
           <tr><td><kbd data-shortcut="link">Ctrl+K</kbd></td><td>Indsæt link, eller rediger linket ved markøren (Indsæt › Link…)</td></tr>
           <tr><td>Klik på et link med <kbd data-keys="mod">Ctrl</kbd> nede</td><td>Åbn linket i en ny fane; et almindeligt klik sætter bare markøren</td></tr>

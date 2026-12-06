@@ -89,6 +89,12 @@ describe('waitingPercent', () => {
     expect(waitingPercent('%%')).toBe(false)
     expect(waitingPercent('Se ')).toBe(false)
   })
+
+  it('is false after "25 %": a percentage, where a second % is just a %', () => {
+    expect(waitingPercent('25 %')).toBe(false)
+    expect(waitingPercent('Rabat 25\u00a0%')).toBe(false)
+    expect(waitingPercent('Ring 25 %dato')).toBe(false)
+  })
 })
 
 describe('candidates', () => {

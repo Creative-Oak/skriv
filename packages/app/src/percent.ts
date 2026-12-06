@@ -56,8 +56,12 @@ export function tokenAt(before: string): Token | null {
   }
 }
 
-/** Typing `%` after this makes a literal `%`: a `%` at the start of a word is already waiting. */
-export const waitingPercent = (before: string): boolean => /(?<![\p{L}\p{N}%])%$/u.test(before)
+/**
+ * Typing `%` after this makes a literal `%`: a `%` that could open the menu is
+ * already waiting. "25 %" is a percentage, not a waiting `%`, so a `%` typed
+ * after it is just a `%`.
+ */
+export const waitingPercent = (before: string): boolean => tokenAt(before)?.name === ''
 
 /** What `%` alone shows first: the commands people reach for in the text; the rest follow in the registry's order. */
 export const COMMON = [
@@ -166,7 +170,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
   foot.className = 'pal-foot pct-foot'
   foot.setAttribute('aria-hidden', 'true')
   foot.textContent =
-    'Skriv for at filtrere · Enter indsætter · Mellemrum eller Esc lukker · %% skriver %'
+    'Skriv for at filtrere · ↑↓ vælger · Enter indsætter · Esc lukker · %% skriver %'
   box.append(rowsEl, foot)
   scope.root.append(box)
   scope.onDispose(() => {
@@ -178,6 +182,8 @@ export function percentMenu(h: PercentHost): PercentMenu {
   let flat = -1
   let list: { cmd: Command; el: HTMLElement; reason: true | string }[] = []
   let active = 0
+  /** An arrow key chose a row: only then does Enter or Tab run a command from a bare `%`. */
+  let chosen = false
   let serial = 0
   /** The `%` that `%%` made literal: no menu for the word after it. */
   let literal: { flat: number; start: number } | null = null
@@ -234,6 +240,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
     rowsEl.replaceChildren()
     list = []
     token = null
+    chosen = false
     restore()
   }
 
@@ -329,6 +336,8 @@ export function percentMenu(h: PercentHost): PercentMenu {
     }
     const keep =
       isOpen() && token?.start === t.start && flat === ed.head[0] ? list[active]?.cmd.id : undefined
+    if (!(isOpen() && token?.start === t.start && flat === ed.head[0] && token.name === t.name))
+      chosen = false
     token = t
     flat = ed.head[0]
     open(ed)
@@ -398,11 +407,18 @@ export function percentMenu(h: PercentHost): PercentMenu {
         e.preventDefault()
         const n = list.length
         if (n) setActive((active + (e.key === 'ArrowDown' ? 1 : n - 1) + n) % n)
+        chosen = true
         return true
       }
       case 'Enter':
       case 'Tab':
         if (e.shiftKey) return false
+        // A lone `%` with nothing chosen is not a request: Enter is a new line,
+        // Tab is Tab, and the `%` stays.
+        if (token?.name === '' && !chosen) {
+          close()
+          return false
+        }
         e.preventDefault()
         run()
         return true
