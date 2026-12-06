@@ -287,6 +287,50 @@ fn the_paragraph_cache_stays_bounded_while_typing() {
 }
 
 #[test]
+fn a_splice_at_the_end_or_out_of_range_is_laid_out_in_full() {
+    let mut doc = small(20, false);
+    let mut e = Paginator::new(test_fonts());
+    e.layout(&doc, &EditHint::Full);
+    let n = doc.blocks.len();
+    let last = doc.blocks[n - 1].clone();
+    doc.blocks.push(last);
+    // Inserting after the last block names a first block that is not
+    // there: this used to index out of bounds.
+    e.layout(
+        &doc,
+        &EditHint::Splice {
+            first: n,
+            removed: 0,
+            inserted: 1,
+            flat_delta: 0,
+        },
+    );
+    let fresh = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+    // Hints that cannot be true are no reason to panic either.
+    for (first, removed, inserted) in [
+        (usize::MAX, 1, 0),
+        (1, usize::MAX, 1),
+        (1, 1, usize::MAX),
+        (usize::MAX, usize::MAX, usize::MAX),
+        (n + 5, 0, 0),
+    ] {
+        e.layout(
+            &doc,
+            &EditHint::Splice {
+                first,
+                removed,
+                inserted,
+                flat_delta: 0,
+            },
+        );
+        assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+    }
+}
+
+#[test]
 fn knuth_plass_hyphenates_danish() {
     let doc = small(40, true);
     let pages = Paginator::new(test_fonts())

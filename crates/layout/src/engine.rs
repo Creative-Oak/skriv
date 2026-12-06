@@ -2343,8 +2343,12 @@ impl Paginator {
             flat_delta,
         } = *hint
             && !self.starts.is_empty()
-            && self.starts.len() + inserted == doc.blocks.len() + removed
-            && first + removed <= self.starts.len()
+            // `first` must name an existing block (a splice at the very end
+            // has none to start from: it is laid out in full), and the
+            // sums are saturating as the numbers come from the caller.
+            && first < self.starts.len()
+            && self.starts.len().saturating_add(inserted) == doc.blocks.len().saturating_add(removed)
+            && first.saturating_add(removed) <= self.starts.len()
         {
             self.splice(doc, first, removed, inserted, flat_delta);
             return;
