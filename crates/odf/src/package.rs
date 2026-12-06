@@ -8,45 +8,97 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
+use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::Error;
 
+/// The most one part may inflate to. A deflate stream can claim a thousand
+/// times its size, and wasm has a 32-bit address space with no overcommit, so
+/// a zip bomb would abort the tab. XML costs several times its size again in
+/// the tree. Real documents are far below this: a part this large is a
+/// 250 MB picture or a hostile file.
+pub const MAX_PART_BYTES: u64 = 256 << 20;
+
+type Archive = ZipArchive<Cursor<Arc<[u8]>>>;
+
 pub struct Package {
-    bytes: Vec<u8>,
+    /// The parsed central directory, parsed once. Cloning shares it and the
+    /// bytes, so each read gets its own cursor for the price of two `Arc`s.
+    archive: Archive,
     names: Vec<String>,
+    index: HashMap<String, usize>,
+    /// Full path to media type, from `META-INF/manifest.xml`, read once.
+    media: HashMap<String, String>,
 }
 
 impl Package {
     pub fn open(bytes: Vec<u8>) -> Result<Self, Error> {
-        let mut archive = ZipArchive::new(Cursor::new(&bytes[..]))?;
+        let mut archive = ZipArchive::new(Cursor::new(Arc::<[u8]>::from(bytes)))?;
         let mut names = Vec::with_capacity(archive.len());
+        let mut index = HashMap::with_capacity(archive.len());
         for i in 0..archive.len() {
-            names.push(archive.by_index_raw(i)?.name()?.into_owned());
+            let name = archive.by_index_raw(i)?.name()?.into_owned();
+            // `by_name` finds the first of two entries with one name.
+            index.entry(name.clone()).or_insert(i);
+            names.push(name);
         }
-        drop(archive);
-        Ok(Package { bytes, names })
+        let mut pkg = Package {
+            archive,
+            names,
+            index,
+            media: HashMap::new(),
+        };
+        // A manifest that is missing, too big or not UTF-8 just gives no
+        // media types; reading the rest of the package does not depend on it.
+        if let Ok(Some(m)) = pkg.read_string("META-INF/manifest.xml") {
+            pkg.media = media_types(&m);
+        }
+        Ok(pkg)
     }
 
     pub fn has(&self, name: &str) -> bool {
-        self.names.iter().any(|n| n == name)
+        self.index.contains_key(name)
     }
 
     pub fn names(&self) -> &[String] {
         &self.names
     }
 
+    /// The media type the manifest gives a part, if it gives one.
+    pub fn media_type(&self, name: &str) -> Option<&str> {
+        self.media.get(name).map(String::as_str)
+    }
+
     pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
-        let mut archive = ZipArchive::new(Cursor::new(&self.bytes[..]))?;
-        let mut f = match archive.by_name(name) {
-            Ok(f) => f,
-            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-            Err(e) => return Err(e.into()),
+        self.read_capped(name, MAX_PART_BYTES)
+    }
+
+    /// [`Package::read`] with the size limit given. The declared size is
+    /// checked first, and the stream is cut off a byte past the limit as well,
+    /// because the declared size is the file's own claim and may lie.
+    fn read_capped(&self, name: &str, cap: u64) -> Result<Option<Vec<u8>>, Error> {
+        let Some(&i) = self.index.get(name) else {
+            return Ok(None);
         };
-        let mut out = Vec::new();
-        f.read_to_end(&mut out)?;
+        let mut archive = self.archive.clone();
+        let f = archive.by_index(i)?;
+        let too_big = || {
+            Error::Unsupported(format!(
+                "{name} is larger than {} MiB once unpacked",
+                cap >> 20
+            ))
+        };
+        if f.size() > cap {
+            return Err(too_big());
+        }
+        let mut out = Vec::with_capacity(f.size() as usize);
+        f.take(cap + 1).read_to_end(&mut out)?;
+        if out.len() as u64 > cap {
+            return Err(too_big());
+        }
         Ok(Some(out))
     }
 
@@ -67,7 +119,7 @@ impl Package {
         append: &[(String, Vec<u8>)],
         remove: &[String],
     ) -> Result<Vec<u8>, Error> {
-        let mut archive = ZipArchive::new(Cursor::new(&self.bytes[..]))?;
+        let mut archive = self.archive.clone();
         let mut w = ZipWriter::new(Cursor::new(Vec::new()));
         for (i, name) in self.names.iter().enumerate() {
             if remove.contains(name) {
@@ -95,15 +147,101 @@ impl Package {
         }
         // New parts (pictures) go after everything the file had.
         for (name, data) in append {
-            if self.names.iter().any(|n| n == name) {
+            if self.has(name) {
                 continue;
             }
             w.start_file(
                 name.as_str(),
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+                SimpleFileOptions::default().compression_method(method_for(name)),
             )?;
             w.write_all(data)?;
         }
         Ok(w.finish()?.into_inner())
+    }
+}
+
+/// How a new part is stored: pictures and media that are already compressed
+/// are stored (deflating them costs time and gains nothing; LibreOffice does
+/// the same), everything else is deflated.
+fn method_for(name: &str) -> CompressionMethod {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "heic" | "mp3" | "mp4" | "ogg"
+        | "webm" | "zip" => CompressionMethod::Stored,
+        _ => CompressionMethod::Deflated,
+    }
+}
+
+/// Every `manifest:file-entry` of a manifest as full path to media type.
+fn media_types(manifest: &str) -> HashMap<String, String> {
+    fn attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+        let at = tag.find(key)? + key.len();
+        let n = tag[at..].find('"')?;
+        Some(&tag[at..at + n])
+    }
+    let mut out = HashMap::new();
+    for e in manifest.split("<manifest:file-entry").skip(1) {
+        let Some(tag) = e.split('>').next() else {
+            continue;
+        };
+        if let (Some(path), Some(ty)) = (
+            attr(tag, "manifest:full-path=\""),
+            attr(tag, "manifest:media-type=\""),
+        ) {
+            out.entry(path.to_owned()).or_insert_with(|| ty.to_owned());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zip_of(parts: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        for (n, d) in parts {
+            w.start_file(
+                *n,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .unwrap();
+            w.write_all(d).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_deflate_bomb_is_refused_not_inflated() {
+        // 8 MiB of spaces deflates to a few KiB.
+        let bomb = vec![b' '; 8 << 20];
+        let z = zip_of(&[("content.xml", &bomb), ("small.xml", b"<a/>")]);
+        assert!(z.len() < 100_000);
+        let p = Package::open(z).unwrap();
+        let cap = 1 << 20;
+        assert!(matches!(
+            p.read_capped("content.xml", cap),
+            Err(Error::Unsupported(m)) if m.contains("larger than 1 MiB")
+        ));
+        assert_eq!(p.read_capped("small.xml", cap).unwrap().unwrap(), b"<a/>");
+        // Under the real limit it still reads.
+        assert_eq!(p.read("content.xml").unwrap().unwrap().len(), 8 << 20);
+    }
+
+    #[test]
+    fn the_manifest_is_read_once_into_a_map() {
+        let m = br#"<manifest:manifest><manifest:file-entry manifest:full-path="/" manifest:media-type="application/x"/><manifest:file-entry manifest:media-type="image/png" manifest:full-path="Pictures/a.png"/></manifest:manifest>"#;
+        let p = Package::open(zip_of(&[("META-INF/manifest.xml", m)])).unwrap();
+        assert_eq!(p.media_type("Pictures/a.png"), Some("image/png"));
+        assert_eq!(p.media_type("/"), Some("application/x"));
+        assert_eq!(p.media_type("nope"), None);
+    }
+
+    #[test]
+    fn compressed_media_is_stored_and_text_deflated() {
+        assert_eq!(method_for("Pictures/a.PNG"), CompressionMethod::Stored);
+        assert_eq!(method_for("Pictures/a.jpeg"), CompressionMethod::Stored);
+        assert_eq!(method_for("Pictures/a.svg"), CompressionMethod::Deflated);
+        assert_eq!(method_for("x/noext"), CompressionMethod::Deflated);
     }
 }

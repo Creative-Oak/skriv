@@ -723,3 +723,44 @@ fn deeply_nested_tables_do_not_overflow_the_stack() {
         "</table:table-header-rows></table:table>".repeat(n)
     ));
 }
+
+#[test]
+fn many_pictures_do_not_make_part_lookups_quadratic() {
+    // Before the package kept its parsed index and manifest, each `part` and
+    // `media_type` call re-parsed the whole zip directory and manifest (about
+    // 1 ms and 3 ms each at this size, so 5000 pictures took 20 s).
+    let n = 5000;
+    let names: Vec<String> = (0..n).map(|i| format!("Pictures/p{i}.png")).collect();
+    let mut manifest = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.4"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>"#);
+    for n in &names {
+        manifest.push_str(&format!(
+            r#"<manifest:file-entry manifest:full-path="{n}" manifest:media-type="image/png"/>"#
+        ));
+    }
+    manifest.push_str("</manifest:manifest>");
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    w.start_file("mimetype", stored).unwrap();
+    w.write_all(b"application/vnd.oasis.opendocument.text")
+        .unwrap();
+    for (name, data) in [
+        ("content.xml", body_xml("<text:p/>")),
+        ("META-INF/manifest.xml", manifest),
+    ] {
+        w.start_file(name, stored).unwrap();
+        w.write_all(data.as_bytes()).unwrap();
+    }
+    for n in &names {
+        w.start_file(n.as_str(), stored).unwrap();
+        w.write_all(b"\x89PNG").unwrap();
+    }
+    let odt = read(w.finish().unwrap().into_inner()).unwrap();
+    let t = std::time::Instant::now();
+    for n in &names {
+        assert_eq!(odt.part(n).unwrap(), b"\x89PNG");
+        assert_eq!(odt.media_type(n).as_deref(), Some("image/png"));
+        assert!(odt.has_part(n));
+    }
+    eprintln!("5000 pictures: {:?}", t.elapsed());
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}
