@@ -33,8 +33,8 @@ use skriv_layout::{Line, Pages};
 use wasm_bindgen::prelude::*;
 
 mod collab;
-mod panics;
 mod find;
+mod panics;
 
 /// The local date and time automatic date and time fields show. Set it
 /// before a document is opened and before it is printed.
@@ -1755,6 +1755,15 @@ impl Session {
     /// the document was opened from.
     pub fn rebased(&self) -> bool {
         self.rebased
+    }
+
+    /// Check every edit's derived state against a fresh derivation, and
+    /// panic at the first that differs (debug builds only: for diagnosis).
+    #[cfg(debug_assertions)]
+    pub fn set_verify(&mut self, on: bool) {
+        if let Some(e) = self.ed.as_mut() {
+            e.set_verify(on);
+        }
     }
 
     /// The layout hash of the current pages (determinism checks).

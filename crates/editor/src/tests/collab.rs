@@ -825,7 +825,10 @@ fn a_bad_update_mid_batch_keeps_what_came_before() {
     assert!(!o.ok);
     assert!(o.error.is_some());
     assert_eq!(o.applied, Some(2));
-    assert!(!o.dirty.is_empty(), "the applied updates' pages are reported");
+    assert!(
+        !o.dirty.is_empty(),
+        "the applied updates' pages are reported"
+    );
     assert_ne!(texts(&a), before);
     assert!(texts(&a)[f].starts_with("xx"));
     let json = serde_json::to_string(&o).unwrap();

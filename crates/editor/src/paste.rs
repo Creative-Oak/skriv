@@ -544,7 +544,8 @@ impl Editor {
                 return self.refuse(LOCKED);
             }
             if self.place(a.0) != self.place(b.0) {
-                return self.refuse("a selection that leaves or enters a table can't be replaced yet");
+                return self
+                    .refuse("a selection that leaves or enters a table can't be replaced yet");
             }
             if self.middle_ids(a.0, b.0).is_err() {
                 return self.refuse("a selection across a table can't be replaced yet");

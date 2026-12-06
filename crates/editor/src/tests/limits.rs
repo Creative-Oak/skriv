@@ -38,7 +38,11 @@ fn paragraph_ranges_far_past_the_end_return_at_once() {
         assert!(!ed.toggle_list(end - 1, end, ListKind::Bullet, 12.0).ok);
         assert!(!ed.delete(past, b, 13.0).ok);
         ed.check_derived().unwrap();
-        assert!(started.elapsed().as_secs() < 10, "took {:?}", started.elapsed());
+        assert!(
+            started.elapsed().as_secs() < 10,
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }
 
@@ -124,7 +128,10 @@ fn a_selection_across_a_table_is_deleted_whole() {
     // The letter has a table of its own; this is the new one, the last.
     let last = *cells.last().unwrap();
     let mine = ed.place(last).unwrap().0;
-    let first = *cells.iter().find(|g| ed.place(**g).unwrap().0 == mine).unwrap();
+    let first = *cells
+        .iter()
+        .find(|g| ed.place(**g).unwrap().0 == mine)
+        .unwrap();
     let a = (0..first)
         .rev()
         .find(|g| ed.para_len(*g) > 2 && ed.place(*g).is_none())
