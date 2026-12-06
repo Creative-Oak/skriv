@@ -1263,6 +1263,11 @@ export class Doc {
     return (['none', 'bullet', 'number'] as const)[this.s.list_kind(flat)] ?? 'none'
   }
 
+  /** How deep list item `flat` is nested: 0 at the top level. */
+  listLevel(flat: number): number {
+    return this.s.list_level(flat)
+  }
+
   /** Whether paragraph `flat` is in a table cell. */
   inTable(flat: number): boolean {
     return this.s.in_table(flat)

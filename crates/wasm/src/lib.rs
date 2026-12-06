@@ -1136,6 +1136,15 @@ impl Session {
         }
     }
 
+    /// How deep list item `flat` is nested: 0 at the top level (also for a
+    /// paragraph that is not in a list; see `list_kind`).
+    pub fn list_level(&self, flat: usize) -> usize {
+        self.ed
+            .as_ref()
+            .and_then(|e| e.list_level(flat))
+            .unwrap_or(0)
+    }
+
     /// Split the paragraph at (flat, offset) (Enter).
     pub fn split(&mut self, flat: usize, offset: usize, now: f64) -> String {
         self.edit(|e| e.split((flat, offset), now))

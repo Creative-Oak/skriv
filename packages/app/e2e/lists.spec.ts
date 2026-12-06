@@ -1,0 +1,222 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Lists as in Word and Google Docs: the caret stays put through list edits,
+// "- " and "1. " start a list, Backspace at the start of an item takes the
+// bullet off before it merges, Ctrl/Cmd+Shift+8 and 7, and the style menu
+// taking the keyboard. Driven with real input.
+
+import { type App, expect, MOD, test } from './fixtures'
+
+const LETTER = 'danish-municipal-letter.odt'
+
+/** The first of `n` plain body paragraphs in a row (not in a table, not locked, not headings). */
+function run(app: App, n = 3): Promise<number> {
+  return app.page.evaluate((count) => {
+    const { doc } = window.skriv
+    const d = doc as unknown as { inTable(f: number): boolean }
+    const ok = (i: number) => {
+      const p = doc.paras[i]
+      return !!p && !d.inTable(i) && !p.locked && !p.h && !p.label && doc.length(i) > 8
+    }
+    for (let i = 0; i + count <= doc.paras.length; i++)
+      if (Array.from({ length: count }, (_, k) => ok(i + k)).every(Boolean)) return i
+    return -1
+  }, n)
+}
+
+const level = (app: App, flat: number): Promise<number> =>
+  app.page.evaluate(
+    (i) => (window.skriv.doc as unknown as { listLevel(f: number): number }).listLevel(i),
+    flat,
+  )
+
+test.describe('lists keep the caret', () => {
+  test('toggling a list, Tab and Shift+Tab keep the offset and the selection', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    expect(f).toBeGreaterThanOrEqual(0)
+    await app.select([f + 1, 5])
+    await app.bullets.click()
+    await expect
+      .poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), f + 1))
+      .toBe('bullet')
+    expect(await app.head()).toEqual([f + 1, 5])
+    expect(await app.anchor()).toEqual([f + 1, 5])
+
+    // A selection across two paragraphs keeps its anchor and head.
+    await app.select([f + 2, 4], [f, 3])
+    await app.numbers.click()
+    expect(await app.anchor()).toEqual([f, 3])
+    expect(await app.head()).toEqual([f + 2, 4])
+    await app.numbers.click()
+    expect(await app.anchor()).toEqual([f, 3])
+    expect(await app.head()).toEqual([f + 2, 4])
+
+    // Tab and Shift+Tab.
+    await app.bullets.click()
+    await app.select([f + 1, 6])
+    await page.keyboard.press('Tab')
+    expect(await level(app, f + 1)).toBe(1)
+    expect(await app.head()).toEqual([f + 1, 6])
+    await page.keyboard.press('Shift+Tab')
+    expect(await level(app, f + 1)).toBe(0)
+    expect(await app.head()).toEqual([f + 1, 6])
+
+    // Forøg indrykning (from the palette) acts as Tab in a list.
+    await app.command('Forøg indrykning')
+    expect(await level(app, f + 1)).toBe(1)
+    expect(await app.head()).toEqual([f + 1, 6])
+  })
+})
+
+test.describe('typing a marker starts a list', () => {
+  for (const [typed, kind] of [
+    ['- ', 'bullet'],
+    ['* ', 'bullet'],
+    ['1. ', 'number'],
+    ['1) ', 'number'],
+  ] as const) {
+    test(`"${typed}" at the start of a paragraph makes a ${kind} item, and undo gives the text back`, async ({
+      app,
+      page,
+    }) => {
+      await app.open(LETTER)
+      const f = await run(app, 1)
+      const before = await app.text(f)
+      await app.select([f, 0])
+      await page.keyboard.type(typed)
+      await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe(kind)
+      expect(await app.text(f)).toBe(before)
+      expect(await app.head()).toEqual([f, 0])
+      // Typing goes on in the item.
+      await page.keyboard.type('x')
+      expect(await app.text(f)).toBe(`x${before}`)
+      await page.keyboard.press(`${MOD}+z`)
+      expect(await app.text(f)).toBe(before)
+      // One more undo gives back the typed marker.
+      await page.keyboard.press(`${MOD}+z`)
+      expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('none')
+      expect(await app.text(f)).toBe(`${typed}${before}`)
+      expect(await app.head()).toEqual([f, typed.length])
+    })
+  }
+
+  test('a dash that is not at the start of the paragraph stays text', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app, 1)
+    const before = await app.text(f)
+    await app.select([f, 1])
+    await page.keyboard.type('- ')
+    expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('none')
+    expect(await app.text(f)).toBe(`${before[0]}- ${before.slice(1)}`)
+  })
+
+  test('not in a heading', async ({ app, page }) => {
+    await app.open(LETTER)
+    const h = await page.evaluate(() => window.skriv.doc.paras.findIndex((p) => p.h > 0))
+    expect(h).toBeGreaterThanOrEqual(0)
+    await app.select([h, 0])
+    await page.keyboard.type('- ')
+    expect(await page.evaluate((i) => window.skriv.doc.listKind(i), h)).toBe('none')
+    expect((await app.text(h)).startsWith('- ')).toBe(true)
+  })
+})
+
+test.describe('Backspace at the start of a list item', () => {
+  test('takes the bullet off, keeping the text; the next one merges', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    const texts = await app.texts()
+    await app.select([f + 1, 0], [f, 0])
+    await app.bullets.click()
+    await app.select([f + 1, 0])
+    await page.keyboard.press('Backspace')
+    expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f + 1)).toBe('none')
+    expect(await app.texts()).toEqual(texts)
+    expect(await app.head()).toEqual([f + 1, 0])
+    // Now an ordinary paragraph: Backspace merges it into the one before.
+    await page.keyboard.press('Backspace')
+    expect(await app.text(f)).toBe(`${texts[f]}${texts[f + 1]}`)
+  })
+
+  test('outdents a nested item first', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    await app.select([f + 1, 0], [f, 0])
+    await app.numbers.click()
+    await app.select([f + 1, 3])
+    await page.keyboard.press('Tab')
+    expect(await level(app, f + 1)).toBe(1)
+    await app.select([f + 1, 0])
+    await page.keyboard.press('Backspace')
+    expect(await level(app, f + 1)).toBe(0)
+    expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f + 1)).toBe('number')
+    await page.keyboard.press('Backspace')
+    expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f + 1)).toBe('none')
+  })
+})
+
+test.describe('list shortcuts', () => {
+  test('Mod+Shift+8 toggles bullets and Mod+Shift+7 numbers', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app, 1)
+    await app.select([f, 4])
+    const kind = () => page.evaluate((i) => window.skriv.doc.listKind(i), f)
+    await page.keyboard.press(`${MOD}+Shift+8`)
+    expect(await kind()).toBe('bullet')
+    await page.keyboard.press(`${MOD}+Shift+8`)
+    expect(await kind()).toBe('none')
+    await page.keyboard.press(`${MOD}+Shift+7`)
+    expect(await kind()).toBe('number')
+    await page.keyboard.press(`${MOD}+Shift+7`)
+    expect(await kind()).toBe('none')
+    expect(await app.head()).toEqual([f, 4])
+  })
+
+  test('they are in the palette and the shortcuts dialog', async ({ app, page }) => {
+    await app.open(LETTER)
+    const hit = await app.paletteHit('punktliste')
+    await expect(hit).toContainText(/Skift\+8/)
+    await page.keyboard.press('Escape')
+    const cells = page.locator(
+      '#keys-dialog [data-shortcut="bullets"], #keys-dialog [data-shortcut="numbers"]',
+    )
+    await expect(cells).toHaveCount(2)
+  })
+})
+
+test.describe('the style menu', () => {
+  test('takes the keyboard: arrows, Enter, and Escape back to the text', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app, 1)
+    const before = await app.text(f)
+    await app.select([f, 2])
+    await page.locator('#style-btn').click()
+    const menu = page.locator('#style-menu')
+    await expect(menu).toBeVisible()
+    await expect(menu.locator('button:focus')).toHaveCount(1)
+    // Typing goes nowhere near the document.
+    await page.keyboard.type('qq')
+    expect(await app.text(f)).toBe(before)
+    await page.keyboard.press('ArrowDown')
+    await expect(menu.locator('button:focus')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+    await page.keyboard.type('z')
+    expect(await app.text(f)).toBe(`${before.slice(0, 2)}z${before.slice(2)}`)
+
+    // Enter on an item applies it and the focus returns to the document.
+    await page.locator('#style-btn').click()
+    await menu.getByRole('menuitemradio', { name: /^Overskrift 2/ }).focus()
+    await page.keyboard.press('Enter')
+    await expect(menu).toBeHidden()
+    await expect(page.locator('#style-name')).toHaveText('Overskrift 2')
+    await page.keyboard.type('y')
+    expect((await app.text(f)).includes('y')).toBe(true)
+  })
+})

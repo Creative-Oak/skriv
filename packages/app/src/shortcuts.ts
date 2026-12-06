@@ -47,6 +47,9 @@ export const SHORTCUTS = {
   alignCenter: { key: 'e', mod: true },
   alignRight: { key: 'r', mod: true },
   justify: { key: 'j', mod: true },
+  /** Matched on the key's place: Shift+8 is `*`, `(` or something else by layout. */
+  bullets: { key: '8', mod: true, shift: true, code: 'Digit8' },
+  numbers: { key: '7', mod: true, shift: true, code: 'Digit7' },
   pageBreak: { key: 'enter', mod: true, text: 'Enter' },
   heading1: { key: '1', mod: true, alt: true },
   heading2: { key: '2', mod: true, alt: true },

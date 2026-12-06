@@ -901,6 +901,33 @@ export class Editing {
     return this.setLink(a, b, text, check.href, now)
   }
 
+  /**
+   * "- ", "* ", "1. " or "1) " typed at the start of a plain body paragraph
+   * becomes a list item: the marker goes and the paragraph is made a list,
+   * as one undo step (undone, the typed marker is back, as in Word).
+   * Called after a typed space has landed in the paragraph.
+   */
+  autoformatList(now: number): boolean {
+    if (this.readOnly || this.composing || !this.collapsed()) return false
+    const [p, o] = this.head
+    if (o < 2 || o > 3) return false
+    const marker = this.doc.text(p).slice(0, o)
+    const kind = /^[-*] $/.test(marker) ? 'bullet' : /^1[.)] $/.test(marker) ? 'number' : null
+    if (!kind) return false
+    if (this.doc.listKind(p) !== 'none' || this.doc.inTable(p)) return false
+    const style = this.doc.paraStyle(p)
+    if (style?.name && this.doc.styles().some((s) => s.name === style.name && s.level !== null))
+      return false
+    let done = false
+    this.compound('Liste', () => {
+      if (!this.removeText(p, 0, o, now)) return
+      this.named('Liste')
+      if (this.toggleList(kind === 'number', now)) done = true
+      else this.undo()
+    })
+    return done
+  }
+
   typeText(text: string, now: number): void {
     this.deleteSelection(now)
     this.edit(() => this.insertAt(this.head, text, now))
@@ -1054,7 +1081,7 @@ export class Editing {
     const [a, b] = this.ordered()
     if (this.doc.listKind(a[0]) !== 'none') {
       this.named('Indrykning')
-      this.edit(() => this.doc.indent(a[0], increase, now))
+      this.keep(() => this.doc.indent(a[0], increase, now), this.anchor, this.head)
       return
     }
     this.named('Indrykning')
@@ -1251,14 +1278,17 @@ export class Editing {
   }
 
   /** Bulleted or numbered list on the selected paragraphs. */
-  toggleList(numbered: boolean, now: number): void {
+  toggleList(numbered: boolean, now: number): boolean {
     const [a, b] = this.ordered()
     this.named('Liste')
-    if (!this.edit(() => this.doc.toggleList(a[0], b[0], numbered, now))) return
+    // The text is the same: the caret and the selection stay where they were.
+    if (!this.keep(() => this.doc.toggleList(a[0], b[0], numbered, now), this.anchor, this.head))
+      return false
     const kind = this.doc.listKind(this.head[0])
     this.host.announce(
       kind === 'bullet' ? 'Punktliste' : kind === 'number' ? 'Nummereret liste' : 'Ikke en liste',
     )
+    return true
   }
 
   /** A table of `rows` by `cols` at the caret (`%tabel{3x4}`). */
@@ -1535,7 +1565,20 @@ export class Editing {
     const [p, o] = this.head
     this.named('Sletning')
     if (o > 0) this.edit(() => this.doc.delete([p, o - 1], [p, o], now))
-    else if (p > this.doc.region(p)[0])
+    else if (this.doc.listKind(p) !== 'none') {
+      // At the start of a list item the bullet goes first (an item in a
+      // nested list: one level out), as in Word; the text stays where it is.
+      if (this.doc.listLevel(p) > 0) this.named('Indrykning')
+      else this.named('Liste')
+      this.keep(
+        () =>
+          this.doc.listLevel(p) > 0
+            ? this.doc.indent(p, false, now)
+            : this.doc.toggleList(p, p, this.doc.listKind(p) === 'number', now),
+        this.anchor,
+        this.head,
+      )
+    } else if (p > this.doc.region(p)[0])
       this.edit(() => this.doc.delete([p - 1, this.doc.length(p - 1)], [p, 0], now))
   }
 
@@ -1779,7 +1822,7 @@ export class Editing {
           return
         }
         e.preventDefault()
-        if (this.edit(() => this.doc.indent(at[0], !e.shiftKey, now))) return
+        this.keep(() => this.doc.indent(at[0], !e.shiftKey, now), this.anchor, this.head)
         return
       }
     }
@@ -1809,6 +1852,10 @@ export class Editing {
     if (matches(e, 'link')) {
       e.preventDefault()
       return this.host.insertLink()
+    }
+    if (matches(e, 'bullets') || matches(e, 'numbers')) {
+      e.preventDefault()
+      return this.toggleList(matches(e, 'numbers'), now)
     }
     if (mod && k === 'z') {
       e.preventDefault()
@@ -2308,6 +2355,7 @@ class EditContextSurface implements Surface {
     this.ed.typing = !!e.text && !this.ime
     try {
       this.textUpdate(e)
+      if (this.ed.typing && e.text === ' ' && this.ed.autoformatList(e.timeStamp)) this.sync()
     } finally {
       this.ed.typing = false
     }
@@ -2465,6 +2513,7 @@ class TextareaSurface implements Surface {
     this.ed.typing = e.inputType === 'insertText' && !e.isComposing
     try {
       this.input(e)
+      if (this.ed.typing && e.data === ' ' && this.ed.autoformatList(e.timeStamp)) this.sync()
     } finally {
       this.ed.typing = false
     }

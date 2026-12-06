@@ -608,6 +608,7 @@ export const COMMANDS: CommandDef[] = [
     en: 'Bulleted list',
     synonyms: ['liste', 'bullets', 'list', 'punkter'],
     group: 'format',
+    shortcut: 'bullets',
     edits: true,
     check: {
       kind: 'check',
@@ -621,6 +622,7 @@ export const COMMANDS: CommandDef[] = [
     en: 'Numbered list',
     synonyms: ['liste', 'numbers', 'numbered', 'list', 'nummerering'],
     group: 'format',
+    shortcut: 'numbers',
     edits: true,
     check: {
       kind: 'check',

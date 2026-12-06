@@ -435,6 +435,31 @@ impl Editor {
         kind_of(&self.styles, &style?)
     }
 
+    /// How many lists paragraph `flat`'s list is nested in: 0 for a top
+    /// level item, 1 for an item of a list in an item, and so on.
+    pub fn list_level(&self, flat: usize) -> Option<usize> {
+        self.list_kind(flat)?;
+        let (id, _) = self.body_at(flat)?;
+        let mut parent = self
+            .places
+            .lists
+            .get(&self.places.items.get(&id)?.list)?
+            .parent_item
+            .clone();
+        let mut level = 0;
+        while let Some(p) = parent {
+            level += 1;
+            parent = self
+                .places
+                .items
+                .values()
+                .find(|i| i.item == p)
+                .and_then(|i| self.places.lists.get(&i.list))
+                .and_then(|l| l.parent_item.clone());
+        }
+        Some(level)
+    }
+
     /// Where the text of paragraph `id` is now (it may have moved to a copy).
     pub(crate) fn flat_of_text(&self, id: &str) -> Option<usize> {
         let mut id = id.to_owned();

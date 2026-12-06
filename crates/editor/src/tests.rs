@@ -1124,6 +1124,39 @@ fn tab_and_shift_tab_move_items_a_level() {
     save_and_reopen(&mut ed);
 }
 
+/// A list edit leaves the caret in the paragraph it was in (the app puts
+/// back the offset and the selection: these edits don't change the text).
+#[test]
+fn list_edits_keep_the_caret_in_its_paragraph() {
+    let mut ed = open(&letter());
+    let f = three_body_paras(&ed);
+    let out = ed.toggle_list(f, f + 1, ListKind::Number, 0.0);
+    assert_eq!(out.caret.0, f);
+    let out = ed.indent(f + 1, true, 30.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert_eq!(out.caret.0, f + 1);
+    let out = ed.indent(f + 1, false, 40.0);
+    assert_eq!(out.caret.0, f + 1);
+    let out = ed.toggle_list(f + 1, f + 1, ListKind::Number, 50.0);
+    assert_eq!(out.caret.0, f + 1);
+}
+
+#[test]
+fn list_level_counts_the_nesting() {
+    let mut ed = open(&letter());
+    let f = three_body_paras(&ed);
+    assert_eq!(ed.list_level(f), None, "not in a list");
+    ed.toggle_list(f, f + 2, ListKind::Bullet, 0.0);
+    assert_eq!(ed.list_level(f), Some(0));
+    ed.indent(f + 1, true, 10.0);
+    assert_eq!(ed.list_level(f + 1), Some(1));
+    ed.indent(f + 2, true, 20.0);
+    ed.indent(f + 2, true, 30.0);
+    assert_eq!(ed.list_level(f + 2), Some(2));
+    ed.indent(f + 2, false, 40.0);
+    assert_eq!(ed.list_level(f + 2), Some(1));
+}
+
 #[test]
 fn a_nested_bulleted_item_keeps_bullets() {
     let mut ed = open(&letter());
