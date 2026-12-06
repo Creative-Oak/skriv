@@ -311,3 +311,13 @@ fn a_table_of_contents_is_an_sdt_with_a_toc_field_and_comes_back_as_one() {
     assert_eq!(toc_sections(&model(&d2).doc), [want]);
     assert_eq!(document_xml(&d2).matches("<w:sdt>").count(), 1);
 }
+
+#[test]
+fn a_cell_background_that_is_not_hex_is_not_written_as_a_fill() {
+    let auto = r##"<style:style style:name="ce1" style:family="table-cell"><style:table-cell-properties fo:background-color="#zzzzzz"/></style:style><style:style style:name="ce2" style:family="table-cell"><style:table-cell-properties fo:background-color="#a1b2c3"/></style:style>"##;
+    let body = r#"<table:table table:name="T"><table:table-column table:number-columns-repeated="2"/><table:table-row><table:table-cell table:style-name="ce1" office:value-type="string"><text:p>a</text:p></table:table-cell><table:table-cell table:style-name="ce2" office:value-type="string"><text:p>b</text:p></table:table-cell></table:table-row></table:table><text:p/>"#;
+    let out = odt_to_docx(&odt(body, auto), None).unwrap();
+    let xml = document_xml(&out);
+    assert!(!xml.contains("zzzzzz") && !xml.contains("ZZZZZZ"), "{xml}");
+    assert!(xml.contains("w:fill=\"A1B2C3\""), "{xml}");
+}

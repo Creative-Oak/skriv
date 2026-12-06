@@ -50,6 +50,28 @@ fn grid_before(row_pr: Option<&Node>) -> usize {
         .clamp(0, MAX_GRID_COLS as i64) as usize
 }
 
+/// The rows of a table or of a content control inside it: Word wraps rows
+/// in `w:sdt` (a repeating section), `w:ins`, `w:moveTo` and `w:customXml`.
+fn rows_of(parent: &Node) -> Vec<&Node> {
+    fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+        for c in &n.children {
+            match c.name.as_str() {
+                "w:tr" => out.push(c),
+                "w:sdt" => {
+                    if let Some(sc) = c.child("w:sdtContent") {
+                        walk(sc, out);
+                    }
+                }
+                "w:ins" | "w:moveTo" | "w:customXml" | "w:smartTag" => walk(c, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(parent, &mut out);
+    out
+}
+
 fn side(n: &Node, i: usize) -> Option<&Node> {
     n.child(SIDES[i].0).or_else(|| n.child(SIDES[i].1))
 }
@@ -177,7 +199,7 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                 .collect()
         })
         .unwrap_or_default();
-    let rows: Vec<&Node> = tbl.children_named("w:tr").collect();
+    let rows: Vec<&Node> = rows_of(tbl);
 
     // Cells with their grid positions.
     let mut matrix: Vec<Vec<Cell>> = Vec::new();

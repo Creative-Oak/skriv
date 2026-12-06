@@ -321,7 +321,17 @@ impl Ctx {
                         }
                     }
                 }
-                "w:customXml" | "w:ins" | "w:moveTo" => self.blocks(st, c, out),
+                "w:customXml" | "w:ins" | "w:moveTo" | "w:smartTag" => self.blocks(st, c, out),
+                "mc:AlternateContent" => {
+                    // The choice if it holds block content, else the fallback.
+                    let pick = c
+                        .child("mc:Choice")
+                        .filter(|ch| ch.find("w:p").is_some() || ch.find("w:tbl").is_some())
+                        .or_else(|| c.child("mc:Fallback"));
+                    if let Some(p) = pick {
+                        self.blocks(st, p, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -685,6 +695,18 @@ impl Ctx {
                         "<text:changed-region text:id=\"{id}\" xml:id=\"{id}\"><text:deletion>{info}<text:p>{body}</text:p></text:deletion></text:changed-region>"
                     ));
                     items.push(Item::Raw(format!("<text:change text:change-id=\"{id}\"/>")));
+                }
+                // Right-to-left overrides and Asian phonetic guides: the text
+                // is kept (a guide's own text is not).
+                "w:bdo" | "w:dir" | "w:rubyBase" => self.items(st, c, items, base),
+                "w:ruby" => {
+                    if c.child("w:rt").is_some() {
+                        self.note("text: phonetic guide text (ruby) is left out");
+                    }
+                    self.items(st, c, items, base)
+                }
+                "m:oMath" | "m:oMathPara" => {
+                    self.note("equations: Word equations are left out");
                 }
                 "w:ins" | "w:moveTo" | "w:smartTag" | "w:customXml" | "w:sdtContent" => {
                     if c.name == "w:ins" {
@@ -1101,7 +1123,12 @@ impl Ctx {
                 Some(href)
             }
             (None, Some(_)) => None,
-            _ => return None,
+            _ => {
+                self.note(
+                    "drawings: charts, diagrams and other drawings without a picture are left out",
+                );
+                return None;
+            }
         };
         let doc_pr = holder.child("wp:docPr");
         let id = doc_pr.and_then(|p| p.int("id")).unwrap_or(0);

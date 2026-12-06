@@ -65,6 +65,10 @@ const NAMESPACES: &[(&str, &str)] = &[
         "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         "wps",
     ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/math",
+        "m",
+    ),
     ("urn:schemas-microsoft-com:vml", "v"),
     ("urn:schemas-microsoft-com:office:office", "o"),
     ("http://www.w3.org/XML/1998/namespace", "xml"),

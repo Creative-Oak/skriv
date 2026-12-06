@@ -274,3 +274,70 @@ fn an_unsupported_compression_on_an_unneeded_part_does_not_block_opening() {
     let c = docx_to_odt(&bytes).expect("opens despite the odd part");
     assert!(!c.odt.is_empty());
 }
+
+// ------------------------------------------------------------ data loss
+
+fn texts(bytes: &[u8]) -> Vec<String> {
+    let body = body_of(bytes);
+    paras(&body).iter().map(|p| p.plain_text()).collect()
+}
+
+fn has(texts: &[String], s: &str) -> bool {
+    texts.iter().any(|t| t.contains(s))
+}
+
+#[test]
+fn rows_inside_content_controls_and_changes_are_kept() {
+    let row = |t: &str| format!("<w:tr><w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc></w:tr>");
+    let body = format!(
+        "<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid>{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>\
+         <w:ins w:id=\"1\" w:author=\"a\">{}</w:ins><w:customXml>{}</w:customXml></w:tbl><w:p/>",
+        row("ROW1"),
+        row("ROWSDT"),
+        row("ROWINS"),
+        row("ROWXML")
+    );
+    let t = texts(&docx(&body, "", &[], &[]));
+    for s in ["ROW1", "ROWSDT", "ROWINS", "ROWXML"] {
+        assert!(has(&t, s), "{s} lost: {t:?}");
+    }
+}
+
+#[test]
+fn bdo_dir_ruby_and_block_wrappers_keep_their_text() {
+    let body = "<w:p><w:r><w:t>a</w:t></w:r><w:bdo w:val=\"rtl\"><w:r><w:t>BDO</w:t></w:r></w:bdo>\
+        <w:dir w:val=\"rtl\"><w:r><w:t>DIR</w:t></w:r></w:dir>\
+        <w:ruby><w:rt><w:r><w:t>GUIDE</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>BASE</w:t></w:r></w:rubyBase></w:ruby></w:p>\
+        <w:smartTag w:uri=\"x\" w:element=\"y\"><w:p><w:r><w:t>SMART</w:t></w:r></w:p></w:smartTag>\
+        <mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">\
+        <mc:Choice Requires=\"w14\"><w:p><w:r><w:t>CHOICE</w:t></w:r></w:p></mc:Choice>\
+        <mc:Fallback><w:p><w:r><w:t>FALLBACK</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>";
+    let bytes = docx(body, "", &[], &[]);
+    let t = texts(&bytes);
+    for s in ["BDO", "DIR", "BASE", "SMART", "CHOICE"] {
+        assert!(has(&t, s), "{s} lost: {t:?}");
+    }
+    assert!(!has(&t, "GUIDE"));
+    let c = docx_to_odt(&bytes).unwrap();
+    assert!(c.notes.iter().any(|n| n.contains("ruby")), "{:?}", c.notes);
+}
+
+#[test]
+fn equations_and_chartlike_drawings_leave_a_note() {
+    let m = "xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"";
+    let body = format!(
+        "<w:p><w:r><w:t>before</w:t></w:r><m:oMath {m}><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:t>after</w:t></w:r></w:p>\
+         <w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"100\" cy=\"100\"/><a:graphic><a:graphicData uri=\"chart\"/></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    );
+    let c = docx_to_odt(&docx(&body, "", &[], &[])).unwrap();
+    assert!(
+        c.notes.iter().any(|n| n.contains("equations")),
+        "{:?}",
+        c.notes
+    );
+    assert!(
+        c.notes.iter().any(|n| n.contains("without a picture")),
+        "{:?}",
+        c.notes
+    );
+}
