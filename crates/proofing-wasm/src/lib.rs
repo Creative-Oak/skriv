@@ -77,6 +77,14 @@ impl Proofer {
         Lang::ALL.iter().any(|&l| s.check_word(word, false, l))
     }
 
+    /// Whether `word` is correct in `lang` alone (tests).
+    #[cfg(test)]
+    fn check_in(&self, word: &str, lang: Lang) -> bool {
+        self.speller
+            .as_ref()
+            .is_none_or(|s| s.check_word(word, false, lang))
+    }
+
     /// The personal dictionary: words that are right whatever the
     /// dictionaries say (compared without regard to case). Replaces the
     /// earlier list.
@@ -140,20 +148,26 @@ impl Proofer {
         // Words come in order: walk the characters once.
         let mut chars = 0u32;
         let mut at = 0usize;
+        // The runs are in order too: a moving index, not a search per word.
+        let mut run = 0usize;
         for w in text::words(paragraph) {
             if w.skip.is_some() {
                 continue;
             }
+            while run < modes.len() && modes[run].0.end <= w.range.start {
+                run += 1;
+            }
             let langs = modes
-                .iter()
-                .find(|(r, _)| r.contains(&w.range.start))
+                .get(run)
+                .filter(|(r, _)| r.contains(&w.range.start))
                 .map_or(Mode::Mixed, |(_, m)| *m)
                 .langs();
             if langs.is_empty()
                 || s.check(paragraph, &w, langs)
-                || self
-                    .personal
-                    .contains(&paragraph[w.range.clone()].to_lowercase())
+                || (!self.personal.is_empty()
+                    && self
+                        .personal
+                        .contains(&paragraph[w.range.clone()].to_lowercase()))
             {
                 continue;
             }
@@ -332,6 +346,55 @@ mod tests {
         assert!(p.suggest("kommunen", 5).is_empty());
         assert!(p.suggest("house", 5).is_empty());
         assert!(p.suggest_in("house", 5, 2).is_empty());
+    }
+
+    /// The moving index over the language runs gives what a search of them
+    /// for each word would: the words of a paragraph of many short runs.
+    #[test]
+    fn many_runs_mark_each_word() {
+        let p = toy();
+        // "hus house" repeated; runs alternate Danish, English, not checked
+        // and unmarked, with gaps between them.
+        let t = "hus house huss housee ".repeat(40);
+        let mut runs = Vec::new();
+        let (mut at, mut k) = (0u32, 0u32);
+        let n = t.chars().count() as u32;
+        while at + 7 < n {
+            runs.extend([at, at + 5 + k % 3, [1, 2, 3, 0][(k % 4) as usize]]);
+            at += 7 + k % 2;
+            k += 1;
+        }
+        let got = p.misspelled_in(&t, &runs);
+        // The reference: each word looked up in the runs on its own.
+        let chars: Vec<char> = t.chars().collect();
+        let mut want = Vec::new();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if !chars[i].is_alphabetic() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < chars.len() && chars[i].is_alphabetic() {
+                i += 1;
+            }
+            let w: String = chars[start..i].iter().collect();
+            let mode = runs
+                .chunks(3)
+                .find(|r| (r[0] as usize) <= start && start < r[1] as usize)
+                .map_or(0, |r| r[2]);
+            let ok = match mode {
+                1 => p.check_in(&w, Lang::Da),
+                2 => p.check_in(&w, Lang::En),
+                3 => true,
+                _ => p.check(&w),
+            };
+            if !ok {
+                want.extend([start as u32, i as u32]);
+            }
+        }
+        assert!(!want.is_empty());
+        assert_eq!(got, want);
     }
 
     /// The real dictionaries, when fetched (`crates/proofing/fetch-dicts.sh`).
