@@ -446,6 +446,53 @@ fn push_content(
     }
 }
 
+/// The Loro value of a mark.
+fn mark_value(v: &str) -> LoroValue {
+    LoroValue::String(v.to_owned().into())
+}
+
+/// Write paragraphs and embeds into the empty text `t` in one go. One
+/// `apply_delta` costs what the text is long; a `mark` for each paragraph
+/// and run (what [`write_items`] does, right for a few) is quadratic in the
+/// length of a flow: 20,000 paragraphs took 16 s.
+fn seed_items(t: &LoroText, items: &[&LNode]) {
+    let mut delta = Vec::new();
+    for n in items {
+        let mut attrs: Vec<(String, LoroValue)> = vec![("pid".into(), mark_value(n.id()))];
+        match n {
+            LNode::Para(p) => {
+                for (k, v) in &p.props {
+                    attrs.push((format!("{PARA}{}", esc(k)), mark_value(v)));
+                }
+            }
+            LNode::Embed { json, .. } => {
+                attrs.push(("embed".into(), mark_value(json)));
+            }
+            _ => unreachable!("only paragraphs and embeds live in a flow"),
+        }
+        delta.push(TextDelta::Insert {
+            insert: MARKER.to_string(),
+            attributes: Some(attrs.into_iter().collect()),
+        });
+        if let LNode::Para(p) = n {
+            for r in p.runs.iter().filter(|r| !r.text.is_empty()) {
+                let attrs: Vec<(String, LoroValue)> = r
+                    .marks
+                    .iter()
+                    .map(|(k, v)| (esc(k), mark_value(v)))
+                    .collect();
+                delta.push(TextDelta::Insert {
+                    insert: r.text.clone(),
+                    attributes: Some(attrs.into_iter().collect()),
+                });
+            }
+        }
+    }
+    if !delta.is_empty() {
+        t.apply_delta(&delta).expect("seed text");
+    }
+}
+
 /// Write paragraphs and embeds into `t` at `at`; returns the length written.
 fn write_items(t: &LoroText, at: usize, items: &[&LNode]) -> usize {
     let mut s = String::new();
@@ -1098,7 +1145,7 @@ impl LoroFlowDocument {
         let m = self.meta(id);
         m.insert("k", "flow").unwrap();
         let t = m.insert_container("t", LoroText::new()).unwrap();
-        write_items(&t, 0, items);
+        seed_items(&t, items);
         id
     }
 

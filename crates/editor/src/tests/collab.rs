@@ -509,13 +509,13 @@ fn the_seed_is_pinned() {
     // them for the same ops.)
     assert_eq!(
         (SEED_FORMAT, d, ops),
-        (3, 0xcc31_3808_5599_abf9, 2413),
+        (4, 0x469c_8b97_76ef_881e, 2413),
         "digest {d:#018x}, {ops} ops"
     );
 }
 
 /// A document with a LibreOffice caption frame: its caption text is in the
-/// seed and its picture in a stub paragraph (SEED_FORMAT 3).
+/// seed and its picture in a stub paragraph (SEED_FORMAT 3, 4 for the seed in one delta).
 #[test]
 fn the_seed_of_a_document_with_a_caption_frame_is_pinned() {
     let (d, ops) = seed_digest("picture-with-caption.odt");
@@ -526,7 +526,7 @@ fn the_seed_of_a_document_with_a_caption_frame_is_pinned() {
     );
     assert_eq!(
         (d, ops),
-        (0xadbe_cf75_09da_2a90, 262),
+        (0xf45d_f07e_8068_49ec, 262),
         "digest {d:#018x}, {ops} ops"
     );
 }
@@ -539,7 +539,7 @@ fn the_seed_of_a_document_with_a_text_box_is_pinned() {
     assert_eq!(seed_digest("text-box-and-shapes.odt"), (d, ops), "unstable");
     assert_eq!(
         (d, ops),
-        (0x550a_6246_c39f_99df, 481),
+        (0x3187_7a1f_75a1_2c17, 481),
         "digest {d:#018x}, {ops} ops"
     );
 }
