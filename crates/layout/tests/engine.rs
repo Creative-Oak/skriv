@@ -251,6 +251,42 @@ fn incremental_layout_equals_a_fresh_one() {
 }
 
 #[test]
+fn the_paragraph_cache_stays_bounded_while_typing() {
+    // Every keystroke makes a new key, so without a sweep the cache would
+    // grow by one entry per keystroke for the whole session.
+    let mut doc = small(60, false);
+    let mut e = Paginator::new(test_fonts());
+    e.cache_floor = 200;
+    e.layout(&doc, &EditHint::Full);
+    let live = e.cached_layouts();
+    let keystrokes = 1500;
+    let mut peak = 0;
+    for i in 0..keystrokes {
+        let off = doc.paras()[17].char_len();
+        doc.para_mut(17)
+            .unwrap()
+            .insert(off, if i % 6 == 5 { ' ' } else { 'æ' });
+        e.layout(&doc, &EditHint::Para(17));
+        peak = peak.max(e.cached_layouts());
+    }
+    assert!(
+        peak < 2 * 200 + live,
+        "cache peaked at {peak} entries after {keystrokes} keystrokes"
+    );
+    // The sweeps did not cost the incremental layouts their hits: each
+    // keystroke shapes the edited paragraph and nothing else.
+    assert!(
+        e.stats.paras_laid_out <= live + keystrokes + 10,
+        "{} paragraphs shaped",
+        e.stats.paras_laid_out
+    );
+    let fresh = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+}
+
+#[test]
 fn knuth_plass_hyphenates_danish() {
     let doc = small(40, true);
     let pages = Paginator::new(test_fonts())

@@ -52,6 +52,14 @@ pub enum Breaker {
     Greedy,
 }
 
+/// The cache holds at least this many paragraph layouts before a sweep
+/// is considered, so small documents never sweep, and after a sweep it
+/// may grow to twice what survived (a sweep costs a full layout, so it
+/// has to be rare compared with the edits that fill the cache).
+const CACHE_FLOOR: usize = 2048;
+/// A sweep keeps the layouts used in this many of the latest layouts.
+const CACHE_KEEP: u64 = 8;
+
 pub struct Paginator {
     fcx: FontContext,
     lcx: LayoutContext<()>,
@@ -60,7 +68,16 @@ pub struct Paginator {
     /// Let Knuth–Plass shrink spaces (TeX does, to two thirds). LibreOffice
     /// never shrinks, so off is the LibreOffice-compatible setting.
     pub shrink: bool,
-    cache: HashMap<u64, Arc<ParaBox>>,
+    /// Paragraph layouts by key, each with the generation (the count of
+    /// `layout` calls) that last used it.
+    cache: HashMap<u64, (Arc<ParaBox>, u64)>,
+    /// The number of `layout` calls so far.
+    generation: u64,
+    /// The cache size past which the next layout is a full one that then
+    /// sweeps out the entries it did not use (see [`Paginator::sweep`]).
+    cache_limit: usize,
+    /// The smallest `cache_limit` (see [`CACHE_FLOOR`]).
+    pub cache_floor: usize,
     /// Ascent, descent and line gap of each (font, size), for the strut.
     struts: HashMap<(String, u32), (f32, f32, f32)>,
     /// Per flat paragraph index: the key of its current layout.
@@ -297,6 +314,9 @@ impl Paginator {
             hyphenate: true,
             shrink: false,
             cache: HashMap::new(),
+            generation: 0,
+            cache_limit: 0,
+            cache_floor: CACHE_FLOOR,
             struts: HashMap::new(),
             keys: Vec::new(),
             starts: Vec::new(),
@@ -363,13 +383,31 @@ impl Paginator {
     /// Lay out one paragraph at `width` (cached).
     pub fn para_box(&mut self, p: &Para, width: f32) -> Arc<ParaBox> {
         let k = self.key(p, width);
-        if let Some(b) = self.cache.get(&k) {
+        if let Some((b, used)) = self.cache.get_mut(&k) {
+            *used = self.generation;
             return b.clone();
         }
         self.stats.paras_laid_out += 1;
         let b = Arc::new(self.break_para(p, width, None));
-        self.cache.insert(k, b.clone());
+        self.cache.insert(k, (b.clone(), self.generation));
         b
+    }
+
+    /// How many paragraph layouts are cached (for tests and diagnostics).
+    pub fn cached_layouts(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Drop the cached layouts the layout just done did not use. The key
+    /// of a paragraph hashes its text, so every edit adds an entry and
+    /// leaves the previous one behind; without this the cache grows with
+    /// every keystroke. Only called after a full layout, which uses every
+    /// layout the document still needs, and it keeps the last few
+    /// generations as well so that undo still finds what it undoes to.
+    fn sweep(&mut self) {
+        let oldest = self.generation.saturating_sub(CACHE_KEEP);
+        self.cache.retain(|_, (_, used)| *used >= oldest);
+        self.cache_limit = (self.cache.len() * 2).max(self.cache_floor);
     }
 
     /// Lay out one paragraph at `width` with text going around the
@@ -2209,6 +2247,11 @@ impl Engine for Paginator {
     }
 
     fn layout(&mut self, doc: &Doc, hint: &EditHint) -> &Pages {
+        self.generation += 1;
+        // A cache that outgrew the document is swept by a full layout,
+        // which touches every layout still in use.
+        let sweeping = self.cache.len() > self.cache_limit.max(self.cache_floor);
+        let hint = if sweeping { &EditHint::Full } else { hint };
         let before = self.pages.pages.len();
         self.layout_core(doc, hint);
         // Endnotes: pages after the body.
@@ -2240,6 +2283,11 @@ impl Engine for Paginator {
             if all {
                 self.rebuilt = 0..n;
             }
+        }
+        if sweeping {
+            // Only a full layout reaches every live entry; one that was
+            // widened to it is the same.
+            self.sweep();
         }
         &self.pages
     }
