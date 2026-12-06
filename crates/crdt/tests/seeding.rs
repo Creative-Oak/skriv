@@ -163,3 +163,15 @@ fn the_index_follows_local_enters_and_remote_ones() {
     assert!(a.index_is_current());
     assert!(a.para("last").is_some());
 }
+
+#[test]
+fn a_document_from_a_newer_format_is_refused() {
+    let mut d = D::create(&LDoc::default(), 1);
+    assert!(D::load(&d.save(), 2).is_ok());
+    d.doc
+        .get_map("doc")
+        .insert("format", skriv_crdt::loro_flow_backend::FORMAT + 1)
+        .unwrap();
+    let err = D::load(&d.save(), 2).err().expect("refused");
+    assert!(err.contains("newer"), "{err}");
+}

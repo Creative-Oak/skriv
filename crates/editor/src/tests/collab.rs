@@ -509,7 +509,7 @@ fn the_seed_is_pinned() {
     // them for the same ops.)
     assert_eq!(
         (SEED_FORMAT, d, ops),
-        (4, 0x469c_8b97_76ef_881e, 2413),
+        (4, 0x25c2_4d60_0683_57ff, 2414),
         "digest {d:#018x}, {ops} ops"
     );
 }
@@ -526,7 +526,7 @@ fn the_seed_of_a_document_with_a_caption_frame_is_pinned() {
     );
     assert_eq!(
         (d, ops),
-        (0xf45d_f07e_8068_49ec, 262),
+        (0xe8b0_9b8e_ed65_db40, 263),
         "digest {d:#018x}, {ops} ops"
     );
 }
@@ -539,7 +539,7 @@ fn the_seed_of_a_document_with_a_text_box_is_pinned() {
     assert_eq!(seed_digest("text-box-and-shapes.odt"), (d, ops), "unstable");
     assert_eq!(
         (d, ops),
-        (0x3187_7a1f_75a1_2c17, 481),
+        (0x6ac6_4ed2_93b4_ee09, 482),
         "digest {d:#018x}, {ops} ops"
     );
 }

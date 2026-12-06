@@ -266,6 +266,13 @@ fn plain_spans(delta: &[TextDelta]) -> Option<Vec<Span>> {
     Some(out)
 }
 
+/// The layout of the Loro document (marks, flows, node kinds), kept in the
+/// map `doc` under `format`. A build refuses to open a document with a
+/// higher number than it knows, instead of reading it wrong; none (a
+/// document made before this was written) is format 1. Bump it when the
+/// layout changes in a way an older build would misread.
+pub const FORMAT: i64 = 1;
+
 const MARKER: char = '\n';
 const PARA: &str = "para:";
 
@@ -1798,6 +1805,7 @@ impl CrdtDoc for LoroFlowDocument {
             .get_map("doc")
             .insert("meta", l.meta.as_str())
             .unwrap();
+        me.doc.get_map("doc").insert("format", FORMAT).unwrap();
         me.doc.commit();
         me
     }
@@ -1836,6 +1844,14 @@ impl CrdtDoc for LoroFlowDocument {
         configure(&doc);
         doc.import(bytes).map_err(|e| format!("snapshot: {e}"))?;
         doc.set_peer_id(peer).map_err(|e| e.to_string())?;
+        if let Some(loro::ValueOrContainer::Value(LoroValue::I64(f))) =
+            doc.get_map("doc").get("format")
+            && f > FORMAT
+        {
+            return Err(format!(
+                "this document is in format {f}, newer than this version of skriv reads ({FORMAT})"
+            ));
+        }
         Ok(Self::wrap(doc))
     }
 
