@@ -579,7 +579,7 @@ impl Editor {
         }
         self.textify(&pid);
         let Some(lp) = self.crdt.para(&pid) else {
-            return self.refuse(LOCKED);
+            return self.refuse_begun(LOCKED);
         };
         let len = lp.len();
         let (tail, head_empty) = (pos < len, pos == 0);
@@ -623,7 +623,7 @@ impl Editor {
                 None => self.crdt.split_para(&pid, pos, &qid),
             };
             if !ok {
-                return self.refuse("the paragraph can't be split here");
+                return self.refuse_begun("the paragraph can't be split here");
             }
             q = Some(qid);
         }

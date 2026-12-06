@@ -175,6 +175,16 @@ struct Group {
     last: f64,
 }
 
+/// The undo state to restore when an edit is refused after it opened its
+/// step without changing anything (see [`Editor::refuse_begun`]).
+struct Begun {
+    /// Loro's undo stack depth before the step.
+    undo_count: usize,
+    redo_steps: Vec<Step>,
+    redo_marks: Vec<Mark>,
+    legacy_redo: Vec<Mark>,
+}
+
 /// A paragraph's place in a table: row, cell, and index in the cell.
 type CellAt = (usize, usize, usize);
 
@@ -285,6 +295,9 @@ pub struct Editor {
     laid_out: bool,
     page_hashes: Vec<u64>,
     group: Option<Group>,
+    /// What [`Editor::begin`] changed when it opened `group`, to put back if
+    /// the edit is refused before it made any change.
+    begun: Option<Begun>,
     undo_steps: Vec<Step>,
     redo_steps: Vec<Step>,
     /// Where the document stood before and after each undo step, beside
@@ -858,6 +871,7 @@ impl Editor {
             laid_out: false,
             page_hashes: Vec::new(),
             group: None,
+            begun: None,
             undo_steps: Vec::new(),
             redo_steps: Vec::new(),
             marks: Vec::new(),
@@ -1013,7 +1027,7 @@ impl Editor {
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         let took = self.put_text(&pid, pos, &clean);
         if took == 0 {
-            return self.refuse("the document refused the insertion");
+            return self.refuse_begun("the document refused the insertion");
         }
         self.textify(&pid);
         self.crdt.commit();
@@ -1102,7 +1116,7 @@ impl Editor {
         self.begin(Kind::Structure, b, now);
         self.crdt.delete_text(&pid, s, e - s);
         if !self.crdt.insert_text(&pid, s, text) {
-            return self.refuse("the document refused the insertion");
+            return self.refuse_begun("the document refused the insertion");
         }
         self.textify(&pid);
         self.crdt.commit();
@@ -1208,16 +1222,31 @@ impl Editor {
                     .all(|&(s, e, k)| self.crdt.replace_ranges(pid, &[(s, e)], texts[k]))
             };
             if !ok {
-                self.end_group();
-                return fail(self, "the document refused the replacement");
+                let outcome = self.refuse_begun("the document refused the replacement");
+                return Replaced {
+                    outcome,
+                    replaced: 0,
+                    skipped: ranges.len(),
+                };
             }
             self.textify(pid);
         }
         self.crdt.commit();
         let hint = self.sync();
+        // The caret goes after the last replacement. The ones before it in
+        // its paragraph were made after it (back to front) and moved it by
+        // how much longer or shorter each text is than what it replaced.
         let (flat, at) = plans
             .last()
-            .and_then(|(f, _, rs)| rs.last().map(|r| (*f, r.0 + texts[r.2].chars().count())))
+            .and_then(|(f, _, rs)| {
+                let (last, earlier) = rs.split_last()?;
+                let shift: isize = earlier
+                    .iter()
+                    .map(|&(s, e, k)| texts[k].chars().count() as isize - (e - s) as isize)
+                    .sum();
+                let at = last.0 as isize + shift + texts[last.2].chars().count() as isize;
+                Some((*f, at.max(0) as usize))
+            })
             .unwrap_or_default();
         let caret = (flat, self.map(flat).to_offset(at));
         Replaced {
@@ -1912,7 +1941,7 @@ impl Editor {
         // A file whose page styles changed isn't read back as the baseline:
         // the headers' places in it moved. The next save starts from the
         // file as opened again, which gives the same result.
-        let rebased = !pages_edited && self.rebase(&w.bytes, &l);
+        let rebased = !pages_edited && self.rebase(&w.bytes, &l)?;
         Ok(Saved {
             rebased,
             bytes: w.bytes,
@@ -1933,11 +1962,16 @@ impl Editor {
     /// form of each (see `Baseline::rebase`). Before anything is replaced the
     /// new baseline must reproduce the document exactly: exporting against it
     /// changes nothing. If it doesn't (an unusual file), the old baseline
-    /// stays and this returns false.
-    fn rebase(&mut self, bytes: &[u8], l: &skriv_crdt::logical::LDoc) -> bool {
-        let Ok(mut fresh) = skriv_odf::read(bytes.to_vec()) else {
-            return false;
-        };
+    /// stays and this returns false. A file that can't be read at all is an
+    /// error, not a reason to keep quiet: it would not open again, so the
+    /// save must not pass it off as good.
+    fn rebase(&mut self, bytes: &[u8], l: &skriv_crdt::logical::LDoc) -> Result<bool, String> {
+        let fresh = skriv_odf::read(bytes.to_vec())
+            .map_err(|e| format!("the saved file can't be read back: {e}"))?;
+        Ok(self.rebase_from(fresh, l))
+    }
+
+    fn rebase_from(&mut self, mut fresh: skriv_odf::Odt, l: &skriv_crdt::logical::LDoc) -> bool {
         let (mine, theirs) = (node_ids(&self.odt.doc), node_ids(&fresh.doc));
         if mine.len() != theirs.len() {
             return false;
@@ -2293,6 +2327,7 @@ impl Editor {
     /// Open an undo step for an edit of `kind` with the caret at `caret`,
     /// or continue the open one.
     fn begin(&mut self, kind: Kind, caret: Pos, now: f64) {
+        self.begun = None;
         if let Some(g) = &self.group
             && (g.kind != kind
                 || matches!(kind, Kind::Structure | Kind::Format)
@@ -2304,9 +2339,17 @@ impl Editor {
             Some(g) => g.last = now,
             None => {
                 self.crdt.commit();
+                self.begun = Some(Begun {
+                    undo_count: self.undo.undo_count(),
+                    redo_steps: std::mem::take(&mut self.redo_steps),
+                    redo_marks: self.redo_marks.clone(),
+                    legacy_redo: self.legacy_redo.clone(),
+                });
                 let _ = self.undo.group_start();
                 self.undo_steps.push((caret, caret));
-                self.redo_steps.clear();
+                if self.undo_steps.len() > KEPT_STEPS {
+                    self.undo_steps.remove(0);
+                }
                 let before = self.crdt.frontiers();
                 self.marks.push(Mark {
                     before,
@@ -2331,6 +2374,34 @@ impl Editor {
                 m.after = after;
             }
         }
+    }
+
+    /// Refuse an edit that [`Editor::begin`] has opened: the way out of one
+    /// that finds it can't go on. If nothing was changed yet, the step it
+    /// opened is taken out again (it would leave `undo_steps` one longer than
+    /// Loro's stack, and the redo steps lost); the outcome is the plain
+    /// refusal. If something was (a deletion before an insertion that
+    /// failed), the document is brought in line like after any edit, so the
+    /// view shows what is there, and the outcome says it didn't go through.
+    fn refuse_begun(&mut self, why: &str) -> Outcome {
+        self.end_group();
+        if let Some(b) = self.begun.take() {
+            if self.undo.undo_count() == b.undo_count {
+                self.undo_steps.pop();
+                self.marks.pop();
+                self.redo_steps = b.redo_steps;
+                self.redo_marks = b.redo_marks;
+                self.legacy_redo = b.legacy_redo;
+                return self.refuse(why);
+            }
+            let hint = self.sync();
+            let caret = self.caret;
+            let mut out = self.finish(hint, true, caret);
+            out.ok = false;
+            out.error = Some(why.to_owned());
+            return out;
+        }
+        self.refuse(why)
     }
 
     /// Re-derive paragraph `flat` from the CRDT (after an edit inside it).
@@ -3119,6 +3190,7 @@ impl Editor {
     }
 
     fn finish(&mut self, hint: EditHint, structural: bool, caret: Pos) -> Outcome {
+        self.begun = None;
         // Changes inside a paragraph were followed by `rederive`: the
         // events about them are settled.
         self.crdt.take_touched();

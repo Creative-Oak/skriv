@@ -361,7 +361,7 @@ impl Editor {
                         .and_then(|i| i.rest.last().cloned())
                         .or_else(|| self.places.item_para.get(&prev).cloned());
                     let Some(last_child) = last_child else {
-                        return self.refuse("the item before can't take a list");
+                        return self.refuse_begun("the item before can't take a list");
                     };
                     let sub = container("list", Props::new(), Vec::new());
                     let sub_id = sub.id().to_owned();
