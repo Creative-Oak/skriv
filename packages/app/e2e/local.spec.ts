@@ -19,7 +19,7 @@ async function edit(app: App, text = ' – og videre'): Promise<string[]> {
   await app.caretAtEnd(SIGN)
   await app.page.keyboard.type(text)
   await expect(app.state).toHaveText('Ikke gemt')
-  await expect(app.page.locator('#st-local')).toHaveText('Gemt i browseren')
+  await expect(app.page.locator('#st-local')).toHaveText('Kopi i browseren')
   return app.texts()
 }
 
@@ -58,7 +58,7 @@ test.describe('local-first', () => {
     await app.select([SIGN - 1, 0])
     await page.keyboard.press('Shift+End')
     await page.keyboard.press('ControlOrMeta+b')
-    await expect(page.locator('#st-local')).toHaveText('Gemt i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
     const edited = await app.texts()
 
     await app.start()
@@ -175,7 +175,7 @@ test.describe('local-first', () => {
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('!')
     await expect(app.state).toHaveText('Ikke gemt')
-    await expect(page.locator('#st-local')).toHaveText('Gemt i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
     await app.start()
     await expect(page.locator('#resume-btn')).toBeVisible()
     await page.locator('#resume-btn').click()
@@ -212,7 +212,7 @@ test.describe('local-first', () => {
     await page.keyboard.press('Enter')
     await page.keyboard.type('Ny linje')
     await expect(app.state).toHaveText('Ikke gemt')
-    await expect(page.locator('#st-local')).toHaveText('Gemt i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
     const edited = await app.texts()
     expect(edited[SIGN]).toBe('Byggesagsafdelingen – og videre to')
     expect(edited[SIGN + 1]).toBe('Ny linje')
@@ -276,7 +276,7 @@ test.describe('local-first', () => {
     await page.keyboard.type(' virker stadig')
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen virker stadig')
     await expect(app.state).toHaveText('Ikke gemt')
-    await expect(page.locator('#st-local')).toHaveText('Ikke gemt i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Ingen kopi i browseren')
     await expect(page.locator('#state')).toHaveAttribute('title', /kan ikke gemmes i browseren/)
     // The start screen has no list, and works.
     await app.start()
@@ -295,7 +295,7 @@ test.describe('local-first', () => {
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' mere')
     await expect(page.locator('#st-note')).toContainText('Browserens lager er fuldt')
-    await expect(page.locator('#st-local')).toHaveText('Ikke gemt i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Ingen kopi i browseren')
     await page.keyboard.type(' og mere')
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen mere og mere')
   })

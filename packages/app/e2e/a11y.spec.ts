@@ -439,7 +439,7 @@ test.describe('announcements', () => {
     await page.waitForTimeout(1500)
     const heard = await page.evaluate(() => (window as unknown as { heard: string[] }).heard)
     // The autosave may be said (once); the typing, the page and the words are not.
-    expect(heard.filter((t) => t !== 'Gemt i browseren')).toEqual([])
+    expect(heard.filter((t) => t !== 'Kopi i browseren')).toEqual([])
     expect(heard.length).toBeLessThanOrEqual(1)
   })
 
@@ -447,7 +447,7 @@ test.describe('announcements', () => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('a')
-    await expect(live(page)).toHaveText('Gemt i browseren', { timeout: 10_000 })
+    await expect(live(page)).toHaveText('Kopi i browseren', { timeout: 10_000 })
   })
 
   test('saving the file is announced', async ({ app, page }) => {

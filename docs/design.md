@@ -73,7 +73,7 @@ the buttons and `--sk-*` like the other dialogs and the status row.
 | Afsnit, Sideopsætning, Tastaturgenveje, Personlig ordbog | `Dialog` (overlay radius, display-face title, the 32 px X `IconButton` in the header, scrim, footer with the default action last) |
 | fields, selects, checkboxes | `field.tsx` (`Input`, `Select`, `Checkbox`: line-strong border, Fjord border on focus) |
 | "Indhold" outline | Google Docs' document outline, not `AppSidebar`: bare text on the canvas, see below |
-| find bar | a `surface` card with `Input`, `IconButton`, `Checkbox` and `Button` parts |
+| find bar | a `surface` card with `Input`, `IconButton`, `Checkbox` and `Button` parts, floating (overlay shadow), see "Floating chrome" |
 | typography pill | the inverted surface (`inverse-*`: toasts, tooltips) |
 | status row, "Ikke vist" panel | footer strip; `Popover` |
 | start screen, "Fortsæt", errors | empty-state card; accent and danger tints |
@@ -188,3 +188,50 @@ palette, tooltips and the "Tastaturgenveje" dialog (`data-shortcut` and
 `data-keys` cells, filled at start). A Mac gets symbols without plus ("⌘B",
 "⌘⇧8", "⌘⌥1"), other systems "Ctrl+B", "Ctrl+Shift+8", "Ctrl+Alt+1". Do not
 write a shortcut by hand in the markup or in a label.
+
+## Floating chrome: the pill, the find bar (2026-12-06)
+
+Nothing that floats over the page may move it, and nothing may hide the
+work.
+
+- **Typography pill.** The scroller has 96 px of bottom padding (the pill is
+  44 px high and 18 px up), so the last line can be scrolled above it. The
+  caret is kept clear of it as well: `Editing.reveal` asks the host
+  (`obscured`) for the pill's top and scrolls when the caret line would sit
+  under it, with the same extra quarter of the view it always added. The pill
+  is the only element that takes the pointer: it has no wrapper, so a click
+  beside it reaches the page.
+- **Find bar.** A card (surface, hairline, overlay shadow) at the top right of
+  the editor viewport, absolute like the outline, so opening, closing or
+  showing the replace row never moves the page. The current match is scrolled
+  out from under it by the same `reveal` (only where the bar and the match
+  share columns: text left of the bar is clear). Next to the outline it is
+  narrowed to the room left (`:has(.outline:not([hidden]))`); below 760 px,
+  where the outline is gone, it takes the width. Known limit: at the very top
+  of the document there is nothing to scroll, so with the replace row open the
+  first lines can lie under the bar; closing the row or the bar shows them.
+
+## One story about saving (2026-12-06)
+
+The title bar's "Gemt" / "Ikke gemt" is about the file (`state` has the
+tooltip "Ikke gemt i filen. Dine ændringer gemmes i browseren ..."). The
+status row's note is about the browser's copy and no longer says "gemt": it
+reads "Kopi i browseren" (and "Ingen kopi i browseren" when that fails), with
+the tooltip "Ændringerne er gemt i browseren, ikke i filen". Merging them in
+one indicator with a popover was the other option; it would hide the one
+fact a person needs when the title bar says "Ikke gemt" (that nothing is
+lost), behind a click. A calm second line, with a word that is not the title
+bar's, says it without contradicting. See docs/phase1/m5-local-first.md.
+
+## "Skrivebeskyttet" is a switch (2026-12-06)
+
+The toolbar's `#mode` was a pill that looked like a button and did nothing.
+The app already had a read-only state (`applyReadOnly`, set by an embed's
+`readOnly` and by the sync service), so it is now a toggle button
+(`aria-pressed`, the stable name "Skrivebeskyttet", the pressed style of the
+other toggles) that sets the person's own `viewOnly`. The effective state is
+`locked || viewOnly`: a lock from the host or the sync is not the person's to
+lift, so then the button is disabled and shows pressed. The name does not
+change with the state (a toggle whose label flips reads as two things); the
+status row's "Skrivebeskyttet" and the tooltip ("Skift til redigering" /
+"Skift til skrivebeskyttet visning") say the rest.

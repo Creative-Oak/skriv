@@ -133,7 +133,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
   mountMarkup(scope, embed?.theme ?? opts.theme)
   root.dataset.mode = embed ? 'embed' : 'standalone'
   const announce = announcer(scope)
-  let readOnly = embed?.readOnly ?? false
+  /** The host or the sync service forbids edits: not the person's to lift. */
+  let locked = embed?.readOnly ?? false
+  /** The person chose to read without risk of typing into the page ("Skrivebeskyttet"). */
+  let viewOnly = false
+  let readOnly = locked
   let destroyed = false
   /** Undone, newest first, by `destroy`. */
   const cleanups: (() => void)[] = []
@@ -189,6 +193,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       outline: $('outline'),
       outlineList: $('outline-list'),
       scroller: $('scroller'),
+      find: $('find'),
       welcome: $('welcome'),
       samples: $('samples'),
       resume: $('resume'),
@@ -205,7 +210,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       stCollab: $('st-collab'),
       stSave: $('st-save'),
       stMode: $('st-mode'),
-      mode: $('mode'),
+      mode: $<HTMLButtonElement>('mode'),
       stOmitted: $<HTMLButtonElement>('st-omitted'),
       stFormat: $('st-format'),
       stProofing: $<HTMLButtonElement>('st-proofing'),
@@ -409,6 +414,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       closeAltEditor(false)
       ui.tableBtn.disabled = false
       ui.insertBtn.disabled = false
+      ui.mode.disabled = locked
       const title = doc.summary.title ?? stem(name)
       ui.title.textContent = title
       if (standalone) document.title = `${title} — skriv`
@@ -663,6 +669,19 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         flowEl,
         overlay,
         scroller: ui.scroller,
+        obscured(x0: number, x1: number) {
+          const view = ui.scroller.getBoundingClientRect()
+          let top = view.top
+          let bottom = view.bottom
+          // The pill floats over the page's bottom edge, whatever the column.
+          if (!ui.pill.hidden) bottom = Math.min(bottom, ui.pill.getBoundingClientRect().top)
+          // The find bar floats over a corner: only text beside it is clear.
+          if (!ui.find.hidden) {
+            const f = ui.find.getBoundingClientRect()
+            if (x1 > f.left && x0 < f.right) top = Math.max(top, f.bottom)
+          }
+          return { top, bottom }
+        },
         changed(out: Outcome, touched: Set<string>) {
           lastEdit = performance.now()
           percentEdited = true
@@ -1296,8 +1315,14 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       else delete root.dataset.readonly
       ui.styleBtn.disabled = readOnly
       ui.stMode.hidden = !readOnly
-      const label = [...ui.mode.childNodes].reverse().find((n) => n.nodeType === Node.TEXT_NODE)
-      if (label) label.textContent = readOnly ? ' Skrivebeskyttet ' : ' Redigerer '
+      // The toggle is the person's own choice; a lock from the host or the sync is not theirs to lift.
+      ui.mode.setAttribute('aria-pressed', `${readOnly}`)
+      ui.mode.disabled = locked || !current
+      ui.mode.dataset.tip = locked
+        ? 'Skrivebeskyttet af værten'
+        : readOnly
+          ? 'Skift til redigering'
+          : 'Skift til skrivebeskyttet visning'
       closeMenu(false)
       closeNav()
       pct.close()
@@ -1311,10 +1336,20 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     }
 
     function setReadOnly(on: boolean): void {
-      if (on === readOnly || destroyed) return
-      readOnly = on
+      if (destroyed || (on === locked && readOnly === (locked || viewOnly))) return
+      locked = on
+      readOnly = locked || viewOnly
       applyReadOnly()
     }
+
+    ui.mode.addEventListener('click', () => {
+      if (locked || !current) return
+      viewOnly = !viewOnly
+      readOnly = viewOnly
+      applyReadOnly()
+      announce(readOnly ? 'Skrivebeskyttet' : 'Redigerer')
+      editing?.focus()
+    })
 
     function updateWords(): void {
       if (current) ui.stWords.textContent = `${num.format(current.summary.words)} ord`
@@ -1336,7 +1371,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       const saved = ui.state.dataset.saved !== undefined
       const failed = !saved && (s === 'failed' || s === 'off')
       const stored = !saved && s === 'stored'
-      const text = stored ? 'Gemt i browseren' : failed ? 'Ikke gemt i browseren' : ''
+      // The title bar says what is true of the file; this says what is true of the
+      // browser's copy, in words that cannot be read as "saved" against "not saved".
+      const text = stored ? 'Kopi i browseren' : failed ? 'Ingen kopi i browseren' : ''
       // Said when it changes; the autosave that follows every pause in typing
       // only once in a while.
       if (text !== ui.stLocal.textContent && text) {
@@ -1347,12 +1384,17 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         }
       }
       ui.stLocal.textContent = text
+      ui.stLocal.title = stored
+        ? 'Ændringerne er gemt i browseren, ikke i filen'
+        : failed
+          ? 'Ændringerne kan ikke gemmes i browseren. Gem filen for ikke at miste noget.'
+          : ''
       if (failed) ui.stLocal.dataset.failed = ''
       else delete ui.stLocal.dataset.failed
       ui.state.title = saved
         ? 'Gemt i filen'
         : failed
-          ? 'Ikke gemt i filen, og kan ikke gemmes i browseren. Gem filen (Ctrl+S) for ikke at miste noget.'
+          ? 'Ikke gemt i filen, og kan ikke gemmes i browseren. Gem filen for ikke at miste noget.'
           : 'Ikke gemt i filen. Dine ændringer gemmes i browseren, så de overlever en genindlæsning.'
     }
 

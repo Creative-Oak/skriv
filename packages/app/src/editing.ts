@@ -80,6 +80,12 @@ export interface Host {
   flowEl: HTMLElement
   overlay: HTMLElement
   scroller: HTMLElement
+  /**
+   * Floating chrome over the scroller (the typography pill, the find bar): the
+   * screen y below which the top is clear and above which the bottom is clear,
+   * for something spanning `x0` to `x1`. Without it the scroller's own edges.
+   */
+  obscured?(x0: number, x1: number): { top: number; bottom: number }
   /** After every applied edit; `touched`: paragraphs whose lines moved. */
   changed(out: Outcome, touched: Set<string>): void
   /** An edit the core refused (a locked part of the document, say). */
@@ -403,13 +409,18 @@ export class Editing {
     })
   }
 
-  /** Scroll the scroller so `rect` (on screen) is comfortably in view. */
+  /**
+   * Scroll the scroller so `rect` (on screen) is comfortably in view: clear of
+   * the scroller's edges and of the chrome that floats over them.
+   */
   private reveal(rect: DOMRect): void {
     const s = this.host.scroller
     const view = s.getBoundingClientRect()
-    if (rect.top < view.top + 8) s.scrollTop -= view.top + 8 - rect.top + view.height / 4
-    else if (rect.bottom > view.bottom - 48)
-      s.scrollTop += rect.bottom - (view.bottom - 48) + view.height / 4
+    const cover = this.host.obscured?.(rect.left, rect.right)
+    const top = Math.max(view.top, cover?.top ?? view.top) + 8
+    const bottom = Math.min(view.bottom - 48, (cover?.bottom ?? view.bottom) - 16)
+    if (rect.top < top) s.scrollTop -= top - rect.top + view.height / 4
+    else if (rect.bottom > bottom) s.scrollTop += rect.bottom - bottom + view.height / 4
     else return
     this.measure()
   }

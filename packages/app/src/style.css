@@ -705,18 +705,6 @@ button:disabled {
   background: var(--sk-line);
   margin: 0 6px;
 }
-.tray .mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: var(--sk-radius-pill);
-  background: var(--sk-sunken);
-  color: var(--sk-ink-2);
-  font-size: 12px;
-  font-weight: 500;
-}
 
 /* The body: outline pane and the scrolling document. */
 .body {
@@ -824,7 +812,8 @@ button:disabled {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 16px 24px 48px;
+  /* The last line scrolls up past the typography pill (18 px up, 44 high). */
+  padding: 16px 24px 96px;
 }
 .scroller:focus-visible {
   outline: none;
@@ -1428,21 +1417,31 @@ button:disabled {
   border-top: 1px solid var(--sk-line-subtle);
 }
 
-/* Find and replace: a bar docked above the pages, a card with Birk's fields
-   and buttons; the matches are in the overlay's paper layer, under the
-   selection and the spelling lines. */
+/* Find and replace: a card floating at the top right of the editor viewport,
+   over the page's corner, as the outline floats at the left: opening or
+   closing it never moves the page. The editor scrolls a match out from under
+   it (`obscured` in editor.ts). The matches are in the overlay's paper layer,
+   under the selection and the spelling lines. */
 .find {
-  flex: 0 0 auto;
+  position: absolute;
+  z-index: 4;
+  top: 8px;
+  right: 20px;
+  width: min(560px, calc(100% - 40px));
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 8px 12px 0;
   padding: 8px;
   border: 1px solid var(--sk-line);
   border-radius: var(--sk-radius-card);
   background: var(--sk-surface);
-  box-shadow: var(--sk-shadow-raised);
+  box-shadow: var(--sk-shadow-overlay);
   font-size: 13px;
+}
+/* Beside the outline, not over it. */
+.viewport:has(.outline:not([hidden])) .find {
+  width: min(560px, calc(100% - 252px));
 }
 .find[hidden],
 .find [hidden] {
@@ -1865,7 +1864,10 @@ button:disabled {
     display: none;
   }
   .scroller {
-    padding: 8px 8px 48px;
+    padding: 8px 8px 96px;
+  }
+  .viewport:has(.outline:not([hidden])) .find {
+    width: min(560px, calc(100% - 40px));
   }
 }
 

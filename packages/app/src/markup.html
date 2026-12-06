@@ -77,15 +77,16 @@
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6a3 3 0 10-3 3h12a3 3 0 10-3-3v12a3 3 0 103-3H6a3 3 0 103 3z"></path></svg>
       </button>
       <span class="grow"></span>
-      <span class="mode" id="mode">
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg>
-        Redigerer
-      </span>
+      <button type="button" class="labelled" id="mode" aria-pressed="false" data-tip="Skift til skrivebeskyttet visning" disabled>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        Skrivebeskyttet
+      </button>
     </div>
   </div>
 
   <div class="body">
     <div class="main-wrap">
+    <div class="viewport">
     <search class="find" id="find" aria-label="Søg og erstat" data-region="find" hidden>
       <div class="find-row">
         <button type="button" class="find-icon find-toggle" id="find-toggle" aria-expanded="false" aria-controls="find-replace-row" aria-label="Vis erstat" data-tip="Erstat" data-tip-key="replace">
@@ -115,7 +116,6 @@
       </div>
       <p class="find-error" id="find-r-error" hidden></p>
     </search>
-    <div class="viewport">
     <nav class="outline" id="outline" aria-label="Indhold" data-region="outline" hidden>
       <span class="outline-head">Indhold</span>
       <ol id="outline-list"></ol>
