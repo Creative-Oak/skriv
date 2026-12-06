@@ -1519,6 +1519,37 @@ fn a_snapshot_is_refused_for_another_file() {
     assert!(err.contains("not a skriv snapshot"), "{err}");
 }
 
+/// A snapshot cut off or damaged (a half-written store, a build that wrote a
+/// different format) is refused with an error, so the app can open the file
+/// instead; it must never panic (wasm aborts on a panic).
+#[test]
+fn a_damaged_snapshot_is_refused_not_a_panic() {
+    let bytes = letter();
+    let mut ed = open(&bytes);
+    assert!(ed.insert((0, 0), "x", 0.0).ok);
+    let snap = ed.snapshot();
+    let fonts = || skriv_layout::fonts::test_fonts();
+    for cut in [
+        snap.len() - 1,
+        snap.len() - 9,
+        snap.len() / 2,
+        snap.len() * 3 / 4,
+    ] {
+        let r = Editor::open_with(bytes.clone(), &snap[..cut], fonts());
+        assert!(r.is_err(), "cut at {cut} of {}", snap.len());
+    }
+    // A section length near u32::MAX is an error, not an overflow.
+    let mut huge = snap.clone();
+    huge[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Editor::open_with(bytes.clone(), &huge, fonts()).is_err());
+    // Flips in the CRDT part: refused or opened, never a panic.
+    for i in (snap.len() - 400..snap.len()).step_by(37) {
+        let mut b = snap.clone();
+        b[i] ^= 0x10;
+        let _ = Editor::open_with(bytes.clone(), &b, fonts());
+    }
+}
+
 #[test]
 fn every_corpus_file_reopens_from_its_snapshot() {
     for (name, bytes) in corpus() {

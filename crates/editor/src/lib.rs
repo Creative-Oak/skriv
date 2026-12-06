@@ -427,8 +427,10 @@ fn unwrap_snapshot(snap: &[u8], want: u64) -> Result<Unwrapped<'_>, String> {
             .get(..4)
             .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
             .ok_or_else(bad)?;
-        let body = rest.get(4..4 + n).ok_or_else(bad)?;
-        *rest = &rest[4 + n..];
+        // `n` comes from the file: no wrapping on a 32-bit target.
+        let end = n.checked_add(4).ok_or_else(bad)?;
+        let body = rest.get(4..end).ok_or_else(bad)?;
+        *rest = &rest[end..];
         Ok(body)
     }
     out.renames = serde_json::from_slice(take(&mut rest, &bad)?).map_err(|_| bad())?;
@@ -799,7 +801,8 @@ impl Editor {
             }
             // A peer of its own: ops made now must not collide with an
             // earlier session's (or another tab's) under the same ID.
-            Some(bytes) => LoroFlowDocument::load(bytes, fresh_peer()),
+            Some(bytes) => LoroFlowDocument::load(bytes, fresh_peer())
+                .map_err(|e| format!("this snapshot is damaged ({e})"))?,
         };
         for (n, b, _) in &legacy_pictures {
             if !odt.has_part(n) {

@@ -54,7 +54,9 @@ pub trait CrdtDoc: Sized {
     fn merge(&mut self, other: &mut Self);
     /// Everything, history included.
     fn save(&mut self) -> Vec<u8>;
-    fn load(bytes: &[u8], peer: Peer) -> Self;
+    /// Open saved bytes. Damaged or foreign bytes are an error, not a panic:
+    /// a stored snapshot is the one input that can be cut off half way.
+    fn load(bytes: &[u8], peer: Peer) -> Result<Self, String>;
     /// End the current transaction. Backends also commit before merging and saving.
     fn commit(&mut self);
 

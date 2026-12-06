@@ -426,7 +426,7 @@ fn evaluate_one(work: &Path, j: &Job, peer: u64) -> Outcome {
     o.snapshot = found.state.as_ref().is_some_and(|s| s.snapshot.is_some());
 
     let server_bytes = std::fs::read(work.join("server").join(format!("{}.loro", j.doc))).unwrap();
-    let mut server = LoroFlowDocument::load(&server_bytes, 1);
+    let mut server = LoroFlowDocument::load(&server_bytes, 1).expect("load");
     let version = match (&found.state, &found.meta_version) {
         (Some(s), _) => s.version.clone(),
         (None, Some(v)) => v.clone(),
@@ -443,7 +443,7 @@ fn evaluate_one(work: &Path, j: &Job, peer: u64) -> Outcome {
             ..
         }) => {
             o.base_from = "file snapshot".into();
-            LoroFlowDocument::load(snap, peer)
+            LoroFlowDocument::load(snap, peer).expect("load")
         }
         Some(s) => {
             o.base_from = "skriv at the file's version".into();

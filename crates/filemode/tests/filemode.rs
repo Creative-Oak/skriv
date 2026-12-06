@@ -69,7 +69,8 @@ fn state_survives_our_own_round_trip() {
         );
         assert_eq!(found.state.as_ref(), Some(&st), "{name}");
         // The snapshot is the document.
-        let from_file = LoroFlowDocument::load(found.state.unwrap().snapshot.as_ref().unwrap(), 2);
+        let from_file = LoroFlowDocument::load(found.state.unwrap().snapshot.as_ref().unwrap(), 2)
+            .expect("load");
         assert_eq!(from_file.read(), d.read(), "{name}");
         // Every paragraph in the file carries its skriv ID.
         let (rl, _) = codec::import(&back.doc);
@@ -115,7 +116,7 @@ fn shallow_snapshot_keeps_history_out_and_still_merges() {
 
     // A branch made from the shallow snapshot merges into the full document,
     // after an edit there in the meantime.
-    let mut branch = LoroFlowDocument::load(&shallow, 2);
+    let mut branch = LoroFlowDocument::load(&shallow, 2).expect("load");
     branch.set_author("Lis");
     branch.insert_text(&pid, 0, "Fra filen. ");
     branch.commit();

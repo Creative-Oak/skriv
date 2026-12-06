@@ -240,3 +240,28 @@ fn deleting_a_doubled_paragraph_deletes_it() {
     let f = check(&a, &b);
     assert!(!f.iter().any(|x| x == "four"), "{f:?}");
 }
+
+/// A snapshot cut short or damaged is an error, never a panic (the
+/// editor is compiled to wasm with `panic = "abort"`).
+#[test]
+fn damaged_snapshots_do_not_load_or_panic() {
+    let mut d = D::create(&base(), 1);
+    assert!(d.insert_after("p1", &table("T1")));
+    let bytes = d.save();
+    assert!(D::load(&bytes, 2).is_ok());
+    assert!(D::load(&[], 2).is_err());
+    for cut in (0..bytes.len()).step_by(3) {
+        assert!(D::load(&bytes[..cut], 2).is_err(), "cut at {cut}");
+    }
+    for i in (0..bytes.len()).step_by(5) {
+        for bit in [0x01u8, 0x80] {
+            let mut b = bytes.clone();
+            b[i] ^= bit;
+            // Whether a flip is caught is up to Loro's checksum; it must
+            // not panic either way, and a copy that loads must read.
+            if let Ok(l) = D::load(&b, 2) {
+                let _ = l.read();
+            }
+        }
+    }
+}

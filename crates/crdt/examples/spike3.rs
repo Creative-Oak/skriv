@@ -99,7 +99,7 @@ fn history<D: CrdtDoc>(
     let mut total = EditStats::default();
     let t = Instant::now();
     for s in 0..sessions {
-        let mut doc = D::load(&saved, 1000 + s as u64);
+        let mut doc = D::load(&saved, 1000 + s as u64).expect("load");
         doc.set_author(AUTHORS[s % AUTHORS.len()]);
         let cur = doc.read();
         let mut ed = Editor::new(s as u64, &cur, &format!("s{s}"));
@@ -141,7 +141,7 @@ fn history<D: CrdtDoc>(
     let mut last = None;
     for _ in 0..5 {
         let t = Instant::now();
-        let doc = D::load(&saved, 9);
+        let doc = D::load(&saved, 9).expect("load");
         loads.push(t.elapsed().as_secs_f64() * 1000.0);
         let t = Instant::now();
         let l = doc.read();
@@ -308,21 +308,21 @@ fn load_child(lib: &str, file: &Path) {
     let (base, _) = rss_kb();
     match lib {
         "loro" => {
-            let d = LoroDocument::load(&bytes, 1);
+            let d = LoroDocument::load(&bytes, 1).expect("load");
             let _ = d.read();
             let (now, _) = rss_kb();
             println!("{base} {now}");
             std::hint::black_box(d);
         }
         "loro-flow" => {
-            let d = LoroFlowDocument::load(&bytes, 1);
+            let d = LoroFlowDocument::load(&bytes, 1).expect("load");
             let _ = d.read();
             let (now, _) = rss_kb();
             println!("{base} {now}");
             std::hint::black_box(d);
         }
         _ => {
-            let d = AutomergeDocument::load(&bytes, 1);
+            let d = AutomergeDocument::load(&bytes, 1).expect("load");
             let _ = d.read();
             let (now, _) = rss_kb();
             println!("{base} {now}");
@@ -356,7 +356,7 @@ fn main() {
                 let n = d.save().len();
                 let s = t.elapsed().as_secs_f64() * 1000.0;
                 let t = Instant::now();
-                let _ = D::load(&d.save(), 2);
+                let _ = D::load(&d.save(), 2).expect("load");
                 let ld = t.elapsed().as_secs_f64() * 1000.0;
                 println!(
                     "{}: create {c:.1} ms, read {r:.1} ms, save {s:.1} ms ({n} bytes), load {ld:.1} ms",

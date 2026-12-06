@@ -1591,12 +1591,12 @@ impl CrdtDoc for LoroFlowDocument {
         self.doc.export(ExportMode::Snapshot).expect("snapshot")
     }
 
-    fn load(bytes: &[u8], peer: Peer) -> Self {
+    fn load(bytes: &[u8], peer: Peer) -> Result<Self, String> {
         let doc = LoroDoc::new();
         configure(&doc);
-        doc.import(bytes).expect("import snapshot");
-        doc.set_peer_id(peer).expect("peer id");
-        Self::wrap(doc)
+        doc.import(bytes).map_err(|e| format!("snapshot: {e}"))?;
+        doc.set_peer_id(peer).map_err(|e| e.to_string())?;
+        Ok(Self::wrap(doc))
     }
 
     fn commit(&mut self) {

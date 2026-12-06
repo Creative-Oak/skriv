@@ -453,15 +453,15 @@ impl CrdtDoc for LoroDocument {
         self.doc.export(ExportMode::Snapshot).expect("snapshot")
     }
 
-    fn load(bytes: &[u8], peer: Peer) -> Self {
+    fn load(bytes: &[u8], peer: Peer) -> Result<Self, String> {
         let doc = LoroDoc::new();
         configure(&doc);
-        doc.import(bytes).expect("import snapshot");
-        doc.set_peer_id(peer).expect("peer id");
-        LoroDocument {
+        doc.import(bytes).map_err(|e| e.to_string())?;
+        doc.set_peer_id(peer).map_err(|e| e.to_string())?;
+        Ok(LoroDocument {
             doc,
             index: RefCell::new(HashMap::new()),
-        }
+        })
     }
 
     fn commit(&mut self) {
