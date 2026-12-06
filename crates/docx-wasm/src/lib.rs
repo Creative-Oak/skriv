@@ -27,6 +27,42 @@ pub fn docx_to_odt(docx: &[u8]) -> Result<Vec<u8>, JsError> {
         .map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// What reading a Word document gave: the ODT, and one line for each thing
+/// in the file that the editor has no place for (so the app can say what a
+/// save would drop).
+#[wasm_bindgen]
+pub struct DocxImport {
+    odt: Vec<u8>,
+    notes: Vec<String>,
+}
+
+#[wasm_bindgen]
+impl DocxImport {
+    /// The ODT, as `docx_to_odt` returns it.
+    #[wasm_bindgen(getter)]
+    pub fn odt(&self) -> Vec<u8> {
+        self.odt.clone()
+    }
+
+    /// What was left out or approximated, one line each; empty if nothing.
+    #[wasm_bindgen(getter)]
+    pub fn notes(&self) -> Vec<String> {
+        self.notes.clone()
+    }
+}
+
+/// Like `docx_to_odt`, with the notes about what the file holds that the
+/// editor cannot keep.
+#[wasm_bindgen]
+pub fn docx_to_odt_with_notes(docx: &[u8]) -> Result<DocxImport, JsError> {
+    skriv_docx::docx_to_odt(docx)
+        .map(|c| DocxImport {
+            odt: c.odt,
+            notes: c.notes,
+        })
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
 /// The Word document for an ODT the editor saved. `origin` is the DOCX the
 /// document was opened from (empty if it was not): its parts that skriv does
 /// not edit are kept.

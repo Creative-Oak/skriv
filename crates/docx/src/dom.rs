@@ -65,6 +65,10 @@ const NAMESPACES: &[(&str, &str)] = &[
         "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         "wps",
     ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/math",
+        "m",
+    ),
     ("urn:schemas-microsoft-com:vml", "v"),
     ("urn:schemas-microsoft-com:office:office", "o"),
     ("http://www.w3.org/XML/1998/namespace", "xml"),
@@ -176,6 +180,11 @@ fn entity(name: &str) -> Option<char> {
     })
 }
 
+/// The deepest element nesting `parse` accepts. Word itself never nests past
+/// a few dozen levels; the readers recurse on nesting (and so does dropping
+/// the tree), and the wasm stack is about 1 MB, so this bounds all of them.
+pub const MAX_DEPTH: usize = 200;
+
 pub fn parse(src: &str) -> Result<Node, Error> {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut reader = Reader::from_str(src);
@@ -222,6 +231,9 @@ pub fn parse(src: &str) -> Result<Node, Error> {
                         .map_err(|e| bad(&e))?
                         .into_owned();
                     raw.push((k, v));
+                }
+                if stack.len() >= MAX_DEPTH {
+                    return Err(Error::Xml("elements nested too deeply".into()));
                 }
                 marks.push(scope.len());
                 for (k, v) in &raw {

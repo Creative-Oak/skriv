@@ -7,9 +7,11 @@
 // Edits go to the core; their outcome says which pages to read again.
 // From Spike 2's view B (`prototypes/view/web/src/shared/engine.ts`).
 
+import * as module from '@skriv/core'
 import init, { Session, set_clock } from '@skriv/core'
 import type { Block } from './clipboard'
-import { configureDocx, isDocx, loadDocx } from './docx'
+import { Guard, guarded } from './crash'
+import { configureDocx, docxToOdt, isDocx, loadDocx } from './docx'
 import { setPages } from './geometry'
 
 /** Types a picture's object URL may have (see `Doc.imageUrl`). */
@@ -554,7 +556,10 @@ export class Fonts {
 
 /** The core: the session and its fonts. */
 export interface Core {
+  /** The session, watched: a trap in it marks the core dead (see `crash.ts`) and later calls are refused. */
   session: Session
+  /** Whether the core has trapped, and who to tell when it does. */
+  guard: Guard
   fonts: Fonts
   /** Free the session's memory and take the faces out of the page. The core is not used after this. */
   dispose(): void
@@ -573,10 +578,14 @@ export async function start(
 ): Promise<Core> {
   configureDocx(docxWasm)
   await (wasm ? init({ module_or_path: wasm }) : init())
-  const session = new Session()
+  // Newer builds record the message of the last Rust panic.
+  const lastPanic = (module as { last_panic?: () => string | undefined }).last_panic
+  const guard = new Guard(typeof lastPanic === 'function' ? () => lastPanic() : undefined)
+  const session = guarded(new Session(), guard)
   const fonts = new Fonts(session, assets)
   return {
     session,
+    guard,
     fonts,
     dispose() {
       fonts.dispose()
@@ -584,6 +593,9 @@ export async function start(
     },
   }
 }
+
+/** The open still running, per core (see `Doc.open`). */
+const opening = new WeakMap<Core, Promise<void>>()
 
 /** An open document: what the view reads, kept in step with each edit. */
 export class Doc {
@@ -600,6 +612,8 @@ export class Doc {
   /** Counts up when the pictures fixed to pages change (the view redraws them). */
   pageImages = 0
   private urls = new Map<string, string | null>()
+  /** What reading the Word document left out or changed, in the importer's words (empty for ODT). */
+  importNotes: string[] = []
   /** Every page's size in points (pages differ with page styles). */
   sizes: [number, number][] = []
   /** Counts up when pages that were there change size or position. */
@@ -639,21 +653,41 @@ export class Doc {
    * and read the pages. `snapshot` is the state saved by `Session.snapshot`
    * for this same file: edits made since.
    */
-  static async open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
+  static open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
+    // The session has one document "begun" at a time (`begin`, then the fonts, then `finish`): a
+    // second open that began in between would be laid out as the first. They go one after another.
+    const prev = opening.get(core) ?? Promise.resolve()
+    const run = prev.then(() => Doc.openNow(core, bytes, snapshot))
+    opening.set(
+      core,
+      run.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
+    return run
+  }
+
+  private static async openNow(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
     setClock()
     // A Word document is read through the ODT the Word module makes of it (the same ODT every time,
     // so a snapshot of edits still fits); the core keeps the DOCX for writing it back.
-    const files: string[] = JSON.parse(
-      isDocx(bytes)
-        ? core.session.begin_with_origin(
-            (await loadDocx()).docx_to_odt(bytes),
-            snapshot ?? new Uint8Array(),
-            bytes,
-          )
-        : core.session.begin(bytes, snapshot ?? new Uint8Array()),
-    )
+    let notes: string[] = []
+    let files: string[]
+    if (isDocx(bytes)) {
+      await loadDocx()
+      const made = docxToOdt(bytes)
+      notes = made.notes
+      files = JSON.parse(
+        core.session.begin_with_origin(made.odt, snapshot ?? new Uint8Array(), bytes),
+      )
+    } else {
+      files = JSON.parse(core.session.begin(bytes, snapshot ?? new Uint8Array()))
+    }
     await core.fonts.load(files)
-    return new Doc(core.session)
+    const doc = new Doc(core.session)
+    doc.importNotes = notes
+    return doc
   }
 
   /** The session's document read by `Session.begin`, its fonts in. */
@@ -1081,6 +1115,7 @@ export class Doc {
 
   /** The date or time in format `id` at `at`: an automatic field, or (not `auto`) its text. One undo step. */
   insertDateTime(at: Pos, id: string, auto: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     setClock()
     return JSON.parse(this.s.insert_date_time(at[0], at[1], id, auto, now))
   }
@@ -1093,6 +1128,14 @@ export class Doc {
     setClock()
     JSON.parse(this.s.refresh_fields())
     this.readStructure()
+    const n = this.s.page_count()
+    for (let i = 0; i < n; i++) this.readPage(i)
+  }
+
+  /** Read everything again (after the core laid the document out afresh, say when a font face arrived late). */
+  refreshAll(): void {
+    this.readStructure()
+    this.readSizes()
     const n = this.s.page_count()
     for (let i = 0; i < n; i++) this.readPage(i)
   }
@@ -1514,11 +1557,13 @@ export class Doc {
    * caret in a link and nothing selected: pass the link's extent. One undo step.
    */
   setLink(a: Pos, b: Pos, text: string, href: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_link(a[0], a[1], b[0], b[1], text, href, now))
   }
 
   /** Take the link off `a` to `b`, or, if they are the same place, off the link there. */
   removeLink(a: Pos, b: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.remove_link(a[0], a[1], b[0], b[1], now))
   }
 

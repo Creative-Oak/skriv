@@ -15,11 +15,7 @@ pub(crate) fn read(text: &str) -> Vec<MasterPage> {
     let Ok(tree) = xml::parse(text) else {
         return Vec::new();
     };
-    let imp = Importer {
-        src: text,
-        tree: &tree,
-        part: PartKind::Styles,
-    };
+    let imp = Importer::new(text, &tree, PartKind::Styles);
     // Page layouts live in the automatic styles (and, in some writers, in
     // the named ones).
     let mut layouts = Vec::new();

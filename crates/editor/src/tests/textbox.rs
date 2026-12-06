@@ -178,7 +178,7 @@ fn a_batch_of_remote_updates_keeps_the_undo_stack() {
         ups.push(b.sync_updates_since(&vb).unwrap());
         vb = b.sync_version();
     }
-    a.sync_import_batch(&ups).unwrap();
+    assert!(a.sync_import_batch(&ups).ok);
     assert_eq!(a.box_text(f, BOX_ORD).as_deref(), Some("Ben midten Anna"));
     assert!(
         a.can_undo(),

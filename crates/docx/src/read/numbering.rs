@@ -7,6 +7,8 @@
 
 use crate::dom::{self, Node};
 use crate::props::{ParaProps, RunProps, tw_to_len};
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct Level {
@@ -39,6 +41,12 @@ pub struct Num {
 pub struct Numbering {
     pub abstracts: Vec<AbstractNum>,
     pub nums: Vec<Num>,
+    /// Positions in `abstracts` and `nums` by id (the first of a repeated
+    /// id), and the numbering each paragraph style is linked to; built by
+    /// `parse`.
+    abstract_ix: HashMap<i64, usize>,
+    num_ix: HashMap<i64, usize>,
+    linked: HashMap<String, (i64, u8)>,
 }
 
 fn level_from(n: &Node) -> Level {
@@ -70,6 +78,7 @@ impl Numbering {
                     for l in c.children_named("w:lvl") {
                         a.levels.push(level_from(l));
                     }
+                    out.abstract_ix.entry(a.id).or_insert(out.abstracts.len());
                     out.abstracts.push(a);
                 }
                 "w:num" => {
@@ -87,26 +96,54 @@ impl Numbering {
                         let lvl = o.child("w:lvl").map(level_from);
                         n.overrides.push((il, start, lvl));
                     }
+                    out.num_ix.entry(n.id).or_insert(out.nums.len());
                     out.nums.push(n);
                 }
                 _ => {}
             }
         }
+        // A style is linked to the first numbering (in file order) whose
+        // abstract numbering has a level naming it.
+        for n in &out.nums {
+            let Some(abs) = out
+                .abstract_ix
+                .get(&n.abstract_id)
+                .map(|i| &out.abstracts[*i])
+            else {
+                continue;
+            };
+            for l in &abs.levels {
+                if let Some(ps) = &l.pstyle {
+                    out.linked.entry(ps.clone()).or_insert((n.id, l.ilvl));
+                }
+            }
+        }
         out
     }
 
+    fn num(&self, num_id: i64) -> Option<&Num> {
+        self.num_ix.get(&num_id).map(|i| &self.nums[*i])
+    }
+
+    fn abstract_of(&self, num: &Num) -> Option<&AbstractNum> {
+        self.abstract_ix
+            .get(&num.abstract_id)
+            .map(|i| &self.abstracts[*i])
+    }
+
     /// The level of numbering `num_id`, with the numbering's overrides.
-    pub fn level(&self, num_id: i64, ilvl: u8) -> Option<Level> {
-        let num = self.nums.iter().find(|n| n.id == num_id)?;
-        let abs = self.abstracts.iter().find(|a| a.id == num.abstract_id)?;
-        let mut lv = abs.levels.iter().find(|l| l.ilvl == ilvl).cloned()?;
+    /// Borrowed unless a start override has to be applied.
+    pub fn level(&self, num_id: i64, ilvl: u8) -> Option<Cow<'_, Level>> {
+        let num = self.num(num_id)?;
+        let abs = self.abstract_of(num)?;
+        let mut lv = Cow::Borrowed(abs.levels.iter().find(|l| l.ilvl == ilvl)?);
         for (il, start, repl) in &num.overrides {
             if *il == ilvl {
                 if let Some(r) = repl {
-                    lv = r.clone();
+                    lv = Cow::Borrowed(r);
                 }
                 if let Some(s) = start {
-                    lv.start = *s;
+                    lv.to_mut().start = *s;
                 }
             }
         }
@@ -116,19 +153,7 @@ impl Numbering {
     /// The numbering a paragraph style is linked to at some level
     /// (`w:lvl/w:pStyle`): (numId, ilvl).
     pub fn linked_style(&self, style_id: &str) -> Option<(i64, u8)> {
-        for n in &self.nums {
-            let Some(abs) = self.abstracts.iter().find(|a| a.id == n.abstract_id) else {
-                continue;
-            };
-            if let Some(l) = abs
-                .levels
-                .iter()
-                .find(|l| l.pstyle.as_deref() == Some(style_id))
-            {
-                return Some((n.id, l.ilvl));
-            }
-        }
-        None
+        self.linked.get(style_id).copied()
     }
 }
 
@@ -186,8 +211,8 @@ fn bullet_char(text: &str) -> String {
 impl Numbering {
     /// The ODF list style for numbering `num_id`.
     pub fn list_style_xml(&self, num_id: i64, fonts: &mut Vec<String>) -> Option<String> {
-        let num = self.nums.iter().find(|n| n.id == num_id)?;
-        self.abstracts.iter().find(|a| a.id == num.abstract_id)?;
+        let num = self.num(num_id)?;
+        self.abstract_of(num)?;
         let mut o = dom::Out::new();
         let name = format!("LN{num_id}");
         o.start("text:list-style", &[("style:name", &name)]);

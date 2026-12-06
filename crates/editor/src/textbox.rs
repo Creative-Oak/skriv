@@ -182,7 +182,7 @@ impl Editor {
         self.begin(Kind::Structure, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         if !self.crdt.insert_text(&pid, pos, &OBJ.to_string()) {
-            return self.refuse("the document refused the text box");
+            return self.refuse_begun("the document refused the text box");
         }
         self.textify(&pid);
         if let Some(lp) = self.crdt.para(&pid) {

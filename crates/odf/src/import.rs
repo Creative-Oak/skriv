@@ -5,14 +5,26 @@
 //! XML tree → model. Known elements become typed nodes that remember their
 //! source span; anything else becomes a slot holding its exact source text.
 
+use std::cell::Cell;
+
 use skriv_model::*;
 
 use crate::xml::{Kind, Tree, unescape};
+
+/// How deep blocks, inlines and table groups may nest before the import keeps
+/// the rest of the subtree as an opaque slot (preserved verbatim, so nothing is
+/// lost). Everything downstream of the importer (the exporter, `propagate_dirty`,
+/// layout, the editor) recurses over the model, and wasm has a stack of about
+/// 1 MiB with `panic = "abort"`, so unbounded nesting in a hostile file would
+/// take the whole editor down. Real documents nest a dozen levels at most.
+pub const MAX_DEPTH: usize = 64;
 
 pub struct Importer<'a> {
     pub src: &'a str,
     pub tree: &'a Tree,
     pub part: PartKind,
+    /// How many blocks, inlines and table groups are open: see [`MAX_DEPTH`].
+    depth: Cell<usize>,
 }
 
 const TABLE_GROUPS: &[&str] = &[
@@ -25,6 +37,28 @@ const TABLE_GROUPS: &[&str] = &[
 ];
 
 impl<'a> Importer<'a> {
+    pub fn new(src: &'a str, tree: &'a Tree, part: PartKind) -> Self {
+        Importer {
+            src,
+            tree,
+            part,
+            depth: Cell::new(0),
+        }
+    }
+
+    /// Run `f` one level deeper, or give `deep` (an opaque slot) if that
+    /// would pass [`MAX_DEPTH`].
+    fn nested<T>(&self, deep: impl FnOnce() -> T, f: impl FnOnce() -> T) -> T {
+        let d = self.depth.get();
+        if d >= MAX_DEPTH {
+            return deep();
+        }
+        self.depth.set(d + 1);
+        let out = f();
+        self.depth.set(d);
+        out
+    }
+
     fn origin(&self, i: usize) -> Origin {
         let n = self.tree.node(i);
         Origin {
@@ -76,6 +110,10 @@ impl<'a> Importer<'a> {
     }
 
     pub fn block(&self, i: usize) -> Block {
+        self.nested(|| Block::Opaque(self.slot(i)), || self.block_inner(i))
+    }
+
+    fn block_inner(&self, i: usize) -> Block {
         match self.name(i) {
             "text:p" | "text:h" => Block::Paragraph(self.paragraph(i)),
             "text:list" => Block::List(self.list(i)),
@@ -175,6 +213,20 @@ impl<'a> Importer<'a> {
     }
 
     fn table_children(&self, i: usize) -> Vec<TableChild> {
+        // Only groups nest here; past the limit the whole level is kept as
+        // slots, one per child.
+        self.nested(
+            || {
+                self.children(i)
+                    .iter()
+                    .map(|&c| TableChild::Opaque(self.slot(c)))
+                    .collect()
+            },
+            || self.table_children_inner(i),
+        )
+    }
+
+    fn table_children_inner(&self, i: usize) -> Vec<TableChild> {
         self.children(i)
             .iter()
             .map(|&c| match self.name(c) {
@@ -306,6 +358,10 @@ impl<'a> Importer<'a> {
     }
 
     fn inline(&self, i: usize) -> Inline {
+        self.nested(|| Inline::Opaque(self.slot(i)), || self.inline_inner(i))
+    }
+
+    fn inline_inner(&self, i: usize) -> Inline {
         let n = self.tree.node(i);
         match n.kind {
             Kind::Text => {

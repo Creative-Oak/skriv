@@ -184,38 +184,99 @@ function explain(e: unknown): string {
 
 const UNBOUNDED = /^(?:[*+]|\{\d+,\})/
 
+/** One open group while `repeatsRepetition` reads a pattern. */
+interface Frame {
+  /** The group holds something that repeats without limit. */
+  inner: boolean
+  /** How each of its alternatives begins (see `startKey`), in order. */
+  starts: string[]
+  /** The next thing read is the start of an alternative. */
+  atStart: boolean
+}
+
+/** What `repeatsRepetition` counts as a plain character: anything but these (and an escape of a class). */
+const SPECIAL = '.[](){}*+?|^$\\'
+const CLASS_ESCAPES = 'dDwWsSpPbBnrtfv0123456789kuxc'
+
+/** How an alternative begins: a letter or escaped punctuation by itself, anything wider (`.`, a class, a group, nothing) as `*`. */
+function startKey(src: string, i: number): string {
+  const c = src[i] as string | undefined
+  if (c === undefined) return '*'
+  if (c === '\\') {
+    const n = src[i + 1] as string | undefined
+    return n === undefined || CLASS_ESCAPES.includes(n) ? '*' : `\\${n}`
+  }
+  if (SPECIAL.includes(c)) return '*'
+  return c.toLowerCase()
+}
+
 /**
- * Whether the pattern repeats something that itself repeats without limit
- * (`(a+)+`, `(.*)*`, `(\w+\s?)+`): that shape can take exponential time on
- * the wrong text, and a regular expression can't be interrupted. A
- * conservative check, not a proof: it also refuses harmless ones such as
- * `(\d+,)+`, and misses `(a|aa)+`.
+ * Whether the pattern can take exponential time on the wrong text (and a
+ * regular expression can't be interrupted): it repeats something that
+ * itself repeats without limit (`(a+)+`, `(.*)*`, `(\w+\s?)+`), or repeats a
+ * choice whose alternatives can begin alike (`(a|aa)+`, `(\d|\w)*`,
+ * `(a|)+`). A conservative check, not a proof: it also refuses harmless ones
+ * such as `(\d+,)+` and `(?:Mr|Mrs)+`; `(a|b)+` is fine.
  */
 export function repeatsRepetition(src: string): boolean {
-  const stack: boolean[] = []
+  const stack: Frame[] = []
   let inClass = false
+  const top = () => stack[stack.length - 1]
+  /** An alternative starts at `i` in the group on top, if one is waiting for it. */
+  const begin = (i: number) => {
+    const f = top()
+    if (f?.atStart) {
+      f.starts.push(startKey(src, i))
+      f.atStart = false
+    }
+  }
   for (let i = 0; i < src.length; i++) {
     const c = src[i] as string
+    if (inClass) {
+      if (c === '\\') i++
+      else if (c === ']') inClass = false
+      continue
+    }
+    if (c !== ')' && c !== '|') begin(i)
     if (c === '\\') {
       i++
       continue
     }
-    if (inClass) {
-      if (c === ']') inClass = false
-      continue
-    }
     if (c === '[') inClass = true
-    else if (c === '(') stack.push(false)
-    else if (c === ')') {
-      const inner = stack.pop() ?? false
-      if (UNBOUNDED.test(src.slice(i + 1))) {
-        if (inner) return true
-        // The group is itself repeated: its parent now holds a repetition.
-        if (stack.length) stack[stack.length - 1] = true
-      } else if (inner && stack.length) stack[stack.length - 1] = true
-    } else if ((c === '*' || c === '+') && stack.length) stack[stack.length - 1] = true
+    else if (c === '(') {
+      stack.push({ inner: false, starts: [], atStart: true })
+      // `(?:`, `(?=`, `(?<name>` and the like: the group's own first character comes after.
+      const m = /^\?(?:<[=!]|[:=!]|<[^>]*>)/.exec(src.slice(i + 1))
+      if (m) i += m[0].length
+    } else if (c === '|') {
+      const f = top()
+      if (f) {
+        if (f.atStart) f.starts.push('*')
+        f.atStart = true
+      }
+    } else if (c === ')') {
+      const f = stack.pop()
+      const inner = f?.inner ?? false
+      if (f) {
+        if (f.atStart) f.starts.push('*')
+        const unbounded = UNBOUNDED.test(src.slice(i + 1))
+        if (unbounded && f.starts.length > 1) {
+          // A repeated choice: its alternatives must tell themselves apart by their first character.
+          if (f.starts.includes('*') || new Set(f.starts).size < f.starts.length) return true
+        }
+        if (unbounded) {
+          if (inner) return true
+          // The group is itself repeated: its parent now holds a repetition.
+          const parent = top()
+          if (parent) parent.inner = true
+        } else if (inner) {
+          const parent = top()
+          if (parent) parent.inner = true
+        }
+      }
+    } else if ((c === '*' || c === '+') && stack.length) (top() as Frame).inner = true
     else if (c === '{' && stack.length && /^\{\d+,\}/.test(src.slice(i)))
-      stack[stack.length - 1] = true
+      (top() as Frame).inner = true
   }
   return false
 }
@@ -382,6 +443,9 @@ export interface Found {
 /** How long a regular-expression search may take before it stops. */
 export const BUDGET_MS = 1500
 
+/** A paragraph longer than this (in UTF-16 units) is not searched with a regular expression: a pattern can be quadratic in it. */
+export const MAX_REGEX_PARA = 20_000
+
 /**
  * Every match of `query` in `texts` (paragraph by paragraph, in order);
  * `skip(flat)` leaves paragraphs out (hidden text, which has no place on a
@@ -399,14 +463,20 @@ export function find(
     const c = compile(query)
     if (!c.ok) return { matches: out, error: c.message }
     const t0 = performance.now()
+    let aborted = false
     for (let flat = 0; flat < texts.length; flat++) {
       if (skip?.(flat)) continue
-      regexInPara(flat, texts[flat] as string, c.re, out)
-      // Checked between paragraphs: one paragraph is not interrupted.
-      if ((flat & 63) === 63 && performance.now() - t0 > budgetMs)
-        return { matches: out, compiled: c, aborted: true }
+      const text = texts[flat] as string
+      // A paragraph too long for a pattern that may be quadratic is left out, and said so.
+      if (text.length > MAX_REGEX_PARA) {
+        aborted = true
+        continue
+      }
+      regexInPara(flat, text, c.re, out)
+      // Checked after every paragraph (a clock read is cheap next to a match): one paragraph is not interrupted.
+      if (performance.now() - t0 > budgetMs) return { matches: out, compiled: c, aborted: true }
     }
-    return { matches: out, compiled: c }
+    return aborted ? { matches: out, compiled: c, aborted } : { matches: out, compiled: c }
   }
   const q = fold(query.text, query.matchCase)
   if (q.length === 0 || /[\n\0]/.test(q)) return { matches: out }

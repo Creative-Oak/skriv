@@ -310,3 +310,21 @@ fn new_attributes_respect_libreoffice_order_sensitivity() {
     a.set("fo:country", "SE");
     assert_eq!(a.0[1].value, "SE");
 }
+
+#[test]
+fn counts_from_a_file_are_clamped() {
+    let control = |n: &str| Control {
+        meta: NodeMeta::new(),
+        kind: ControlKind::Space,
+        attrs: Attrs::from([("text:c", n)]),
+    };
+    assert_eq!(control("3").count(), 3);
+    assert_eq!(control("nonsense").count(), 1);
+    assert_eq!(control("4000000000").count(), MAX_CONTROL_COUNT);
+    let column = |n: &str| TableColumn {
+        meta: NodeMeta::new(),
+        attrs: Attrs::from([("table:number-columns-repeated", n)]),
+    };
+    assert_eq!(column("5").repeat(), 5);
+    assert_eq!(column("1000000000").repeat(), MAX_COLUMN_REPEAT);
+}

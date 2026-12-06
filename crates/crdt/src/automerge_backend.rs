@@ -712,12 +712,12 @@ impl CrdtDoc for AutomergeDocument {
         self.doc.save()
     }
 
-    fn load(bytes: &[u8], peer: Peer) -> Self {
-        Self::wrap(
+    fn load(bytes: &[u8], peer: Peer) -> Result<Self, String> {
+        Ok(Self::wrap(
             AutoCommit::load(bytes)
-                .expect("load")
+                .map_err(|e| e.to_string())?
                 .with_actor(actor(peer)),
-        )
+        ))
     }
 
     fn commit(&mut self) {

@@ -1409,12 +1409,16 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
     let mut l = l.clone();
     l.normalize();
     let mut bodies: HashMap<String, Vec<LNode>> = HashMap::new();
-    if let Some(at) = l
+    // Every notes container, not only the first: peers that added the first
+    // footnote at once made one each.
+    while let Some(at) = l
         .body
         .iter()
         .position(|n| matches!(n, LNode::Container { kind, .. } if kind == NOTES_KIND))
-        && let LNode::Container { children, .. } = l.body.remove(at)
     {
+        let LNode::Container { children, .. } = l.body.remove(at) else {
+            continue;
+        };
         for c in children {
             if let LNode::Container { id, children, .. } = c {
                 bodies.insert(id, children);
@@ -1425,12 +1429,14 @@ pub fn export(l: &LDoc, base: &Baseline) -> Exported {
     // The headers and footers: containers of their own, kept apart from the
     // body.
     let mut hfs: Vec<(String, Props, Vec<LNode>)> = Vec::new();
-    if let Some(at) = l
+    while let Some(at) = l
         .body
         .iter()
         .position(|n| matches!(n, LNode::Container { kind, .. } if kind == MASTERS_KIND))
-        && let LNode::Container { children, .. } = l.body.remove(at)
     {
+        let LNode::Container { children, .. } = l.body.remove(at) else {
+            continue;
+        };
         for c in children {
             if let LNode::Container {
                 id,

@@ -40,6 +40,9 @@ export class Flow {
   private front: HTMLElement
   /** The anchors of floating pictures: small chips at their place in the text (screen only). */
   private chips: HTMLElement
+  /** What the chips on screen say and where (see `drawChips`), and the picture of each by key. */
+  private chipSig = ''
+  private chipPics = new Map<string, PageImage>()
   /** A chip was pressed: select its picture. */
   onChip: ((im: PageImage) => void) | null = null
   /** Told how many anchors the document has whenever they are drawn (none: nothing for "Vis ankre" to show). */
@@ -103,12 +106,23 @@ export class Flow {
 
   /** The chips of the pictures that have one: "Figur N" in the order of the text, at their anchors. */
   private drawChips(): void {
-    const out: HTMLElement[] = []
-    let n = 0
     const all: [PageImage, number][] = []
     this.doc.images.forEach((ims, page) => {
       for (const im of ims) if (im.c && im.p >= 0) all.push([im, page])
     })
+    // No picture has a chip (most documents): nothing to draw, and nothing to take away unless there was one.
+    if (all.length === 0) {
+      if (this.chipSig !== '') {
+        this.chipSig = ''
+        this.chipPics.clear()
+        this.chips.replaceChildren()
+      }
+      return
+    }
+    const out: HTMLElement[] = []
+    const sig: string[] = []
+    this.chipPics.clear()
+    let n = 0
     // One chip per picture, in document order (a picture fixed to another page shows on its anchor's).
     all.sort((a, b) => a[0].p - b[0].p || a[0].t - b[0].t)
     const seen = new Set<string>()
@@ -131,13 +145,21 @@ export class Flow {
           : 'Ankeret til et billede'
       el.style.left = `${(x as number) * PX}px`
       el.style.top = `${pageTop(page as number) + (y as number) * PX}px`
+      // The picture is looked up when pressed: the chip may outlive the read that made it.
+      this.chipPics.set(key, im)
       el.addEventListener('pointerdown', (e) => {
         e.preventDefault()
         e.stopPropagation()
-        this.onChip?.(im)
+        const pic = this.chipPics.get(key)
+        if (pic) this.onChip?.(pic)
       })
+      sig.push(`${key}|${el.textContent}|${el.title}|${el.style.left}|${el.style.top}`)
       out.push(el)
     }
+    // Typing moves no chip most of the time: the DOM is only touched when one changed.
+    const joined = sig.join('\n')
+    if (joined === this.chipSig) return
+    this.chipSig = joined
     this.chips.replaceChildren(...out)
     this.onAnchors?.(out.length)
   }
@@ -251,6 +273,7 @@ export class Flow {
     this.noteEls.clear()
     this.queue.clear()
     this.cellQueue.clear()
+    this.chipSig = ''
     this.flow.replaceChildren()
     this.build()
   }
@@ -377,8 +400,10 @@ export class Flow {
       }
     }
     flush()
-    for (const id of [...this.listEls.keys()]) {
-      if (!want.includes(this.listEls.get(id) as HTMLElement)) this.listEls.delete(id)
+    // A set: a long list-heavy document has a wrapper per run, and `includes` made this quadratic.
+    const wanted = new Set<Element>(want)
+    for (const [id, el] of [...this.listEls]) {
+      if (!wanted.has(el)) this.listEls.delete(id)
     }
     const notes = this.notesBlock()
     if (notes) want.push(notes)

@@ -16,7 +16,7 @@ fn roundtrip<D: CrdtDoc>() {
         let (l, base) = import(&bytes);
         let mut d = D::create(&l, 1);
         let saved = d.save();
-        let d2 = D::load(&saved, 2);
+        let d2 = D::load(&saved, 2).expect("load");
         let mut back = d2.read();
         back.normalize();
         assert_eq!(back.outline(), l.outline(), "{}: {name} outline", D::NAME);
@@ -41,7 +41,7 @@ fn regenerate_everything<D: CrdtDoc>() {
         let bytes = corpus(&name);
         let (l, _) = import(&bytes);
         let mut d = D::create(&l, 1);
-        let d2 = D::load(&d.save(), 2);
+        let d2 = D::load(&d.save(), 2).expect("load");
         let back = d2.read();
         let mut odt = skriv_odf::read(bytes.clone()).unwrap();
         let orig = odt

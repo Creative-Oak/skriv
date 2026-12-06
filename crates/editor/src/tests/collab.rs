@@ -509,13 +509,13 @@ fn the_seed_is_pinned() {
     // them for the same ops.)
     assert_eq!(
         (SEED_FORMAT, d, ops),
-        (3, 0xcc31_3808_5599_abf9, 2413),
+        (4, 0x25c2_4d60_0683_57ff, 2414),
         "digest {d:#018x}, {ops} ops"
     );
 }
 
 /// A document with a LibreOffice caption frame: its caption text is in the
-/// seed and its picture in a stub paragraph (SEED_FORMAT 3).
+/// seed and its picture in a stub paragraph (SEED_FORMAT 3, 4 for the seed in one delta).
 #[test]
 fn the_seed_of_a_document_with_a_caption_frame_is_pinned() {
     let (d, ops) = seed_digest("picture-with-caption.odt");
@@ -526,7 +526,7 @@ fn the_seed_of_a_document_with_a_caption_frame_is_pinned() {
     );
     assert_eq!(
         (d, ops),
-        (0xadbe_cf75_09da_2a90, 262),
+        (0xe8b0_9b8e_ed65_db40, 263),
         "digest {d:#018x}, {ops} ops"
     );
 }
@@ -539,7 +539,7 @@ fn the_seed_of_a_document_with_a_text_box_is_pinned() {
     assert_eq!(seed_digest("text-box-and-shapes.odt"), (d, ops), "unstable");
     assert_eq!(
         (d, ops),
-        (0x550a_6246_c39f_99df, 481),
+        (0x6ac6_4ed2_93b4_ee09, 482),
         "digest {d:#018x}, {ops} ops"
     );
 }
@@ -832,4 +832,45 @@ fn peers_making_different_standard_styles_both_keep_theirs() {
     let back = open(&a.save().unwrap().bytes);
     assert_eq!(back.input().paras()[fa].style.heading, Some(3));
     assert_eq!(back.input().paras()[fb].style.heading, Some(4));
+}
+
+/// A damaged update in the middle of a batch: the ones before it stay
+/// applied and the outcome still says what they changed, so the view can
+/// draw it; the outcome is not `ok` and says how many went in.
+#[test]
+fn a_bad_update_mid_batch_keeps_what_came_before() {
+    let (mut a, mut b) = pair("danish-municipal-letter.odt");
+    let f = (0..b.input().paras().len())
+        .find(|f| b.para_len(*f) > 3)
+        .unwrap();
+    let mut ups = Vec::new();
+    let mut vb = a.sync_version();
+    for k in 0..3 {
+        assert!(b.insert((f, 0), "x", 100.0 + 5000.0 * k as f64).ok);
+        ups.push(b.sync_updates_since(&vb).unwrap());
+        vb = b.sync_version();
+    }
+    let before = texts(&a);
+    ups.insert(2, vec![0xde, 0xad, 0xbe, 0xef, 1, 2, 3]);
+    let o = a.sync_import_batch(&ups);
+    assert!(!o.ok);
+    assert!(o.error.is_some());
+    assert_eq!(o.applied, Some(2));
+    assert!(
+        !o.dirty.is_empty(),
+        "the applied updates' pages are reported"
+    );
+    assert_ne!(texts(&a), before);
+    assert!(texts(&a)[f].starts_with("xx"));
+    let json = serde_json::to_string(&o).unwrap();
+    assert!(json.contains("\"applied\":2"), "{json}");
+    // A clean batch is ok and `pending` stays out of the JSON.
+    let (mut c, mut d) = pair("danish-municipal-letter.odt");
+    assert!(d.insert((f, 0), "y", 100.0).ok);
+    let u = d.sync_updates_since(&c.sync_version()).unwrap();
+    let o = c.sync_import_batch(&[u]);
+    assert!(o.ok && o.applied == Some(1) && !o.pending);
+    assert!(!serde_json::to_string(&o).unwrap().contains("pending"));
+    let o = c.sync_import_batch(&[]);
+    assert!(o.ok && o.applied == Some(0));
 }

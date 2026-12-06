@@ -251,12 +251,216 @@ fn incremental_layout_equals_a_fresh_one() {
 }
 
 #[test]
+fn the_paragraph_cache_stays_bounded_while_typing() {
+    // Every keystroke makes a new key, so without a sweep the cache would
+    // grow by one entry per keystroke for the whole session.
+    let mut doc = small(60, false);
+    let mut e = Paginator::new(test_fonts());
+    e.cache_floor = 200;
+    e.layout(&doc, &EditHint::Full);
+    let live = e.cached_layouts();
+    let keystrokes = 1500;
+    let mut peak = 0;
+    for i in 0..keystrokes {
+        let off = doc.paras()[17].char_len();
+        doc.para_mut(17)
+            .unwrap()
+            .insert(off, if i % 6 == 5 { ' ' } else { 'æ' });
+        e.layout(&doc, &EditHint::Para(17));
+        peak = peak.max(e.cached_layouts());
+    }
+    assert!(
+        peak < 2 * 200 + live,
+        "cache peaked at {peak} entries after {keystrokes} keystrokes"
+    );
+    // The sweeps did not cost the incremental layouts their hits: each
+    // keystroke shapes the edited paragraph and nothing else.
+    assert!(
+        e.stats.paras_laid_out <= live + keystrokes + 10,
+        "{} paragraphs shaped",
+        e.stats.paras_laid_out
+    );
+    let fresh = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+}
+
+#[test]
+fn a_splice_at_the_end_or_out_of_range_is_laid_out_in_full() {
+    let mut doc = small(20, false);
+    let mut e = Paginator::new(test_fonts());
+    e.layout(&doc, &EditHint::Full);
+    let n = doc.blocks.len();
+    let last = doc.blocks[n - 1].clone();
+    doc.blocks.push(last);
+    // Inserting after the last block names a first block that is not
+    // there: this used to index out of bounds.
+    e.layout(
+        &doc,
+        &EditHint::Splice {
+            first: n,
+            removed: 0,
+            inserted: 1,
+            flat_delta: 0,
+        },
+    );
+    let fresh = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+    // Hints that cannot be true are no reason to panic either.
+    for (first, removed, inserted) in [
+        (usize::MAX, 1, 0),
+        (1, usize::MAX, 1),
+        (1, 1, usize::MAX),
+        (usize::MAX, usize::MAX, usize::MAX),
+        (n + 5, 0, 0),
+    ] {
+        e.layout(
+            &doc,
+            &EditHint::Splice {
+                first,
+                removed,
+                inserted,
+                flat_delta: 0,
+            },
+        );
+        assert_eq!(layout_hash(e.pages()), layout_hash(&fresh));
+    }
+}
+
+#[test]
+fn a_page_layout_from_a_file_leaves_room_for_the_body() {
+    use skriv_model::{Attrs, MasterPage, PageLayout, Styles};
+    let hostile = [
+        // Margins as wide as the page.
+        [
+            ("fo:page-width", "21cm"),
+            ("fo:page-height", "29.7cm"),
+            ("fo:margin", "30cm"),
+        ],
+        // Negative and huge numbers.
+        [
+            ("fo:page-width", "-5cm"),
+            ("fo:page-height", "1000000cm"),
+            ("fo:margin", "-2cm"),
+        ],
+        // A page the size of a postage stamp.
+        [
+            ("fo:page-width", "0.1pt"),
+            ("fo:page-height", "0pt"),
+            ("fo:margin", "0pt"),
+        ],
+    ];
+    for attrs in hostile {
+        let mut a = Attrs::default();
+        for (k, v) in attrs {
+            a.set(k, v);
+        }
+        let master = MasterPage {
+            name: "Standard".into(),
+            layout: Some(PageLayout {
+                name: "pm1".into(),
+                usage: None,
+                attrs: a,
+                header: None,
+                footer: None,
+            }),
+            ..Default::default()
+        };
+        let (mut doc, _) = skriv_layout::from_model::shell(&Styles::default(), &[master]);
+        let spec = doc.formats[0].spec;
+        assert!(spec.body_width() >= 72.0, "{spec:?}");
+        assert!(spec.body_height() >= 72.0, "{spec:?}");
+        assert!(spec.width <= 14400.0 && spec.height <= 14400.0, "{spec:?}");
+        doc.page = spec;
+        doc.blocks = small(60, false).blocks;
+        let pages = Paginator::new(test_fonts())
+            .layout(&doc, &EditHint::Full)
+            .pages
+            .len();
+        assert!(pages < 1000, "{pages} pages for {attrs:?}");
+    }
+}
+
+#[test]
+fn many_spans_lay_out_the_same_in_order_or_not() {
+    // Spans in order are looked up in one pass; a span out of order makes
+    // the engine look each character up the slow way. Both must agree.
+    use skriv_layout::input::Block;
+    let mut doc = small(8, false);
+    if let Block::Para(p) = &mut doc.blocks[1] {
+        let n = p.char_len();
+        let proto = p.spans[0].clone();
+        p.spans = (0..n)
+            .step_by(3)
+            .map(|a| {
+                let mut s = proto.clone();
+                s.range = a..(a + 3).min(n);
+                s.bold = (a / 3) % 2 == 1;
+                s
+            })
+            .collect();
+    }
+    let ordered = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    if let Block::Para(p) = &mut doc.blocks[1] {
+        // An empty span at the end, out of order, changes nothing drawn.
+        let mut s = p.spans[0].clone();
+        s.range = 0..0;
+        p.spans.push(s);
+    }
+    let unordered = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    assert_eq!(layout_hash(&ordered), layout_hash(&unordered));
+}
+
+#[test]
 fn knuth_plass_hyphenates_danish() {
     let doc = small(40, true);
     let pages = Paginator::new(test_fonts())
         .layout(&doc, &EditHint::Full)
         .clone();
     assert!(pages.pages.iter().flat_map(|p| &p.lines).any(|l| l.hyphen));
+}
+
+#[test]
+fn hyphenation_follows_the_paragraphs_language() {
+    use skriv_layout::input::{Block, HyphLang};
+    let run = |lang: HyphLang| {
+        let mut doc = small(40, true);
+        for b in &mut doc.blocks {
+            if let Block::Para(p) = b {
+                p.style.lang = lang;
+            }
+        }
+        let pages = Paginator::new(test_fonts())
+            .layout(&doc, &EditHint::Full)
+            .clone();
+        let hyphens = pages
+            .pages
+            .iter()
+            .flat_map(|p| &p.lines)
+            .filter(|l| l.hyphen)
+            .count();
+        (layout_hash(&pages), hyphens)
+    };
+    let (unset, n) = run(HyphLang::Unset);
+    assert!(n > 0);
+    assert_eq!(run(HyphLang::Danish), (unset, n), "unset is Danish");
+    assert_ne!(
+        run(HyphLang::English).0,
+        unset,
+        "English has its own patterns"
+    );
+    // No patterns for the language: no hyphens, rather than Danish ones.
+    assert_eq!(run(HyphLang::Other).1, 0);
+    assert_eq!(HyphLang::from_code(Some("DA")), HyphLang::Danish);
+    assert_eq!(HyphLang::from_code(Some("und")), HyphLang::Unset);
+    assert_eq!(HyphLang::from_code(Some("sv")), HyphLang::Other);
 }
 
 /// Every document in the generated corpus opens and lays out: model →
@@ -662,6 +866,61 @@ mod images {
             },
         );
         assert_eq!(layout_hash(pages), fresh(&doc), "join");
+    }
+
+    /// A picture fixed to a page other than its paragraph's: changing it
+    /// edits a page the paragraph's own rebuild range does not reach.
+    #[test]
+    fn a_picture_fixed_to_another_page_follows_an_incremental_edit() {
+        let mut doc = small(60, false);
+        let b = (0..doc.blocks.len())
+            .rev()
+            .find(|&b| matches!(doc.blocks[b], Block::Para(_)))
+            .unwrap();
+        let flat = doc.block_starts()[b];
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        let pages_of = |e: &Paginator| -> Vec<usize> {
+            let mut v = Vec::new();
+            for (i, p) in e.pages().pages.iter().enumerate() {
+                v.extend(p.images.iter().map(|_| i));
+            }
+            v
+        };
+        // None -> fixed to page 0 -> page 1 -> back to the paragraph's
+        // page -> removed.
+        for page in [Some(0), Some(1), None] {
+            let mut im = img(ImgAnchor::Page, 0, 40.0, 40.0);
+            im.page = page;
+            para_mut(&mut doc, b).images = vec![im];
+            e.layout(&doc, &EditHint::Para(flat));
+            assert_eq!(layout_hash(e.pages()), fresh(&doc), "page {page:?}");
+        }
+        assert_eq!(pages_of(&e).len(), 1);
+        para_mut(&mut doc, b).images.clear();
+        e.layout(&doc, &EditHint::Para(flat));
+        assert_eq!(layout_hash(e.pages()), fresh(&doc), "removed");
+        assert!(pages_of(&e).is_empty());
+        // Inserted and removed with a splice, fixed to the first page.
+        let mut im = img(ImgAnchor::Page, 0, 40.0, 40.0);
+        im.page = Some(0);
+        para_mut(&mut doc, b).images = vec![im];
+        e.layout(&doc, &EditHint::Para(flat));
+        assert_eq!(pages_of(&e), vec![0]);
+        let removed = doc.blocks.remove(b);
+        e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: b,
+                removed: 1,
+                inserted: 0,
+                flat_delta: -1,
+            },
+        );
+        assert_eq!(layout_hash(e.pages()), fresh(&doc), "spliced out");
+        assert!(pages_of(&e).is_empty());
+        let _ = removed;
     }
 }
 

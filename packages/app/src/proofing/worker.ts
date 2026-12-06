@@ -42,6 +42,66 @@ async function load(base: string, wasm?: string): Promise<void> {
   scope.postMessage({ t: 'ready', ms: t2 - t0, fetchMs: t1 - t0, parseMs: t2 - t1 })
 }
 
+/** An exception as text for the page. */
+const errorText = (err: unknown): string =>
+  err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+
+/**
+ * Check the items of a request. An item that throws (a wasm trap, which a
+ * Rust panic is, leaves the instance unusable) ends the request: it is
+ * answered with no flags so it is not asked for again, those after it are
+ * left out for the page to ask again of the replacement worker, and `crashed`
+ * tells the page to replace this one.
+ */
+function check(m: Extract<ToWorker, { t: 'check' }>): void {
+  const t0 = performance.now()
+  const results: [number, Uint32Array, GrammarIssue[]][] = []
+  let crashed: string | undefined
+  for (const [key, text, runs] of m.items) {
+    try {
+      const r = Uint32Array.from(runs)
+      const grammar = proofer?.grammar(text, r) ?? '[]'
+      results.push([
+        key,
+        proofer?.misspelled_in(text, r) ?? new Uint32Array(0),
+        grammar === '[]' ? [] : (JSON.parse(grammar) as GrammarIssue[]),
+      ])
+    } catch (err) {
+      results.push([key, new Uint32Array(0), []])
+      crashed = errorText(err)
+      proofer = null
+      break
+    }
+  }
+  scope.postMessage(
+    {
+      t: 'checked',
+      id: m.id,
+      results,
+      ms: performance.now() - t0,
+      ...(crashed ? { crashed } : {}),
+    },
+    results.map(([, r]) => r.buffer),
+  )
+}
+
+function suggest(m: Extract<ToWorker, { t: 'suggest' }>): void {
+  const t0 = performance.now()
+  try {
+    const words = proofer?.suggest_in(m.word, m.n, m.mode) ?? []
+    scope.postMessage({ t: 'suggested', id: m.id, words, ms: performance.now() - t0 })
+  } catch (err) {
+    proofer = null
+    scope.postMessage({
+      t: 'suggested',
+      id: m.id,
+      words: [],
+      ms: performance.now() - t0,
+      crashed: errorText(err),
+    })
+  }
+}
+
 scope.onmessage = (e) => {
   const m = e.data
   if (m.t === 'init') {
@@ -50,26 +110,14 @@ scope.onmessage = (e) => {
     )
   } else if (m.t === 'words') {
     personal = m.words
-    proofer?.set_personal(personal)
-  } else if (m.t === 'check') {
-    const t0 = performance.now()
-    const results: [number, Uint32Array, GrammarIssue[]][] = []
-    for (const [key, text, runs] of m.items) {
-      const r = Uint32Array.from(runs)
-      const grammar = proofer?.grammar(text, r) ?? '[]'
-      results.push([
-        key,
-        proofer?.misspelled_in(text, r) ?? new Uint32Array(0),
-        grammar === '[]' ? [] : (JSON.parse(grammar) as GrammarIssue[]),
-      ])
+    try {
+      proofer?.set_personal(personal)
+    } catch (err) {
+      console.warn(`proofing: ${errorText(err)}`)
     }
-    scope.postMessage(
-      { t: 'checked', id: m.id, results, ms: performance.now() - t0 },
-      results.map(([, r]) => r.buffer),
-    )
+  } else if (m.t === 'check') {
+    check(m)
   } else if (m.t === 'suggest') {
-    const t0 = performance.now()
-    const words = proofer?.suggest_in(m.word, m.n, m.mode) ?? []
-    scope.postMessage({ t: 'suggested', id: m.id, words, ms: performance.now() - t0 })
+    suggest(m)
   }
 }

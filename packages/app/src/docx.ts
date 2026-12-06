@@ -9,8 +9,12 @@
 // ODT. Loaded once per page (the wasm module is shared, it holds no state).
 
 import type * as Docx from '@skriv/docx'
+import { CoreCrashed, isTrap } from './crash'
 
 type Lib = typeof Docx
+
+/** Newer builds of the module report what the import changed; older ones lack it. */
+type WithNotes = (bytes: Uint8Array) => { odt: Uint8Array; notes: string[]; free?: () => void }
 
 let lib: Lib | null = null
 let loading: Promise<Lib> | null = null
@@ -36,10 +40,52 @@ export function loadDocx(): Promise<Lib> {
   return loading
 }
 
-/** The Word module; `loadDocx` must have finished (a DOCX was opened, or `prepare` was awaited). */
-export function docx(): Lib {
+/**
+ * A call into the Word module. If it traps (a Rust panic: the module is built
+ * to abort) the module is let go of, so the next use loads it again, and the
+ * caller gets an error it can show. The module holds no state, so a document
+ * is never at risk from it.
+ */
+function guard<T>(fn: (m: Lib) => T): T {
   if (!lib) throw new Error('skriv: the Word module is not loaded')
-  return lib
+  const m = lib
+  try {
+    return fn(m)
+  } catch (e) {
+    if (!isTrap(e)) throw e
+    let why = e instanceof Error ? e.message : String(e)
+    try {
+      const p = (m as { last_panic?: () => string | undefined }).last_panic?.()
+      if (p) why = `${p} (${why})`
+    } catch {
+      // The record is a convenience.
+    }
+    console.error('skriv: the Word module trapped:', why, e)
+    lib = null
+    loading = null
+    throw new CoreCrashed(`Word-modulen stødte på en fejl (${why}). Prøv igen.`)
+  }
+}
+
+/** The ODT a Word document is read through, and what the import left out or changed (if the module says). */
+export function docxToOdt(bytes: Uint8Array): { odt: Uint8Array; notes: string[] } {
+  return guard((m) => {
+    const withNotes = (m as { docx_to_odt_with_notes?: WithNotes }).docx_to_odt_with_notes
+    if (typeof withNotes === 'function') {
+      const r = withNotes(bytes)
+      try {
+        return { odt: r.odt, notes: Array.from(r.notes) }
+      } finally {
+        r.free?.()
+      }
+    }
+    return { odt: m.docx_to_odt(bytes), notes: [] }
+  })
+}
+
+/** The Word document for an ODT the editor saved; `origin` is the DOCX it was opened from (or empty). */
+export function odtToDocx(odt: Uint8Array, origin: Uint8Array): Uint8Array {
+  return guard((m) => m.odt_to_docx(odt, origin))
 }
 
 /**

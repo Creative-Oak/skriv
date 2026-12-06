@@ -245,6 +245,9 @@ fn instr_kind(instr: &str) -> &str {
     instr.split_whitespace().next().unwrap_or("")
 }
 
+/// How deep notes may nest inside notes.
+const MAX_NOTE_NESTING: usize = 4;
+
 impl Ctx {
     // ------------------------------------------------------------ blocks
 
@@ -318,7 +321,17 @@ impl Ctx {
                         }
                     }
                 }
-                "w:customXml" | "w:ins" | "w:moveTo" => self.blocks(st, c, out),
+                "w:customXml" | "w:ins" | "w:moveTo" | "w:smartTag" => self.blocks(st, c, out),
+                "mc:AlternateContent" => {
+                    // The choice if it holds block content, else the fallback.
+                    let pick = c
+                        .child("mc:Choice")
+                        .filter(|ch| ch.find("w:p").is_some() || ch.find("w:tbl").is_some())
+                        .or_else(|| c.child("mc:Fallback"));
+                    if let Some(p) = pick {
+                        self.blocks(st, p, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -683,6 +696,18 @@ impl Ctx {
                     ));
                     items.push(Item::Raw(format!("<text:change text:change-id=\"{id}\"/>")));
                 }
+                // Right-to-left overrides and Asian phonetic guides: the text
+                // is kept (a guide's own text is not).
+                "w:bdo" | "w:dir" | "w:rubyBase" => self.items(st, c, items, base),
+                "w:ruby" => {
+                    if c.child("w:rt").is_some() {
+                        self.note("text: phonetic guide text (ruby) is left out");
+                    }
+                    self.items(st, c, items, base)
+                }
+                "m:oMath" | "m:oMathPara" => {
+                    self.note("equations: Word equations are left out");
+                }
                 "w:ins" | "w:moveTo" | "w:smartTag" | "w:customXml" | "w:sdtContent" => {
                     if c.name == "w:ins" {
                         self.note("tracked changes: insertions in headers and footers are shown as ordinary text");
@@ -1038,13 +1063,22 @@ impl Ctx {
             self.footnotes.get(&id)
         }?
         .clone();
+        // A note that (directly or through others) refers to itself would
+        // expand for ever; Word does not nest notes, so a shallow bound
+        // loses nothing real.
+        if self.notes_open.contains(&(endnote, id)) || self.notes_open.len() >= MAX_NOTE_NESTING {
+            self.note("notes: a note that refers to itself was left out");
+            return None;
+        }
         let k = usize::from(endnote);
         self.note_n[k] += 1;
         let n = self.note_n[k];
         let mut inner = St::default();
         let mut body = String::new();
+        self.notes_open.push((endnote, id));
         self.blocks(&mut inner, &node, &mut body);
         self.close_lists(&mut inner, &mut body);
+        self.notes_open.pop();
         if body.is_empty() {
             body.push_str("<text:p/>");
         }
@@ -1089,7 +1123,12 @@ impl Ctx {
                 Some(href)
             }
             (None, Some(_)) => None,
-            _ => return None,
+            _ => {
+                self.note(
+                    "drawings: charts, diagrams and other drawings without a picture are left out",
+                );
+                return None;
+            }
         };
         let doc_pr = holder.child("wp:docPr");
         let id = doc_pr.and_then(|p| p.int("id")).unwrap_or(0);

@@ -204,7 +204,7 @@ impl W<'_> {
                 x.push_str(&format!("<w:{tag} w:id=\"{id}\">"));
                 let mut body = String::new();
                 self.in_note = true;
-                let _ = self.blocks(blocks, &mut body);
+                self.blocks(blocks, &mut body)?;
                 self.in_note = false;
                 if let Some(r) = self.note_ref_run.take() {
                     body = format!("<w:p>{r}</w:p>{body}");
@@ -253,7 +253,7 @@ impl W<'_> {
                 at("w:initials", &a.initials);
                 x.push('>');
                 let mut body = String::new();
-                let _ = self.blocks(&a.body, &mut body);
+                self.blocks(&a.body, &mut body)?;
                 if !body.contains("<w:p") {
                     body.push_str("<w:p/>");
                 }

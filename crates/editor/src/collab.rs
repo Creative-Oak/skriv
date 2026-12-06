@@ -100,6 +100,7 @@ impl Editor {
                 ok: true,
                 pages: self.pages().pages.len(),
                 caret: self.caret,
+                pending: got.pending,
                 ..Outcome::default()
             });
         }
@@ -109,7 +110,9 @@ impl Editor {
             .unwrap_or(self.caret);
         // The document now differs from the file, so it counts as edited
         // (`finish` says so), whoever made the change.
-        Ok(self.finish(hint, structural, caret))
+        let mut out = self.finish(hint, structural, caret);
+        out.pending = got.pending;
+        Ok(out)
     }
 
     /// [`Editor::sync_import`] for several updates that arrived together
@@ -117,21 +120,43 @@ impl Editor {
     /// them changed, structural if any was. They are taken in one at a time:
     /// Loro's `import_batch` empties the undo stack, and each is as cheap as a
     /// local edit of the same size.
-    pub fn sync_import_batch(&mut self, updates: &[Vec<u8>]) -> Result<Outcome, String> {
+    ///
+    /// When one is damaged the ones before it stay applied: the outcome still
+    /// carries what they changed (so the view can draw it), but is not `ok`,
+    /// says why in `error`, and `applied` counts the updates that went in.
+    /// The ones after the bad one are not tried: they may depend on it.
+    pub fn sync_import_batch(&mut self, updates: &[Vec<u8>]) -> Outcome {
         let mut all = Outcome {
             ok: true,
+            applied: Some(0),
             ..Outcome::default()
         };
+        let mut any = false;
         for u in updates {
-            let o = self.sync_import(u)?;
-            all.pages = o.pages;
-            all.caret = o.caret;
-            all.structural |= o.structural;
-            all.dirty.extend(o.dirty);
+            match self.sync_import(u) {
+                Ok(o) => {
+                    any = true;
+                    all.pages = o.pages;
+                    all.caret = o.caret;
+                    all.structural |= o.structural;
+                    all.pending |= o.pending;
+                    all.dirty.extend(o.dirty);
+                    all.applied = Some(all.applied.unwrap_or(0) + 1);
+                }
+                Err(e) => {
+                    all.ok = false;
+                    all.error = Some(e);
+                    break;
+                }
+            }
+        }
+        if !any {
+            all.pages = self.pages().pages.len();
+            all.caret = self.caret;
         }
         all.dirty.sort_unstable();
         all.dirty.dedup();
-        Ok(all)
+        all
     }
 
     /// A stable cursor for a caret position: it follows the text when

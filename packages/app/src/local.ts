@@ -66,6 +66,17 @@ interface Rec {
 }
 
 const DEBOUNCE_MS = 1000
+/**
+ * Typing without a pause (a held key, dictation, an IME streaming text) must
+ * not hold the snapshot back for ever: this long after the first unsaved
+ * edit, it is taken whatever the typing is doing.
+ */
+export const MAX_WAIT_MS = 8000
+
+/** When the snapshot timer fires: after the pause, but no later than `MAX_WAIT_MS` after the first edit. */
+export function snapshotDelay(since: number, now: number): number {
+  return Math.max(0, Math.min(DEBOUNCE_MS, MAX_WAIT_MS - (now - since)))
+}
 
 export class Local {
   state: LocalState = 'idle'
@@ -75,6 +86,10 @@ export class Local {
   private timer = 0
   private idle = 0
   private dirty = false
+  /** When the oldest edit that is not in a snapshot was made (ms). */
+  private dirtySince = 0
+  /** Counts every edit: a save is of the count it started at, and edits made while it ran stay unsaved. */
+  private gen = 0
   private chain: Promise<void> = Promise.resolve()
   private asked = false
   /** Another tab has the same document open: every write carries the base (see `shared`). */
@@ -86,6 +101,8 @@ export class Local {
   private readonly key: string | undefined
   private closed = false
   private flushing = false
+  /** The core trapped: nothing more is read from it or written, what the store has is what there is. */
+  private halted = false
 
   private constructor(
     private readonly store: Store | null,
@@ -119,6 +136,41 @@ export class Local {
     // Writes already started finish first; the connection closes behind them.
     const store = this.store
     void this.chain.then(() => store?.close())
+  }
+
+  /**
+   * The core is dead (see `crash.ts`): stop reading snapshots from it. What
+   * is already in the browser copy stays as it is, and is what a reload
+   * recovers; writes already started still finish.
+   */
+  halt(): void {
+    this.halted = true
+    this.dirty = false
+    this.cancel()
+  }
+
+  /**
+   * A record whose snapshot would not open: keep a copy under an id of its
+   * own (never dropped from the list: it is marked unsaved) and, in keyed
+   * mode, take the original away so the next mount does not meet it again.
+   * Without a key the record stays where it is, listed, as it was. Returns
+   * whether the copy is safe.
+   */
+  async setAside(stored: Stored): Promise<boolean> {
+    const store = this.store
+    if (!store) return false
+    if (!this.key) return true
+    const id = `${stored.meta.id}~${Date.now()}`
+    const meta: Meta = {
+      ...stored.meta,
+      id,
+      name: `${stored.meta.name} (kunne ikke gendannes)`,
+      unsaved: true,
+    }
+    return this.run(async () => {
+      await store.put({ meta, odt: stored.odt, snapshot: stored.snapshot })
+      await store.remove(stored.meta.id)
+    })
   }
 
   /**
@@ -163,6 +215,11 @@ export class Local {
   /** Another tab saved the file: the stored bytes aren't ours any more. */
   baseChanged(): void {
     this.shared()
+  }
+
+  /** The number of edits so far; give it back to `saved`/`delivered` as it was when the bytes were made. */
+  get generation(): number {
+    return this.gen
   }
 
   /** Whether edits are being kept in the browser (so leaving loses nothing). */
@@ -284,7 +341,10 @@ export class Local {
 
   /** The session's document was edited: keep it a second after the last edit. */
   edited(): void {
+    if (this.halted) return
+    this.gen++
     if (!this.rec) return
+    if (!this.dirty) this.dirtySince = performance.now()
     this.dirty = true
     if (!this.store) {
       if (!this.noted) this.note()
@@ -293,12 +353,15 @@ export class Local {
     // Until the next write lands, the browser copy is behind the document.
     if (this.state === 'stored') this.set('idle')
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.whenIdle(), DEBOUNCE_MS) as unknown as number
+    this.timer = setTimeout(
+      () => this.whenIdle(),
+      snapshotDelay(this.dirtySince, performance.now()),
+    ) as unknown as number
   }
 
   /** Write what is pending now (the tab is hidden, the page is going away, another document opens). */
   flush(): void {
-    if (!this.dirty) return
+    if (!this.dirty || this.halted) return
     this.flushing = true
     try {
       this.snapshotNow()
@@ -312,11 +375,15 @@ export class Local {
    * the baseline now. `rebased`: the core adopted them as its own baseline
    * (`Session.rebased`), so a snapshot taken from now on belongs to them.
    */
-  saved(bytes: Uint8Array, handle: unknown, rebased: boolean): void {
+  saved(bytes: Uint8Array, handle: unknown, rebased: boolean, gen = this.gen): void {
     const rec = this.rec
     const store = this.store
-    this.cancel()
-    this.dirty = false
+    // Edits made while the save ran (`gen`: the count when its bytes were made) are not in the file.
+    const raced = gen !== this.gen
+    if (!raced) {
+      this.cancel()
+      this.dirty = false
+    }
     if (!rec || !store) return
     // Rebased: the saved file is the base the next snapshot belongs to.
     if (rebased) rec.base = bytes
@@ -336,10 +403,11 @@ export class Local {
       await store.put({ meta: rec.meta, odt: bytes, snapshot: null })
     }).then((ok) => {
       if (ok) {
-        this.set('stored')
+        this.set(raced ? 'idle' : 'stored')
         // The store holds the saved bytes: that is the base when rebased.
         rec.storedIsBase = rebased
       } else rec.storedIsBase = !rebased
+      if (raced) this.soon()
     })
   }
 
@@ -359,14 +427,22 @@ export class Local {
    * Keyed mode: the host has the saved file (`origin`: its SHA-256). Nothing
    * is left to recover, so the record goes; a later edit writes a new one.
    */
-  delivered(origin: string): void {
+  delivered(origin: string, gen = this.gen): void {
     const rec = this.rec
     const store = this.store
     const id = this.key
     if (!rec || !store || !id) return
+    rec.storedIsBase = false
+    if (gen !== this.gen) {
+      // Edits were made while the host took the file: they exist only here, so the record stays
+      // (with what it has) and a snapshot of them follows at once.
+      rec.meta = { ...rec.meta, origin, unsaved: true }
+      this.set('idle')
+      this.soon()
+      return
+    }
     this.cancel()
     this.dirty = false
-    rec.storedIsBase = false
     rec.meta = { ...rec.meta, origin, unsaved: false, savedAt: Date.now(), editedAt: null }
     this.set('idle')
     void this.run(() => store.remove(id))
@@ -383,7 +459,8 @@ export class Local {
     if (!rec || !store) return
     const now = Date.now()
     rec.storedIsBase = true
-    const snapshot = this.dirty && this.session.edited() ? this.session.snapshot() : null
+    // From the session, not from `dirty`: a save that raced with typing cleared nothing it should not have.
+    const snapshot = !this.halted && this.session.edited() ? this.session.snapshot() : null
     this.dirty = false
     rec.meta = { ...rec.meta, editedAt: now, unsaved: true, size: rec.base.length }
     const meta = rec.meta
@@ -395,6 +472,14 @@ export class Local {
 
   // ---------------------------------------------------------- internals
 
+  /** A snapshot as soon as the browser is idle (after a save that edits raced with). */
+  private soon(): void {
+    if (this.halted || this.closed) return
+    this.dirty = true
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.whenIdle(), 0) as unknown as number
+  }
+
   private cancel(): void {
     clearTimeout(this.timer)
     if (this.idle && 'cancelIdleCallback' in window) cancelIdleCallback(this.idle)
@@ -403,6 +488,7 @@ export class Local {
 
   /** Snapshotting is one synchronous call into the core: do it when the browser has nothing else to do. */
   private whenIdle(): void {
+    if (this.idle) return
     if ('requestIdleCallback' in window) {
       this.idle = requestIdleCallback(() => this.snapshotNow(), { timeout: 2000 })
     } else {
@@ -415,6 +501,7 @@ export class Local {
     const rec = this.rec
     const store = this.store
     if (this.closed && !this.flushing) return
+    if (this.halted) return
     if (!rec || !store || !this.dirty || !this.session.edited()) {
       this.dirty = false
       return

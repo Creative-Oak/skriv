@@ -5,6 +5,7 @@
 //! What a paginator lays out: the model with styles resolved, flattened
 //! to paragraphs and simple tables. Lengths are in points.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -202,6 +203,12 @@ pub enum PageFieldKind {
     Count,
 }
 
+/// The smallest and largest page a file may ask for, in points (an inch
+/// to two hundred inches), and the least room it must leave for the body.
+pub const MIN_PAGE: f32 = 72.0;
+pub const MAX_PAGE: f32 = 14400.0;
+pub const MIN_BODY: f32 = 72.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PageSpec {
     pub width: f32,
@@ -239,6 +246,40 @@ impl PageSpec {
 
     pub fn body_height(&self) -> f32 {
         self.height - self.top - self.bottom - self.header - self.footer
+    }
+
+    /// The spec with a size and margins a document can be laid out in: a
+    /// page file claims whatever it likes, and a body of no width or height
+    /// makes one line per page, so a hostile file could ask for millions of
+    /// pages. The size is kept within [`MIN_PAGE`] and [`MAX_PAGE`] (a
+    /// non-number becomes A4's), negative margins become none, and margins
+    /// that leave less than [`MIN_BODY`] are scaled down to leave that.
+    /// Nothing a real document has is touched.
+    pub fn sanitised(mut self) -> PageSpec {
+        let a4 = PageSpec::a4();
+        let size = |v: f32, d: f32| {
+            if v.is_finite() {
+                v.clamp(MIN_PAGE, MAX_PAGE)
+            } else {
+                d
+            }
+        };
+        self.width = size(self.width, a4.width);
+        self.height = size(self.height, a4.height);
+        let margin = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let fit = |a: f32, b: f32, room: f32| {
+            let (a, b) = (margin(a), margin(b));
+            let keep = room - MIN_BODY.min(room / 2.0);
+            if a + b > keep {
+                let k = keep / (a + b);
+                (a * k, b * k)
+            } else {
+                (a, b)
+            }
+        };
+        (self.left, self.right) = fit(self.left, self.right, self.width);
+        (self.top, self.bottom) = fit(self.top, self.bottom, self.height);
+        self
     }
 
     /// Top of the body area.
@@ -314,7 +355,7 @@ pub struct ParaMap {
     pub list_indent: f32,
     /// What the paragraph's content leaves out (a comment, a frame we
     /// can't draw), so an edit inside it can keep the document's count.
-    pub omitted: crate::from_model::Omissions,
+    pub omitted: Omissions,
 }
 
 /// A stretch of a paragraph: `text` characters of layout text that are
@@ -839,6 +880,34 @@ pub struct ParaStyle {
     /// The default character style (used for empty paragraphs and labels).
     pub font: String,
     pub size: f32,
+    /// The language hyphenation patterns to use.
+    #[serde(default)]
+    pub lang: HyphLang,
+}
+
+/// Which hyphenation patterns a paragraph gets, from its `fo:language`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HyphLang {
+    /// No language set: Danish, as this is a Danish word processor first.
+    #[default]
+    Unset,
+    Danish,
+    English,
+    /// A language we have no patterns for (or none, `zxx`): no hyphens,
+    /// rather than wrong ones.
+    Other,
+}
+
+impl HyphLang {
+    /// From an ODF language code (`da`, `en`, `und`, …).
+    pub fn from_code(code: Option<&str>) -> HyphLang {
+        match code.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("") | Some("und") => HyphLang::Unset,
+            Some("da") => HyphLang::Danish,
+            Some("en") => HyphLang::English,
+            Some(_) => HyphLang::Other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1557,5 +1626,84 @@ pub fn number_text(n: usize, format: &str) -> String {
             if format == "I" { s.to_uppercase() } else { s }
         }
         _ => n.to_string(),
+    }
+}
+
+/// What the layout input leaves out of a document. A view shows this, so
+/// nobody mistakes a gap in our layout for a gap in their file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Omissions {
+    /// Frames holding an image we can't draw (linked, or no size).
+    pub images: usize,
+    /// Frames holding text, and other frames.
+    pub frames: usize,
+    pub comments: usize,
+    /// The document records tracked changes (deleted text is not shown).
+    pub tracked_changes: bool,
+    /// Footnotes and endnotes the model could not read (kept verbatim): the
+    /// text is shown as one plain paragraph.
+    pub footnotes: usize,
+    /// Sections or pages set in more than one column (laid out as one).
+    pub columns: usize,
+    /// Everything else not laid out, by ODF element name.
+    pub other: BTreeMap<String, usize>,
+}
+
+impl Omissions {
+    pub fn is_empty(&self) -> bool {
+        *self == Omissions::default()
+    }
+
+    /// What `self` leaves out beyond `before` (an earlier state of the same
+    /// count).
+    pub fn minus(&self, before: &Omissions) -> Omissions {
+        let mut other = BTreeMap::new();
+        for (k, v) in &self.other {
+            let n = v - before.other.get(k).copied().unwrap_or(0);
+            if n > 0 {
+                other.insert(k.clone(), n);
+            }
+        }
+        Omissions {
+            images: self.images - before.images,
+            frames: self.frames - before.frames,
+            comments: self.comments - before.comments,
+            tracked_changes: self.tracked_changes && !before.tracked_changes,
+            footnotes: self.footnotes - before.footnotes,
+            columns: self.columns - before.columns,
+            other,
+        }
+    }
+
+    /// Stop counting `other`'s omissions (counted before with
+    /// [`add`](Self::add)). `tracked_changes` is a flag, not a count, and
+    /// stays.
+    pub fn sub(&mut self, other: &Omissions) {
+        self.images = self.images.saturating_sub(other.images);
+        self.frames = self.frames.saturating_sub(other.frames);
+        self.comments = self.comments.saturating_sub(other.comments);
+        self.footnotes = self.footnotes.saturating_sub(other.footnotes);
+        self.columns = self.columns.saturating_sub(other.columns);
+        for (k, v) in &other.other {
+            if let Some(n) = self.other.get_mut(k) {
+                *n = n.saturating_sub(*v);
+                if *n == 0 {
+                    self.other.remove(k);
+                }
+            }
+        }
+    }
+
+    /// Count `other`'s omissions too.
+    pub fn add(&mut self, other: &Omissions) {
+        self.images += other.images;
+        self.frames += other.frames;
+        self.comments += other.comments;
+        self.tracked_changes |= other.tracked_changes;
+        self.footnotes += other.footnotes;
+        self.columns += other.columns;
+        for (k, v) in &other.other {
+            *self.other.entry(k.clone()).or_default() += v;
+        }
     }
 }

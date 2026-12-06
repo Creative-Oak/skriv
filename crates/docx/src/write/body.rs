@@ -1612,6 +1612,7 @@ impl W<'_> {
                 if let Some(bg) = self.cell_attr(cell, "fo:background-color")
                     && bg.len() == 7
                     && bg.starts_with('#')
+                    && bg[1..].bytes().all(|b| b.is_ascii_hexdigit())
                 {
                     out.push_str(&format!(
                         "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",

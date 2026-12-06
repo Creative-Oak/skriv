@@ -163,14 +163,14 @@ impl Editor {
     /// are one of that kind, take them out of it. Lists of the other kind
     /// switch kind.
     pub fn toggle_list(&mut self, a: usize, b: usize, kind: ListKind, now: f64) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         let ids: Vec<String> = (a..=b)
             .filter_map(|f| self.body_at(f).map(|(id, _)| id))
             .collect();
         if ids.is_empty() {
             return self.refuse(LOCKED);
         }
-        if (a..=b).any(|f| self.place(f).is_some()) {
+        if self.any_place_not(a, b, None) {
             return self.refuse("lists in tables can't be made here yet");
         }
         let in_list: Vec<&String> = ids
@@ -361,7 +361,7 @@ impl Editor {
                         .and_then(|i| i.rest.last().cloned())
                         .or_else(|| self.places.item_para.get(&prev).cloned());
                     let Some(last_child) = last_child else {
-                        return self.refuse("the item before can't take a list");
+                        return self.refuse_begun("the item before can't take a list");
                     };
                     let sub = container("list", Props::new(), Vec::new());
                     let sub_id = sub.id().to_owned();
