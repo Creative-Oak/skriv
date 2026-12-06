@@ -20,7 +20,8 @@
 //! - Splitting a paragraph inserts a marker; the tail doesn't move, so
 //!   concurrent typing in it follows the split, as with Automerge.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -45,6 +46,13 @@ pub struct LoroFlowDocument {
     paras: RefCell<HashMap<String, (TreeID, Cursor, TreeID)>>,
     /// Tree node ID (sections, tables…) → (node, its top-level ancestor).
     nodes: RefCell<HashMap<String, (TreeID, TreeID)>>,
+    /// Paragraph IDs that two or more markers carry (what concurrent block
+    /// inserts and moves leave behind, see [`LoroFlowDocument::index_subtree`]):
+    /// every marker's flow and cursor, in document order. The last one is
+    /// the paragraph; the others are hidden when the flow is read.
+    dups: RefCell<HashMap<String, Vec<(TreeID, Cursor)>>>,
+    /// A paragraph ID was met twice while indexing.
+    collided: Cell<bool>,
     /// What changed, from Loro's events (see [`Touched`]).
     log: Arc<Mutex<Log>>,
     _sub: Subscription,
@@ -509,6 +517,8 @@ impl LoroFlowDocument {
             doc,
             paras: RefCell::new(HashMap::new()),
             nodes: RefCell::new(HashMap::new()),
+            dups: RefCell::new(HashMap::new()),
+            collided: Cell::new(false),
             log,
             _sub: sub,
         }
@@ -824,9 +834,11 @@ impl LoroFlowDocument {
         self.log.lock().unwrap().index = Raw::default();
         self.nodes.borrow_mut().clear();
         self.paras.borrow_mut().clear();
+        self.dups.borrow_mut().clear();
         for r in self.top_nodes() {
             self.index_subtree(r, r);
         }
+        self.collided.set(false);
     }
 
     /// Index node `n` and what is below it, which is in top-level node `root`.
@@ -838,8 +850,26 @@ impl LoroFlowDocument {
                 if let Some(t) = get_text(&m, "t") {
                     let mut paras = self.paras.borrow_mut();
                     for it in read_markers(&t) {
-                        if let Some(c) = t.get_cursor(it.0, Side::Middle) {
-                            paras.entry(it.1).or_insert((n, c, root));
+                        let Some(c) = t.get_cursor(it.0, Side::Middle) else {
+                            continue;
+                        };
+                        // Two markers with one ID: a block insert or a move
+                        // that two peers made at once copied the paragraph
+                        // twice. The one last in the document is the
+                        // paragraph, on every peer alike; the others stay
+                        // out of what is read.
+                        match paras.entry(it.1.clone()) {
+                            Entry::Vacant(v) => {
+                                v.insert((n, c, root));
+                            }
+                            Entry::Occupied(mut o) => {
+                                self.collided.set(true);
+                                let (of, oc, _) = o.get().clone();
+                                let mut dups = self.dups.borrow_mut();
+                                let list = dups.entry(it.1).or_insert_with(|| vec![(of, oc)]);
+                                list.push((n, c.clone()));
+                                *o.get_mut() = (n, c, root);
+                            }
                         }
                     }
                 }
@@ -858,6 +888,11 @@ impl LoroFlowDocument {
     /// Re-index only the top-level nodes `roots` (and drop what is indexed
     /// for top-level nodes that are gone).
     fn reindex_roots(&self, roots: &HashSet<TreeID>) {
+        // Which copy of a doubled paragraph is the last depends on the
+        // whole document, so with any about, look at all of it.
+        if !self.dups.borrow().is_empty() {
+            return self.reindex();
+        }
         let now: HashSet<TreeID> = self.top_nodes().into_iter().collect();
         let keep = |r: &TreeID| now.contains(r) && !roots.contains(r);
         self.paras.borrow_mut().retain(|_, (_, _, r)| keep(r));
@@ -867,6 +902,27 @@ impl LoroFlowDocument {
                 self.index_subtree(r, r);
             }
         }
+        if self.collided.get() {
+            self.reindex();
+        }
+    }
+
+    /// The positions in flow `flow` (text `t`) of the markers of doubled
+    /// paragraphs that are not the paragraph itself.
+    fn hidden_markers(&self, flow: TreeID, t: &LoroText) -> HashSet<usize> {
+        let dups = self.dups.borrow();
+        let mut out = HashSet::new();
+        for (pid, copies) in dups.iter() {
+            for (f, c) in &copies[..copies.len() - 1] {
+                if *f == flow
+                    && let Ok(q) = self.doc.get_cursor_pos(c)
+                    && self.marker_at(t, q.current.pos, pid)
+                {
+                    out.insert(q.current.pos);
+                }
+            }
+        }
+        out
     }
 
     fn node(&self, id: &str) -> Option<TreeID> {
@@ -1047,7 +1103,13 @@ impl LoroFlowDocument {
         match kind.as_str() {
             "flow" => {
                 if let Some(t) = get_text(&m, "t") {
-                    out.extend(read_items(&t).into_iter().map(|i| i.node));
+                    let hidden = self.hidden_markers(c, &t);
+                    out.extend(
+                        read_items(&t)
+                            .into_iter()
+                            .filter(|i| !hidden.contains(&i.start))
+                            .map(|i| i.node),
+                    );
                 }
             }
             "cell" => {}
@@ -1729,10 +1791,24 @@ impl CrdtDoc for LoroFlowDocument {
         if let Some(n) = self.node(id) {
             return self.tree().delete(n).is_ok();
         }
+        let hidden = self.dups.borrow().get(id).cloned().unwrap_or_default();
         let Some((_, t, m, n)) = self.extent(id) else {
             return false;
         };
-        t.delete(m, n + 1).is_ok()
+        let ok = t.delete(m, n + 1).is_ok();
+        // The copies hidden behind it go too, or they would show again.
+        for (f, c) in &hidden[..hidden.len().saturating_sub(1)] {
+            if self.alive(*f)
+                && let Some(t) = get_text(&self.meta(*f), "t")
+                && let Ok(q) = self.doc.get_cursor_pos(c)
+                && self.marker_at(&t, q.current.pos, id)
+            {
+                let at = q.current.pos;
+                let end = marker_after(&t, at + 1, t.len_unicode()).unwrap_or(t.len_unicode());
+                let _ = t.delete(at, end - at);
+            }
+        }
+        ok
     }
 
     fn move_block_after(&mut self, id: &str, after: &str) -> bool {
