@@ -41,7 +41,7 @@ export class Flow {
   /** The anchors of floating pictures: small chips at their place in the text (screen only). */
   private chips: HTMLElement
   /** What the chips on screen say and where (see `drawChips`), and the picture of each by key. */
-  private chipSig = ''
+  private chipSig = '\u0000'
   private chipPics = new Map<string, PageImage>()
   /** A chip was pressed: select its picture. */
   onChip: ((im: PageImage) => void) | null = null
@@ -116,6 +116,8 @@ export class Flow {
         this.chipSig = ''
         this.chipPics.clear()
         this.chips.replaceChildren()
+        // The last chip went: "Vis ankre" has nothing left to show.
+        this.onAnchors?.(0)
       }
       return
     }
@@ -273,7 +275,8 @@ export class Flow {
     this.noteEls.clear()
     this.queue.clear()
     this.cellQueue.clear()
-    this.chipSig = ''
+    // Not '' (no chips): the new document's first draw must report its anchors, none included.
+    this.chipSig = '\u0000'
     this.flow.replaceChildren()
     this.build()
   }
