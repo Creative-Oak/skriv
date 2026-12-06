@@ -731,7 +731,9 @@ fn many_pictures_do_not_make_part_lookups_quadratic() {
     // 1 ms and 3 ms each at this size, so 5000 pictures took 20 s).
     let n = 5000;
     let names: Vec<String> = (0..n).map(|i| format!("Pictures/p{i}.png")).collect();
-    let mut manifest = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.4"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>"#);
+    let mut manifest = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.4"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>"#,
+    );
     for n in &names {
         manifest.push_str(&format!(
             r#"<manifest:file-entry manifest:full-path="{n}" manifest:media-type="image/png"/>"#
@@ -763,4 +765,126 @@ fn many_pictures_do_not_make_part_lookups_quadratic() {
     }
     eprintln!("5000 pictures: {:?}", t.elapsed());
     assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}
+
+/// A document as a minimal generator writes it: every container an empty
+/// element, so there is no place between tags to write into.
+fn blank_odt() -> Vec<u8> {
+    let content = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><office:document-content {NS}><office:body><office:text/></office:body></office:document-content>"#
+    );
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><office:document-styles {NS}><office:styles/></office:document-styles>"#
+    );
+    let meta = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><office:document-meta {NS}><office:meta /></office:document-meta>"#
+    );
+    build_odt(&content, &styles, &meta, &[])
+}
+
+#[test]
+fn a_blank_document_with_empty_containers_keeps_what_is_added() {
+    let mut odt = read(blank_odt()).unwrap();
+    odt.doc.body.push(plain_para("hello"));
+    odt.doc.meta.set_user_defined("k", "v");
+    odt.doc.styles.named.push(StyleEntry::Style(Style {
+        meta: NodeMeta::new(),
+        default: false,
+        attrs: {
+            let mut a = Attrs::default();
+            a.set("style:name", "Internet_20_link");
+            a.set("style:family", "text");
+            a
+        },
+        children: Vec::new(),
+    }));
+    let w = odt.write().unwrap();
+    assert!(
+        w.content_xml.contains("<office:text><text:p"),
+        "{}",
+        w.content_xml
+    );
+    assert!(w.content_xml.contains("hello</text:p></office:text>"));
+    assert!(
+        w.meta_xml
+            .as_ref()
+            .unwrap()
+            .contains(r#"<meta:user-defined meta:name="k">v</meta:user-defined></office:meta>"#)
+    );
+    assert!(
+        w.styles_xml
+            .as_ref()
+            .unwrap()
+            .contains(r#"style:name="Internet_20_link""#)
+    );
+    // And it reads back.
+    let back = read(w.bytes).unwrap();
+    assert_eq!(back.doc.body.len(), 1);
+    assert_eq!(back.doc.meta.user_defined("k"), Some("v"));
+}
+
+#[test]
+fn a_blank_document_left_alone_is_byte_identical() {
+    let mut odt = read(blank_odt()).unwrap();
+    let w = odt.write().unwrap();
+    assert_eq!(w.content_xml, odt.source(PartKind::Content).unwrap());
+    assert_eq!(w.styles_xml.as_deref(), odt.source(PartKind::Styles));
+    assert_eq!(w.meta_xml.as_deref(), odt.source(PartKind::Meta));
+}
+
+fn pic_added(odt: &mut Odt) {
+    odt.set_added_parts(vec![(
+        "Pictures/n.png".into(),
+        b"\x89PNG".to_vec(),
+        "image/png".into(),
+    )]);
+}
+
+#[test]
+fn added_pictures_enter_unusual_manifests() {
+    let content = body_xml("<text:p/>");
+    let manifest_of = |manifest: Option<&str>| {
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        w.start_file("mimetype", stored).unwrap();
+        w.write_all(b"application/vnd.oasis.opendocument.text")
+            .unwrap();
+        w.start_file("content.xml", stored).unwrap();
+        w.write_all(content.as_bytes()).unwrap();
+        if let Some(m) = manifest {
+            w.start_file("META-INF/manifest.xml", stored).unwrap();
+            w.write_all(m.as_bytes()).unwrap();
+        }
+        let mut odt = read(w.finish().unwrap().into_inner()).unwrap();
+        pic_added(&mut odt);
+        let w = odt.write().unwrap();
+        let pkg = package::Package::open(w.bytes).unwrap();
+        assert!(pkg.has("Pictures/n.png"));
+        pkg.media_type("Pictures/n.png").map(str::to_owned)
+    };
+    // Another prefix, an empty root, trailing whitespace, no manifest at all.
+    let ns = r#"xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0""#;
+    assert_eq!(
+        manifest_of(Some(&format!(
+            r#"<m:manifest {ns}><m:file-entry m:full-path="/" m:media-type="x"/></m:manifest>"#
+        )))
+        .as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(
+        manifest_of(Some(&format!(
+            r#"<?xml version="1.0"?><m:manifest {ns} />"#
+        )))
+        .as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(
+        manifest_of(Some(&format!(
+            r#"<m:manifest {ns}></m:manifest>
+"#
+        )))
+        .as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(manifest_of(None).as_deref(), Some("image/png"));
 }

@@ -333,7 +333,8 @@ mod tests {
             r#"<meta:user-defined meta:name="skriv:doc-id"/><meta:user-defined meta:name="k">x</meta:user-defined>"#,
         );
         assert_eq!(read(&z).unwrap().meta_doc_id, None);
-        let z = zip_with_meta(r#"<meta:user-defined meta:name="skriv:doc-id">abc</meta:user-defined>"#);
+        let z =
+            zip_with_meta(r#"<meta:user-defined meta:name="skriv:doc-id">abc</meta:user-defined>"#);
         assert_eq!(read(&z).unwrap().meta_doc_id.as_deref(), Some("abc"));
     }
 }

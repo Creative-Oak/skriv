@@ -172,23 +172,25 @@ fn method_for(name: &str) -> CompressionMethod {
     }
 }
 
-/// Every `manifest:file-entry` of a manifest as full path to media type.
+/// Every `file-entry` of a manifest as full path to media type, whatever
+/// prefix the file binds the manifest namespace to.
 fn media_types(manifest: &str) -> HashMap<String, String> {
-    fn attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
-        let at = tag.find(key)? + key.len();
-        let n = tag[at..].find('"')?;
-        Some(&tag[at..at + n])
-    }
     let mut out = HashMap::new();
-    for e in manifest.split("<manifest:file-entry").skip(1) {
-        let Some(tag) = e.split('>').next() else {
+    let Ok(tree) = crate::xml::parse(manifest) else {
+        return out;
+    };
+    for n in &tree.nodes {
+        if !n.name().is_some_and(|x| x.ends_with("file-entry")) {
             continue;
+        }
+        let get = |suffix: &str| {
+            n.attrs()
+                .iter()
+                .find(|(k, _)| k.ends_with(suffix))
+                .map(|(_, v)| v.clone())
         };
-        if let (Some(path), Some(ty)) = (
-            attr(tag, "manifest:full-path=\""),
-            attr(tag, "manifest:media-type=\""),
-        ) {
-            out.entry(path.to_owned()).or_insert_with(|| ty.to_owned());
+        if let (Some(path), Some(ty)) = (get(":full-path"), get(":media-type")) {
+            out.entry(path).or_insert(ty);
         }
     }
     out
