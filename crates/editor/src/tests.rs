@@ -2482,6 +2482,7 @@ fn replace_all_works_in_table_cells() {
 }
 
 mod lang;
+mod limits;
 
 mod paste;
 

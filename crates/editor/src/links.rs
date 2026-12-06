@@ -288,7 +288,7 @@ impl Editor {
             Ok(h) => h,
             Err(e) => return self.refuse(e.code()),
         };
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a.0 != b.0 {
             let ranges = self.ranges(a, b);
             if ranges.is_empty() {
@@ -302,9 +302,7 @@ impl Editor {
                 self.crdt.mark(pid, *s, *e, "link", Some(&json));
             }
             self.crdt.commit();
-            for (flat, ..) in &ranges {
-                self.rederive(*flat);
-            }
+            self.rederive_all(ranges.iter().map(|r| r.0));
             return self.finish(skriv_layout::EditHint::Full, true, b);
         }
         let Some((pid, map)) = self.para_at(a.0) else {
@@ -364,7 +362,7 @@ impl Editor {
     /// Take the link off `a` to `b`, or, with nothing selected, off the
     /// link at the caret (all of it). The text stays. One undo step.
     pub fn remove_link(&mut self, a: Pos, b: Pos, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let (a, b) = if a == b {
             match self.link_at(a) {
                 Some(l) => ((a.0, l.from), (a.0, l.to)),
@@ -382,9 +380,7 @@ impl Editor {
             self.crdt.mark(pid, *s, *e, "link", None);
         }
         self.crdt.commit();
-        for (flat, ..) in &ranges {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ranges.iter().map(|r| r.0));
         let hint = if a.0 == b.0 {
             self.hint(a.0)
         } else {

@@ -112,7 +112,7 @@ impl Editor {
         self.begin(Kind::Structure, at, now);
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         if !self.crdt.insert_text(&pid, pos, &OBJ.to_string()) {
-            return self.refuse("the document refused the note");
+            return self.refuse_begun("the document refused the note");
         }
         self.textify(&pid);
         // What the character inherited from its neighbours (bold, a link)

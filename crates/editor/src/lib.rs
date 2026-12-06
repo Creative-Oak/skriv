@@ -175,6 +175,16 @@ struct Group {
     last: f64,
 }
 
+/// The undo state to restore when an edit is refused after it opened its
+/// step without changing anything (see [`Editor::refuse_begun`]).
+struct Begun {
+    /// Loro's undo stack depth before the step.
+    undo_count: usize,
+    redo_steps: Vec<Step>,
+    redo_marks: Vec<Mark>,
+    legacy_redo: Vec<Mark>,
+}
+
 /// A paragraph's place in a table: row, cell, and index in the cell.
 type CellAt = (usize, usize, usize);
 
@@ -219,6 +229,14 @@ pub struct Outcome {
     pub structural: bool,
     /// Where the caret goes.
     pub caret: Pos,
+    /// For a batch of remote updates: how many were taken in before it
+    /// stopped. Absent for every other outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied: Option<usize>,
+    /// For remote updates: some of it waits for changes that haven't arrived
+    /// yet (Loro holds it until they do).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// What [`Editor::replace_all`] did.
@@ -277,6 +295,9 @@ pub struct Editor {
     laid_out: bool,
     page_hashes: Vec<u64>,
     group: Option<Group>,
+    /// What [`Editor::begin`] changed when it opened `group`, to put back if
+    /// the edit is refused before it made any change.
+    begun: Option<Begun>,
     undo_steps: Vec<Step>,
     redo_steps: Vec<Step>,
     /// Where the document stood before and after each undo step, beside
@@ -853,6 +874,7 @@ impl Editor {
             laid_out: false,
             page_hashes: Vec::new(),
             group: None,
+            begun: None,
             undo_steps: Vec::new(),
             redo_steps: Vec::new(),
             marks: Vec::new(),
@@ -1008,7 +1030,7 @@ impl Editor {
         let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
         let took = self.put_text(&pid, pos, &clean);
         if took == 0 {
-            return self.refuse("the document refused the insertion");
+            return self.refuse_begun("the document refused the insertion");
         }
         self.textify(&pid);
         self.crdt.commit();
@@ -1021,7 +1043,7 @@ impl Editor {
     /// first and last are joined where the document allows it (within one
     /// flow: the body, a section, a list item, a table cell).
     pub fn delete(&mut self, a: Pos, b: Pos, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a == b {
             return self.refuse("nothing to delete");
         }
@@ -1048,12 +1070,10 @@ impl Editor {
         if self.place(a.0) != self.place(b.0) {
             return self.refuse("a selection that leaves or enters a table can't be deleted yet");
         }
-        let middle: Vec<String> = ((a.0 + 1)..b.0)
-            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
-            .collect();
-        if ((a.0 + 1)..b.0).any(|f| self.place(f) != self.place(a.0)) {
-            return self.refuse("a selection across a table can't be deleted yet");
-        }
+        let middle = match self.middle_ids(a.0, b.0) {
+            Ok(m) => m,
+            Err(why) => return self.refuse(why),
+        };
         self.begin(Kind::Structure, b, now);
         let s = ma.to_pos(a.1, true, Snap::Before);
         let len_a = self.crdt.para_len(&pa).unwrap_or(s);
@@ -1082,7 +1102,7 @@ impl Editor {
     /// Replace `a..b` (inside one paragraph) with `text` as one undo step:
     /// a spelling correction. `text` has no line breaks.
     pub fn replace(&mut self, a: Pos, b: Pos, text: &str, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a.0 != b.0 || a == b || text.is_empty() || text.chars().any(char::is_control) {
             return self.refuse("can't replace this");
         }
@@ -1097,7 +1117,7 @@ impl Editor {
         self.begin(Kind::Structure, b, now);
         self.crdt.delete_text(&pid, s, e - s);
         if !self.crdt.insert_text(&pid, s, text) {
-            return self.refuse("the document refused the insertion");
+            return self.refuse_begun("the document refused the insertion");
         }
         self.textify(&pid);
         self.crdt.commit();
@@ -1203,16 +1223,31 @@ impl Editor {
                     .all(|&(s, e, k)| self.crdt.replace_ranges(pid, &[(s, e)], texts[k]))
             };
             if !ok {
-                self.end_group();
-                return fail(self, "the document refused the replacement");
+                let outcome = self.refuse_begun("the document refused the replacement");
+                return Replaced {
+                    outcome,
+                    replaced: 0,
+                    skipped: ranges.len(),
+                };
             }
             self.textify(pid);
         }
         self.crdt.commit();
         let hint = self.sync();
+        // The caret goes after the last replacement. The ones before it in
+        // its paragraph were made after it (back to front) and moved it by
+        // how much longer or shorter each text is than what it replaced.
         let (flat, at) = plans
             .last()
-            .and_then(|(f, _, rs)| rs.last().map(|r| (*f, r.0 + texts[r.2].chars().count())))
+            .and_then(|(f, _, rs)| {
+                let (last, earlier) = rs.split_last()?;
+                let shift: isize = earlier
+                    .iter()
+                    .map(|&(s, e, k)| texts[k].chars().count() as isize - (e - s) as isize)
+                    .sum();
+                let at = last.0 as isize + shift + texts[last.2].chars().count() as isize;
+                Some((*f, at.max(0) as usize))
+            })
             .unwrap_or_default();
         let caret = (flat, self.map(flat).to_offset(at));
         Replaced {
@@ -1424,7 +1459,7 @@ impl Editor {
     /// direct formatting; where the style itself sets the property, it is
     /// overridden ("normal").
     pub fn format(&mut self, a: Pos, b: Pos, prop: CharProp, on: bool, now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a == b {
             return self.refuse("nothing selected");
         }
@@ -1445,9 +1480,7 @@ impl Editor {
             }
         }
         self.crdt.commit();
-        for (flat, ..) in &ranges {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ranges.iter().map(|r| r.0));
         if !on && self.has(a, b, prop) {
             // The style sets it: override.
             for (_, pid, s, e) in &ranges {
@@ -1456,9 +1489,7 @@ impl Editor {
                 }
             }
             self.crdt.commit();
-            for (flat, ..) in &ranges {
-                self.rederive(*flat);
-            }
+            self.rederive_all(ranges.iter().map(|r| r.0));
         }
         let hint = if a.0 == b.0 {
             self.hint(a.0)
@@ -1523,7 +1554,7 @@ impl Editor {
     /// Whether every character from `a` to `b` has `prop` (with `a == b`,
     /// the character before the caret, or after it at a paragraph's start).
     pub fn has(&self, a: Pos, b: Pos, prop: CharProp) -> bool {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let paras = self.input.all_paras();
         let test = |s: &input::Span| match prop {
             CharProp::Bold => s.bold,
@@ -1576,7 +1607,7 @@ impl Editor {
         value: Option<&str>,
         now: f64,
     ) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if a == b {
             return self.refuse("nothing selected");
         }
@@ -1598,9 +1629,7 @@ impl Editor {
             }
         }
         self.crdt.commit();
-        for (flat, ..) in &ranges {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ranges.iter().map(|r| r.0));
         let hint = if a.0 == b.0 {
             self.hint(a.0)
         } else {
@@ -1611,12 +1640,13 @@ impl Editor {
 
     /// Align paragraphs `a` to `b`: `start`, `center`, `end` or `justify`.
     pub fn set_align(&mut self, a: usize, b: usize, align: &str, now: f64) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         if !format::ALIGNS.contains(&align) {
             return self.refuse("no such alignment");
         }
+        let region = self.region(a);
         let ids: Vec<(usize, String)> = (a..=b)
-            .filter(|f| self.region(*f) == self.region(a))
+            .filter(|f| self.region(*f) == region)
             .filter_map(|f| self.para_at(f).map(|(id, _)| (f, id)))
             .collect();
         if ids.is_empty() {
@@ -1627,9 +1657,7 @@ impl Editor {
             self.crdt.set_para_prop(id, format::ALIGN_KEY, Some(align));
         }
         self.crdt.commit();
-        for (flat, _) in &ids {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ids.iter().map(|r| r.0));
         let hint = if a == b { self.hint(a) } else { EditHint::Full };
         let caret = self.caret;
         self.finish(hint, false, caret)
@@ -1637,7 +1665,7 @@ impl Editor {
 
     /// The formatting from `a` to `b` (at a caret: before it), for the UI.
     pub fn char_values(&self, a: Pos, b: Pos) -> CharValues {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let paras = self.input.all_paras();
         let mut v = CharValues {
             bold: self.has(a, b, CharProp::Bold),
@@ -1694,10 +1722,22 @@ impl Editor {
                 v.font = None;
             }
         }
-        v.direct_size = self.has_direct(a, b, &ValueProp::Size.keys()[0]);
-        v.direct_color = self.has_direct(a, b, &ValueProp::Color.keys()[0]);
-        v.direct_background = self.has_direct(a, b, &ValueProp::Background.keys()[0]);
-        v.direct_font = self.has_direct(a, b, &ValueProp::Font.keys()[0]);
+        let direct = self.has_direct(
+            a,
+            b,
+            [
+                &ValueProp::Size.keys()[0],
+                &ValueProp::Color.keys()[0],
+                &ValueProp::Background.keys()[0],
+                &ValueProp::Font.keys()[0],
+            ],
+        );
+        [
+            v.direct_size,
+            v.direct_color,
+            v.direct_background,
+            v.direct_font,
+        ] = direct;
         v.align = paras.get(a.0).map(|p| match p.style.align {
             input::Align::Start => "start",
             input::Align::Center => "center",
@@ -1709,24 +1749,35 @@ impl Editor {
 
     /// Whether any character from `a` to `b` (at a caret: the one before
     /// it) has the direct mark `key`.
-    fn has_direct(&self, a: Pos, b: Pos, key: &str) -> bool {
+    fn has_direct<const N: usize>(&self, a: Pos, b: Pos, keys: [&str; N]) -> [bool; N] {
         let (a, b) = if a == b {
             let lo = a.1.saturating_sub(1);
             ((a.0, lo), (a.0, (lo + 1).min(self.para_len(a.0))))
         } else {
             (a, b)
         };
-        self.ranges(a, b).iter().any(|(_, pid, s, e)| {
-            let Some(p) = self.crdt.para(pid) else {
-                return false;
+        // Each paragraph is read once for all the keys, and no more once
+        // they all have been found.
+        let mut found = [false; N];
+        for (_, pid, s, e) in self.ranges(a, b) {
+            if found.iter().all(|f| *f) {
+                break;
+            }
+            let Some(p) = self.crdt.para(&pid) else {
+                continue;
             };
             let mut at = 0;
-            p.runs.iter().any(|r| {
+            for r in &p.runs {
                 let (rs, re) = (at, at + r.text.chars().count());
                 at = re;
-                rs < *e && re > *s && r.marks.contains_key(key)
-            })
-        })
+                if rs < e && re > s {
+                    for (f, key) in found.iter_mut().zip(keys) {
+                        *f |= r.marks.contains_key(key);
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The style of paragraph `flat`, and its direct formatting.
@@ -1753,12 +1804,13 @@ impl Editor {
     /// Give paragraphs `a` to `b` the named style `name`. Their direct
     /// formatting stays; headings follow the style's outline level.
     pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> Outcome {
-        let (a, b) = (a.min(b), a.max(b));
+        let (a, b) = self.rows(a, b);
         if self.styles.find("paragraph", name).is_none() {
             return self.refuse("no such style");
         }
+        let region = self.region(a);
         let ids: Vec<String> = (a..=b)
-            .filter(|f| self.region(*f) == self.region(a))
+            .filter(|f| self.region(*f) == region)
             .filter_map(|f| self.para_at(f).map(|(id, _)| id))
             .collect();
         if ids.is_empty() {
@@ -1907,7 +1959,7 @@ impl Editor {
         // A file whose page styles changed isn't read back as the baseline:
         // the headers' places in it moved. The next save starts from the
         // file as opened again, which gives the same result.
-        let rebased = !pages_edited && self.rebase(&w.bytes, &l);
+        let rebased = !pages_edited && self.rebase(&w.bytes, &l)?;
         Ok(Saved {
             rebased,
             bytes: w.bytes,
@@ -1928,11 +1980,16 @@ impl Editor {
     /// form of each (see `Baseline::rebase`). Before anything is replaced the
     /// new baseline must reproduce the document exactly: exporting against it
     /// changes nothing. If it doesn't (an unusual file), the old baseline
-    /// stays and this returns false.
-    fn rebase(&mut self, bytes: &[u8], l: &skriv_crdt::logical::LDoc) -> bool {
-        let Ok(mut fresh) = skriv_odf::read(bytes.to_vec()) else {
-            return false;
-        };
+    /// stays and this returns false. A file that can't be read at all is an
+    /// error, not a reason to keep quiet: it would not open again, so the
+    /// save must not pass it off as good.
+    fn rebase(&mut self, bytes: &[u8], l: &skriv_crdt::logical::LDoc) -> Result<bool, String> {
+        let fresh = skriv_odf::read(bytes.to_vec())
+            .map_err(|e| format!("the saved file can't be read back: {e}"))?;
+        Ok(self.rebase_from(fresh, l))
+    }
+
+    fn rebase_from(&mut self, mut fresh: skriv_odf::Odt, l: &skriv_crdt::logical::LDoc) -> bool {
         let (mine, theirs) = (node_ids(&self.odt.doc), node_ids(&fresh.doc));
         if mine.len() != theirs.len() {
             return false;
@@ -2034,13 +2091,38 @@ impl Editor {
         }
     }
 
+    /// A range of positions as the callers hand it over (in either order,
+    /// maybe stale or hostile), put in order with its end paragraph no
+    /// further than the last one. Everything that walks `a.0..=b.0` takes it
+    /// from here, so a `b` of `u32::MAX` costs nothing. A start past the end
+    /// gives an empty range there, which the callers refuse as they refuse
+    /// any paragraph that isn't there.
+    fn span(&self, a: Pos, b: Pos) -> (Pos, Pos) {
+        let (a, mut b) = if a <= b { (a, b) } else { (b, a) };
+        let last = self.input.total_paras().saturating_sub(1);
+        if b.0 > last {
+            b = if a.0 > last {
+                a
+            } else {
+                (last, self.para_len(last))
+            };
+        }
+        (a, b)
+    }
+
+    /// [`Editor::span`] for paragraph indices alone.
+    fn rows(&self, a: usize, b: usize) -> (usize, usize) {
+        let (a, b) = (a.min(b), a.max(b));
+        let last = self.input.total_paras().saturating_sub(1);
+        (a, if b > last { last.max(a) } else { b })
+    }
+
     /// Paragraph `flat`'s ID and map, if the document store can edit it.
     /// Some paragraphs are laid out but held as one opaque block (a section
     /// inside a table, a table the store can't model yet): not editable.
     fn para_at(&self, flat: usize) -> Option<(String, ParaMap)> {
         self.input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .filter(|p| !self.locked.contains(&p.id))
             .map(|p| (p.id.clone(), p.map.clone()))
     }
@@ -2093,6 +2175,11 @@ impl Editor {
     /// The region paragraph `flat` is in: `None` for the body, else the
     /// note (citing paragraph, index). A selection stays in one region.
     fn region(&self, flat: usize) -> Option<(usize, usize)> {
+        // The body is the common case, and the others' tests each walk the
+        // whole document: a body paragraph is in none of them.
+        if flat < self.input.body_len() {
+            return None;
+        }
         if let Some(h) = self.input.hf_at(flat) {
             // A header or footer (its slot) is a region of its own.
             return Some((usize::MAX, h.slot));
@@ -2166,15 +2253,19 @@ impl Editor {
     /// If the edit changed how many note paragraphs there are, the notes
     /// after it are renumbered, so the blocks from there on are placed again.
     fn hint(&self, flat: usize) -> EditHint {
-        if self.input.hf_at(flat).is_some() {
+        let body = flat < self.input.body_len();
+        if !body && self.input.hf_at(flat).is_some() {
             return EditHint::Full;
         }
-        let f = self
-            .input
-            .note_at(flat)
-            .map(|n| n.0)
-            .or_else(|| self.input.box_at(flat).map(|n| n.0))
-            .unwrap_or(flat);
+        let f = if body {
+            flat
+        } else {
+            self.input
+                .note_at(flat)
+                .map(|n| n.0)
+                .or_else(|| self.input.box_at(flat).map(|n| n.0))
+                .unwrap_or(flat)
+        };
         if self.notes_shifted
             && let Some((b, _)) = self.block_of(f)
         {
@@ -2195,8 +2286,7 @@ impl Editor {
 
     fn map(&self, flat: usize) -> ParaMap {
         self.input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .map(|p| p.map.clone())
             .unwrap_or_default()
     }
@@ -2225,6 +2315,91 @@ impl Editor {
             }
         }
         None
+    }
+
+    /// What to delete for the paragraphs strictly between `a` and `b` when a
+    /// selection from one to the other is deleted: the paragraphs' IDs, and
+    /// for the top-level blocks wholly inside the selection (a table, a list,
+    /// a section) the block's own ID, so a table in the middle goes with the
+    /// rest. The text of `a` and `b` themselves is dealt with by the caller.
+    /// Err when a table is in the way in a place this can't take apart (a
+    /// table inside the block that `a` or `b` is in).
+    fn middle_ids(&self, a: usize, b: usize) -> Result<Vec<String>, &'static str> {
+        const ACROSS_TABLE: &str = "a selection across a table can't be deleted yet";
+        let ids = |from: usize, to: usize, ed: &Editor| -> Vec<String> {
+            (from..to)
+                .filter_map(|f| ed.para_at(f).map(|(id, _)| id))
+                .collect()
+        };
+        if b <= a + 1 {
+            return Ok(Vec::new());
+        }
+        let (ta, tb) = (self.top_at(a), self.top_at(b));
+        let (Some(ta), Some(tb)) = (ta, tb) else {
+            return Err(ACROSS_TABLE);
+        };
+        if ta == tb {
+            if self.any_place_not(a + 1, b - 1, self.place(a)) {
+                return Err(ACROSS_TABLE);
+            }
+            return Ok(ids(a + 1, b, self));
+        }
+        // The first flat paragraph of each top-level block from `ta` on.
+        let mut start: usize = self.tops[..ta].iter().map(|t| t.paras).sum();
+        let mut out = Vec::new();
+        for (i, t) in self.tops.iter().enumerate().take(tb + 1).skip(ta) {
+            let end = start + t.paras;
+            if i == ta || i == tb {
+                // Only part of it is deleted: its own paragraphs one by one.
+                let (from, to) = (start.max(a + 1), end.min(b));
+                if from < to {
+                    if self.any_place_not(from, to - 1, None) {
+                        return Err(ACROSS_TABLE);
+                    }
+                    out.extend(ids(from, to, self));
+                }
+            } else {
+                out.push(t.id.clone());
+            }
+            start = end;
+        }
+        Ok(out)
+    }
+
+    /// Whether any paragraph from `from` to `to` (inclusive) has a
+    /// [`Editor::place`] other than `base`: the same answer as asking
+    /// `place` of each, in one walk over the blocks instead of one each.
+    fn any_place_not(&self, from: usize, to: usize, base: Option<CellAt>) -> bool {
+        if from > to {
+            return false;
+        }
+        let mut i = 0;
+        for (b, blk) in self.input.blocks.iter().enumerate() {
+            if i > to {
+                return false;
+            }
+            match blk {
+                Block::Para(_) => {
+                    if (from..=to).contains(&i) && base.is_some() {
+                        return true;
+                    }
+                    i += 1;
+                }
+                Block::Table(t) => {
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            let n = cell.paras.len();
+                            if n > 0 && i <= to && i + n > from && base != Some((b, r, c)) {
+                                return true;
+                            }
+                            i += n;
+                        }
+                    }
+                }
+            }
+        }
+        // Past the body nothing is in a table.
+        base.is_some() && to >= i && to >= from
     }
 
     /// Paste: lines become paragraphs.
@@ -2262,6 +2437,7 @@ impl Editor {
     /// Open an undo step for an edit of `kind` with the caret at `caret`,
     /// or continue the open one.
     fn begin(&mut self, kind: Kind, caret: Pos, now: f64) {
+        self.begun = None;
         if let Some(g) = &self.group
             && (g.kind != kind
                 || matches!(kind, Kind::Structure | Kind::Format)
@@ -2273,9 +2449,17 @@ impl Editor {
             Some(g) => g.last = now,
             None => {
                 self.crdt.commit();
+                self.begun = Some(Begun {
+                    undo_count: self.undo.undo_count(),
+                    redo_steps: std::mem::take(&mut self.redo_steps),
+                    redo_marks: self.redo_marks.clone(),
+                    legacy_redo: self.legacy_redo.clone(),
+                });
                 let _ = self.undo.group_start();
                 self.undo_steps.push((caret, caret));
-                self.redo_steps.clear();
+                if self.undo_steps.len() > KEPT_STEPS {
+                    self.undo_steps.remove(0);
+                }
                 let before = self.crdt.frontiers();
                 self.marks.push(Mark {
                     before,
@@ -2302,10 +2486,53 @@ impl Editor {
         }
     }
 
+    /// Refuse an edit that [`Editor::begin`] has opened: the way out of one
+    /// that finds it can't go on. If nothing was changed yet, the step it
+    /// opened is taken out again (it would leave `undo_steps` one longer than
+    /// Loro's stack, and the redo steps lost); the outcome is the plain
+    /// refusal. If something was (a deletion before an insertion that
+    /// failed), the document is brought in line like after any edit, so the
+    /// view shows what is there, and the outcome says it didn't go through.
+    fn refuse_begun(&mut self, why: &str) -> Outcome {
+        self.end_group();
+        if let Some(b) = self.begun.take() {
+            if self.undo.undo_count() == b.undo_count {
+                self.undo_steps.pop();
+                self.marks.pop();
+                self.redo_steps = b.redo_steps;
+                self.redo_marks = b.redo_marks;
+                self.legacy_redo = b.legacy_redo;
+                return self.refuse(why);
+            }
+            let hint = self.sync();
+            let caret = self.caret;
+            let mut out = self.finish(hint, true, caret);
+            out.ok = false;
+            out.error = Some(why.to_owned());
+            return out;
+        }
+        self.refuse(why)
+    }
+
     /// Re-derive paragraph `flat` from the CRDT (after an edit inside it).
     fn rederive(&mut self, flat: usize) {
         self.rederive_raw(flat);
         self.fix_dups(Some(flat));
+    }
+
+    /// [`Editor::rederive`] for each of `flats` (edits in many paragraphs):
+    /// the pictures anchored twice are looked for once, not after each.
+    fn rederive_all(&mut self, flats: impl IntoIterator<Item = usize>) {
+        let mut last = None;
+        let mut many = false;
+        for f in flats {
+            self.rederive_raw(f);
+            many |= last.is_some();
+            last = Some(f);
+        }
+        if last.is_some() {
+            self.fix_dups(if many { None } else { last });
+        }
     }
 
     /// A picture anchored more than once counts once: the first anchor in
@@ -2393,20 +2620,25 @@ impl Editor {
 
     fn rederive_raw(&mut self, flat: usize) {
         from_model::set_refs(self.refs.clone());
-        // A header's or footer's paragraph: the master pages are derived
-        // again (the paragraph is on every page that has the header).
-        if self.input.hf_at(flat).is_some() {
-            return self.refresh_hf();
-        }
-        // A note's paragraph: the paragraph citing the note is derived again
-        // (the note's paragraphs are part of its layout input).
-        if let Some((c, _, _)) = self.input.note_at(flat) {
-            return self.rederive(c);
-        }
-        // A text box's paragraph: the paragraph anchoring the box is derived
-        // again (the box's paragraphs are part of its layout input).
-        if let Some((c, _, _)) = self.input.box_at(flat) {
-            return self.rederive(c);
+        // Only a paragraph past the body can be in a header, a note or a
+        // text box (and finding that walks the document).
+        if flat >= self.input.body_len() {
+            // A header's or footer's paragraph: the master pages are derived
+            // again (the paragraph is on every page that has the header).
+            if self.input.hf_at(flat).is_some() {
+                return self.refresh_hf();
+            }
+            // A note's paragraph: the paragraph citing the note is derived
+            // again (the note's paragraphs are part of its layout input).
+            if let Some((c, _, _)) = self.input.note_at(flat) {
+                return self.rederive(c);
+            }
+            // A text box's paragraph: the paragraph anchoring the box is
+            // derived again (the box's paragraphs are part of its layout
+            // input).
+            if let Some((c, _, _)) = self.input.box_at(flat) {
+                return self.rederive(c);
+            }
         }
         let Some((pid, old)) = self.para_at(flat) else {
             return;
@@ -3088,6 +3320,7 @@ impl Editor {
     }
 
     fn finish(&mut self, hint: EditHint, structural: bool, caret: Pos) -> Outcome {
+        self.begun = None;
         // Changes inside a paragraph were followed by `rederive`: the
         // events about them are settled.
         self.crdt.take_touched();
@@ -3179,6 +3412,7 @@ impl Editor {
             dirty,
             structural,
             caret,
+            ..Outcome::default()
         }
     }
 
@@ -3276,19 +3510,65 @@ fn image_mime(name: &str, bytes: &[u8], manifest: Option<&str>) -> Option<&'stat
     }
 }
 
+/// A fast hasher for [`page_hash`] (the multiply-and-rotate of rustc's Fx
+/// hash): it only tells a page that changed from one that didn't, and runs
+/// over every character and run of every page a structural edit moved.
+#[derive(Default)]
+struct PageHasher(u64);
+
+impl PageHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(Self::K);
+    }
+}
+
+impl std::hash::Hasher for PageHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.add(u64::from(*b));
+        }
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.add(u64::from(v));
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.add(u64::from(v));
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+}
+
 /// What a page shows, independent of flat paragraph numbering.
 fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = PageHasher::default();
     let q = |v: f32| (v * 64.0).round() as i64;
     p.lines.len().hash(&mut h);
+    // The characters of the paragraph the lines are in, taken once (the
+    // lines of a paragraph follow each other).
+    let mut chars: (usize, Vec<char>) = (usize::MAX, Vec::new());
     for l in &p.lines {
         (&l.id, l.range.start, l.range.end, l.hyphen).hash(&mut h);
         if let Some(para) = paras.get(l.para) {
-            para.text
-                .chars()
-                .skip(l.range.start)
-                .take(l.range.len() + 1)
-                .for_each(|c| c.hash(&mut h));
+            if chars.0 != l.para {
+                chars = (l.para, para.text.chars().collect());
+            }
+            let from = l.range.start.min(chars.1.len());
+            let to = (l.range.end + 1).min(chars.1.len()).max(from);
+            chars.1[from..to].hash(&mut h);
         }
         (q(l.y), q(l.height), q(l.baseline)).hash(&mut h);
         for c in &l.carets {

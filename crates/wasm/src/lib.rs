@@ -34,6 +34,7 @@ use wasm_bindgen::prelude::*;
 
 mod collab;
 mod find;
+mod panics;
 
 /// The local date and time automatic date and time fields show. Set it
 /// before a document is opened and before it is printed.
@@ -96,6 +97,7 @@ fn json<T: Serialize>(v: &T) -> String {
 impl Session {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Session {
+        panics::install_panic_hook();
         Session::default()
     }
 
@@ -333,7 +335,7 @@ impl Session {
     pub fn para_text(&self, flat: usize) -> String {
         self.ed
             .as_ref()
-            .and_then(|e| e.input().all_paras().get(flat).map(|p| p.text.clone()))
+            .and_then(|e| e.input().para_at_flat(flat).map(|p| p.text.clone()))
             .unwrap_or_default()
     }
 
@@ -350,13 +352,19 @@ impl Session {
             return "[]".into();
         };
         let paras = ed.input().paras();
+        let starts = LineStarts::new(pages, index);
+        // The lines of one paragraph follow each other: its characters are
+        // collected once, not for each line.
+        let mut text: (usize, Vec<char>) = (usize::MAX, Vec::new());
         let lines: Vec<_> = page
             .lines
             .iter()
             .map(|l| {
-                let text: Vec<char> = paras[l.para].text.chars().collect();
-                let next = next_line_start(pages, index, l).unwrap_or(text.len());
-                line_json(l, &text, next)
+                if text.0 != l.para {
+                    text = (l.para, paras[l.para].text.chars().collect());
+                }
+                let next = starts.after(l).unwrap_or(text.1.len());
+                line_json(l, &text.1, next)
             })
             .collect();
         serde_json::Value::from(lines).to_string()
@@ -1749,6 +1757,15 @@ impl Session {
         self.rebased
     }
 
+    /// Check every edit's derived state against a fresh derivation, and
+    /// panic at the first that differs (debug builds only: for diagnosis).
+    #[cfg(debug_assertions)]
+    pub fn set_verify(&mut self, on: bool) {
+        if let Some(e) = self.ed.as_mut() {
+            e.set_verify(on);
+        }
+    }
+
     /// The layout hash of the current pages (determinism checks).
     pub fn hash(&self) -> String {
         format!("{:016x}", skriv_layout::layout_hash(self.pages()))
@@ -1782,20 +1799,31 @@ impl Session {
     }
 }
 
-/// Where the line after `l` (same paragraph) starts, looking on this page
-/// and the next.
-fn next_line_start(pages: &Pages, page: usize, l: &Line) -> Option<usize> {
-    pages
-        .pages
-        .iter()
-        .skip(page)
-        .take(2)
-        .flat_map(|p| p.lines.iter())
-        .filter(|m| {
-            m.para == l.para && m.range.start >= l.range.end && m.range.start > l.range.start
-        })
-        .map(|m| m.range.start)
-        .min()
+/// Where each paragraph's lines start on a page and the next one, for
+/// finding where the line after one starts.
+struct LineStarts(std::collections::HashMap<usize, Vec<usize>>);
+
+impl LineStarts {
+    fn new(pages: &Pages, page: usize) -> Self {
+        let mut by_para: std::collections::HashMap<usize, Vec<usize>> =
+            std::collections::HashMap::new();
+        for m in pages.pages.iter().skip(page).take(2).flat_map(|p| &p.lines) {
+            by_para.entry(m.para).or_default().push(m.range.start);
+        }
+        for v in by_para.values_mut() {
+            v.sort_unstable();
+        }
+        LineStarts(by_para)
+    }
+
+    /// Where the line after `l` (same paragraph) starts, looking on this page
+    /// and the next: the first start at or after the end of `l`, and past
+    /// its own.
+    fn after(&self, l: &Line) -> Option<usize> {
+        let v = self.0.get(&l.para)?;
+        let least = l.range.end.max(l.range.start + 1);
+        v.get(v.partition_point(|s| *s < least)).copied()
+    }
 }
 
 /// A line as the view reads it (see [`Session::page`]); `next` is where the
@@ -1941,6 +1969,69 @@ fn image_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_of_the_next_line_is_what_a_scan_of_two_pages_finds() {
+        let mut s = session();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fidelity/corpus/generated/danish-municipal-letter.odt"
+        );
+        s.open(std::fs::read(path).unwrap()).unwrap();
+        let pages = s.pages();
+        assert!(!pages.pages.is_empty());
+        for index in 0..pages.pages.len() {
+            let starts = LineStarts::new(pages, index);
+            for l in &pages.pages[index].lines {
+                let scan = pages
+                    .pages
+                    .iter()
+                    .skip(index)
+                    .take(2)
+                    .flat_map(|p| p.lines.iter())
+                    .filter(|m| {
+                        m.para == l.para
+                            && m.range.start >= l.range.end
+                            && m.range.start > l.range.start
+                    })
+                    .map(|m| m.range.start)
+                    .min();
+                assert_eq!(starts.after(l), scan, "page {index} line {:?}", l.range);
+            }
+        }
+    }
+
+    #[test]
+    fn unframe_reports_truncation_without_overflowing() {
+        use crate::collab::unframe;
+        let frame = |b: &[u8]| {
+            let mut v = (b.len() as u32).to_le_bytes().to_vec();
+            v.extend_from_slice(b);
+            v
+        };
+        let mut ok = frame(b"ab");
+        ok.extend(frame(b""));
+        ok.extend(frame(b"xyz"));
+        let (u, e) = unframe(&ok);
+        assert_eq!((u.len(), e), (3, None));
+        // A header cut short keeps the whole frames before it.
+        let mut cut = frame(b"ab");
+        cut.extend_from_slice(&[1, 0]);
+        let (u, e) = unframe(&cut);
+        assert_eq!(u.len(), 1);
+        assert_eq!(e.as_deref(), Some("truncated update header"));
+        // A body cut short.
+        let mut cut = frame(b"ab");
+        cut.extend_from_slice(&[5, 0, 0, 0, 1]);
+        let (u, e) = unframe(&cut);
+        assert_eq!(u.len(), 1);
+        assert_eq!(e.as_deref(), Some("truncated update"));
+        // A length near usize::MAX (on 32-bit targets: u32::MAX) never
+        // overflows the end of the range.
+        let (u, e) = unframe(&[0xff, 0xff, 0xff, 0xff, 1, 2]);
+        assert!(u.is_empty());
+        assert_eq!(e.as_deref(), Some("truncated update"));
+    }
 
     fn session() -> Session {
         let mut s = Session::new();

@@ -100,26 +100,20 @@ impl Session {
     /// framed as `sync_take` frames them (a `u32` length, little endian,
     /// then the update): they go in one at a time, and the outcome is one.
     pub fn sync_import_batch(&mut self, framed: Vec<u8>) -> String {
-        let mut updates = Vec::new();
-        let mut at = 0;
-        while at + 4 <= framed.len() {
-            let n = u32::from_le_bytes([framed[at], framed[at + 1], framed[at + 2], framed[at + 3]])
-                as usize;
-            let Some(u) = framed.get(at + 4..at + 4 + n) else {
-                break;
-            };
-            updates.push(u.to_vec());
-            at += 4 + n;
-        }
+        let (updates, framing) = unframe(&framed);
         match self.ed.as_mut() {
-            Some(e) => match e.sync_import_batch(&updates) {
-                Ok(o) => crate::json(&o),
-                Err(error) => crate::json(&Outcome {
-                    ok: false,
-                    error: Some(error),
-                    ..Outcome::default()
-                }),
-            },
+            Some(e) => {
+                let mut o = e.sync_import_batch(&updates);
+                // Damaged framing is reported even when every whole frame
+                // before it went in: the rest of the batch is lost.
+                if o.ok
+                    && let Some(why) = framing
+                {
+                    o.ok = false;
+                    o.error = Some(why);
+                }
+                crate::json(&o)
+            }
             None => crate::json(&Outcome {
                 ok: false,
                 error: Some("no document".into()),
@@ -146,4 +140,26 @@ impl Session {
             .map(|(f, o)| vec![f as u32, o as u32])
             .unwrap_or_default()
     }
+}
+
+/// Split the frames `sync_take` makes (a little-endian `u32` length, then the
+/// update) and say what is wrong with the framing, if anything: a header or
+/// body cut short. The whole frames before the damage are still returned.
+pub(crate) fn unframe(framed: &[u8]) -> (Vec<Vec<u8>>, Option<String>) {
+    let mut updates = Vec::new();
+    let mut at = 0;
+    while at < framed.len() {
+        let Some(head) = framed.get(at..).and_then(|r| r.get(..4)) else {
+            return (updates, Some("truncated update header".into()));
+        };
+        let n = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        // `usize` is 32 bits on wasm32, so a huge length must not overflow.
+        let start = at + 4;
+        let Some(u) = start.checked_add(n).and_then(|end| framed.get(start..end)) else {
+            return (updates, Some("truncated update".into()));
+        };
+        updates.push(u.to_vec());
+        at = start + n;
+    }
+    (updates, None)
 }

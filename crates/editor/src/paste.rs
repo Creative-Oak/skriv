@@ -355,7 +355,7 @@ impl Editor {
     /// A selection across two or more cells of one table gives the table
     /// (whole cells, the rectangle the selection spans).
     pub fn copy_blocks(&self, a: Pos, b: Pos) -> Vec<PasteBlock> {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         let known = known_keys();
         let last = b.0.min(self.input.all_paras().len().saturating_sub(1));
         let mut out = Vec::new();
@@ -532,7 +532,7 @@ impl Editor {
     /// paragraphs (a table's rows become one paragraph each, cells apart by a
     /// space); in a list item, paragraphs become items.
     pub fn paste_blocks(&mut self, a: Pos, b: Pos, blocks: &[PasteBlock], now: f64) -> Outcome {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (a, b) = self.span(a, b);
         if blocks.is_empty() {
             return self.refuse("nothing to paste");
         }
@@ -543,7 +543,11 @@ impl Editor {
             if self.para_at(b.0).is_none() {
                 return self.refuse(LOCKED);
             }
-            if (a.0..=b.0).any(|f| self.place(f) != self.place(a.0)) {
+            if self.place(a.0) != self.place(b.0) {
+                return self
+                    .refuse("a selection that leaves or enters a table can't be replaced yet");
+            }
+            if self.middle_ids(a.0, b.0).is_err() {
                 return self.refuse("a selection across a table can't be replaced yet");
             }
         }
@@ -579,7 +583,7 @@ impl Editor {
         }
         self.textify(&pid);
         let Some(lp) = self.crdt.para(&pid) else {
-            return self.refuse(LOCKED);
+            return self.refuse_begun(LOCKED);
         };
         let len = lp.len();
         let (tail, head_empty) = (pos < len, pos == 0);
@@ -623,7 +627,7 @@ impl Editor {
                 None => self.crdt.split_para(&pid, pos, &qid),
             };
             if !ok {
-                return self.refuse("the paragraph can't be split here");
+                return self.refuse_begun("the paragraph can't be split here");
             }
             q = Some(qid);
         }
@@ -821,9 +825,7 @@ impl Editor {
             }
             return s;
         }
-        let middle: Vec<String> = ((a.0 + 1)..b.0)
-            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
-            .collect();
+        let middle = self.middle_ids(a.0, b.0).unwrap_or_default();
         let len_a = self.crdt.para_len(pid).unwrap_or(s);
         if len_a > s {
             self.crdt.delete_text(pid, s, len_a - s);
