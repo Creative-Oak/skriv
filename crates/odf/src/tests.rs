@@ -651,3 +651,75 @@ fn masters_apply_with_no_edits_is_untouched() {
     odt.set_page_edits(vec![], vec![]);
     assert_eq!(written_styles(&mut odt), styles_xml());
 }
+
+/// A content.xml whose body is `inner`, with the usual namespaces.
+fn body_xml(inner: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content {NS}><office:body><office:text>{inner}</office:text></office:body></office:document-content>"#
+    )
+}
+
+/// Import, touch everything, regenerate and write on a 1 MiB stack (about
+/// what wasm gets, and it aborts on overflow). The deep part must come back
+/// verbatim, because past the depth limit it is an opaque slot.
+fn deep_round_trip(inner: String) {
+    let content = body_xml(&inner);
+    let ok = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let mut odt = read(build_odt(&content, &styles_xml(), &meta_xml(), &[])).unwrap();
+            touch_all(&mut odt.doc);
+            let w = odt
+                .write_with(WriteOptions {
+                    regenerate_text: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            w.content_xml.contains(&inner)
+        })
+        .unwrap()
+        .join()
+        .expect("deep nesting overflowed the stack");
+    assert!(ok, "the deep subtree was not preserved verbatim");
+}
+
+#[test]
+fn deeply_nested_lists_do_not_overflow_the_stack() {
+    let n = 5000;
+    deep_round_trip(format!(
+        "{}<text:p>x</text:p>{}",
+        "<text:list><text:list-item>".repeat(n),
+        "</text:list-item></text:list>".repeat(n)
+    ));
+}
+
+#[test]
+fn deeply_nested_sections_do_not_overflow_the_stack() {
+    let n = 5000;
+    deep_round_trip(format!(
+        "{}<text:p>x</text:p>{}",
+        "<text:section text:name=\"s\">".repeat(n),
+        "</text:section>".repeat(n)
+    ));
+}
+
+#[test]
+fn deeply_nested_spans_do_not_overflow_the_stack() {
+    let n = 5000;
+    deep_round_trip(format!(
+        "<text:p>{}x{}</text:p>",
+        "<text:span>".repeat(n),
+        "</text:span>".repeat(n)
+    ));
+}
+
+#[test]
+fn deeply_nested_tables_do_not_overflow_the_stack() {
+    let n = 5000;
+    deep_round_trip(format!(
+        "{}<table:table-row/>{}",
+        "<table:table><table:table-header-rows>".repeat(n),
+        "</table:table-header-rows></table:table>".repeat(n)
+    ));
+}

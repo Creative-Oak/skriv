@@ -159,11 +159,7 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         .ok_or_else(|| Error::NotText("no office:body/office:text".into()))?;
     let mut holes = Vec::new();
     {
-        let imp = import::Importer {
-            src: &content_text,
-            tree: &tree,
-            part: PartKind::Content,
-        };
+        let imp = import::Importer::new(&content_text, &tree, PartKind::Content);
         if let Some(auto) = tree.child(tree.root, "office:automatic-styles")
             && let Some(r) = inner(&tree, auto)
         {
@@ -191,11 +187,7 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         Some(text) => {
             let tree = xml::parse(&text)?;
             check_namespaces(&tree)?;
-            let imp = import::Importer {
-                src: &text,
-                tree: &tree,
-                part: PartKind::Styles,
-            };
+            let imp = import::Importer::new(&text, &tree, PartKind::Styles);
             let mut holes = Vec::new();
             if let Some(s) = tree.child(tree.root, "office:styles")
                 && let Some(r) = inner(&tree, s)
@@ -223,11 +215,7 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         None => None,
         Some(text) => {
             let tree = xml::parse(&text)?;
-            let imp = import::Importer {
-                src: &text,
-                tree: &tree,
-                part: PartKind::Meta,
-            };
+            let imp = import::Importer::new(&text, &tree, PartKind::Meta);
             let mut holes = Vec::new();
             if let Some(m) = tree.child(tree.root, "office:meta")
                 && let Some(r) = inner(&tree, m)
