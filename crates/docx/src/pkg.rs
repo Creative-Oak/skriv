@@ -6,6 +6,7 @@
 
 use crate::Error;
 use crate::dom;
+use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -21,7 +22,12 @@ pub const MAX_TOTAL_BYTES: usize = 384 << 20;
 /// small next to the editor's own state).
 #[derive(Clone, Debug, Default)]
 pub struct Package {
+    /// Read it freely; change it only through `put` and `remove`, which
+    /// keep the index in step.
     pub parts: Vec<(String, Vec<u8>)>,
+    /// Lower-cased part name to its position in `parts` (the first of
+    /// names that differ only in case), so lookups do not scan.
+    index: HashMap<String, usize>,
 }
 
 impl Package {
@@ -68,14 +74,30 @@ impl Package {
             }
             parts.push((name, data));
         }
-        Ok(Package { parts })
+        let mut p = Package {
+            parts,
+            index: HashMap::new(),
+        };
+        p.reindex();
+        Ok(p)
+    }
+
+    fn reindex(&mut self) {
+        self.index.clear();
+        for (i, (n, _)) in self.parts.iter().enumerate() {
+            self.index.entry(n.to_ascii_lowercase()).or_insert(i);
+        }
+    }
+
+    /// The parts in their original order: (name, bytes).
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.parts.iter().map(|(n, d)| (n.as_str(), d.as_slice()))
     }
 
     pub fn get(&self, name: &str) -> Option<&[u8]> {
-        self.parts
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
-            .map(|(_, d)| d.as_slice())
+        self.index
+            .get(&name.to_ascii_lowercase())
+            .map(|i| self.parts[*i].1.as_slice())
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -95,14 +117,19 @@ impl Package {
     }
 
     pub fn put(&mut self, name: &str, data: Vec<u8>) {
-        match self.parts.iter_mut().find(|(n, _)| n == name) {
-            Some(p) => p.1 = data,
-            None => self.parts.push((name.to_owned(), data)),
+        match self.index.get(&name.to_ascii_lowercase()) {
+            Some(i) => self.parts[*i].1 = data,
+            None => {
+                self.index
+                    .insert(name.to_ascii_lowercase(), self.parts.len());
+                self.parts.push((name.to_owned(), data));
+            }
         }
     }
 
     pub fn remove(&mut self, name: &str) {
         self.parts.retain(|(n, _)| n != name);
+        self.reindex();
     }
 
     /// Write the package. `[Content_Types].xml` goes first, as Word writes it.

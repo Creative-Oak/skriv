@@ -208,8 +208,8 @@ fn zip_with(extra: impl FnOnce(&mut zip::ZipWriter<std::io::Cursor<Vec<u8>>>)) -
     let pkg = skriv_docx::pkg::Package::open(&base).unwrap();
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
-    for (n, d) in &pkg.parts {
-        z.start_file(n.as_str(), o).unwrap();
+    for (n, d) in pkg.iter() {
+        z.start_file(n, o).unwrap();
         z.write_all(d).unwrap();
     }
     extra(&mut z);
