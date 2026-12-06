@@ -43,6 +43,8 @@ pub(crate) struct Comment {
 
 pub(crate) struct Ctx {
     pub pkg: Package,
+    /// `[Content_Types].xml`, parsed once.
+    pub content_types: Option<Node>,
     /// The part being read, and its relationships (header parts have their own).
     pub part: String,
     pub rels: Vec<Rel>,
@@ -63,6 +65,9 @@ pub(crate) struct Ctx {
     pub comments_done: BTreeSet<i64>,
     pub comment_ended: BTreeSet<i64>,
     pub note_n: [usize; 2],
+    /// The notes (endnote?, id) being expanded, to stop a note that refers
+    /// to itself.
+    pub notes_open: Vec<(bool, i64)>,
     pub notes: Vec<String>,
     pub fonts: Vec<String>,
     pub lists_used: BTreeSet<i64>,
@@ -154,7 +159,10 @@ impl Ctx {
             k += 1;
             name = format!("Pictures/{k}_{base}");
         }
-        let mime = pkg::content_type(&self.pkg, target_part)
+        let mime = self
+            .content_types
+            .as_ref()
+            .and_then(|t| pkg::content_type(t, target_part))
             .filter(|t| t.starts_with("image/"))
             .unwrap_or_else(|| pkg::image_type(base).to_owned());
         self.media.push((name.clone(), data, mime));
@@ -257,8 +265,10 @@ pub fn docx_to_odt(bytes: &[u8]) -> Result<Converted, Error> {
         }
     }
 
+    let content_types = pkg.xml("[Content_Types].xml").ok().flatten();
     let mut cx = Ctx {
         pkg,
+        content_types,
         part: main.clone(),
         rels,
         sheet,
@@ -275,6 +285,7 @@ pub fn docx_to_odt(bytes: &[u8]) -> Result<Converted, Error> {
         comments_done: BTreeSet::new(),
         comment_ended: BTreeSet::new(),
         note_n: [0, 0],
+        notes_open: Vec::new(),
         notes: Vec::new(),
         fonts: Vec::new(),
         lists_used: BTreeSet::new(),

@@ -10,6 +10,13 @@ use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+/// The most parts a package may hold. Word documents have hundreds at most.
+pub const MAX_PARTS: usize = 20_000;
+/// The most one part may inflate to (a very large picture fits).
+pub const MAX_PART_BYTES: usize = 128 << 20;
+/// The most all parts together may inflate to; bounds a zip bomb.
+pub const MAX_TOTAL_BYTES: usize = 384 << 20;
+
 /// Every part of a package in its original order, in memory (a document is
 /// small next to the editor's own state).
 #[derive(Clone, Debug, Default)]
@@ -18,17 +25,47 @@ pub struct Package {
 }
 
 impl Package {
+    /// Read every part. Hostile archives are bounded: see [`MAX_PARTS`],
+    /// [`MAX_PART_BYTES`] and [`MAX_TOTAL_BYTES`]. A part the zip reader
+    /// cannot decode (an unsupported compression method, say) or one that
+    /// inflates past the per-part limit is skipped rather than failing the
+    /// whole document, unless it is XML, which the readers need.
     pub fn open(bytes: &[u8]) -> Result<Package, Error> {
         let mut z = ZipArchive::new(Cursor::new(bytes))?;
+        if z.len() > MAX_PARTS {
+            return Err(Error::Unsupported(format!(
+                "more than {MAX_PARTS} parts in the package"
+            )));
+        }
         let mut parts = Vec::with_capacity(z.len());
+        let mut total = 0usize;
         for i in 0..z.len() {
-            let mut f = z.by_index(i)?;
+            let Ok(mut f) = z.by_index(i) else { continue };
             if f.is_dir() {
                 continue;
             }
-            let name = f.name()?.into_owned();
-            let mut data = Vec::with_capacity(f.size() as usize);
-            f.read_to_end(&mut data)?;
+            let Ok(name) = f.name().map(|n| n.into_owned()) else {
+                continue;
+            };
+            let is_xml = name.ends_with(".xml") || name.ends_with(".rels");
+            // The claimed size is not trusted: read at most one byte past
+            // the limit, which is enough to tell it was exceeded.
+            let mut data = Vec::new();
+            let read = (&mut f)
+                .take(MAX_PART_BYTES as u64 + 1)
+                .read_to_end(&mut data);
+            if read.is_err() || data.len() > MAX_PART_BYTES {
+                if is_xml {
+                    return Err(Error::Unsupported(format!(
+                        "part {name} is unreadable or too large"
+                    )));
+                }
+                continue;
+            }
+            total += data.len();
+            if total > MAX_TOTAL_BYTES {
+                return Err(Error::Unsupported("the package is too large".into()));
+            }
             parts.push((name, data));
         }
         Ok(Package { parts })
@@ -144,18 +181,17 @@ pub fn resolve(owner: &str, target: &str) -> String {
     parts.join("/")
 }
 
-/// The media type of a part from `[Content_Types].xml`: an override, else
-/// the default for its extension.
-pub fn content_type(pkg: &Package, part: &str) -> Option<String> {
-    let root = pkg.xml("[Content_Types].xml").ok()??;
+/// The media type of a part from `[Content_Types].xml` (parsed once by the
+/// caller): an override, else the default for its extension.
+pub fn content_type(types: &dom::Node, part: &str) -> Option<String> {
     let want = format!("/{part}");
-    for c in &root.children {
+    for c in &types.children {
         if c.name.ends_with("Override") && c.attr("PartName") == Some(want.as_str()) {
             return c.attr("ContentType").map(str::to_owned);
         }
     }
     let ext = part.rsplit('.').next()?.to_ascii_lowercase();
-    for c in &root.children {
+    for c in &types.children {
         if c.name.ends_with("Default")
             && c.attr("Extension")
                 .is_some_and(|e| e.eq_ignore_ascii_case(&ext))

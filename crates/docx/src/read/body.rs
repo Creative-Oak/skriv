@@ -245,6 +245,9 @@ fn instr_kind(instr: &str) -> &str {
     instr.split_whitespace().next().unwrap_or("")
 }
 
+/// How deep notes may nest inside notes.
+const MAX_NOTE_NESTING: usize = 4;
+
 impl Ctx {
     // ------------------------------------------------------------ blocks
 
@@ -1038,13 +1041,22 @@ impl Ctx {
             self.footnotes.get(&id)
         }?
         .clone();
+        // A note that (directly or through others) refers to itself would
+        // expand for ever; Word does not nest notes, so a shallow bound
+        // loses nothing real.
+        if self.notes_open.contains(&(endnote, id)) || self.notes_open.len() >= MAX_NOTE_NESTING {
+            self.note("notes: a note that refers to itself was left out");
+            return None;
+        }
         let k = usize::from(endnote);
         self.note_n[k] += 1;
         let n = self.note_n[k];
         let mut inner = St::default();
         let mut body = String::new();
+        self.notes_open.push((endnote, id));
         self.blocks(&mut inner, &node, &mut body);
         self.close_lists(&mut inner, &mut body);
+        self.notes_open.pop();
         if body.is_empty() {
             body.push_str("<text:p/>");
         }
