@@ -80,46 +80,103 @@ export async function sha256(bytes: Uint8Array): Promise<string> {
   return Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('')
 }
 
+/** Open the database, creating or completing its stores. */
+function openDb(): Promise<IDBDatabase> {
+  return new Promise<IDBDatabase>((ok, fail) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION)
+    let settled = false
+    req.onupgradeneeded = () => {
+      const db = req.result
+      // Whatever is missing is made, so a later version only has to add to this.
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'id' })
+      if (!db.objectStoreNames.contains('odt')) db.createObjectStore('odt')
+      if (!db.objectStoreNames.contains('snap')) db.createObjectStore('snap')
+    }
+    req.onsuccess = () => {
+      // Given up on while another tab held the old version: the connection is not wanted now.
+      if (settled) return req.result.close()
+      settled = true
+      ok(req.result)
+    }
+    req.onerror = () => {
+      if (settled) return
+      settled = true
+      fail(req.error ?? new Error('IndexedDB'))
+    }
+    req.onblocked = () => {
+      if (settled) return
+      settled = true
+      fail(new Error('IndexedDB: blokeret'))
+    }
+  })
+}
+
 export class Store {
-  private constructor(private readonly db: IDBDatabase) {}
+  private closed = false
+
+  private constructor(private db: IDBDatabase | null) {
+    this.watch(db)
+  }
 
   /** Open (or create) the database; null when the browser won't give one. */
   static async open(): Promise<Store | null> {
     try {
-      const req = indexedDB.open(DB_NAME, DB_VERSION)
-      req.onupgradeneeded = () => {
-        const db = req.result
-        db.createObjectStore('meta', { keyPath: 'id' })
-        db.createObjectStore('odt')
-        db.createObjectStore('snap')
-      }
-      const db = await new Promise<IDBDatabase>((ok, fail) => {
-        req.onsuccess = () => ok(req.result)
-        req.onerror = () => fail(req.error ?? new Error('IndexedDB'))
-        req.onblocked = () => fail(new Error('IndexedDB: blokeret'))
-      })
-      // Another tab upgrading the schema, or the browser clearing the site.
-      db.onversionchange = () => db.close()
-      return new Store(db)
+      return new Store(await openDb())
     } catch {
       return null
     }
   }
 
+  /**
+   * Another tab upgrading the schema, or the browser clearing the site, makes
+   * the connection close itself: the next call opens it again.
+   */
+  private watch(db: IDBDatabase | null): void {
+    if (!db) return
+    db.onversionchange = () => {
+      db.close()
+      if (this.db === db) this.db = null
+    }
+    db.onclose = () => {
+      if (this.db === db) this.db = null
+    }
+  }
+
+  /** The connection, opened again if it was let go of (and the store is still in use). */
+  private async conn(): Promise<IDBDatabase> {
+    if (this.closed) throw new Error('IndexedDB: lukket')
+    if (!this.db) {
+      const db = await openDb()
+      if (this.closed) {
+        db.close()
+        throw new Error('IndexedDB: lukket')
+      }
+      // Another call may have reopened it meanwhile: one connection is kept.
+      if (this.db) db.close()
+      else {
+        this.db = db
+        this.watch(db)
+      }
+    }
+    return this.db
+  }
+
   /** Let go of the connection (the editor was destroyed). */
   close(): void {
-    this.db.close()
+    this.closed = true
+    this.db?.close()
+    this.db = null
   }
 
   /** Every document's meta, the most recently touched first. */
   async list(): Promise<Meta[]> {
-    const tx = this.db.transaction('meta', 'readonly')
+    const tx = (await this.conn()).transaction('meta', 'readonly')
     const all = (await done(tx.objectStore('meta').getAll())) as Meta[]
     return all.sort((a, b) => touched(b) - touched(a))
   }
 
   async load(id: string): Promise<Stored | null> {
-    const tx = this.db.transaction(['meta', 'odt', 'snap'], 'readonly')
+    const tx = (await this.conn()).transaction(['meta', 'odt', 'snap'], 'readonly')
     const [meta, odt, snap] = await Promise.all([
       done(tx.objectStore('meta').get(id)) as Promise<Meta | undefined>,
       done(tx.objectStore('odt').get(id)) as Promise<Uint8Array | undefined>,
@@ -142,7 +199,7 @@ export class Store {
   }
 
   private async write(w: Write, withHandle: boolean): Promise<void> {
-    const tx = this.db.transaction(['meta', 'odt', 'snap'], 'readwrite')
+    const tx = (await this.conn()).transaction(['meta', 'odt', 'snap'], 'readwrite')
     const odt = tx.objectStore('odt')
     const snap = tx.objectStore('snap')
     const meta = { ...w.meta }
@@ -156,13 +213,13 @@ export class Store {
 
   /** Only the meta (opened, handle): the bytes stay. */
   async putMeta(meta: Meta): Promise<void> {
-    const tx = this.db.transaction('meta', 'readwrite')
+    const tx = (await this.conn()).transaction('meta', 'readwrite')
     tx.objectStore('meta').put(meta)
     await finished(tx)
   }
 
   async remove(id: string): Promise<void> {
-    const tx = this.db.transaction(['meta', 'odt', 'snap'], 'readwrite')
+    const tx = (await this.conn()).transaction(['meta', 'odt', 'snap'], 'readwrite')
     for (const s of ['meta', 'odt', 'snap']) tx.objectStore(s).delete(id)
     await finished(tx)
   }

@@ -7,7 +7,7 @@
 // take, what a format is called, and how to get a session's bytes in one.
 
 import type { Session } from '@skriv/core'
-import { docx, loadDocx } from './docx'
+import { loadDocx, odtToDocx } from './docx'
 
 export type Format = 'odt' | 'docx'
 
@@ -59,7 +59,7 @@ export function nativeFormat(session: Session, fileName: string): Format {
  */
 export function bytesIn(session: Session, f: Format): { odt: Uint8Array; out: Uint8Array } {
   const odt = session.save()
-  return { odt, out: f === 'docx' ? docx().odt_to_docx(odt, session.origin_docx()) : odt }
+  return { odt, out: f === 'docx' ? odtToDocx(odt, session.origin_docx()) : odt }
 }
 
 /** Load what writing `f` needs (the Word module): await it before `bytesIn`. */

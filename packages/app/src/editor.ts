@@ -34,6 +34,7 @@ import {
   type Pos,
   start,
 } from './core'
+import { isOurTrap } from './crash'
 import { dateDialog } from './datedialog'
 import { Editing } from './editing'
 import { Find } from './find'
@@ -243,7 +244,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     interface FileHandle {
       name: string
       getFile(): Promise<File>
-      createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>
+      createWritable(): Promise<{
+        write(data: Blob): Promise<void>
+        close(): Promise<void>
+        abort?(): Promise<void>
+      }>
       queryPermission?(o: { mode: string }): Promise<string>
       requestPermission?(o: { mode: string }): Promise<string>
     }
@@ -366,6 +371,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       await open(new Uint8Array(await f.arrayBuffer()), f.name, h)
     }
 
+    /** Whether the last `open` brought the browser copy's edits (false when its snapshot would not open). */
+    let restoredEdits = false
+    /** Opens in progress: a face that arrives meanwhile is laid out by the open itself. */
+    let opening = 0
     /**
      * Open a document: `bytes` is the ODT. A document restored from the browser
      * copy (`restored`) also brings the snapshot with the edits the file lacks.
@@ -378,21 +387,54 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       origin?: string,
     ): Promise<boolean> {
       // Whatever the previous document has pending goes to the browser copy
-      // before the session is given another.
+      // before the session is given another. It takes no edits meanwhile (the fonts
+      // may take a while to arrive), or they would be lost when it is replaced.
+      const leaving = current
+      if (leaving) leaving.readOnly = true
+      const unlock = () => {
+        if (leaving && current === leaving) leaving.readOnly = readOnly
+      }
       local.flush()
       let doc: Doc
+      restoredEdits = false
+      opening++
       try {
         doc = await Doc.open(core, bytes, restored?.snapshot ?? undefined)
+        restoredEdits = !!restored
         doc.readOnly = readOnly
       } catch (e) {
         const why = explain(e instanceof Error ? e.message : String(e))
-        showError(
-          restored
-            ? `Kunne ikke gendanne «${name}» med ændringerne: ${why} Dem ligger stadig i browseren.`
-            : `Kunne ikke åbne «${name}»: ${why}`,
-        )
-        return false
+        // A snapshot that no longer opens (an older build's, or damaged) must not keep the file
+        // from opening: the record is kept aside, and the file opens as it was saved.
+        let fallback: Doc | null = null
+        if (restored?.snapshot && !core.guard.dead) {
+          const kept = await local.setAside(restored)
+          try {
+            fallback = await Doc.open(core, bytes)
+            fallback.readOnly = readOnly
+            note(
+              kept
+                ? `Ændringerne fra browseren kunne ikke gendannes (${why}). De ligger stadig i listen over seneste dokumenter.`
+                : `Ændringerne fra browseren kunne ikke gendannes (${why}).`,
+            )
+            restored = undefined
+          } catch {
+            // The file itself does not open either: the error below.
+          }
+        }
+        if (!fallback) {
+          opening--
+          unlock()
+          showError(
+            restored
+              ? `Kunne ikke gendanne «${name}» med ændringerne: ${why} Dem ligger stadig i browseren.`
+              : `Kunne ikke åbne «${name}»: ${why}`,
+          )
+          return false
+        }
+        doc = fallback
       }
+      opening--
       const previous = current
       current = doc
       fileName = name
@@ -416,7 +458,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       caretRegion = ''
       caretFlag = ''
       ui.stFormat.textContent = formatLabel(nativeFormat(session, name))
-      showOmissions(doc.summary.omitted)
+      showOmissions(doc.summary.omitted, doc.importNotes)
       updateWords()
       buildOutline()
       setScale(scaleNow())
@@ -651,6 +693,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     let lastEdit = 0
     /** The text changed since the `%` menu last looked (see `selection` below). */
     let percentEdited = false
+    let outlineTimer = 0
     function host() {
       return {
         scope,
@@ -662,10 +705,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         flowEl,
         overlay,
         scroller: ui.scroller,
-        changed(out: Outcome, touched: Set<string>) {
+        changed(out: Outcome, touched: Set<string>, remote?: boolean) {
           lastEdit = performance.now()
           percentEdited = true
-          if (embed) edited()
+          if (embed) edited(remote)
           else setSaved(false)
           local.edited()
           for (const f of [...updateSubs]) f()
@@ -676,9 +719,18 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           find.onEdit()
           // Headings: the outline follows their text.
           const p = doc.paras[out.caret[0]]
-          if (out.structural || p?.h) {
-            doc.outline = JSON.parse(doc.s.outline())
+          if (out.structural) {
+            // `readStructure` has read the outline already.
+            clearTimeout(outlineTimer)
             buildOutline()
+          } else if (p?.h) {
+            // Typing in a heading: the outline follows when the typing pauses, not on every key.
+            clearTimeout(outlineTimer)
+            outlineTimer = setTimeout(() => {
+              if (current !== doc || destroyed) return
+              doc.outline = JSON.parse(doc.s.outline())
+              buildOutline()
+            }, 200) as unknown as number
           }
           clearTimeout(wordsTimer)
           wordsTimer = setTimeout(() => {
@@ -1421,8 +1473,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     function scheduleAutosave(ms: number): void {
       clearTimeout(autosaveTimer)
+      if (core.guard.dead) return
       autosaveTimer = setTimeout(() => {
-        if (scope.isDisposed || readOnly) return
+        if (scope.isDisposed || readOnly || core.guard.dead) return
         // Not in the middle of a composition (an IME is still choosing).
         if (editing?.composing) return scheduleAutosave(1000)
         void deliver().catch(() => undefined)
@@ -1430,7 +1483,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     }
 
     /** The document changed (here, or in the sync): unsaved, and saved by itself when typing pauses. */
-    function edited(): void {
+    function edited(remote = false): void {
+      // Someone else's edit, in a room this editor is in: they deliver it to the host (each client
+      // serialising the whole document for every edit anyone makes is the cost of the alternative).
+      // Not connected: it is ours to keep, as before.
+      if (remote && collab?.sessionId?.()) return
       editSeq++
       emitState()
       if (!readOnly) scheduleAutosave(AUTOSAVE_MS)
@@ -1443,7 +1500,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
      * "Ikke gemt"; the next edit, Ctrl+S or the retry tries again).
      */
     async function deliver(): Promise<void> {
-      if (!embed || !current || readOnly) return
+      if (!embed || !current || readOnly || core.guard.dead) return
       while (inflight) await inflight.catch(() => undefined)
       if (!dirty() || destroyed) return
       const seq = editSeq
@@ -1456,6 +1513,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         let sent = false
         try {
           await prepareFormat(fmt)
+          // Edits made while the host takes the file are not in it: `delivered` keeps them.
+          const gen = local.generation
           const { odt, out } = bytesIn(session, fmt)
           // The core took these bytes as its baseline (or not): the browser copy goes on from them
           // whether or not the host takes the file.
@@ -1467,7 +1526,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           sent = true
           await embed.save(out, fmt, info)
           savedSeq = seq
-          local.delivered(await sha256(out))
+          local.delivered(await sha256(out), gen)
         } catch (e) {
           saveError = (e instanceof Error && e.message) || 'Kunne ikke gemme'
           if (sent) local.undelivered()
@@ -1510,20 +1569,27 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
      * Edge), otherwise as a download.
      */
     async function save(): Promise<void> {
-      if (!current) return
+      if (!current || core.guard.dead) return
       if (embed) return deliver().catch(() => undefined)
       const fmt = nativeFormat(session, fileName)
       let odt: Uint8Array
       let bytes: Uint8Array
+      // The edit count and the core's baseline as they were when the bytes were made: edits made
+      // while the file is written (a permission prompt, a slow disk) are not in it.
+      let gen = 0
+      let rebased = false
       try {
         await prepareFormat(fmt)
+        gen = local.generation
         ;({ odt, out: bytes } = bytesIn(session, fmt))
+        rebased = session.rebased()
       } catch (e) {
         note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
         return
       }
       const blob = new Blob([bytes as BlobPart], { type: mimeOf(fmt) })
       if (handle) {
+        let w: { abort?: () => Promise<void> } | null = null
         try {
           // A handle restored from the browser copy needs the person's yes
           // again: asked here, when saving, and not when opening.
@@ -1534,22 +1600,26 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
               throw new Error('permission')
           }
           setSaved(false, 'Gemmer…')
-          const w = await handle.createWritable()
-          await w.write(blob)
-          await w.close()
-          setSaved(true)
+          const writable = await handle.createWritable()
+          w = writable
+          await writable.write(blob)
+          await writable.close()
+          setSaved(local.generation === gen)
           announce('Gemt')
-          local.saved(odt, handle, session.rebased())
+          local.saved(odt, handle, rebased, gen)
           tabs?.saved()
           return
         } catch {
+          // A writable left open keeps the file locked: let it go before the download.
+          await w?.abort?.().catch(() => undefined)
           // Fall through to a download.
         }
       }
       download(blob, withExtension(fileName, fmt))
-      setSaved(true, 'Gemt som download')
+      const unchanged = local.generation === gen
+      setSaved(unchanged, unchanged ? 'Gemt som download' : undefined)
       announce('Gemt som download')
-      local.saved(odt, null, session.rebased())
+      local.saved(odt, null, rebased, gen)
       tabs?.saved()
     }
 
@@ -1766,8 +1836,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       'office:annotation': 'kommentar',
     }
 
-    function omissionItems(o: Omissions): string[] {
-      const out: string[] = []
+    function omissionItems(o: Omissions, notes: string[] = []): string[] {
+      const out: string[] = [...notes]
       if (o.images) out.push(plural(o.images, 'billede', 'billeder'))
       if (o.frames) out.push(plural(o.frames, 'tekstfelt eller ramme', 'tekstfelter eller rammer'))
       if (o.comments) out.push(plural(o.comments, 'kommentar', 'kommentarer'))
@@ -1781,8 +1851,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       return out
     }
 
-    function showOmissions(o: Omissions): void {
-      const items = omissionItems(o)
+    function showOmissions(o: Omissions, notes: string[] = []): void {
+      const items = omissionItems(o, notes)
       ui.omittedPanel.hidden = true
       ui.stOmitted.setAttribute('aria-expanded', 'false')
       ui.stOmitted.hidden = items.length === 0
@@ -1972,6 +2042,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     cleanups.push(() => {
       clearTimeout(wordsTimer)
+      clearTimeout(outlineTimer)
       clearTimeout(noteTimer)
       clearTimeout(resizeTimer)
       clearTimeout(autosaveTimer)
@@ -1991,6 +2062,45 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     })
     applyReadOnly()
 
+    // A font face that arrives after the page is up changes the layout: read the document again.
+    let relayoutTimer = 0
+    core.fonts.onRelayout = () => {
+      if (opening > 0 || destroyed) return
+      clearTimeout(relayoutTimer)
+      relayoutTimer = setTimeout(() => {
+        const doc = current
+        if (!doc || !flow || destroyed || core.guard.dead) return
+        doc.refreshAll()
+        flow.build()
+      }, 100) as unknown as number
+    }
+    cleanups.push(() => clearTimeout(relayoutTimer))
+
+    // The core trapped (a Rust panic): it is dead, so no more edits, snapshots or saves go into it.
+    // What the browser copy holds is what a reload brings back.
+    core.guard.onCrash(() => {
+      if (destroyed) return
+      local.halt()
+      clearTimeout(autosaveTimer)
+      readOnly = true
+      applyReadOnly()
+      const msg = local.safe()
+        ? 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden: ændringerne fra det seneste automatiske gem gendannes fra browseren.'
+        : 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden.'
+      saveError = msg
+      emitState()
+      showError(msg)
+      announce(msg)
+    })
+    // A trap nobody caught (thrown in an event handler, say) is the core's death all the same.
+    // The standalone app owns the page; an embed only counts traps that came from skriv's own wasm.
+    const onTrap = (e: unknown) => {
+      if (standalone ? isOurTrap(e, ['']) : isOurTrap(e, ['skriv_wasm_bg', 'skriv_wasm.wasm']))
+        core.guard.trap(e)
+    }
+    scope.on(window, 'error', (ev) => onTrap(ev.error))
+    scope.on(window, 'unhandledrejection', (ev) => onTrap(ev.reason))
+
     if (embed) {
       const { file } = embed
       const stored = embed.docId ? await local.recover(file.bytes) : null
@@ -2003,7 +2113,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         origin,
       )
       if (!opened) throw new Error(ui.error.textContent || 'skriv kunne ikke åbne filen')
-      if (stored) {
+      if (stored && restoredEdits) {
         // Edits a crash or a closed tab left: they are the document now, and unsaved.
         note('Ændringer, der ikke var gemt, er gendannet.')
         edited()

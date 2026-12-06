@@ -25,12 +25,17 @@ import type {
   EditorContext,
   StartCollab,
 } from './collab-api'
+import { CoreCrashed, isTrap } from './crash'
 import { type Person, Presence } from './presence'
 import { Replica, toBase64 } from './replica'
 import { type VersionInfo, Versions } from './versions'
 
 const VERSION = 1
 const UPDATE = 2
+/** A connection that has been up this long (ms) is a good one: the next failure starts the backoff over. */
+const STABLE_MS = 10_000
+/** Catch-up requests after a batch that would not go in, before it is given up on. */
+const MAX_RESYNCS = 3
 
 /** The status bar's words. */
 export const STATE_TEXT: Record<ConnectionState, string> = {
@@ -68,6 +73,7 @@ class Collab implements CollabHandle {
   private shown: ConnectionState | null = null
   private attempts = 0
   private retry = 0
+  private stableTimer = 0
   private stopped = false
   private stopRetrying = false
   private canWrite = false
@@ -85,6 +91,8 @@ class Collab implements CollabHandle {
   private readyAt = 0
   /** The service's document grew from the same file as ours (known once its version arrives). */
   private compatible: boolean | null = null
+  private resyncs = 0
+  private resyncGaveUp = false
   private versionsPanel: Versions | null = null
   private waiting: {
     type: 'versions' | 'restore'
@@ -148,6 +156,7 @@ class Collab implements CollabHandle {
     if (this.stopped) return
     this.stopped = true
     clearTimeout(this.retry)
+    clearTimeout(this.stableTimer)
     clearTimeout(this.atTimer)
     cancelAnimationFrame(this.sendFrame)
     cancelAnimationFrame(this.incomingFrame)
@@ -191,7 +200,6 @@ class Collab implements CollabHandle {
     ws.addEventListener('open', () => {
       opened = true
       this.compatible = null
-      this.attempts = 0
       // A read-only ticket: the editor stops taking edits at once (the
       // service refuses them anyway).
       this.canWrite = !target.readOnly
@@ -203,6 +211,7 @@ class Collab implements CollabHandle {
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return
       this.ws = null
+      clearTimeout(this.stableTimer)
       if (opened) this.people.clear()
       this.presence.set([])
       for (const w of this.waiting.splice(0)) w.reject(new Error('closed'))
@@ -271,7 +280,11 @@ class Collab implements CollabHandle {
       let missing: Uint8Array
       try {
         missing = this.replica.since(body)
-      } catch {
+      } catch (e) {
+        if (isTrap(e) || e instanceof CoreCrashed) throw e
+        // Edits made offline can't be worked out for the service: say so, and retry with a new connection.
+        this.ctx.announce?.('Dine ændringer kunne ikke sendes til den delte version. Prøver igen.')
+        ws.close(1000)
         return
       }
       if (missing.length > 0) ws.send(frame(UPDATE, missing))
@@ -290,8 +303,40 @@ class Collab implements CollabHandle {
     this.incomingFrame = 0
     const batch = this.incoming.splice(0)
     if (this.stopped || batch.length === 0) return
-    this.replica.applyAll(batch)
+    let ok = false
+    try {
+      ok = this.replica.applyAll(batch)
+    } catch (e) {
+      // A trap is the core's end (the editor says so); anything else is a damaged batch.
+      if (isTrap(e) || e instanceof CoreCrashed) throw e
+    }
     this.presence.redraw()
+    if (ok && !this.replica.gap) {
+      this.resyncs = 0
+      this.resyncGaveUp = false
+    } else this.resync()
+  }
+
+  /**
+   * Part of what arrived could not be taken in (or waits for updates this copy lacks): the core
+   * and the others are out of step. The service is asked again for what this copy lacks, a few
+   * times; then it is said that the shared version can't be followed, and the person is left
+   * editing their own copy, which the browser keeps.
+   */
+  private resync(): void {
+    const ws = this.ws
+    if (!ws || ws.readyState !== WebSocket.OPEN || this.stopped) return
+    if (this.resyncs >= MAX_RESYNCS) {
+      if (!this.resyncGaveUp) {
+        this.resyncGaveUp = true
+        this.ctx.announce?.(
+          'Nogle ændringer fra de andre kunne ikke hentes. Genindlæs siden, hvis du ikke kan se deres ændringer.',
+        )
+      }
+      return
+    }
+    this.resyncs++
+    ws.send(frame(VERSION, this.replica.version()))
   }
 
   private notice(n: Notice): void {
@@ -300,6 +345,12 @@ class Collab implements CollabHandle {
       if (!n.canWrite) this.ctx.setReadOnly(true)
       this.session = n.session
       this.readyAt = performance.now()
+      // A service that accepts the socket and then drops it must not reset the backoff: it only
+      // counts as a good connection once it has held for a while.
+      clearTimeout(this.stableTimer)
+      this.stableTimer = setTimeout(() => {
+        this.attempts = 0
+      }, STABLE_MS) as unknown as number
       this.setState('connected')
       this.lastAt = ''
       this.sayWhere()
@@ -370,7 +421,10 @@ class Collab implements CollabHandle {
     this.takeIn()
     const updates = this.replica.take()
     const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN || !this.canWrite) return
+    // Nothing goes out before the service's version has been checked against ours (`compatible`):
+    // what was taken but not sent is sent by the exchange that follows.
+    if (!ws || ws.readyState !== WebSocket.OPEN || !this.canWrite || this.compatible !== true)
+      return
     for (const u of updates) ws.send(frame(UPDATE, u))
   }
 

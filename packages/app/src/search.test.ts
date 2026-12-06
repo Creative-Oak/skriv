@@ -9,7 +9,15 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: replacement syntax
 
 import { describe, expect, it } from 'vitest'
-import { compile, expand, find, repeatsRepetition, search, template } from './search'
+import {
+  compile,
+  expand,
+  find,
+  MAX_REGEX_PARA,
+  repeatsRepetition,
+  search,
+  template,
+} from './search'
 
 const q = (
   text: string,
@@ -155,6 +163,27 @@ describe('invalid and dangerous patterns', () => {
     const found = find([`${'a'.repeat(60)}!`], q('(a+)+$'))
     expect(performance.now() - t0).toBeLessThan(200)
     expect(found.error).toMatch(/gentager en gentagelse/)
+  })
+
+  it('refuses a repeated choice whose alternatives can begin alike', () => {
+    for (const p of ['(a|aa)+$', '(?:a|ab)*c', '(\\d|\\w)+', '(a|)+', '(x|.)*', '(?<n>a|A)+']) {
+      expect(repeatsRepetition(p), p).toBe(true)
+    }
+    for (const p of ['(a|b)+', '(?:foo|bar)*', '(a|b|c)?', '(ab|cd){2,3}', '(a|aa)']) {
+      expect(repeatsRepetition(p), p).toBe(false)
+    }
+    const t0 = performance.now()
+    const found = find([`${'a'.repeat(40)}b`], q('(a|aa)+$'))
+    expect(performance.now() - t0).toBeLessThan(200)
+    expect(found.error).toMatch(/gentager en gentagelse/)
+  })
+
+  it('checks the budget after every paragraph, and leaves a huge paragraph out', () => {
+    const texts = Array.from({ length: 10 }, () => 'lorem ipsum '.repeat(10))
+    expect(find(texts, q('lorem \\w+'), undefined, -1).aborted).toBe(true)
+    const huge = find(['x'.repeat(MAX_REGEX_PARA + 1), 'lorem ipsum'], q('lorem'))
+    expect(huge.aborted).toBe(true)
+    expect(huge.matches).toHaveLength(1)
   })
 
   it('stops a long search at its budget and says so', () => {

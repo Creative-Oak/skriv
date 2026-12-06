@@ -10,7 +10,13 @@
 import type { EditorContext } from './collab-api'
 import type { Outcome, Pos } from './core'
 
+/** What the core says of a batch: newer builds also count the updates taken in, and flag ones that wait for others. */
+type Imported = Outcome & { applied?: number; pending?: boolean }
+
 export class Replica {
+  /** The last batch left updates waiting for ones this copy lacks (a catch-up is due). */
+  gap = false
+
   constructor(readonly ctx: EditorContext) {
     ctx.session.sync_start()
   }
@@ -54,7 +60,9 @@ export class Replica {
   /**
    * Take in several updates that arrived together (a frame's worth): they go
    * into the core one at a time (Loro's batch import would empty the undo
-   * stack), and the view is drawn once. False when an update was damaged.
+   * stack), and the view is drawn once. False when an update was damaged: the
+   * ones before it are in the core all the same, so the view is drawn for them
+   * too, and the caller should ask the service for what is missing.
    */
   applyAll(updates: Uint8Array[]): boolean {
     const { ctx } = this
@@ -77,11 +85,15 @@ export class Replica {
       }
       json = s.sync_import_batch(framed)
     }
-    const out = JSON.parse(json) as Outcome
+    const out = JSON.parse(json) as Imported
     const t1 = performance.now()
-    if (!out.ok) return false
+    this.gap = out.pending === true
+    // Updates that went in before a damaged one changed the document: draw them (an older core
+    // reports nothing for those, and then there is nothing to draw).
+    const progressed = (out.dirty?.length ?? 0) > 0 || !!out.structural
+    if (!out.ok && !progressed) return false
     // Nothing new in it (an update seen before).
-    if (out.dirty.length === 0 && !out.structural) return true
+    if (out.ok && out.dirty.length === 0 && !out.structural) return true
     ctx.applyRemote(out)
     // What the last remote edit cost: the core (import, derive, layout), then the view.
     performance.measure('skriv:remote:core', { start: t0, end: t1 })
@@ -93,7 +105,7 @@ export class Replica {
     const anchor = where(a, sel.anchor)
     const head = where(h, sel.head)
     ctx.select(anchor, head, false)
-    return true
+    return out.ok
   }
 }
 
