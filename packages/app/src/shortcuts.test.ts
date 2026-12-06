@@ -5,7 +5,15 @@
 // How a shortcut is written: symbols on a Mac, names elsewhere. No DOM.
 
 import { describe, expect, it } from 'vitest'
-import { ariaKeys, formatKeys, keysOfShortcut, matches, parseKeys } from './shortcuts'
+import {
+  ariaKeys,
+  ariaLabel,
+  formatKeys,
+  keysOfShortcut,
+  label,
+  matches,
+  parseKeys,
+} from './shortcuts'
 
 describe('formatKeys', () => {
   it('writes symbols joined without plus on a Mac', () => {
@@ -62,15 +70,44 @@ describe('keysOfShortcut', () => {
   })
 })
 
-describe('the Danish keyboard', () => {
-  // Shift+7 types `/` there: the palette's key, taken before the numbers shortcut.
+describe('the palette and the numbered list across layouts', () => {
   const key = (init: Partial<KeyboardEvent>) =>
     ({ altKey: false, metaKey: false, ctrlKey: false, shiftKey: false, ...init }) as KeyboardEvent
-  it('reads Ctrl+Shift+7 as the palette, and the numbers shortcut only by the digit', () => {
+  it('reads Ctrl+Shift+7 as the numbers on a Danish keyboard, where Shift+7 types "/"', () => {
     const da = key({ key: '/', code: 'Digit7', ctrlKey: true, shiftKey: true })
-    expect(matches(da, 'palette')).toBe(true)
+    expect(matches(da, 'numbers')).toBe(true)
+    expect(matches(da, 'palette')).toBe(false)
+    const mac = key({ key: '/', code: 'Digit7', metaKey: true, shiftKey: true })
+    expect(matches(mac, 'numbers')).toBe(true)
+    expect(matches(mac, 'palette')).toBe(false)
+  })
+  it('reads Ctrl+Shift+7 as the numbers on a US keyboard too', () => {
     const us = key({ key: '&', code: 'Digit7', ctrlKey: true, shiftKey: true })
     expect(matches(us, 'numbers')).toBe(true)
     expect(matches(us, 'palette')).toBe(false)
+  })
+  it('reads Ctrl+/ without Shift as the palette', () => {
+    const us = key({ key: '/', code: 'Slash', ctrlKey: true })
+    expect(matches(us, 'palette')).toBe(true)
+    expect(matches(us, 'numbers')).toBe(false)
+    expect(
+      matches(key({ key: '?', code: 'Slash', ctrlKey: true, shiftKey: true }), 'palette'),
+    ).toBe(false)
+  })
+  it('reads Ctrl/Cmd+Shift+P as the palette on every layout', () => {
+    for (const init of [
+      { key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true },
+      { key: 'p', code: 'KeyP', metaKey: true, shiftKey: true },
+      // A layout where the P key types something else.
+      { key: 'ж', code: 'KeyP', ctrlKey: true, shiftKey: true },
+    ])
+      expect(matches(key(init), 'palette')).toBe(true)
+    expect(matches(key({ key: 'p', code: 'KeyP', ctrlKey: true }), 'palette')).toBe(false)
+  })
+  it('shows both keys for the palette', () => {
+    expect(label('palette')).toBe(
+      `${formatKeys({ mod: true, key: '/' })} eller ${formatKeys({ mod: true, shift: true, key: 'p' })}`,
+    )
+    expect(ariaLabel('palette')).toContain(' ')
   })
 })

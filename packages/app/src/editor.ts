@@ -1065,7 +1065,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       }
     }
 
-    // The palette (Ctrl+/, the toolbar's button and each menu's "Flere kommandoer…").
+    // The palette (Ctrl+/ or Ctrl+Shift+P, the toolbar's button and each menu's "Flere kommandoer…").
     const pal: Palette = palette({
       scope,
       registry,
@@ -1078,7 +1078,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       },
     })
     ui.paletteBtn.addEventListener('click', () => pal.open())
-    // Ctrl/Cmd+/ (on a Danish keyboard Ctrl+Shift+7): where the focus is inside the editor, or anywhere in the standalone page.
+    // Ctrl/Cmd+/ and Ctrl/Cmd+Shift+P (never Ctrl+Shift+7, the numbered list on every layout): where the focus is inside the editor, or anywhere in the standalone page.
     scope.on(
       window,
       'keydown',

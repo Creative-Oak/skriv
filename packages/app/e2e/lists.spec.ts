@@ -202,6 +202,30 @@ test.describe('list shortcuts', () => {
     expect(await app.head()).toEqual([f, 4])
   })
 
+  test('Mod+Shift+7 as a Danish keyboard sends it ("/" with Shift) makes numbers, not the palette', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const f = await run(app, 1)
+    await app.select([f, 4])
+    await page.evaluate(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: '/',
+          code: 'Digit7',
+          shiftKey: true,
+          ctrlKey: true,
+          metaKey: false,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('number')
+    await expect(page.locator('#palette-dialog')).toBeHidden()
+  })
+
   test('they are in the palette and the shortcuts dialog', async ({ app, page }) => {
     await app.open(LETTER)
     const hit = await app.paletteHit('punktliste')

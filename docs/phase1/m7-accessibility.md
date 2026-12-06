@@ -16,7 +16,7 @@ script for doing it by hand is at the end of this page.
 | Check | How |
 |---|---|
 | **axe, WCAG 2.1 A and AA** (`@axe-core/playwright` 4.10.2, tags `wcag2a wcag2aa wcag21a wcag21aa`, no rule switched off) | On the start screen, the recent-documents list, the open municipal letter, the Filer, Formatér, Tabel and style menus, the spelling-suggestions menu, the "Ikke vist" panel, the shortcuts dialog, and the letter at 200 % zoom, in the light and the dark theme (2026-12-04). **Zero violations.** Colour contrast is among the rules axe runs. |
-| **Keyboard** | F6 / Shift+F6 / Ctrl+F6 cycle the four regions (and skip the outline when it is hidden); Tab goes header, tray, outline (in the text Tab types a tab: F6 leaves it, as does Shift+Tab); the shortcuts dialog opens from Ctrl+/ and from the Filer menu, keeps Tab inside it and closes on Escape with focus back in the document; a menu gives focus back to its button on Escape; the outline links take the caret to their heading; a focus ring (2 px) shows on a focused button. |
+| **Keyboard** | F6 / Shift+F6 / Ctrl+F6 cycle the four regions (and skip the outline when it is hidden); Tab goes header, tray, outline (in the text Tab types a tab: F6 leaves it, as does Shift+Tab); the shortcuts dialog opens from the command palette (Ctrl+/ or Ctrl+Shift+P) and from the Filer menu, keeps Tab inside it and closes on Escape with focus back in the document; a menu gives focus back to its button on Escape; the outline links take the caret to their heading; a focus ring (2 px) shows on a focused button. |
 | **Announcements** | There is one polite live region (`#announce`) plus the existing error `role="alert"`; "Fed til", "Fed fra", "Overskrift 2", "Punktliste", "Fortrudt: …", "Gentaget: …", "Gemt", "Gemt i browseren", "Side N af M" and "Stavefejl" appear in it; typing a paragraph of text announces nothing beyond the autosave. |
 | **What the document exposes** | The accessibility tree (`ariaSnapshot`): headings with the document's levels, lists as lists with their numbers in the item text, tables as tables with rows and cells, images with their alt text (a picture in the text without one is `img` named "Billede uden alternativ tekst", see [m10-pictures.md](m10-pictures.md)), the paper / caret / selection / squiggles hidden; on the EditContext path the editing host is a multi-line `textbox` named "Dokumenttekst" and the DOM selection follows the caret (`mirror()`); on the textarea path the textarea named "Dokumenttekst ved markøren" holds the caret's paragraph and the document beside it is a `document` named "Dokumentets tekst". |
 | **Zoom** | At 640 × 450 (200 % of a 1280 × 900 window) the tray wraps to a second row, nothing overflows horizontally, the pill and the status row stay inside the window. |
@@ -91,8 +91,8 @@ axe cannot see:
   Ctrl+F6 forward, Shift+F6 back; open menus are closed on the way. The
   status row is a named `region` ("Statuslinje") that can take focus when it has
   no button. A skip link "Gå til dokumentet" is the first Tab stop.
-- **Shortcuts dialog** "Tastaturgenveje" (Filer menu, or Ctrl/Cmd+/;
-  Ctrl+Shift+7 on a Danish keyboard): a modal `<dialog>`, Tab kept inside,
+- **Shortcuts dialog** "Tastaturgenveje" (Filer menu, or the palette's
+  Ctrl/Cmd+/ or Ctrl/Cmd+Shift+P): a modal `<dialog>`, Tab kept inside,
   Escape closes, focus returns to the document (or to where it was).
 - **Focus** is visible everywhere: a global `:focus-visible` ring, 2 px in
   the accent colour (`#1f4f7a`, 7.4 to 8.5:1 on the light surfaces), white on

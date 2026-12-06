@@ -67,11 +67,20 @@ test.describe('the palette: opening and closing', () => {
     expect(await app.text(SIGN)).toBe(`${before}x`)
   })
 
-  test('a Danish keyboard sends "/" with Shift (Ctrl+Shift+7): it opens too', async ({
+  test('Ctrl+Shift+P opens it on every layout, and closes it again', async ({ app, page }) => {
+    await atSign(app)
+    await page.keyboard.press(`${MOD}+Shift+P`)
+    await expect(palette(page)).toBeVisible()
+    await page.keyboard.press(`${MOD}+Shift+P`)
+    await expect(palette(page)).toBeHidden()
+  })
+
+  test('a Danish keyboard sends "/" with Shift (Ctrl+Shift+7): that is the numbered list, not the palette', async ({
     app,
     page,
   }) => {
     await atSign(app)
+    const [p] = await app.head()
     await page.evaluate(() => {
       document.activeElement?.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -85,9 +94,8 @@ test.describe('the palette: opening and closing', () => {
         }),
       )
     })
-    await expect(palette(page)).toBeVisible()
-    await page.keyboard.press('Escape')
     await expect(palette(page)).toBeHidden()
+    expect(await page.evaluate((i) => window.skriv.doc.listKind(i), p)).toBe('number')
   })
 
   test('the toolbar button "Kommandoer" opens it, and Ctrl+K is left to the link', async ({

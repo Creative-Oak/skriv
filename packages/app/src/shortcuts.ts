@@ -14,23 +14,33 @@ export interface Shortcut {
   key: string
   /** Ctrl (Cmd on a Mac) is held. */
   mod: boolean
-  /** Held, or not held (the default); `any`: either (a key that is Shift+7 on some keyboards). */
-  shift?: boolean | 'any'
+  /** Held, or not held (the default). */
+  shift?: boolean
   alt?: boolean
   /** `KeyboardEvent.code` that also counts. */
   code?: string
   /** How it is read, where that is not the key in capitals ("Enter"). */
   text?: string
+  /** A second key that does the same, named by its entry here: shown after this one, matched too. */
+  also?: string
 }
 
 export const SHORTCUTS = {
   /** Indsæt › Link… */
   link: { key: 'k', mod: true },
   /**
-   * The command palette. Ctrl/Cmd+/ matched on the character, so on a Danish
-   * keyboard it is Ctrl+Shift+7 (Shift is allowed, not required).
+   * The command palette: Ctrl/Cmd+/ where "/" is typed without Shift (US, UK),
+   * and Ctrl/Cmd+Shift+P on every layout, matched on the key's place. On a
+   * Danish keyboard "/" is Shift+7, and Ctrl/Cmd+Shift+7 is the numbered list
+   * (`numbers`), so Ctrl+/ does not open the palette there; Shift is therefore
+   * not allowed on the slash key. Ctrl/Cmd+Shift+P is taken by some browsers
+   * before the page sees it (Firefox: a private window; Edge: an InPrivate
+   * window; Safari's Page Setup may take it): where it is, Ctrl+/ or the
+   * toolbar button is the way in.
    */
-  palette: { key: '/', mod: true, shift: 'any', code: 'Slash' },
+  palette: { key: '/', mod: true, shift: false, code: 'Slash', also: 'paletteP' },
+  /** The palette's second key, in every layout; only ever read through `palette`. */
+  paletteP: { key: 'p', mod: true, shift: true, code: 'KeyP' },
   save: { key: 's', mod: true },
   print: { key: 'p', mod: true },
   undo: { key: 'z', mod: true },
@@ -48,11 +58,9 @@ export const SHORTCUTS = {
   alignRight: { key: 'r', mod: true },
   justify: { key: 'j', mod: true },
   /**
-   * Matched on the key's place: Shift+8 is `*`, `(` or something else by layout.
-   * On a Danish keyboard Shift+7 is `/`, so Ctrl/Cmd+Shift+7 is the palette
-   * (taken first, in the window's capture phase) and `numbers` cannot be
-   * reached by this key there; the toolbar, the Formatér menu, `%numbers` and
-   * the palette do the same. Moving the palette would break its documented key.
+   * Matched on the key's place, with Shift: Shift+8 is `*`, `(` or something
+   * else by layout, and on a Danish keyboard Shift+7 types "/". Ctrl/Cmd+Shift+7
+   * is the numbered list on every layout (so it is not the palette's key there).
    */
   bullets: { key: '8', mod: true, shift: true, code: 'Digit8' },
   numbers: { key: '7', mod: true, shift: true, code: 'Digit7' },
@@ -70,11 +78,16 @@ export const isMac = (): boolean =>
 /** Whether `e` is the shortcut `id`. */
 export function matches(e: KeyboardEvent, id: ShortcutId): boolean {
   const s: Shortcut = SHORTCUTS[id]
+  if (s.also && matches(e, s.also as ShortcutId)) return true
   return (
     (e.ctrlKey || e.metaKey) === s.mod &&
-    (s.shift === 'any' || e.shiftKey === (s.shift ?? false)) &&
+    e.shiftKey === (s.shift ?? false) &&
     e.altKey === (s.alt ?? false) &&
-    (e.key.toLowerCase() === s.key || (s.code !== undefined && e.code === s.code))
+    // A key with a code is matched on its place only when Shift is part of it: the
+    // character moves with the layout there ("/" is Shift+7 on a Danish keyboard).
+    (s.code !== undefined && s.shift === true
+      ? e.code === s.code
+      : e.key.toLowerCase() === s.key || (s.code !== undefined && e.code === s.code))
   )
 }
 
@@ -136,10 +149,19 @@ export function keysOfShortcut(id: ShortcutId): Keys {
 }
 
 /** The shortcut as people read it: "Ctrl+K" ("⌘K" on a Mac). */
-export const label = (id: ShortcutId): string => formatKeys(keysOfShortcut(id))
+export function label(id: ShortcutId): string {
+  const also = (SHORTCUTS[id] as Shortcut).also
+  const own = formatKeys(keysOfShortcut(id))
+  return also ? `${own} eller ${label(also as ShortcutId)}` : own
+}
 
 /** The shortcut for `aria-keyshortcuts`. */
-export const ariaLabel = (id: ShortcutId): string => ariaKeys(keysOfShortcut(id))
+export function ariaLabel(id: ShortcutId): string {
+  const also = (SHORTCUTS[id] as Shortcut).also
+  const own = ariaKeys(keysOfShortcut(id))
+  // `aria-keyshortcuts` lists alternatives with a space between.
+  return also ? `${own} ${ariaLabel(also as ShortcutId)}` : own
+}
 
 /**
  * Fill every `[data-shortcut]` element (a shortcut by id) and `[data-keys]`
