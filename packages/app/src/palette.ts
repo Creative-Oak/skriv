@@ -26,6 +26,7 @@ import {
   type Registry,
 } from './commands'
 import { score } from './fuzzy'
+import { pref, setPref } from './prefs'
 import type { Scope } from './scope'
 
 export interface PaletteHost {
@@ -65,12 +66,12 @@ interface Section {
   rows: Row[]
 }
 
-const RECENT_KEY = 'skriv.recentCommands'
+const RECENT = 'recentCommands'
 const MAX_RECENT = 6
 
 function recentIds(): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]')
+    const v = JSON.parse(pref(RECENT) ?? '[]')
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
   } catch {
     return []
@@ -81,7 +82,7 @@ function recentIds(): string[] {
 export function rememberCommand(id: string): void {
   try {
     const next = [id, ...recentIds().filter((x) => x !== id)].slice(0, MAX_RECENT)
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+    setPref(RECENT, JSON.stringify(next))
   } catch {
     // Not remembered: no harm.
   }

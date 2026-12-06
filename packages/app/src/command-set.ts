@@ -19,6 +19,7 @@ import {
 } from './commands'
 import type { Align, LangChoice } from './core'
 import { choiceOf, PLACEMENTS } from './picbar'
+import { pref } from './prefs'
 import { LANGUAGE_CHOICES, ticked } from './proofing/language'
 
 const now = () => performance.now()
@@ -184,6 +185,7 @@ function stylePreview(s: { name: string; level: number | null }, body: string): 
 export function styleChoices(ctx: Ctx, all = false): Choice[] {
   const styles = ctx.doc?.styles() ?? []
   const now = ctx.ed && ctx.doc?.paraStyle(ctx.ed.head[0])
+  const hasBody = bodyStyle(ctx) !== undefined
   const body = bodyStyle(ctx) ?? 'Text_20_body'
   const used = new Set<string>()
   const out: Choice[] = []
@@ -211,10 +213,14 @@ export function styleChoices(ctx: Ctx, all = false): Choice[] {
   for (const s of styles) {
     if (used.has(s.name)) continue
     // The paragraph's own style is shown even when it is one the menu leaves out.
+    // "Standard" is the root of the styles, not a second body text: left out
+    // where the document has a Brødtekst.
     if (
       !all &&
       s.name !== now?.name &&
-      (INTERNAL_STYLE.test(s.name) || INTERNAL_DISPLAY.test(s.display))
+      (INTERNAL_STYLE.test(s.name) ||
+        INTERNAL_DISPLAY.test(s.display) ||
+        (s.name === 'Standard' && hasBody))
     )
       continue
     add(s, true)
@@ -478,6 +484,8 @@ export const COMMANDS: CommandDef[] = [
     en: 'Show or hide anchors',
     synonyms: ['ankre', 'anchors', 'billedankre'],
     group: 'view',
+    // Without anything anchored there is nothing to show: the button is hidden too.
+    enabled: (ctx) => (ctx.app.hasAnchors ? true : 'Dokumentet har ingen ankre'),
     check: { kind: 'check', on: (ctx) => ctx.app.anchorsShown },
     run: (ctx) => {
       ctx.app.toggleAnchors()
@@ -1321,7 +1329,7 @@ function dateCommand(
       const formats = ctx.doc?.dateFormats().filter((f) => f.kind === kind) ?? []
       let saved: string | null = null
       try {
-        saved = localStorage.getItem('skriv.dateFormat')
+        saved = pref('dateFormat')
       } catch {
         // No storage: the first format.
       }

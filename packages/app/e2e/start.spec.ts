@@ -186,6 +186,19 @@ test.describe('"Vis ankre"', () => {
     await expect(page.locator('#toggle-anchors')).toBeHidden()
   })
 
+  test('the palette command is off too, with its reason, and keeps no choice', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const hit = await app.paletteHit('ankre')
+    await expect(hit).toHaveAttribute('aria-disabled', 'true')
+    await expect(hit).toContainText('ingen ankre')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Escape')
+    expect(await page.evaluate(() => localStorage.getItem('skriv.anchors'))).toBeNull()
+  })
+
   test('comes with a floating picture, off, and goes with it', async ({ app, page }) => {
     await withFloat(app)
     const btn = page.locator('#toggle-anchors')
@@ -277,6 +290,7 @@ test.describe('the style menu', () => {
       'Fodnote',
       'Slutnote',
       'Overskrift',
+      'Standard',
     ])
       expect(all, hidden).not.toContain(hidden)
     // The current style is checked.

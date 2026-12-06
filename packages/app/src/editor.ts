@@ -61,6 +61,7 @@ import { type Palette, palette, rememberCommand } from './palette'
 import { paragraphDialog } from './paragraph'
 import { percentMenu } from './percent'
 import { isPictureFile, MAX_PICTURE_BYTES, PICTURE_TYPES } from './pictures'
+import { pref, setPref, usePrefs } from './prefs'
 import * as print from './print'
 import { Proofing } from './proofing'
 import { languageLabel } from './proofing/language'
@@ -132,26 +133,10 @@ function sampleName(file: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** A view choice kept in the browser (private mode and blocked storage just forget it). */
-function pref(key: string): string | null {
-  try {
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-
-function setPref(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value)
-  } catch {
-    // The choice holds for this session only.
-  }
-}
-
 export async function createEditor(opts: EditorOptions): Promise<Editor> {
   const { assets, embed } = opts
   const standalone = !!opts.standalone
+  usePrefs(!!embed)
   const scope = new Scope(opts.root, { ...(standalone ? { prefix: '' } : {}), page: standalone })
   const root = opts.root
   mountMarkup(scope, embed?.theme ?? opts.theme)
@@ -1009,6 +994,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       get anchorsShown() {
         return ui.toggleAnchors.getAttribute('aria-pressed') === 'true'
       },
+      get hasAnchors() {
+        return !ui.toggleAnchors.hidden
+      },
       get proofingOn() {
         return proofing.on
       },
@@ -1207,6 +1195,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           closeMenu(false)
           closeNav()
           pct.close()
+        },
+        closeMenuOf(btn) {
+          const id = (Object.keys(MENUS) as NavId[]).find((k) => nav[k].btn === btn)
+          if (id) closeNav(false, nav[id])
         },
         openMenuOf(btn) {
           const id = (Object.keys(MENUS) as NavId[]).find((k) => nav[k].btn === btn)
@@ -1810,7 +1802,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     // "Vis ankre": the chips of floating pictures and text boxes, on screen only.
     // Off unless the person turned it on (kept per browser); the button is there
     // only while the document has anything anchored.
-    const ANCHORS_KEY = 'skriv.anchors'
+    const ANCHORS_KEY = 'anchors'
     function setAnchors(on: boolean): void {
       ui.toggleAnchors.setAttribute('aria-pressed', `${on}`)
       if (on) delete ui.doc.dataset.anchors
@@ -1826,6 +1818,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     function showAnchorsButton(n: number): void {
       ui.toggleAnchors.hidden = n === 0
+      syncButtons()
     }
 
     // ------------------------------------------------------------- outline
@@ -1833,7 +1826,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     // "Indhold": the person's choice when they have made one (kept per browser);
     // until then it opens with a document that has at least two headings, if
     // the page leaves it room (`openOutline`).
-    const OUTLINE_KEY = 'skriv.outline'
+    const OUTLINE_KEY = 'outline'
     let outlineChoice: boolean | null =
       pref(OUTLINE_KEY) === null ? null : pref(OUTLINE_KEY) === '1'
 

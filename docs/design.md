@@ -300,7 +300,7 @@ window (`data-phone`, set in `editor.ts` at 600 px or less; the toolbar with a
 `ResizeObserver` on the row), because the editor runs in any column of Birk.
 
 - **Toolbar.** `nowrap`. Each control says in `data-ov` how long it stays; when
-  the row is too wide the highest numbers go first, into "Mere" (⋯, at the right
+  the row is too wide the lowest numbers go first, into "Mere" (⋯, at the right
   end): the mode switch (1), Vis ankre (2), the zoom group (3), Indhold (4),
   Tabel (5), Indsæt (6), Formatér (7). Filer, undo, redo and the palette button
   never go. `overflow.ts` measures from the full row each time (so what fits
@@ -316,6 +316,9 @@ window (`data-phone`, set in `editor.ts` at 600 px or less; the toolbar with a
   so their items (with a ›) open the palette in that menu's group, as each
   menu's "Flere kommandoer…" does. "Mere" is a menu as the others: arrows, Home,
   End, Escape (back to its button), Tab; opening one menu closes the others.
+  While it is open its items follow their controls (checked, disabled, name);
+  a control that moves into it takes the focus with it (to "Mere"), and an open
+  menu of that control closes.
 - **Title bar.** The title gives way (ellipsis); Gem stays on the row. At a
   phone's width Åbn… is an icon (its name stays, for a screen reader and as a
   tip) and the save state is its dot or tick, the words kept for assistive

@@ -6,6 +6,8 @@
 // small interface so a host (Birk) can keep a person's words with their
 // account; the default keeps them in this browser's localStorage.
 
+import { prefKey } from '../prefs'
+
 export interface PersonalDictionary {
   /** Every word, in the order to show them. */
   list(): Promise<string[]>
@@ -23,21 +25,19 @@ export function cleanWord(word: string): string | null {
   return w.length > 0 && w.length <= 64 && !/[\s\p{C}]/u.test(w) ? w : null
 }
 
-const KEY_WORDS = 'skriv.dictionary'
-
 function sorted(words: Iterable<string>): string[] {
   return [...words].sort((a, b) => a.localeCompare(b, 'da'))
 }
 
 /**
- * The words in this browser's `localStorage` (`skriv.dictionary`, a JSON
+ * The words in this browser's `localStorage` (`skriv.dictionary`, `skriv.embed.dictionary` when embedded; a JSON
  * list; what the first version of "Tilføj til ordbog" wrote still reads).
  * A browser that refuses storage keeps them for the session only.
  */
 export class LocalDictionary implements PersonalDictionary {
   private words: string[]
 
-  constructor(private readonly key = KEY_WORDS) {
+  constructor(private readonly key = prefKey('dictionary')) {
     this.words = this.read()
   }
 

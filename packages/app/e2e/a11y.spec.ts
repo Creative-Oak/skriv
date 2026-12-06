@@ -211,6 +211,28 @@ test.describe('keyboard', () => {
     expect(await region(page)).toBe('document')
   })
 
+  for (const width of [390, 1280])
+    test(`F6 is never trapped in the document at ${width} px`, async ({ app, page }) => {
+      await page.setViewportSize({ width, height: 800 })
+      await app.open(LETTER)
+      await app.caretAtEnd(SIGN)
+      const seen = new Set<string | null>()
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press('F6')
+        const at = await page.evaluate(() => {
+          const el = document.activeElement
+          return {
+            region: el?.closest('[data-region]')?.getAttribute('data-region') ?? null,
+            shown: !!el && el !== document.body && el.getClientRects().length > 0,
+          }
+        })
+        // Focus is somewhere on screen every time, never lost to the page.
+        expect(at.shown, `F6 ${i + 1}`).toBe(true)
+        seen.add(at.region)
+      }
+      expect([...seen]).toEqual(expect.arrayContaining(['status', 'toolbar', 'document']))
+    })
+
   test('the find bar is a labelled search landmark, F6 reaches it, and its parts have names', async ({
     app,
     page,

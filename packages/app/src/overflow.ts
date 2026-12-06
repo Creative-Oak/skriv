@@ -4,9 +4,9 @@
 
 // The toolbar is one row at any width. What does not fit goes into "Mere"
 // (⋯) at the row's right end, the least important first: each control in the
-// markup says in `data-ov` how long it stays (a higher number goes sooner:
-// the mode switch 1, "Vis ankre" 2, the zoom group 3, "Indhold" 4, Tabel 5,
-// Indsæt 6, Formatér 7; Filer, undo, redo and the palette never go). The
+// markup says in `data-ov` how long it stays (a lower number goes sooner:
+// the mode switch 1 first, then "Vis ankre" 2, the zoom group 3, "Indhold" 4,
+// Tabel 5, Indsæt 6, Formatér 7 last; Filer, undo, redo and the palette never go). The
 // editor can sit in any element of a host page, so this is measured, with a
 // ResizeObserver on the row, not tied to the window's width.
 //
@@ -40,6 +40,8 @@ export interface OverflowDeps {
   openMenuOf(button: HTMLButtonElement): void
   /** The menu is about to open: the other menus close. */
   opening(): void
+  /** A menu button is leaving the row: its menu, if open, closes. */
+  closeMenuOf(button: HTMLButtonElement): void
 }
 
 export function trayOverflow(d: OverflowDeps): Overflow {
@@ -68,18 +70,52 @@ export function trayOverflow(d: OverflowDeps): Overflow {
   }
 
   const refit = () => {
+    // A host's hidden tab: nothing to measure, and what is measured now would be wrong.
+    if (tray.getBoundingClientRect().width === 0) return
     const was = level
+    const active = scope.document.activeElement
     // From the full row each time: what fits does not depend on how it got here.
     let n = 0
     apply(0)
     while (n < MAX && !fits()) apply(++n)
+    // A menu whose button has left the row has nothing to hang from.
+    for (const p of parts) {
+      const b = p.matches('.menu-wrap') ? p.querySelector('button') : null
+      if (b && p.hasAttribute('data-overflowed') && b.getAttribute('aria-expanded') === 'true')
+        d.closeMenuOf(b)
+    }
+    const inMenu = !!active && menu.contains(active)
     if (n !== was && !menu.hidden) close(false)
+    // Focus was on a control that is no longer in the row, or in the menu that just closed:
+    // it goes to "Mere", or to the first control left when there is no "Mere".
+    if (active && (inMenu || active.closest('[data-overflowed]'))) {
+      const to = wrap.hidden
+        ? [...tray.querySelectorAll<HTMLElement>('button:not(:disabled)')].find(
+            (b) => b.getClientRects().length > 0,
+          )
+        : button
+      to?.focus()
+    }
   }
 
   // ---------------------------------------------------------- the menu
 
+  /** Out of the row for another reason than lack of room (the start screen, say). */
+  const goneAnyway = (p: HTMLElement): boolean => {
+    p.removeAttribute('data-overflowed')
+    const none = scope.window.getComputedStyle(p).display === 'none'
+    p.setAttribute('data-overflowed', '')
+    return none
+  }
+
   const sources = () =>
-    parts.filter((p) => p.hasAttribute('data-overflowed') && !p.hidden && !p.matches('.sep'))
+    parts.filter(
+      (p) => p.hasAttribute('data-overflowed') && !p.hidden && !p.matches('.sep') && !goneAnyway(p),
+    )
+
+  /** What follows the controls while the menu is open: each item's way of looking again. */
+  let syncs: (() => void)[] = []
+  let watch: MutationObserver | null = null
 
   function item(src: HTMLElement): HTMLButtonElement {
     const doc = scope.document
@@ -89,29 +125,45 @@ export function trayOverflow(d: OverflowDeps): Overflow {
     b.type = 'button'
     const pressed = real.getAttribute('aria-pressed')
     b.setAttribute('role', pressed !== null ? 'menuitemcheckbox' : 'menuitem')
-    if (pressed !== null) b.setAttribute('aria-checked', pressed)
-    const name =
-      src.dataset.ovLabel ?? real.getAttribute('aria-label') ?? (real.textContent ?? '').trim()
-    b.append(name)
+    const label = doc.createElement('span')
+    b.append(label)
+    let hint: HTMLElement | null = null
     if (menuWrap) {
       // It goes on in the palette.
       b.setAttribute('aria-haspopup', 'dialog')
-      const m = doc.createElement('span')
-      m.className = 'shortcut'
-      m.setAttribute('aria-hidden', 'true')
-      m.textContent = '›'
-      b.append(m)
+      hint = doc.createElement('span')
+      hint.textContent = '›'
     } else if (src.dataset.ovLabel) {
       // The zoom button's own text is the zoom, "47 %".
-      const m = doc.createElement('span')
-      m.className = 'shortcut'
-      m.setAttribute('aria-hidden', 'true')
-      m.textContent = (real.textContent ?? '').trim()
-      b.append(m)
+      hint = doc.createElement('span')
     }
-    if (real.disabled || real.getAttribute('aria-disabled') === 'true') {
-      b.disabled = true
+    if (hint) {
+      hint.className = 'shortcut'
+      hint.setAttribute('aria-hidden', 'true')
+      b.append(hint)
     }
+    // The name, the state and whether it can be chosen, as the control has them now.
+    const sync = () => {
+      const on = real.getAttribute('aria-pressed')
+      if (on !== null) b.setAttribute('aria-checked', on)
+      label.textContent =
+        src.dataset.ovLabel ?? real.getAttribute('aria-label') ?? (real.textContent ?? '').trim()
+      if (hint && !menuWrap) hint.textContent = (real.textContent ?? '').trim()
+      b.disabled = real.disabled || real.getAttribute('aria-disabled') === 'true'
+      // (Not the `hidden` attribute: the menu's item rule sets `display`.)
+      b.style.display = src.hidden || real.hidden ? 'none' : ''
+    }
+    sync()
+    syncs.push(sync)
+    watch?.observe(real, {
+      attributes: true,
+      attributeFilter: ['aria-pressed', 'disabled', 'aria-disabled', 'hidden', 'aria-label'],
+      childList: true,
+      characterData: true,
+      subtree: true,
+    })
+    // (A second `observe` of the same node would replace the first one's options.)
+    if (src !== real) watch?.observe(src, { attributes: true, attributeFilter: ['hidden'] })
     b.addEventListener('click', () => {
       close(false)
       if (menuWrap) d.openMenuOf(real)
@@ -125,6 +177,10 @@ export function trayOverflow(d: OverflowDeps): Overflow {
 
   function open(): void {
     d.opening()
+    syncs = []
+    watch = new MutationObserver(() => {
+      for (const s of syncs) s()
+    })
     const out: HTMLElement[] = []
     let group = ''
     for (const s of sources()) {
@@ -147,6 +203,9 @@ export function trayOverflow(d: OverflowDeps): Overflow {
   function close(refocus = false): void {
     if (menu.hidden) return
     menu.hidden = true
+    watch?.disconnect()
+    watch = null
+    syncs = []
     button.setAttribute('aria-expanded', 'false')
     if (refocus) button.focus()
   }
@@ -188,6 +247,7 @@ export function trayOverflow(d: OverflowDeps): Overflow {
     stop() {
       ro.disconnect()
       mo.disconnect()
+      watch?.disconnect()
       scope.window.cancelAnimationFrame(frame)
     },
   }

@@ -2068,7 +2068,8 @@ button:disabled {
   bottom: calc(100% + 4px);
 }
 .skriv-root[data-phone] .scroller {
-  padding-bottom: var(--sk-pill-clear, 96px);
+  /* No pill (the pill is hidden): the page has the room, not the desktop's 96 px. */
+  padding-bottom: var(--sk-pill-clear, 16px);
 }
 .skriv-root[data-phone][data-start] .scroller {
   padding-bottom: 16px;
@@ -2115,7 +2116,8 @@ button:disabled {
 
 /* Focus is always visible: Fjord, 2 px solid (the keyboard test asks for at
    least 2) with a soft halo of Birk's focus-ring colour around it. Items in a
-   menu, which clips outside its edge, take the ring inside. */
+   menu, which clips outside its edge, take the ring inside; so do the status
+   row's controls (it clips what overflows, to stay one line). */
 :focus-visible {
   outline: 2px solid var(--sk-accent);
   outline-offset: 2px;
@@ -2128,6 +2130,7 @@ button:disabled {
 }
 /* biome-ignore lint/style/noDescendingSpecificity: only the ring's placement; the menus' own rules set the hover fill. */
 [role="menu"] button:focus-visible,
+.status :focus-visible,
 .recent .recent-open:focus-visible,
 .outline a:focus-visible,
 .scroller:focus-visible {

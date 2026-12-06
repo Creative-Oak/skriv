@@ -77,21 +77,32 @@ for (const width of WIDTHS)
     }) => {
       await app.open(LETTER)
       const more = page.locator('#more-btn')
-      const hidden = await page.evaluate(
-        () =>
-          [
-            'mode',
-            'zoom-out',
-            'zoom-fit',
-            'zoom-in',
-            'toggle-outline',
-            'format-btn',
-            'table-btn',
-            'insert-btn',
-          ].filter((id) => (document.getElementById(id)?.getBoundingClientRect().width ?? 0) === 0)
-            .length,
+      // What is out of the row, by id, and the names it has in the menu.
+      const NAMES: Record<string, string> = {
+        mode: 'Skrivebeskyttet',
+        'zoom-out': 'Zoom ud',
+        'zoom-fit': 'Tilpas til bredden',
+        'zoom-in': 'Zoom ind',
+        'toggle-outline': 'Indhold',
+        'format-btn': 'Formatér',
+        'table-btn': 'Tabel',
+        'insert-btn': 'Indsæt',
+      }
+      const gone = await page.evaluate(
+        (ids) =>
+          ids.filter(
+            (id) => (document.getElementById(id)?.getBoundingClientRect().width ?? 0) === 0,
+          ),
+        Object.keys(NAMES),
       )
-      if (hidden === 0) {
+      // A narrow window has lost something; a wide one has not, and has no "Mere".
+      if (width >= 1280) {
+        expect(gone).toEqual([])
+        await expect(more).toBeHidden()
+        return
+      }
+      if (width <= 700) expect(gone.length).toBeGreaterThan(0)
+      if (gone.length === 0) {
         await expect(more).toBeHidden()
         return
       }
@@ -100,9 +111,19 @@ for (const width of WIDTHS)
       await expect(more).toHaveAttribute('aria-expanded', 'true')
       const menu = page.locator('#more-menu')
       await expect(menu).toBeVisible()
-      const items = await menu.getByRole('menuitem').count()
-      const checks = await menu.getByRole('menuitemcheckbox').count()
-      expect(items + checks).toBeGreaterThanOrEqual(hidden)
+      // Every control that left the row is in the menu under its own name, and nothing else is.
+      for (const id of gone)
+        await expect(
+          menu.getByRole(
+            id === 'toggle-outline' || id === 'mode' ? 'menuitemcheckbox' : 'menuitem',
+            {
+              name: NAMES[id] as string,
+              exact: true,
+            },
+          ),
+          id,
+        ).toHaveCount(1)
+      expect(await menu.locator('[role^=menuitem]').count()).toBe(gone.length)
       // The menu is inside the window.
       const m = await box(page, '#more-menu')
       expect(m.x).toBeGreaterThanOrEqual(0)
@@ -223,6 +244,92 @@ test.describe('the overflow menu at 390 px', () => {
     await expect(page.locator('#more-btn')).toBeVisible()
   })
 
+  test('focus on a control that moves into "Mere" goes to "Mere", not to the page', async ({
+    app,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await app.open(LETTER)
+    await page.locator('#zoom-in').focus()
+    await page.setViewportSize({ width: 390, height: 800 })
+    await expect(page.locator('#zoom-in')).toBeHidden()
+    await expect(page.locator('#more-btn')).toBeFocused()
+  })
+
+  test('an open Tabel menu closes when its button moves into "Mere"', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await app.open(LETTER)
+    await app.caretAtEnd(await app.findPara())
+    await page.locator('#table-btn').click()
+    await expect(page.locator('#table-menu')).toBeVisible()
+    await page.setViewportSize({ width: 390, height: 800 })
+    await expect(page.locator('#table-btn')).toBeHidden()
+    await expect(page.locator('#table-menu')).toBeHidden()
+    await expect(page.locator('#table-btn')).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('#more-btn')).toBeFocused()
+  })
+
+  test('"Mere" closing during a resize leaves the focus in the toolbar', async ({ app, page }) => {
+    await open(app)
+    await expect(page.locator('#more-menu button').first()).toBeFocused()
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect(page.locator('#more-menu')).toBeHidden()
+    const where = await page.evaluate(() => ({
+      body: document.activeElement === document.body,
+      inTray: !!document.activeElement?.closest('.tray'),
+    }))
+    expect(where).toEqual({ body: false, inTray: true })
+  })
+
+  test('the items follow their controls while the menu is open', async ({ app, page }) => {
+    await open(app)
+    const item = page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Indhold' })
+    await expect(item).toHaveAttribute('aria-checked', 'false')
+    await page.evaluate(() => document.getElementById('toggle-outline')?.click())
+    await expect(item).toHaveAttribute('aria-checked', 'true')
+    await page.evaluate(() => {
+      for (const id of ['zoom-in', 'toggle-outline'])
+        document.getElementById(id)?.setAttribute('disabled', '')
+    })
+    await expect(item).toBeDisabled()
+    await expect(
+      page.locator('#more-menu').getByRole('menuitem', { name: 'Zoom ind' }),
+    ).toBeDisabled()
+    await page.evaluate(() => {
+      const z = document.getElementById('zoom-fit') as HTMLElement
+      z.textContent = '55 %'
+    })
+    await expect(
+      page.locator('#more-menu').getByRole('menuitem', { name: 'Tilpas til bredden' }),
+    ).toContainText('55 %')
+  })
+
+  test('a control hidden for another reason is not in "Mere"', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.addStyleTag({ content: '#zoom-out { display: none !important }' })
+    await page.locator('#more-btn').click()
+    const menu = page.locator('#more-menu')
+    await expect(menu.getByRole('menuitem', { name: 'Zoom ind' })).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: 'Zoom ud' })).toHaveCount(0)
+  })
+
+  test('a hidden host (no width) does not undo the fit', async ({ app, page }) => {
+    await app.open(LETTER)
+    await expect(page.locator('#toggle-outline')).toBeHidden()
+    await page.evaluate(() => {
+      ;(document.querySelector('.skriv-root') as HTMLElement).style.display = 'none'
+    })
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    )
+    await expect(page.locator('#toggle-outline')).toHaveAttribute('data-overflowed', '')
+    await page.evaluate(() => {
+      ;(document.querySelector('.skriv-root') as HTMLElement).style.display = ''
+    })
+    await expect(page.locator('#more-btn')).toBeVisible()
+    await expect(page.locator('#toggle-outline')).toBeHidden()
+  })
+
   test('the start screen: Filer, the palette and nothing else, one row', async ({ app, page }) => {
     await app.start()
     await expect(page.locator('#more-btn')).toBeHidden()
@@ -289,6 +396,21 @@ test.describe('the title bar and the status row at 390 px', () => {
   })
 })
 
+test('the focus ring of a status button is not clipped by the row', async ({ app, page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await app.open(LETTER)
+  await app.caretAtEnd(await app.findPara())
+  await page.keyboard.press('F6')
+  const ring = await page.evaluate(() => {
+    const el = document.activeElement as HTMLElement
+    const s = getComputedStyle(el)
+    return { id: el.id, offset: Number.parseFloat(s.outlineOffset), style: s.outlineStyle }
+  })
+  expect(ring.id).toBe('st-proofing')
+  expect(ring.style).toBe('solid')
+  expect(ring.offset).toBeLessThan(0)
+})
+
 test.describe('the pill on a phone', () => {
   test.use({ viewport: { width: 390, height: 700 } })
 
@@ -322,6 +444,20 @@ test.describe('the pill on a phone', () => {
     })
     const last = await page.locator('#doc .pages > *').last().boundingBox()
     expect((last?.y ?? 0) + (last?.height ?? 0)).toBeLessThanOrEqual(pill.y)
+  })
+
+  test('without the pill the page gets no room for it', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.evaluate(() => {
+      ;(document.getElementById('pill') as HTMLElement).hidden = true
+    })
+    await expect
+      .poll(() =>
+        page
+          .locator('#scroller')
+          .evaluate((s) => Number.parseFloat(getComputedStyle(s).paddingBottom)),
+      )
+      .toBe(16)
   })
 
   test('the caret stays above it while typing at the end', async ({ app, page }) => {

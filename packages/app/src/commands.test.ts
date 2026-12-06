@@ -6,7 +6,7 @@
 // æøå), when a command can run, and what a `%` keyword stands for. No DOM.
 
 import { describe, expect, it } from 'vitest'
-import { MENUS } from './command-set'
+import { MENUS, styleChoices } from './command-set'
 import {
   type Actions,
   type Command,
@@ -209,6 +209,31 @@ describe('enabled', () => {
     const inTable = ctx()
     ;(inTable.doc as unknown as { inTable: () => boolean }).inTable = () => true
     expect(get('delete-row').enabled(inTable)).toBe(true)
+  })
+
+  it('shows and hides anchors only where the document has anything anchored', () => {
+    const app = (hasAnchors: boolean) => ({ app: { hasAnchors } as Actions })
+    expect(get('toggle-anchors').enabled(ctx(app(false)))).toBe('Dokumentet har ingen ankre')
+    expect(get('toggle-anchors').enabled(ctx(app(true)))).toBe(true)
+  })
+
+  it('leaves "Standard" out of the style menu where there is a Brødtekst, unless it is the current one', () => {
+    const withStandard = (current: string): Ctx => {
+      const c = ctx()
+      const doc = c.doc as unknown as Record<string, unknown>
+      doc.styles = () => [
+        { name: 'Standard', display: 'Standard', level: null },
+        { name: 'Text_20_body', display: 'Brødtekst', level: null },
+        { name: 'Quotations', display: 'Citat', level: null },
+      ]
+      doc.paraStyle = () => ({ name: current, display: current })
+      return c
+    }
+    const names = (c: Ctx, all = false) => styleChoices(c, all).map((s) => s.label)
+    expect(names(withStandard('Text_20_body'))).not.toContain('Standard')
+    expect(names(withStandard('Text_20_body'))).toContain('Citat')
+    expect(names(withStandard('Standard'))).toContain('Standard')
+    expect(names(withStandard('Text_20_body'), true)).toContain('Standard')
   })
 
   it("wants a selected picture for a picture's alternative text", () => {

@@ -77,6 +77,8 @@ export interface Actions {
   toggleProofing(): void
   readonly outlineShown: boolean
   readonly anchorsShown: boolean
+  /** The document has anything anchored (the "Vis ankre" button is there). */
+  readonly hasAnchors: boolean
   readonly proofingOn: boolean
 }
 

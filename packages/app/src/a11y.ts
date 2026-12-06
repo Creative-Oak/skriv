@@ -76,7 +76,7 @@ function target(scope: Scope, name: Region): HTMLElement | null {
     case 'document':
       return scope.queryAll('#welcome :is(button, a):not(:disabled)').find(shown) ?? q('#scroller')
     case 'status':
-      return q('#status button:not([hidden]):not(:disabled)') ?? scope.find('status')
+      return scope.queryAll('#status button:not(:disabled)').find(shown) ?? scope.find('status')
   }
 }
 
@@ -94,7 +94,8 @@ export function regions(scope: Scope, host: RegionHost): (name: Region) => void 
     const el = target(scope, name)
     if (!el) return false
     el.focus()
-    return true
+    // A control that cannot take focus (hidden by CSS, say) does not count: on to the next region.
+    return scope.document.activeElement === el
   }
   scope.on(
     scope.window,

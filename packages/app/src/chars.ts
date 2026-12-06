@@ -329,12 +329,14 @@ export function search(query: string, chars: Char[] = CHARS): Char[] {
   })
 }
 
-const KEY = 'skriv.recentChars'
+import { prefKey } from './prefs'
+
+const KEY = 'recentChars'
 const MAX_RECENT = 16
 
 export function recents(store: Storage | null = safeStorage()): Char[] {
   try {
-    const raw: unknown = JSON.parse(store?.getItem(KEY) ?? '[]')
+    const raw: unknown = JSON.parse(store?.getItem(prefKey(KEY)) ?? '[]')
     if (!Array.isArray(raw)) return []
     const out: Char[] = []
     for (const c of raw) {
@@ -357,7 +359,7 @@ export function remember(c: string, store: Storage | null = safeStorage()): void
       .filter((x) => x !== c),
   ].slice(0, MAX_RECENT)
   try {
-    store.setItem(KEY, JSON.stringify(next))
+    store.setItem(prefKey(KEY), JSON.stringify(next))
   } catch {
     // Storage full or blocked: recents are a convenience.
   }

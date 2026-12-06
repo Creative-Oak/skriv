@@ -9,6 +9,7 @@
 // <dialog>; the choice is a radio group, so the arrows move between formats.
 
 import type { Editing } from './editing'
+import { pref, setPref } from './prefs'
 import type { Scope } from './scope'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled)'
@@ -26,7 +27,7 @@ export function dateDialog(
   let opener: HTMLElement | null = null
 
   /** The last format chosen, kept for the next time the dialog opens. */
-  const KEY = 'skriv.dateFormat'
+  const KEY = 'dateFormat'
 
   form.addEventListener('submit', (e) => {
     e.preventDefault()
@@ -35,7 +36,7 @@ export function dateDialog(
     dlg.close()
     if (!ed || !chosen) return
     try {
-      localStorage.setItem(KEY, chosen.value)
+      setPref(KEY, chosen.value)
     } catch {
       // Not remembered: no harm.
     }
@@ -80,7 +81,7 @@ export function dateDialog(
       const formats = ed.doc.dateFormats()
       let saved: string | null = null
       try {
-        saved = localStorage.getItem(KEY)
+        saved = pref(KEY)
       } catch {
         // No storage: the first format.
       }

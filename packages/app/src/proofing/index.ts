@@ -14,6 +14,7 @@
 import type { Doc, Pos } from '../core'
 import type { Editing } from '../editing'
 import { GAP, PX, pageTop } from '../geometry'
+import { pref, setPref } from '../prefs'
 import type { Scope } from '../scope'
 import './proofing.css'
 import { type Checked, type Item, ProofingWorker, type WorkerSource } from './client'
@@ -25,7 +26,7 @@ import type { GrammarIssue } from './protocol'
 export type { PersonalDictionary } from './personal'
 export { LocalDictionary } from './personal'
 
-const KEY_ENABLED = 'skriv.proofing'
+const KEY_ENABLED = 'proofing'
 /** After an edit, the word at the caret is left alone this long (ms). */
 const TYPING_MS = 1200
 const DEBOUNCE_MS = 300
@@ -131,7 +132,7 @@ export class Proofing {
 
   constructor(private readonly h: ProofingHost) {
     this.worker = new ProofingWorker(h.source)
-    this.pref = store(() => localStorage.getItem(KEY_ENABLED) !== 'off', true)
+    this.pref = store(() => pref(KEY_ENABLED) !== 'off', true)
     this.store = h.dictionary ?? new LocalDictionary()
     this.dialog = new DictionaryDialog(h.scope, {
       list: () => this.words,
@@ -185,7 +186,7 @@ export class Proofing {
   setEnabled(on: boolean): void {
     if (this.h.disabled) return
     this.pref = on
-    store(() => localStorage.setItem(KEY_ENABLED, on ? 'on' : 'off'), undefined)
+    store(() => setPref(KEY_ENABLED, on ? 'on' : 'off'), undefined)
     this.menu.close(false)
     if (on) this.begin()
     else {
