@@ -33,6 +33,45 @@ const SIDES: [(&str, &str); 4] = [
     ("w:right", "w:end"),
 ];
 
+/// The most grid columns a table gets (Word's own limit is 63). Spans,
+/// `gridBefore` and the grid itself are clamped to it, so a hostile count
+/// cannot ask for gigabytes of cells.
+const MAX_GRID_COLS: usize = 1024;
+/// The widest a grid column may be (about 17 m); keeps sums of widths from
+/// overflowing.
+const MAX_COL_TWIPS: i64 = 1 << 24;
+
+/// The empty grid columns before a row's first cell, clamped.
+fn grid_before(row_pr: Option<&Node>) -> usize {
+    row_pr
+        .and_then(|p| p.child("w:gridBefore"))
+        .and_then(|g| g.int("w:val"))
+        .unwrap_or(0)
+        .clamp(0, MAX_GRID_COLS as i64) as usize
+}
+
+/// The rows of a table or of a content control inside it: Word wraps rows
+/// in `w:sdt` (a repeating section), `w:ins`, `w:moveTo` and `w:customXml`.
+fn rows_of(parent: &Node) -> Vec<&Node> {
+    fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+        for c in &n.children {
+            match c.name.as_str() {
+                "w:tr" => out.push(c),
+                "w:sdt" => {
+                    if let Some(sc) = c.child("w:sdtContent") {
+                        walk(sc, out);
+                    }
+                }
+                "w:ins" | "w:moveTo" | "w:customXml" | "w:smartTag" => walk(c, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(parent, &mut out);
+    out
+}
+
 fn side(n: &Node, i: usize) -> Option<&Node> {
     n.child(SIDES[i].0).or_else(|| n.child(SIDES[i].1))
 }
@@ -155,20 +194,17 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
         .child("w:tblGrid")
         .map(|g| {
             g.children_named("w:gridCol")
-                .map(|c| c.int("w:w").unwrap_or(0))
+                .take(MAX_GRID_COLS)
+                .map(|c| c.int("w:w").unwrap_or(0).clamp(0, MAX_COL_TWIPS))
                 .collect()
         })
         .unwrap_or_default();
-    let rows: Vec<&Node> = tbl.children_named("w:tr").collect();
+    let rows: Vec<&Node> = rows_of(tbl);
 
     // Cells with their grid positions.
     let mut matrix: Vec<Vec<Cell>> = Vec::new();
     for r in &rows {
-        let mut col = r
-            .child("w:trPr")
-            .and_then(|p| p.child("w:gridBefore"))
-            .and_then(|g| g.int("w:val"))
-            .unwrap_or(0) as usize;
+        let mut col = grid_before(r.child("w:trPr"));
         let mut cells = Vec::new();
         let mut tcs: Vec<&Node> = Vec::new();
         for c in &r.children {
@@ -188,7 +224,10 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                 .and_then(|p| p.child("w:gridSpan"))
                 .and_then(|g| g.int("w:val"))
                 .unwrap_or(1)
-                .max(1) as usize;
+                .clamp(1, MAX_GRID_COLS as i64) as usize;
+            // Cells past the last column pile up on it rather than widening
+            // the table without limit.
+            let span = span.min(MAX_GRID_COLS.saturating_sub(col)).max(1);
             let vmerge = pr
                 .and_then(|p| p.child("w:vMerge"))
                 .map(|v| v.val() == Some("restart"));
@@ -199,17 +238,20 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
                 vmerge,
                 rowspan: 1,
             });
-            col += span;
+            col = (col + span).min(MAX_GRID_COLS);
         }
         matrix.push(cells);
     }
-    let ncols = grid.len().max(
-        matrix
-            .iter()
-            .map(|r| r.last().map_or(0, |c| c.col + c.span))
-            .max()
-            .unwrap_or(0),
-    );
+    let ncols = grid
+        .len()
+        .max(
+            matrix
+                .iter()
+                .map(|r| r.last().map_or(0, |c| c.col + c.span))
+                .max()
+                .unwrap_or(0),
+        )
+        .min(MAX_GRID_COLS);
     if grid.len() < ncols {
         // A grid that is short: spread what is missing over the rest.
         let known: i64 = grid.iter().sum();
@@ -365,15 +407,12 @@ pub(super) fn table(cx: &mut Ctx, st: &mut St, tbl: &Node, out: &mut String) {
             Some(s) => o.start("table:table-row", &[("table:style-name", s)]),
             None => o.start("table:table-row", &[]),
         }
-        let before = pr
-            .and_then(|p| p.child("w:gridBefore"))
-            .and_then(|g| g.int("w:val"))
-            .unwrap_or(0);
+        let before = grid_before(pr);
         for _ in 0..before {
             o.raw("<table:table-cell office:value-type=\"string\"><text:p/></table:table-cell>");
         }
         let cells = &matrix[ri];
-        let mut cursor = before as usize;
+        let mut cursor = before;
         for cell in cells {
             while cursor < cell.col {
                 o.raw(

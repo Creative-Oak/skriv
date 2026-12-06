@@ -9,8 +9,9 @@
 use crate::dom::{self, Node};
 use crate::names;
 use crate::props::{ParaProps, RunProps};
+use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Paragraph,
     Character,
@@ -23,7 +24,6 @@ pub struct StyleDef {
     pub id: String,
     pub name: String,
     pub kind: Kind,
-    pub default: bool,
     pub based_on: Option<String>,
     pub next: Option<String>,
     pub ppr: ParaProps,
@@ -47,6 +47,10 @@ pub struct StyleSheet {
     pub def_ppr: ParaProps,
     pub def_rpr: RunProps,
     pub styles: Vec<StyleDef>,
+    /// Style id to position in `styles` (the first of a repeated id), and
+    /// the first default style of each kind; built by `parse`.
+    by_id: HashMap<String, usize>,
+    defaults: HashMap<Kind, usize>,
 }
 
 impl StyleSheet {
@@ -86,11 +90,15 @@ impl StyleSheet {
                     ))
                 })
                 .collect();
+            let at = s.styles.len();
+            s.by_id.entry(id.to_owned()).or_insert(at);
+            if matches!(st.attr("w:default"), Some("1" | "true" | "on")) {
+                s.defaults.entry(kind).or_insert(at);
+            }
             s.styles.push(StyleDef {
                 id: id.to_owned(),
                 name: st.child_val("w:name").unwrap_or(id).to_owned(),
                 kind,
-                default: matches!(st.attr("w:default"), Some("1" | "true" | "on")),
                 based_on: st.child_val("w:basedOn").map(str::to_owned),
                 next: st.child_val("w:next").map(str::to_owned),
                 ppr: st
@@ -110,11 +118,11 @@ impl StyleSheet {
     }
 
     pub fn get(&self, id: &str) -> Option<&StyleDef> {
-        self.styles.iter().find(|s| s.id == id)
+        self.by_id.get(id).map(|i| &self.styles[*i])
     }
 
     pub fn default_of(&self, kind: Kind) -> Option<&StyleDef> {
-        self.styles.iter().find(|s| s.kind == kind && s.default)
+        self.defaults.get(&kind).map(|i| &self.styles[*i])
     }
 
     /// The style and its ancestors, nearest first.
