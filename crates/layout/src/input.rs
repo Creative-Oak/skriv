@@ -5,6 +5,7 @@
 //! What a paginator lays out: the model with styles resolved, flattened
 //! to paragraphs and simple tables. Lengths are in points.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -354,7 +355,7 @@ pub struct ParaMap {
     pub list_indent: f32,
     /// What the paragraph's content leaves out (a comment, a frame we
     /// can't draw), so an edit inside it can keep the document's count.
-    pub omitted: crate::from_model::Omissions,
+    pub omitted: Omissions,
 }
 
 /// A stretch of a paragraph: `text` characters of layout text that are
@@ -1625,5 +1626,84 @@ pub fn number_text(n: usize, format: &str) -> String {
             if format == "I" { s.to_uppercase() } else { s }
         }
         _ => n.to_string(),
+    }
+}
+
+/// What the layout input leaves out of a document. A view shows this, so
+/// nobody mistakes a gap in our layout for a gap in their file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Omissions {
+    /// Frames holding an image we can't draw (linked, or no size).
+    pub images: usize,
+    /// Frames holding text, and other frames.
+    pub frames: usize,
+    pub comments: usize,
+    /// The document records tracked changes (deleted text is not shown).
+    pub tracked_changes: bool,
+    /// Footnotes and endnotes the model could not read (kept verbatim): the
+    /// text is shown as one plain paragraph.
+    pub footnotes: usize,
+    /// Sections or pages set in more than one column (laid out as one).
+    pub columns: usize,
+    /// Everything else not laid out, by ODF element name.
+    pub other: BTreeMap<String, usize>,
+}
+
+impl Omissions {
+    pub fn is_empty(&self) -> bool {
+        *self == Omissions::default()
+    }
+
+    /// What `self` leaves out beyond `before` (an earlier state of the same
+    /// count).
+    pub fn minus(&self, before: &Omissions) -> Omissions {
+        let mut other = BTreeMap::new();
+        for (k, v) in &self.other {
+            let n = v - before.other.get(k).copied().unwrap_or(0);
+            if n > 0 {
+                other.insert(k.clone(), n);
+            }
+        }
+        Omissions {
+            images: self.images - before.images,
+            frames: self.frames - before.frames,
+            comments: self.comments - before.comments,
+            tracked_changes: self.tracked_changes && !before.tracked_changes,
+            footnotes: self.footnotes - before.footnotes,
+            columns: self.columns - before.columns,
+            other,
+        }
+    }
+
+    /// Stop counting `other`'s omissions (counted before with
+    /// [`add`](Self::add)). `tracked_changes` is a flag, not a count, and
+    /// stays.
+    pub fn sub(&mut self, other: &Omissions) {
+        self.images = self.images.saturating_sub(other.images);
+        self.frames = self.frames.saturating_sub(other.frames);
+        self.comments = self.comments.saturating_sub(other.comments);
+        self.footnotes = self.footnotes.saturating_sub(other.footnotes);
+        self.columns = self.columns.saturating_sub(other.columns);
+        for (k, v) in &other.other {
+            if let Some(n) = self.other.get_mut(k) {
+                *n = n.saturating_sub(*v);
+                if *n == 0 {
+                    self.other.remove(k);
+                }
+            }
+        }
+    }
+
+    /// Count `other`'s omissions too.
+    pub fn add(&mut self, other: &Omissions) {
+        self.images += other.images;
+        self.frames += other.frames;
+        self.comments += other.comments;
+        self.tracked_changes |= other.tracked_changes;
+        self.footnotes += other.footnotes;
+        self.columns += other.columns;
+        for (k, v) in &other.other {
+            *self.other.entry(k.clone()).or_default() += v;
+        }
     }
 }
