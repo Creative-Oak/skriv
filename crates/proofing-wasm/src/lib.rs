@@ -18,10 +18,8 @@ use skriv_proofing::spell::{self, Dictionary, Speller};
 use skriv_proofing::{Lang, grammar, text};
 use wasm_bindgen::prelude::*;
 
-/// Words longer than this get no n-gram suggestions: the suggester's slow
-/// cases are long compounds (Spike 6: up to 4 s per word in wasm).
-const NGRAM_MAX_CHARS: usize = 18;
-/// Words longer than this get no suggestions at all.
+/// Words longer than this get no suggestions at all. (How long a word the
+/// suggester searches whole is `skriv_proofing::spell::suggest_bounded`'s.)
 const SUGGEST_MAX_CHARS: usize = 40;
 
 /// The Danish and English dictionaries and what to do with them.
@@ -87,8 +85,9 @@ impl Proofer {
     }
 
     /// Up to `n` suggestions for a misspelled word: Danish first, then
-    /// English. Each language is asked once; long words skip the slow
-    /// n-gram search, very long ones are not asked at all.
+    /// English. Each language is asked once, in bounded time (a long Danish
+    /// compound is searched in parts); very long words are not asked at all,
+    /// and a word the dictionaries accept has nothing to suggest.
     pub fn suggest(&self, word: &str, n: u32) -> Vec<String> {
         self.suggest_in(word, n, 0)
     }
@@ -104,15 +103,16 @@ impl Proofer {
         if n == 0 || len == 0 || len > SUGGEST_MAX_CHARS {
             return Vec::new();
         }
+        let langs = Mode::from_code(mode).langs();
+        if langs.iter().any(|&l| s.check_word(word, false, l)) {
+            return Vec::new();
+        }
         let ask = |lang: Lang| {
-            let mut out = Vec::new();
-            if Mode::from_code(mode).langs().contains(&lang) {
-                s.dict(lang)
-                    .suggester()
-                    .with_ngram_suggestions(len <= NGRAM_MAX_CHARS)
-                    .suggest(word, &mut out);
+            if langs.contains(&lang) {
+                s.suggest(word, lang)
+            } else {
+                Vec::new()
             }
-            out
         };
         // Nearest first across both, Danish first on a tie.
         spell::rank(word, &[ask(Lang::Da), ask(Lang::En)], n)
@@ -327,6 +327,11 @@ mod tests {
         assert_eq!(s.first().map(String::as_str), Some("kommune"));
         assert!(p.suggest("komune", 0).is_empty());
         assert!(p.suggest(&"x".repeat(41), 5).is_empty());
+        // A word the dictionaries accept has nothing to suggest, in the
+        // language that accepts it or by the marks that allow it.
+        assert!(p.suggest("kommunen", 5).is_empty());
+        assert!(p.suggest("house", 5).is_empty());
+        assert!(p.suggest_in("house", 5, 2).is_empty());
     }
 
     /// The real dictionaries, when fetched (`crates/proofing/fetch-dicts.sh`).
