@@ -90,12 +90,12 @@ test.describe('the palette: opening and closing', () => {
     await expect(palette(page)).toBeHidden()
   })
 
-  test('the toolbar button "Kommandoer (Ctrl+/)" opens it, and Ctrl+K is left to the link', async ({
+  test('the toolbar button "Kommandoer" opens it, and Ctrl+K is left to the link', async ({
     app,
     page,
   }) => {
     await atSign(app)
-    await page.getByRole('button', { name: 'Kommandoer (Ctrl+/)' }).click()
+    await page.getByRole('button', { name: 'Kommandoer', exact: true }).click()
     await expect(palette(page)).toBeVisible()
     await page.keyboard.press('Escape')
     await app.select([SIGN, 0], [SIGN, 3])
@@ -331,14 +331,48 @@ test.describe('"Flere kommandoer…" at the foot of each menu', () => {
     await page.locator('#file-btn').click()
     const more = page.locator('#file-menu').getByRole('menuitem', { name: MORE })
     await expect(more).toHaveAttribute('aria-keyshortcuts', /\//)
-    await expect(more).toContainText('Ctrl+/')
+    await expect(more).toContainText(/(Ctrl\+|⌘)\//)
+  })
+
+  test('Formatér has lists, and font, size, colour and background that go on in the palette', async ({
+    app,
+    page,
+  }) => {
+    await atSign(app)
+    await page.locator('#format-btn').click()
+    const m = page.locator('#format-menu')
+    const item = (name: string) => m.locator('button', { hasText: name })
+    for (const name of [
+      'Punktliste',
+      'Nummereret liste',
+      'Forøg indrykning',
+      'Formindsk indrykning',
+      'Skrifttype',
+      'Skriftstørrelse',
+      'Farve',
+      'Baggrund',
+    ])
+      await expect(item(name)).toBeVisible()
+    await expect(m.getByRole('group', { name: 'Lister' })).toBeVisible()
+    // The list item acts on the paragraph.
+    await item('Punktliste').click()
+    await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), SIGN)).toBe('bullet')
+    // A command that asks for a value opens the palette at its values.
+    await page.locator('#format-btn').click()
+    await item('Skriftstørrelse').click()
+    await expect(palette(page)).toBeVisible()
+    await expect(page.locator('#palette-prompt')).toBeVisible()
+    await page.keyboard.type('18')
+    await page.keyboard.press('Enter')
+    await expect(palette(page)).toBeHidden()
+    expect(await inDocument(page)).toBe(true)
   })
 
   test('the menus are short: the moved commands are not in them', async ({ app, page }) => {
     await atSign(app)
     for (const [button, gone] of [
       ['#file-btn', ['Gem som ODT', 'Gem som PDF…']],
-      ['#format-btn', ['Skrifttype', 'Skriftstørrelse', 'Farve', 'Baggrund', 'Sprog']],
+      ['#format-btn', ['Sprog', 'Linjeafstand']],
       ['#insert-btn', ['Slutnote', 'Billedstørrelse…', 'Alternativ tekst…']],
     ] as const) {
       await page.locator(button).click()
@@ -430,6 +464,89 @@ test.describe('inline % commands', () => {
     await page.keyboard.type('dato')
     await expect(menu(page)).toBeHidden()
     expect(await app.text(SIGN)).toBe(`${before}%dato`)
+  })
+
+  test('a bare % opens the menu of the common commands, with the hints under it', async ({
+    app,
+    page,
+  }) => {
+    const before = await atSign(app)
+    await page.keyboard.type('%')
+    await expect(menu(page)).toBeVisible()
+    expect(await rows(page).count()).toBeGreaterThan(10)
+    await expect(rows(page).first()).toContainText('Overskrift 1')
+    await expect(rows(page).first()).toHaveAttribute('aria-selected', 'true')
+    await expect(menu(page).locator('.pct-foot')).toContainText(
+      'Skriv for at filtrere · Enter indsætter · Mellemrum eller Esc lukker · %% skriver %',
+    )
+    await expect(page.locator('#announce')).toContainText(/kommandoer: Overskrift 1/)
+    // The list scrolls; the hints stay.
+    const list = await menu(page)
+      .locator('.pct-list')
+      .evaluate((e) => e.scrollHeight > e.clientHeight)
+    expect(list).toBe(true)
+    // Filtering keeps the hints.
+    await page.keyboard.type('da')
+    await expect(rows(page)).toHaveCount(1)
+    await expect(menu(page).locator('.pct-foot')).toBeVisible()
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Backspace')
+    await expect(menu(page)).toBeVisible()
+    // A space closes it and leaves the text.
+    await page.keyboard.type(' ')
+    await expect(menu(page)).toBeHidden()
+    expect(await app.text(SIGN)).toBe(`${before}% `)
+  })
+
+  test('a digit or punctuation right after a bare % closes it', async ({ app, page }) => {
+    const before = await atSign(app)
+    await page.keyboard.type('%')
+    await expect(menu(page)).toBeVisible()
+    await page.keyboard.type('5')
+    await expect(menu(page)).toBeHidden()
+    await page.keyboard.type(' a %')
+    await expect(menu(page)).toBeVisible()
+    await page.keyboard.type('.')
+    await expect(menu(page)).toBeHidden()
+    expect(await app.text(SIGN)).toBe(`${before}%5 a %.`)
+  })
+
+  test('"25 %" and "50%" never open it', async ({ app, page }) => {
+    const before = await atSign(app)
+    await page.keyboard.type('25 %')
+    await expect(menu(page)).toBeHidden()
+    await page.keyboard.type(' og 50%')
+    await expect(menu(page)).toBeHidden()
+    expect(await app.text(SIGN)).toBe(`${before}25 % og 50%`)
+  })
+
+  test('%f lists what starts with f, not what has an f somewhere', async ({ app, page }) => {
+    await atSign(app)
+    await page.keyboard.type('%f')
+    await expect(menu(page)).toBeVisible()
+    const keys = await menu(page).locator('.pct-key').allTextContents()
+    expect(keys.slice(0, 2).sort()).toEqual(['%fig', '%fodnote'])
+    expect(keys).not.toContain('%ref')
+    expect(keys).not.toContain('%sideskift')
+    await page.keyboard.press('Escape')
+  })
+
+  test('an empty paragraph says what % does, until something is typed', async ({ app, page }) => {
+    await atSign(app)
+    await page.keyboard.press('Enter')
+    const hint = page.locator('#doc .caret-hint')
+    await expect(hint).toBeVisible()
+    await expect(hint).toHaveText('Skriv % for kommandoer')
+    // It is not read out, and not in the way of the pointer.
+    await expect(page.locator('#doc .overlay')).toHaveAttribute('aria-hidden', 'true')
+    await page.keyboard.type('x')
+    await expect(hint).toBeHidden()
+    await page.keyboard.press('Backspace')
+    await expect(hint).toBeVisible()
+    // Not in a heading.
+    await page.keyboard.type('%h1')
+    await page.keyboard.press('Enter')
+    await expect(hint).toBeHidden()
   })
 
   test('Escape closes it and leaves the text as typed', async ({ app, page }) => {
@@ -548,9 +665,22 @@ for (const scheme of ['light', 'dark'] as const)
 
     test('the % menu', async ({ app, page }) => {
       await atSign(app)
-      await page.keyboard.type('%h')
+      await page.keyboard.type('%')
+      await expect(menu(page)).toBeVisible()
+      await axe(page, 'the bare % menu')
+      await page.keyboard.type('h')
       await expect(menu(page)).toBeVisible()
       await axe(page, 'the % menu')
       await page.keyboard.press('Escape')
+    })
+
+    test('the hint in an empty paragraph and a tooltip', async ({ app, page }) => {
+      await atSign(app)
+      await page.keyboard.press('Enter')
+      await expect(page.locator('#doc .caret-hint')).toBeVisible()
+      await axe(page, 'the hint')
+      await page.locator('#palette-btn').hover()
+      await expect(page.locator('.tip')).toBeVisible()
+      await axe(page, 'a tooltip')
     })
   })

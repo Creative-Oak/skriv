@@ -14,6 +14,7 @@
 
 import type { Announce } from './a11y'
 import {
+  ariaKeysOf,
   type Choice,
   type Command,
   type Ctx,
@@ -39,7 +40,8 @@ export interface PaletteHost {
 }
 
 export interface Palette {
-  open(group?: GroupId): void
+  /** Open it, in a group's commands, or at the values of a command that asks for one. */
+  open(group?: GroupId, ask?: Command): void
   close(): void
   readonly isOpen: boolean
 }
@@ -275,7 +277,7 @@ export function palette(h: PaletteHost): Palette {
         k.setAttribute('aria-hidden', 'true')
         k.textContent = keys
         el.append(k)
-        el.setAttribute('aria-keyshortcuts', keys.replace('Cmd', 'Meta'))
+        el.setAttribute('aria-keyshortcuts', ariaKeysOf(row.cmd))
       }
     } else {
       if (row.swatch) {
@@ -450,10 +452,10 @@ export function palette(h: PaletteHost): Palette {
   })
 
   return {
-    open(g) {
+    open(g, cmd) {
       if (dlg.open) return
       group = g
-      asking = null
+      asking = cmd ?? null
       input.value = ''
       status = scope.document.createElement('p')
       status.className = 'sr-only'

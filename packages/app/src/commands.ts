@@ -19,7 +19,7 @@
 import type { Doc, Outcome } from './core'
 import type { Editing } from './editing'
 import { type Field, score } from './fuzzy'
-import { type ShortcutId, label as shortcutLabel } from './shortcuts'
+import { type ShortcutId, ariaLabel as shortcutAria, label as shortcutLabel } from './shortcuts'
 
 /** The palette's groups: the menus' names, and the rest of what skriv can do. */
 export type GroupId = 'file' | 'edit' | 'view' | 'format' | 'table' | 'insert' | 'help'
@@ -245,6 +245,9 @@ export const nameOf = (c: Command, ctx: Ctx): string => c.label?.(ctx) ?? c.da
 
 /** The shortcut as people read it, or ''. */
 export const keysOf = (c: Command): string => (c.shortcut ? shortcutLabel(c.shortcut) : '')
+
+/** The same for `aria-keyshortcuts`, or ''. */
+export const ariaKeysOf = (c: Command): string => (c.shortcut ? shortcutAria(c.shortcut) : '')
 
 const same = (a: string, b: string) => a.localeCompare(b, 'da', { sensitivity: 'base' }) === 0
 

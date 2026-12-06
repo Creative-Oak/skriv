@@ -608,6 +608,7 @@ export const COMMANDS: CommandDef[] = [
     en: 'Bulleted list',
     synonyms: ['liste', 'bullets', 'list', 'punkter'],
     group: 'format',
+    percent: 'liste',
     shortcut: 'bullets',
     edits: true,
     check: {
@@ -622,6 +623,7 @@ export const COMMANDS: CommandDef[] = [
     en: 'Numbered list',
     synonyms: ['liste', 'numbers', 'numbered', 'list', 'nummerering'],
     group: 'format',
+    percent: 'nummer',
     shortcut: 'numbers',
     edits: true,
     check: {
@@ -1293,7 +1295,17 @@ export const MENUS: Record<MenuId, MenuSpec> = {
   format: {
     group: 'format',
     entries: [
-      { heading: 'Skrift', id: 'fmt-style', items: ['bold', 'italic', 'underline', 'strike'] },
+      {
+        heading: 'Skrift',
+        id: 'fmt-style',
+        // The last four ask for their value in the palette's list (the `›`).
+        items: ['bold', 'italic', 'underline', 'strike', 'font', 'size', 'color', 'background'],
+      },
+      {
+        heading: 'Lister',
+        id: 'fmt-lists',
+        items: ['bullets', 'numbers', 'indent-more', 'indent-less'],
+      },
       {
         heading: 'Justering',
         id: 'fmt-align',

@@ -167,6 +167,24 @@ by changing the type scale.
 
 Change the scale only if Birk's interface scale changes.
 
-## Not built yet
+## Tooltips and shortcut labels
 
-- Styled tooltips: the toolbar's tooltips are the browser's `title`.
+The icon buttons of the toolbar, the typography pill and the find bar have a
+styled tooltip (`tooltip.ts`) in place of the browser's `title`: the inverse
+surface of the pill (`--sk-inverse-surface`, a hairline `--sk-inverse-line`,
+the overlay shadow), the name, and the shortcut in `--sk-font-mono`. It shows
+after 500 ms of hovering with a mouse or pen, or at once when a key moves the
+focus to the button (`:focus-visible`); Escape, a press, a scroll or the pointer
+leaving take it away, and Escape keeps it away until the focus has left. It sits
+under the button (over it where the window ends) and never takes the pointer, so
+it cannot cover what it names. It is `aria-hidden`: the button keeps its
+`aria-label` as its name and gets its shortcut as `aria-keyshortcuts`, so
+nothing is read twice. A button asks for one in the markup with `data-tip`
+and `data-tip-key` (a shortcut of `shortcuts.ts`) or `data-tip-keys`
+(`"shift+enter shift+f3"`); never with `title`.
+
+One formatter writes every shortcut (`formatKeys` in `shortcuts.ts`): menus, the
+palette, tooltips and the "Tastaturgenveje" dialog (`data-shortcut` and
+`data-keys` cells, filled at start). A Mac gets symbols without plus ("⌘B",
+"⌘⇧8", "⌘⌥1"), other systems "Ctrl+B", "Ctrl+Shift+8", "Ctrl+Alt+1". Do not
+write a shortcut by hand in the markup or in a label.

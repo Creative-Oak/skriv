@@ -181,7 +181,7 @@ test.describe('list shortcuts', () => {
   test('they are in the palette and the shortcuts dialog', async ({ app, page }) => {
     await app.open(LETTER)
     const hit = await app.paletteHit('punktliste')
-    await expect(hit).toContainText(/Skift\+8/)
+    await expect(hit).toContainText(/(Ctrl\+Shift\+|⌘⇧)8/)
     await page.keyboard.press('Escape')
     const cells = page.locator(
       '#keys-dialog [data-shortcut="bullets"], #keys-dialog [data-shortcut="numbers"]',

@@ -1169,6 +1169,19 @@ button:disabled {
     animation: none;
   }
 }
+/* The hint in an empty paragraph. Dark enough on the white page for 4.5:1. */
+.caret-hint {
+  position: absolute;
+  font-family: var(--sk-font);
+  font-size: 13px;
+  color: color-mix(in srgb, var(--sk-doc-ink) 62%, transparent);
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+.caret-hint[hidden] {
+  display: none;
+}
 /* The hidden textarea that takes input in Firefox and Safari, kept at the
    caret so input-method windows open there. */
 .input {
@@ -2551,17 +2564,52 @@ button:disabled {
   position: fixed;
   z-index: 30;
   min-width: 260px;
-  max-width: min(420px, calc(100vw - 16px));
-  max-height: 260px;
-  overflow-y: auto;
+  max-width: min(480px, calc(100vw - 16px));
 }
 .pct-menu[hidden] {
   display: none;
+}
+.pct-list {
+  max-height: 260px;
+  overflow-y: auto;
+}
+.pct-foot {
+  margin-top: 4px;
+  padding: 6px 10px 2px;
+  font-size: 12px;
 }
 .pct-row .pct-key {
   min-width: 64px;
   color: var(--sk-ink);
   font-weight: 500;
+}
+
+/* The tooltip of an icon button: the inverse surface of the pill, name and
+   shortcut. It never takes the pointer, so it cannot cover what it names. */
+.tip {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--sk-inverse-line);
+  border-radius: var(--sk-radius-control);
+  background: var(--sk-inverse-surface);
+  color: var(--sk-inverse-ink);
+  box-shadow: var(--sk-shadow-overlay);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tip[hidden] {
+  display: none;
+}
+.tip-keys {
+  font-family: var(--sk-font-mono);
+  font-size: 11px;
+  color: var(--sk-inverse-ink-2);
 }
 
 /* Crop mode: the whole picture with a window on the part that stays, and a

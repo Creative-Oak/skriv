@@ -33,8 +33,22 @@ describe('tokenAt', () => {
   it('needs a letter directly after the %', () => {
     expect(tokenAt('Rabat 25 %')).toBeNull()
     expect(tokenAt('25 % af')).toBeNull()
-    expect(tokenAt('%')).toBeNull()
     expect(tokenAt('% dato')).toBeNull()
+    expect(tokenAt('%5')).toBeNull()
+    expect(tokenAt('%.')).toBeNull()
+    expect(tokenAt('%{x}')).toBeNull()
+  })
+
+  it('takes a bare % at the start of a word as the token of everything', () => {
+    expect(tokenAt('%')).toEqual({ start: 0, name: '', args: null, closed: false })
+    expect(tokenAt('Se %')).toMatchObject({ start: 3, name: '' })
+  })
+
+  it('does not take a % after a number and a space: that is a percentage', () => {
+    expect(tokenAt('Rabat 25 %')).toBeNull()
+    expect(tokenAt('25\u00a0%')).toBeNull()
+    expect(tokenAt('50%')).toBeNull()
+    expect(tokenAt('Ring 25 %dato')).toMatchObject({ name: 'dato' })
   })
 
   it('needs the % to start a word', () => {
@@ -110,5 +124,30 @@ describe('candidates', () => {
 
   it('gives nothing for a word nothing matches', () => {
     expect(ids('zzzqqq')).toEqual([])
+  })
+
+  it('ranks keywords that start with the word before names that have a word starting with it', () => {
+    const f = ids('f')
+    expect(f.slice(0, 2).sort()).toEqual(['footnote', 'picture'])
+    // Words that start with f in a name follow; nothing scattered.
+    expect(f).not.toContain('ref')
+    expect(f).not.toContain('page-break')
+  })
+
+  it('puts the exact keyword first', () => {
+    expect(ids('h1')[0]).toBe('heading-1')
+    expect(ids('tabel')[0]).toBe('table-insert')
+  })
+
+  it('uses scattered letters only when nothing else matches', () => {
+    expect(ids('dto')).toEqual(['date'])
+    expect(ids('rf')).toContain('ref')
+  })
+
+  it('with nothing typed, lists the common commands first and then all of them', () => {
+    const all = ids('')
+    expect(all.slice(0, 3)).toEqual(['heading-1', 'heading-2', 'heading-3'])
+    expect(all).toEqual(expect.arrayContaining(['bullets', 'numbers', 'page-break', 'ref']))
+    expect(new Set(all).size).toBe(all.length)
   })
 })

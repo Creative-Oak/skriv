@@ -54,7 +54,7 @@ import { PX, PX_100, pageAt, pageTop, setScale } from './geometry'
 import { linkDialog } from './linkdialog'
 import { Local, type LocalState } from './local'
 import { mountMarkup } from './markup'
-import { focusFirst, menuItems, menuKeys } from './menus'
+import { asks, focusFirst, menuItems, menuKeys } from './menus'
 import { pageSetupDialog } from './pagesetup'
 import { type Palette, palette, rememberCommand } from './palette'
 import { paragraphDialog } from './paragraph'
@@ -69,9 +69,10 @@ import { refDialog } from './refdialog'
 import { toBase64 } from './replica'
 import { rotationDialog } from './rotdialog'
 import { Scope } from './scope'
-import { fillShortcuts, matches, label as shortcutLabel } from './shortcuts'
+import { fillShortcuts, matches } from './shortcuts'
 import { type Stored, sha256 } from './store'
 import { startTabs, type Tabs } from './tabs'
+import { tooltips } from './tooltip'
 
 export interface EmbedConfig {
   file: { name: string; bytes: Uint8Array; format: Format }
@@ -999,8 +1000,6 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         else ui.fileBtn.focus()
       },
     })
-    ui.paletteBtn.setAttribute('aria-label', `Kommandoer (${shortcutLabel('palette')})`)
-    ui.paletteBtn.title = `Kommandoer (${shortcutLabel('palette')})`
     ui.paletteBtn.addEventListener('click', () => pal.open())
     // Ctrl/Cmd+/ (on a Danish keyboard Ctrl+Shift+7): where the focus is inside the editor, or anywhere in the standalone page.
     scope.on(
@@ -1067,6 +1066,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           ctx: cmdCtx(),
           pick(cmd) {
             closeNav()
+            // A command that asks for a value (font, size, colour) goes on in the palette.
+            if (asks(cmd) && cmd.enabled(cmdCtx()) === true) {
+              pal.open(undefined, cmd)
+              return
+            }
             // Focus goes back to the text first, so a dialog the command opens gives it back there.
             editing?.focus()
             runCommand(cmd)
@@ -1869,6 +1873,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       () => ui.fileBtn.focus(),
     )
     fillShortcuts(scope.root)
+    tooltips(scope)
     const focusRegion = regions(scope, {
       focusDocument() {
         if (!current || !editing) return false

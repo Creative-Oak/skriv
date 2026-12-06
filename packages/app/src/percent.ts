@@ -2,12 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The inline `%` commands. Typing `%` directly followed by a letter opens a
-// small menu at the caret that filters as you type (`%fig`, `%dato`, `%h1`);
-// Enter or Tab runs the highlighted command, the typed `%word` is taken out and
-// the command runs, together one step for undo. A space, other punctuation
-// or Escape closes it and leaves the text as it is, so "25 %" never triggers;
-// `%%` types a literal `%`. A command with arguments takes them in braces,
+// The inline `%` commands. Typing `%` where a word starts opens a small menu
+// at the caret with the commands people use most; letters after it filter
+// (`%fig`, `%dato`, `%h1`). Enter or Tab runs the highlighted command, the
+// typed `%word` is taken out and the command runs, together one step for undo.
+// A space, a digit, other punctuation or Escape closes it and leaves the text
+// as it is, so "25 %" and "50%" stay text; `%%` types a literal `%`. A command with arguments takes them in braces,
 // `%fig{label}`, the clipboard token's syntax (`clipboard.ts`): braces keep
 // the menu open and what is in them is the command's argument.
 //
@@ -38,16 +38,19 @@ export interface Token {
 
 /**
  * The token that ends `before` (the paragraph up to the caret), or null.
- * `%` must start a word (not follow a letter, a digit or another `%`) and a
- * letter must follow it directly: "25 %" and "50%" are not tokens, "%dato" is.
- * Braces after the name hold an argument and may contain anything but braces.
+ * `%` must start a word (not follow a letter, a digit or another `%`); a bare
+ * `%` is a token with an empty name (the menu of everything), and so is a
+ * `%` that follows a number and a space ("Rabat 25 %" is a percentage). A
+ * letter directly after it starts the name: "%dato". Braces after the name
+ * hold an argument and may contain anything but braces.
  */
 export function tokenAt(before: string): Token | null {
-  const m = /(?<![\p{L}\p{N}%])%(\p{L}[\p{L}\p{N}]*)(?:\{([^{}\n]*)(\})?)?$/u.exec(before)
+  const m = /(?<![\p{L}\p{N}%])%(?:(\p{L}[\p{L}\p{N}]*)(?:\{([^{}\n]*)(\})?)?)?$/u.exec(before)
   if (!m) return null
+  if (m[1] === undefined && /\p{N}\s+$/u.test(before.slice(0, m.index))) return null
   return {
     start: [...before.slice(0, m.index)].length,
-    name: m[1] as string,
+    name: m[1] ?? '',
     args: m[2] ?? null,
     closed: m[3] !== undefined,
   }
@@ -56,11 +59,33 @@ export function tokenAt(before: string): Token | null {
 /** Typing `%` after this makes a literal `%`: a `%` at the start of a word is already waiting. */
 export const waitingPercent = (before: string): boolean => /(?<![\p{L}\p{N}%])%$/u.test(before)
 
+/** What `%` alone shows first: the commands people reach for in the text; the rest follow in the registry's order. */
+export const COMMON = [
+  'heading-1',
+  'heading-2',
+  'heading-3',
+  'body-text',
+  'bullets',
+  'numbers',
+  'table-insert',
+  'picture',
+  'footnote',
+  'link',
+  'date',
+]
+
+const MODES = ['plain', 'ascii', 'digraph'] as const
+const startsWith = (q: string, t: string): boolean =>
+  MODES.some((m) => fold(t, m).startsWith(fold(q, m)))
+
 /**
  * The commands that `name` (what is typed after `%`) stands for, best first:
- * keywords it is the start of or its letters are in, then words that
- * start the Danish or English name ("%date", "%footnote"). With braces typed
- * only a command with that very keyword and a parameter.
+ * keywords it is the start of ("%f": `%fig`, `%fodnote`), then commands with a
+ * Danish or English name that has a word starting with it ("%date",
+ * "%footnote"). Only when neither finds anything are the letters taken in
+ * order, scattered over the keyword ("%dto" finds `%dato`). Empty: the common
+ * ones, then all. With braces only a command with that very keyword and a
+ * parameter.
  */
 export function candidates(registry: Registry, ctx: Ctx, name: string, braces: boolean): Command[] {
   const all = registry.percent(ctx)
@@ -68,19 +93,40 @@ export function candidates(registry: Registry, ctx: Ctx, name: string, braces: b
     const k = name.toLowerCase()
     return all.filter((c) => c.percent === k && c.param)
   }
-  const q = fold(name, 'ascii')
-  const ranked: [Command, number][] = []
-  for (const c of all) {
-    const key = fuzzy(name, c.percent as string)
-    const word = [c.da, c.en].some((l) =>
-      fold(l, 'ascii')
-        .split(/[^\p{L}\p{N}]+/u)
-        .some((w) => w.startsWith(q)),
-    )
-    const s = Math.max(key ?? Number.NEGATIVE_INFINITY, word ? 300 : Number.NEGATIVE_INFINITY)
-    if (s > Number.NEGATIVE_INFINITY) ranked.push([c, s])
+  if (name === '') {
+    const rank = (c: Command) => {
+      const i = COMMON.indexOf(c.id)
+      return i < 0 ? COMMON.length : i
+    }
+    return all
+      .map((c, i) => [c, i] as const)
+      .sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1])
+      .map(([c]) => c)
   }
-  return ranked.sort((a, b) => b[1] - a[1]).map(([c]) => c)
+  const kw = (c: Command) => c.percent as string
+  const byKey = all.filter((c) => startsWith(name, kw(c)))
+  const byWord = all.filter(
+    (c) =>
+      !byKey.includes(c) &&
+      [c.da, c.en].some((l) =>
+        MODES.some((m) =>
+          fold(l, m)
+            .split(/[^\p{L}\p{N}]+/u)
+            .some((w) => w.startsWith(fold(name, m))),
+        ),
+      ),
+  )
+  if (byKey.length + byWord.length > 0) {
+    // Exact keyword first, then the shorter ones; the registry's order otherwise.
+    const exact = (c: Command) => (MODES.some((m) => fold(kw(c), m) === fold(name, m)) ? 0 : 1)
+    byKey.sort((a, b) => exact(a) - exact(b) || kw(a).length - kw(b).length)
+    return [...byKey, ...byWord]
+  }
+  return all
+    .map((c) => [c, fuzzy(name, kw(c))] as const)
+    .filter((e): e is readonly [Command, number] => e[1] !== null)
+    .sort((a, b) => b[1] - a[1])
+    .map(([c]) => c)
 }
 
 export interface PercentHost {
@@ -109,10 +155,19 @@ export function percentMenu(h: PercentHost): PercentMenu {
   const { scope } = h
   const box = scope.document.createElement('div')
   box.className = 'pct-menu'
-  box.id = scope.id('pct-menu')
-  box.setAttribute('role', 'listbox')
-  box.setAttribute('aria-label', 'Kommandoer med %')
   box.hidden = true
+  // The listbox scrolls; the hints under it stay.
+  const rowsEl = scope.document.createElement('div')
+  rowsEl.className = 'pct-list'
+  rowsEl.id = scope.id('pct-menu')
+  rowsEl.setAttribute('role', 'listbox')
+  rowsEl.setAttribute('aria-label', 'Kommandoer med %')
+  const foot = scope.document.createElement('p')
+  foot.className = 'pal-foot pct-foot'
+  foot.setAttribute('aria-hidden', 'true')
+  foot.textContent =
+    'Skriv for at filtrere · Enter indsætter · Mellemrum eller Esc lukker · %% skriver %'
+  box.append(rowsEl, foot)
   scope.root.append(box)
   scope.onDispose(() => {
     restore()
@@ -149,7 +204,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
       el.removeAttribute('aria-multiline')
       el.setAttribute('aria-autocomplete', 'list')
       el.setAttribute('aria-haspopup', 'listbox')
-      el.setAttribute('aria-controls', box.id)
+      el.setAttribute('aria-controls', rowsEl.id)
     }
     el.setAttribute('aria-expanded', 'true')
   }
@@ -176,7 +231,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
   function close(): void {
     if (!isOpen()) return
     box.hidden = true
-    box.replaceChildren()
+    rowsEl.replaceChildren()
     list = []
     token = null
     restore()
@@ -194,7 +249,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
 
   function draw(ed: Editing, cmds: Command[], keep: string | undefined): void {
     const c = h.ctx()
-    box.replaceChildren()
+    rowsEl.replaceChildren()
     const base = scope.id(`pct-${++serial}`)
     list = cmds.map((cmd, i) => {
       const reason = cmd.enabled(c)
@@ -226,7 +281,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
         run()
         ed.focus()
       })
-      box.append(el)
+      rowsEl.append(el)
       return { cmd, el, reason }
     })
     const kept = keep ? list.findIndex((o) => o.cmd.id === keep) : -1
@@ -325,20 +380,18 @@ export function percentMenu(h: PercentHost): PercentMenu {
 
   function key(e: KeyboardEvent): boolean {
     const mod = e.ctrlKey || e.metaKey || e.altKey
-    if (!isOpen()) {
-      // `%%`: the second `%` is not typed; the first is a literal `%`.
-      if (e.key === '%' && !mod) {
-        const ed = h.editing()
-        const text = ed && before(ed)
-        if (ed && text !== null && waitingPercent(text)) {
-          e.preventDefault()
-          literal = { flat: ed.head[0], start: ed.head[1] - 1 }
-          return true
-        }
+    // `%%`: the second `%` is not typed; the first is a literal `%`.
+    if (e.key === '%' && !mod) {
+      const ed = h.editing()
+      const text = ed && before(ed)
+      if (ed && text !== null && waitingPercent(text)) {
+        e.preventDefault()
+        literal = { flat: ed.head[0], start: ed.head[1] - 1 }
+        close()
+        return true
       }
-      return false
     }
-    if (mod) return false
+    if (!isOpen() || mod) return false
     switch (e.key) {
       case 'ArrowDown':
       case 'ArrowUp': {

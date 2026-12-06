@@ -174,6 +174,10 @@ export class Editing {
   private undone: { what: string; steps: number }[] = []
   private undoing = false
   private caretEl = document.createElement('div')
+  /** "Skriv % for kommandoer", faint at the caret in an empty paragraph (see `refreshHint`). */
+  private hintEl = document.createElement('div')
+  /** Where the caret was drawn last (left, top, height in the overlay's pixels), for the hint. */
+  private hintAt: [number, number, number] | null = null
   /** The frame with handles round the selected picture. */
   private picFrame: PictureFrame
   /** The bar and the menu of the ways a picture can be placed. */
@@ -205,6 +209,9 @@ export class Editing {
     this.doc = doc
     this.view = view
     this.caretEl.className = 'caret'
+    this.hintEl.className = 'caret-hint'
+    this.hintEl.textContent = 'Skriv % for kommandoer'
+    this.hintEl.hidden = true
     this.picFrame = new PictureFrame(
       host.overlay,
       (im, w, h) => this.resizePicture(im, w, h, performance.now()),
@@ -234,6 +241,9 @@ export class Editing {
     if (this.useEC) host.flowEl.addEventListener('keydown', (e) => this.onKey(e))
     this.mouse()
     this.clipboard()
+    // The hint is for the focused document only.
+    this.surface.el.addEventListener('focus', () => this.refreshHint())
+    this.surface.el.addEventListener('blur', () => this.refreshHint())
     host.scope.on(host.scope.window, 'resize', () => this.measure())
     host.scroller.addEventListener('scroll', () => this.measure(), { passive: true })
     this.measure()
@@ -300,7 +310,8 @@ export class Editing {
     const { overlay } = this.host
     for (const r of this.rects) r.remove()
     this.rects.length = 0
-    overlay.append(this.caretEl)
+    overlay.append(this.caretEl, this.hintEl)
+    this.hintAt = null
     if (!this.collapsed()) {
       const [a, b] = this.ordered()
       this.addRects(this.doc.selectionRects(a, b), 'sel')
@@ -326,11 +337,16 @@ export class Editing {
       )
     this.shownPic = picKey
     const c = this.doc.locate(this.head[0], this.head[1])
-    if (c.length < 5) return
+    if (c.length < 5) {
+      this.refreshHint()
+      return
+    }
     const [page, , x, y, h] = c as unknown as number[]
     const left = (x as number) * PX
     const top = pageTop(page as number) + (y as number) * PX
     const height = (h as number) * PX
+    this.hintAt = [left, top, height]
+    this.refreshHint()
     Object.assign(this.caretEl.style, {
       left: `${left}px`,
       top: `${top}px`,
@@ -350,6 +366,41 @@ export class Editing {
     this.surface.place(rect)
     this.surface.mirror()
     this.host.selection()
+  }
+
+  /**
+   * "Skriv % for kommandoer" beside the caret, in an empty plain paragraph of
+   * the body (not a heading, a list item, a table cell, a note or the header
+   * and footer), with the document focused and editable. It is in the overlay,
+   * which is hidden from assistive technology and from print.
+   */
+  private refreshHint(): void {
+    const at = this.hintAt
+    const p = this.head[0]
+    const para = this.doc.paras[p]
+    const show =
+      !!at &&
+      this.collapsed() &&
+      !this.composing &&
+      this.canEditHere() &&
+      !this.selectedPicture() &&
+      this.surface.el.ownerDocument.activeElement === this.surface.el &&
+      !!para &&
+      !para.locked &&
+      para.h === 0 &&
+      this.doc.text(p) === '' &&
+      this.doc.listKind(p) === 'none' &&
+      !this.doc.inTable(p) &&
+      !this.doc.noteOf(p) &&
+      !this.inHeaderFooter()
+    this.hintEl.hidden = !show
+    if (!show || !at) return
+    Object.assign(this.hintEl.style, {
+      left: `${at[0] + 6}px`,
+      top: `${at[1]}px`,
+      height: `${at[2]}px`,
+      lineHeight: `${at[2]}px`,
+    })
   }
 
   /** Scroll the scroller so `rect` (on screen) is comfortably in view. */

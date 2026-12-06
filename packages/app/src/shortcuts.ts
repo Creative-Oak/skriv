@@ -58,7 +58,7 @@ export const SHORTCUTS = {
 
 export type ShortcutId = keyof typeof SHORTCUTS
 
-const isMac = (): boolean =>
+export const isMac = (): boolean =>
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 /** Whether `e` is the shortcut `id`. */
@@ -72,23 +72,79 @@ export function matches(e: KeyboardEvent, id: ShortcutId): boolean {
   )
 }
 
-/** The shortcut as people read it: "Ctrl+K" ("Cmd+K" on a Mac). */
-export function label(id: ShortcutId): string {
-  const s: Shortcut = SHORTCUTS[id]
-  const parts: string[] = []
-  if (s.mod) parts.push(isMac() ? 'Cmd' : 'Ctrl')
-  if (s.alt) parts.push('Alt')
-  if (s.shift === true) parts.push('Skift')
-  parts.push(s.text ?? (s.key.length === 1 ? s.key.toUpperCase() : s.key))
-  return parts.join('+')
+/** A key combination to show: Ctrl (Cmd on a Mac), Alt, Shift and a key. */
+export interface Keys {
+  mod?: boolean
+  alt?: boolean
+  shift?: boolean
+  /** One character, or a name ("Enter", "F3"); a lower-case one is shown capitalised. */
+  key: string
 }
 
-/** Fill every `[data-shortcut]` element of the page with its key (the dialog's table). */
+const keyText = (k: string): string =>
+  k.length <= 1 ? k.toUpperCase() : (k[0] as string).toUpperCase() + k.slice(1)
+
+/**
+ * The one way a shortcut is written, for menus, the palette, tooltips and the
+ * keys dialog. A Mac gets the symbols joined without plus ("⌘B", "⌘⇧8", "⌘⌥1"),
+ * anywhere else the names ("Ctrl+B", "Ctrl+Shift+8", "Ctrl+Alt+1").
+ */
+export function formatKeys(k: Keys, mac: boolean = isMac()): string {
+  const key = keyText(k.key)
+  if (mac) return `${k.mod ? '⌘' : ''}${k.shift ? '⇧' : ''}${k.alt ? '⌥' : ''}${key}`
+  return [k.mod && 'Ctrl', k.alt && 'Alt', k.shift && 'Shift', key].filter(Boolean).join('+')
+}
+
+/** The same for `aria-keyshortcuts` ("Meta+Shift+8", "Control+Shift+8"). */
+export function ariaKeys(k: Keys, mac: boolean = isMac()): string {
+  const key = keyText(k.key)
+  return [k.mod && (mac ? 'Meta' : 'Control'), k.alt && 'Alt', k.shift && 'Shift', key]
+    .filter(Boolean)
+    .join('+')
+}
+
+/** "mod+shift+g", "shift+f3", "alt+f7": the spelling the markup uses (`data-keys`, `data-tip-keys`). */
+export function parseKeys(spec: string): Keys {
+  const parts = spec.toLowerCase().split('+')
+  // A modifier alone ("mod", "shift") is shown without a key.
+  const key = ['mod', 'shift', 'alt'].includes(parts[parts.length - 1] ?? '')
+    ? ''
+    : (parts.pop() ?? '')
+  const k: Keys = { key }
+  if (parts.includes('mod')) k.mod = true
+  if (parts.includes('alt')) k.alt = true
+  if (parts.includes('shift')) k.shift = true
+  return k
+}
+
+/** The keys of a shortcut, as `Keys`. */
+export function keysOfShortcut(id: ShortcutId): Keys {
+  const s: Shortcut = SHORTCUTS[id]
+  const k: Keys = { key: s.text ?? s.key }
+  if (s.mod) k.mod = true
+  if (s.alt) k.alt = true
+  if (s.shift === true) k.shift = true
+  return k
+}
+
+/** The shortcut as people read it: "Ctrl+K" ("⌘K" on a Mac). */
+export const label = (id: ShortcutId): string => formatKeys(keysOfShortcut(id))
+
+/** The shortcut for `aria-keyshortcuts`. */
+export const ariaLabel = (id: ShortcutId): string => ariaKeys(keysOfShortcut(id))
+
+/**
+ * Fill every `[data-shortcut]` element (a shortcut by id) and `[data-keys]`
+ * element (keys written out, "mod+shift+g") of the page with its keys: the
+ * keys dialog's table.
+ */
 export function fillShortcuts(root: ParentNode = document): void {
   for (const el of root.querySelectorAll<HTMLElement>('[data-shortcut]')) {
     const id = el.dataset.shortcut as ShortcutId
     if (id in SHORTCUTS) el.textContent = label(id)
   }
+  for (const el of root.querySelectorAll<HTMLElement>('[data-keys]'))
+    el.textContent = formatKeys(parseKeys(el.dataset.keys ?? ''))
 }
 
 /** How far the arrow keys move a selected floating picture: points, and with Shift. */

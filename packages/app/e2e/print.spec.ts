@@ -154,7 +154,7 @@ test.describe('print', () => {
     // The everyday ones; ODT and PDF are in the palette, reached by "Flere kommandoer…".
     await expect(menu.getByRole('menuitem')).toHaveText([
       /^Åbn…/,
-      /^Gem(Ctrl|Cmd)/,
+      /^Gem(Ctrl|⌘)/,
       'Gem som Word-dokument (.docx)',
       /^Udskriv…/,
       'Tastaturgenveje',

@@ -14,7 +14,7 @@
       <span id="state-text">Gemt</span>
     </span>
     <button type="button" class="chip" id="open">Åbn…</button>
-    <button type="button" class="primary" id="save" hidden title="Gem (Ctrl+S)">Gem</button>
+    <button type="button" class="primary" id="save" hidden data-tip="Gem" data-tip-key="save">Gem</button>
     <input type="file" id="file" accept=".odt,.docx,application/vnd.oasis.opendocument.text,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden />
     <input type="file" id="picture-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" multiple hidden />
   </header>
@@ -29,10 +29,10 @@
         <div class="fmt-menu file-menu" id="file-menu" role="menu" aria-label="Filer" hidden></div>
       </span>
       <span class="sep" aria-hidden="true"></span>
-      <button type="button" class="icon" id="undo" data-command="undo" aria-label="Fortryd" title="Fortryd (Ctrl+Z)" disabled>
+      <button type="button" class="icon" id="undo" data-command="undo" aria-label="Fortryd" data-tip="Fortryd" data-tip-key="undo" disabled>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"></path></svg>
       </button>
-      <button type="button" class="icon" id="redo" data-command="redo" aria-label="Gentag" title="Gentag (Ctrl+Y)" disabled>
+      <button type="button" class="icon" id="redo" data-command="redo" aria-label="Gentag" data-tip="Gentag" data-tip-key="redo" disabled>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3"></path></svg>
       </button>
       <span class="sep" aria-hidden="true"></span>
@@ -73,7 +73,7 @@
         </button>
         <div class="fmt-menu" id="insert-menu" role="menu" aria-label="Indsæt" hidden></div>
       </span>
-      <button type="button" class="icon" id="palette-btn" aria-haspopup="dialog" aria-label="Kommandoer (Ctrl+/)" title="Kommandoer (Ctrl+/)">
+      <button type="button" class="icon" id="palette-btn" aria-haspopup="dialog" aria-label="Kommandoer" data-tip="Kommandoer" data-tip-key="palette">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6a3 3 0 10-3 3h12a3 3 0 10-3-3v12a3 3 0 103-3H6a3 3 0 103 3z"></path></svg>
       </button>
       <span class="grow"></span>
@@ -88,22 +88,22 @@
     <div class="main-wrap">
     <search class="find" id="find" aria-label="Søg og erstat" data-region="find" hidden>
       <div class="find-row">
-        <button type="button" class="find-icon find-toggle" id="find-toggle" aria-expanded="false" aria-controls="find-replace-row" aria-label="Vis erstat" title="Erstat (Ctrl+H)">
+        <button type="button" class="find-icon find-toggle" id="find-toggle" aria-expanded="false" aria-controls="find-replace-row" aria-label="Vis erstat" data-tip="Erstat" data-tip-key="replace">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
         </button>
         <input type="text" class="find-input" id="find-q" aria-label="Søg" placeholder="Søg" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" />
         <span class="find-count" id="find-count"></span>
-        <button type="button" class="find-icon" id="find-prev" aria-label="Forrige" title="Forrige (Skift+Enter, Skift+F3)">
+        <button type="button" class="find-icon" id="find-prev" aria-label="Forrige" data-tip="Forrige" data-tip-keys="shift+enter shift+f3">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"></path></svg>
         </button>
-        <button type="button" class="find-icon" id="find-next" aria-label="Næste" title="Næste (Enter, F3)">
+        <button type="button" class="find-icon" id="find-next" aria-label="Næste" data-tip="Næste" data-tip-keys="enter f3">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
         </button>
         <label class="find-opt"><input type="checkbox" id="find-case" /> <span>Forskel på store og små bogstaver</span></label>
         <label class="find-opt"><input type="checkbox" id="find-word" /> <span>Hele ord</span></label>
         <label class="find-opt"><input type="checkbox" id="find-regex" /> <span>Regulære udtryk</span></label>
         <span class="grow"></span>
-        <button type="button" class="find-icon" id="find-close" aria-label="Luk søgning" title="Luk (Esc)">
+        <button type="button" class="find-icon" id="find-close" aria-label="Luk søgning" data-tip="Luk" data-tip-keys="esc">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
         </button>
       </div>
@@ -152,22 +152,22 @@
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"></path></svg>
       </button>
       <span class="pill-sep" aria-hidden="true"></span>
-      <button type="button" class="pill-icon" id="bold" data-command="bold" aria-pressed="false" aria-label="Fed" title="Fed (Ctrl+B)">
+      <button type="button" class="pill-icon" id="bold" data-command="bold" aria-pressed="false" aria-label="Fed" data-tip="Fed" data-tip-key="bold">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z"></path></svg>
       </button>
-      <button type="button" class="pill-icon" id="italic" data-command="italic" aria-pressed="false" aria-label="Kursiv" title="Kursiv (Ctrl+I)">
+      <button type="button" class="pill-icon" id="italic" data-command="italic" aria-pressed="false" aria-label="Kursiv" data-tip="Kursiv" data-tip-key="italic">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5h8M6 19h8M14 5l-4 14"></path></svg>
       </button>
-      <button type="button" class="pill-icon" id="underline" data-command="underline" aria-pressed="false" aria-label="Understreget" title="Understreget (Ctrl+U)">
+      <button type="button" class="pill-icon" id="underline" data-command="underline" aria-pressed="false" aria-label="Understreget" data-tip="Understreget" data-tip-key="underline">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v7a5 5 0 0010 0V4M5 20h14"></path></svg>
       </button>
-      <button type="button" class="pill-icon" id="strike" data-command="strike" aria-pressed="false" aria-label="Gennemstreget" title="Gennemstreget">
+      <button type="button" class="pill-icon" id="strike" data-command="strike" aria-pressed="false" aria-label="Gennemstreget" data-tip="Gennemstreget">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16M16.5 7.5C16 5.6 14.2 4.5 12 4.5c-2.6 0-4.5 1.4-4.5 3.4 0 1.5 1 2.5 3 3.1M8 16.5c.5 1.9 2.2 3 4.3 3 2.7 0 4.7-1.4 4.7-3.6 0-.9-.3-1.6-.9-2.2"></path></svg>
       </button>
-      <button type="button" class="pill-icon" id="bullets" data-command="bullets" aria-pressed="false" aria-label="Punktliste" title="Punktliste">
+      <button type="button" class="pill-icon" id="bullets" data-command="bullets" aria-pressed="false" aria-label="Punktliste" data-tip="Punktliste" data-tip-key="bullets">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"></path></svg>
       </button>
-      <button type="button" class="pill-icon" id="numbers" data-command="numbers" aria-pressed="false" aria-label="Nummereret liste" title="Nummereret liste">
+      <button type="button" class="pill-icon" id="numbers" data-command="numbers" aria-pressed="false" aria-label="Nummereret liste" data-tip="Nummereret liste" data-tip-key="numbers">
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h10M10 12h10M10 18h10M4 5h1.5v4M4 13.5c.5-1 2.5-1 2.5.3 0 1-2.5 1.7-2.5 3.2h2.6"></path></svg>
       </button>
       <div class="style-menu" id="style-menu" role="menu" aria-label="Typografier" hidden></div>
@@ -227,74 +227,74 @@
       <h2 id="keys-h">Tastaturgenveje</h2>
       <button type="button" class="dialog-x" aria-label="Luk" title="Luk (Esc)" data-close><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
     </div>
-    <p class="keys-note">På en Mac bruges Cmd i stedet for Ctrl. Genvejene virker i dokumentet, medmindre andet er nævnt.</p>
+    <p class="keys-note">Genvejene virker i dokumentet, medmindre andet er nævnt.</p>
     <table>
         <caption class="sr-only">Tastaturgenveje</caption>
         <thead><tr><th scope="col">Genvej</th><th scope="col">Hvad den gør</th></tr></thead>
         <tbody>
           <tr><th scope="row" colspan="2" class="keys-group">Rundt i programmet</th></tr>
-          <tr><td><kbd>F6</kbd> eller <kbd>Ctrl</kbd>+<kbd>F6</kbd></td><td>Til næste område: værktøjslinjen, indhold, søgning (når den er åben), dokumentet, statuslinjen</td></tr>
-          <tr><td><kbd>Skift</kbd>+<kbd>F6</kbd></td><td>Til forrige område</td></tr>
+          <tr><td><kbd>F6</kbd> eller <kbd data-keys="mod+f6">Ctrl+F6</kbd></td><td>Til næste område: værktøjslinjen, indhold, søgning (når den er åben), dokumentet, statuslinjen</td></tr>
+          <tr><td><kbd data-keys="shift+f6">Skift+F6</kbd></td><td>Til forrige område</td></tr>
           <tr><td><kbd>Tab</kbd></td><td>I teksten: et tabulatortegn (i en liste: ét niveau ind; i en tabel: næste celle). Andre steder: til næste knap eller felt</td></tr>
           <tr><td><kbd>Esc</kbd></td><td>Luk en menu eller et vindue (dette eller Afsnit), og gå tilbage til dokumentet</td></tr>
           <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Rundt i en åben menu</td></tr>
-          <tr><td><kbd data-shortcut="palette">Ctrl+/</kbd></td><td>Kommandoer: søg efter og kør en hvilken som helst kommando (på dansk tastatur: <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>7</kbd>). Oversigten her står i Filer og i kommandoerne som "Tastaturgenveje"</td></tr>
+          <tr><td><kbd data-shortcut="palette">Ctrl+/</kbd></td><td>Kommandoer: søg efter og kør en hvilken som helst kommando (på dansk tastatur: <kbd data-keys="mod+shift+7">Ctrl+Skift+7</kbd>). Oversigten her står i Filer og i kommandoerne som "Tastaturgenveje"</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Kommandoer i teksten</th></tr>
-          <tr><td><kbd>%</kbd> og et bogstav, for eksempel <kbd>%dato</kbd></td><td>Åbner en lille menu ved markøren med de kommandoer, der passer; den følger med, mens du skriver (<kbd>%fig</kbd>, <kbd>%toc</kbd>, <kbd>%h1</kbd>, <kbd>%tabel</kbd> …)</td></tr>
+          <tr><td><kbd>%</kbd> først i et ord, og så et bogstav, for eksempel <kbd>%dato</kbd></td><td>Åbner en lille menu ved markøren, med de mest brugte kommandoer, når du kun har skrevet <kbd>%</kbd>; den følger med og viser dem, der passer, mens du skriver (<kbd>%fig</kbd>, <kbd>%toc</kbd>, <kbd>%h1</kbd>, <kbd>%tabel</kbd> …)</td></tr>
           <tr><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Enter</kbd> eller <kbd>Tab</kbd></td><td>Vælg og kør: det du skrev efter <kbd>%</kbd> forsvinder, og kommandoen køres; ét tryk på Fortryd tager begge dele tilbage</td></tr>
-          <tr><td><kbd>Esc</kbd>, et mellemrum eller et tegnsætningstegn</td><td>Luk menuen og lad teksten stå, som den er (så "25 %" er altid bare tekst)</td></tr>
+          <tr><td><kbd>Esc</kbd>, et mellemrum, et tal eller et tegnsætningstegn</td><td>Luk menuen og lad teksten stå, som den er (så "25 %" er altid bare tekst)</td></tr>
           <tr><td><kbd>%%</kbd></td><td>Et almindeligt <kbd>%</kbd></td></tr>
           <tr><td><kbd>%fig{navn}</kbd></td><td>Kommandoer med værdier tager dem i tuborgklammer, som billedets mærke på udklipsholderen: <kbd>%link{https://birk.dk}</kbd>, <kbd>%tabel{2x4}</kbd>, <kbd>%tegn{§}</kbd></td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Skrive og flytte</th></tr>
-          <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Flyt markøren; med <kbd>Skift</kbd> markeres</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Et ord ad gangen</td></tr>
-          <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Linjens start og slutning (med <kbd>Ctrl</kbd>: dokumentets)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Markér alt</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Fortryd</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd> eller <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>Z</kbd></td><td>Gentag</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Gem</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Udskriv</td></tr>
+          <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Flyt markøren; med <kbd data-keys="shift">Skift</kbd> markeres</td></tr>
+          <tr><td><kbd data-keys="mod+←">Ctrl+←</kbd> / <kbd>→</kbd></td><td>Et ord ad gangen</td></tr>
+          <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Linjens start og slutning (med <kbd data-keys="mod">Ctrl</kbd>: dokumentets)</td></tr>
+          <tr><td><kbd data-keys="mod+A">Ctrl+A</kbd></td><td>Markér alt</td></tr>
+          <tr><td><kbd data-keys="mod+Z">Ctrl+Z</kbd></td><td>Fortryd</td></tr>
+          <tr><td><kbd data-keys="mod+Y">Ctrl+Y</kbd> eller <kbd data-keys="mod+shift+Z">Ctrl+Skift+Z</kbd></td><td>Gentag</td></tr>
+          <tr><td><kbd data-keys="mod+S">Ctrl+S</kbd></td><td>Gem</td></tr>
+          <tr><td><kbd data-keys="mod+P">Ctrl+P</kbd></td><td>Udskriv</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Billeder</th></tr>
-          <tr><td>Klik på et billede</td><td>Markér det: en ramme med håndtag i hjørnerne (træk i et hjørne for at ændre størrelsen; med <kbd>Skift</kbd> uden at bevare højde og bredde)</td></tr>
-          <tr><td>Markøren lige efter et billede, <kbd>Skift</kbd>+<kbd>←</kbd></td><td>Markér billedet</td></tr>
+          <tr><td>Klik på et billede</td><td>Markér det: en ramme med håndtag i hjørnerne (træk i et hjørne for at ændre størrelsen; med <kbd data-keys="shift">Skift</kbd> uden at bevare højde og bredde)</td></tr>
+          <tr><td>Markøren lige efter et billede, <kbd data-keys="shift+←">Skift+←</kbd></td><td>Markér billedet</td></tr>
           <tr><td>Træk i et markeret billede</td><td>Flyt det: et flydende billedes anker flytter til det sted i teksten, hvor du slipper; et billede i teksten flytter i teksten; et billede med tekstombrydning flyttes også på siden</td></tr>
-          <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> med et markeret billede</td><td>Skub et billede med Firkant, Over og under, Bag tekst, Foran tekst eller Fast på siden 1 punkt; med <kbd>Skift</kbd> 10 punkter. Andre billeder: markøren flytter væk fra billedet</td></tr>
-          <tr><td>Højreklik, <kbd>Skift</kbd>+<kbd>F10</kbd> eller menutasten på et billede</td><td>Placering: flydende (her, ellers øverst eller nederst), i tekst, firkant, over og under, bag eller foran teksten, fast på siden</td></tr>
+          <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> med et markeret billede</td><td>Skub et billede med Firkant, Over og under, Bag tekst, Foran tekst eller Fast på siden 1 punkt; med <kbd data-keys="shift">Skift</kbd> 10 punkter. Andre billeder: markøren flytter væk fra billedet</td></tr>
+          <tr><td>Højreklik, <kbd data-keys="shift+f10">Skift+F10</kbd> eller menutasten på et billede</td><td>Placering: flydende (her, ellers øverst eller nederst), i tekst, firkant, over og under, bag eller foran teksten, fast på siden</td></tr>
           <tr><td>Ankeret (en lille "Figur 1" i teksten)</td><td>Står, hvor et flydende billede er forankret; vises ikke på print og i PDF. Markeres og slettes som et tegn: <kbd>Delete</kbd> eller <kbd>Backspace</kbd> fjerner billedet. Klip og indsæt flytter billedet med; kopiér og indsæt giver en kopi (også til et andet dokument). I ren tekst står det som "%fig{navn}". "Vis ankre" slår chipsene til og fra</td></tr>
-          <tr><td>Beskær (knappen over billedet, eller i menuen)</td><td>Træk i en kant, eller vælg en kant med <kbd>Tab</kbd> og brug piletasterne (1 procent; med <kbd>Skift</kbd> 10 procent). <kbd>Enter</kbd> eller et klik udenfor anvender, <kbd>Esc</kbd> fortryder. "Nulstil beskæring" i menuen tager beskæringen af igen</td></tr>
+          <tr><td>Beskær (knappen over billedet, eller i menuen)</td><td>Træk i en kant, eller vælg en kant med <kbd>Tab</kbd> og brug piletasterne (1 procent; med <kbd data-keys="shift">Skift</kbd> 10 procent). <kbd>Enter</kbd> eller et klik udenfor anvender, <kbd>Esc</kbd> fortryder. "Nulstil beskæring" i menuen tager beskæringen af igen</td></tr>
           <tr><td>Rotér 90° til venstre eller højre, Rotation…</td><td>Drej billedet 90 grader eller en vinkel, du skriver. Teksten ombrydes om det drejede billedes ramme</td></tr>
           <tr><td><kbd>Delete</kbd> eller <kbd>Backspace</kbd></td><td>Slet det markerede billede</td></tr>
           <tr><td><kbd>Esc</kbd>, <kbd>←</kbd> eller <kbd>→</kbd></td><td>Fravælg billedet; markøren står før eller efter det</td></tr>
           <tr><td>Indsæt › Alternativ tekst</td><td>Skriv, hvad billedet viser, til dem der ikke kan se det</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Billedtekster og henvisninger</th></tr>
-          <tr><td>Indsæt › Billedtekst…, billedmenuen, eller <kbd>Ctrl</kbd>+<kbd>/</kbd> og "Billedtekst"</td><td>Giver det markerede billede eller den markerede tekstboks "Figur 1: tekst" under sig, eller tabellen, markøren står i, "Tabel 1: tekst" over sig. Nummeret følger rækkefølgen i teksten</td></tr>
-          <tr><td>Indsæt › Henvisning…, eller <kbd>Ctrl</kbd>+<kbd>/</kbd> og "Henvisning"</td><td>Vælg en figur, tabel, overskrift eller fodnote og hvordan henvisningen lyder: "Figur 3", nummeret, "side 4", ovenfor eller nedenfor, overskriftens tekst</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+klik på en henvisning (<kbd>Cmd</kbd> på Mac)</td><td>Markøren går til det, henvisningen peger på. Er det slettet, står der "Fejl: henvisning ikke fundet"; "Find brudte henvisninger" i paletten viser dem</td></tr>
+          <tr><td>Indsæt › Billedtekst…, billedmenuen, eller <kbd data-keys="mod+/">Ctrl+/</kbd> og "Billedtekst"</td><td>Giver det markerede billede eller den markerede tekstboks "Figur 1: tekst" under sig, eller tabellen, markøren står i, "Tabel 1: tekst" over sig. Nummeret følger rækkefølgen i teksten</td></tr>
+          <tr><td>Indsæt › Henvisning…, eller <kbd data-keys="mod+/">Ctrl+/</kbd> og "Henvisning"</td><td>Vælg en figur, tabel, overskrift eller fodnote og hvordan henvisningen lyder: "Figur 3", nummeret, "side 4", ovenfor eller nedenfor, overskriftens tekst</td></tr>
+          <tr><td>Klik på en henvisning med <kbd data-keys="mod">Ctrl</kbd> nede</td><td>Markøren går til det, henvisningen peger på. Er det slettet, står der "Fejl: henvisning ikke fundet"; "Find brudte henvisninger" i paletten viser dem</td></tr>
           <tr><td>En henvisning kopieret som tekst</td><td>Står som "%ref{Figur 3}"; sat ind i samme dokument bliver den en henvisning igen, hvis kun én figur hedder det</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Tekstbokse</th></tr>
-          <tr><td>Indsæt › Tekstboks, eller <kbd>Ctrl</kbd>+<kbd>/</kbd> og "Tekstboks"</td><td>Sætter en flydende tekstboks ved markørens afsnit (øverst, med ankeret "Tekstboks 1" i teksten); markøren står i boksen, klar til at skrive</td></tr>
+          <tr><td>Indsæt › Tekstboks, eller <kbd data-keys="mod+/">Ctrl+/</kbd> og "Tekstboks"</td><td>Sætter en flydende tekstboks ved markørens afsnit (øverst, med ankeret "Tekstboks 1" i teksten); markøren står i boksen, klar til at skrive</td></tr>
           <tr><td>Klik i en tekstboks</td><td>Markøren står i boksen. Skrivning, formatering, Find og fortryd virker som i resten af teksten; en lille tekstboks har ingen lister endnu</td></tr>
           <tr><td><kbd>Esc</kbd> i en tekstboks</td><td>Forlad boksen og markér den: træk i den eller i et hjørne, skub med piletasterne, Højreklik for Placering</td></tr>
           <tr><td><kbd>Enter</kbd> med en markeret tekstboks</td><td>Gå ind i boksen, først i teksten</td></tr>
           <tr><td>Ankeret "Tekstboks 1"</td><td>Markeres, klippes og indsættes som et billedanker; i ren tekst står det som "%tekstboks{navn}". Slet markeret boks med <kbd>Delete</kbd></td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Formatering</th></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Fed, kursiv, understreget</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>=</kbd></td><td>Hævet skrift, sænket skrift</td></tr>
+          <tr><td><kbd data-keys="mod+B">Ctrl+B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Fed, kursiv, understreget</td></tr>
+          <tr><td><kbd data-keys="mod+alt+1">Ctrl+Alt+1</kbd> til <kbd>6</kbd></td><td>Overskrift på niveau 1 til 6</td></tr>
+          <tr><td><kbd data-keys="mod+L">Ctrl+L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Venstre, centreret, højre, lige margener</td></tr>
+          <tr><td><kbd data-keys="mod+shift+=">Ctrl+Skift+=</kbd> / <kbd data-keys="mod+=">Ctrl+=</kbd></td><td>Hævet skrift, sænket skrift</td></tr>
           <tr><td><kbd data-shortcut="bullets">Ctrl+Skift+8</kbd> / <kbd data-shortcut="numbers">Ctrl+Skift+7</kbd></td><td>Punktliste, nummereret liste (til og fra). Skriv "- " eller "1. " først i et afsnit for det samme; Backspace først i et listepunkt tager punktet af, eller flytter det ét niveau ud</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Sideskift</td></tr>
+          <tr><td><kbd data-keys="mod+enter">Ctrl+Enter</kbd></td><td>Sideskift</td></tr>
           <tr><td><kbd data-shortcut="link">Ctrl+K</kbd></td><td>Indsæt link, eller rediger linket ved markøren (Indsæt › Link…)</td></tr>
-          <tr><td>Ctrl+klik (Cmd+klik) på et link</td><td>Åbn linket i en ny fane; et almindeligt klik sætter bare markøren</td></tr>
+          <tr><td>Klik på et link med <kbd data-keys="mod">Ctrl</kbd> nede</td><td>Åbn linket i en ny fane; et almindeligt klik sætter bare markøren</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Søg og erstat</th></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Søg i dokumentet (en markeret tekst bliver til søgeordet)</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Søg og erstat</td></tr>
-          <tr><td><kbd>Enter</kbd>, <kbd>F3</kbd> eller <kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Næste resultat</td></tr>
-          <tr><td><kbd>Skift</kbd>+<kbd>Enter</kbd>, <kbd>Skift</kbd>+<kbd>F3</kbd> eller <kbd>Ctrl</kbd>+<kbd>Skift</kbd>+<kbd>G</kbd></td><td>Forrige resultat</td></tr>
+          <tr><td><kbd data-keys="mod+F">Ctrl+F</kbd></td><td>Søg i dokumentet (en markeret tekst bliver til søgeordet)</td></tr>
+          <tr><td><kbd data-keys="mod+H">Ctrl+H</kbd></td><td>Søg og erstat</td></tr>
+          <tr><td><kbd>Enter</kbd>, <kbd>F3</kbd> eller <kbd data-keys="mod+G">Ctrl+G</kbd></td><td>Næste resultat</td></tr>
+          <tr><td><kbd data-keys="shift+enter">Skift+Enter</kbd>, <kbd data-keys="shift+f3">Skift+F3</kbd> eller <kbd data-keys="mod+shift+G">Ctrl+Skift+G</kbd></td><td>Forrige resultat</td></tr>
           <tr><td><kbd>Enter</kbd> i feltet "Erstat med"</td><td>Erstat det valgte resultat og gå til næste</td></tr>
           <tr><td><kbd>Esc</kbd></td><td>Luk søgningen; det valgte resultat forbliver markeret i dokumentet</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Stavekontrol</th></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>.</kbd>, <kbd>Alt</kbd>+<kbd>F7</kbd>, <kbd>Skift</kbd>+<kbd>F10</kbd> eller menutasten</td><td>Forslag til det ord med stavefejl (eller den grammatikfejl), som markøren står i eller lige før</td></tr>
+          <tr><td><kbd data-keys="mod+.">Ctrl+.</kbd>, <kbd data-keys="alt+f7">Alt+F7</kbd>, <kbd data-keys="shift+f10">Skift+F10</kbd> eller menutasten</td><td>Forslag til det ord med stavefejl (eller den grammatikfejl), som markøren står i eller lige før</td></tr>
         </tbody>
     </table>
   </dialog>

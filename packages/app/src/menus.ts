@@ -10,9 +10,9 @@
 // arrow keys, Home and End, Escape, Tab leaving it.
 
 import type { MenuEntry, MenuSpec } from './command-set'
-import { type Command, type Ctx, keysOf, nameOf, type Registry } from './commands'
+import { ariaKeysOf, type Command, type Ctx, keysOf, nameOf, type Registry } from './commands'
 import type { Scope } from './scope'
-import { label as shortcutLabel } from './shortcuts'
+import { ariaLabel as shortcutAria, label as shortcutLabel } from './shortcuts'
 
 const TICK =
   '<svg class="tick" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>'
@@ -26,6 +26,9 @@ export interface MenuDeps {
   /** "Flere kommandoer…" was chosen. */
   more(): void
 }
+
+/** A command that cannot run without a value: choosing it opens the palette at its values. */
+export const asks = (cmd: Command): boolean => !!cmd.param && !cmd.param.optional
 
 /** One item: its name, its shortcut, a tick when it is on, off with the reason when it cannot run. */
 function item(d: MenuDeps, cmd: Command, label?: string): HTMLButtonElement {
@@ -48,7 +51,14 @@ function item(d: MenuDeps, cmd: Command, label?: string): HTMLButtonElement {
     k.setAttribute('aria-hidden', 'true')
     k.textContent = keys
     b.append(k)
-    b.setAttribute('aria-keyshortcuts', keys.replace('Cmd', 'Meta'))
+    b.setAttribute('aria-keyshortcuts', ariaKeysOf(cmd))
+  } else if (asks(cmd)) {
+    // It asks for its value in the palette's list.
+    const m = doc.createElement('span')
+    m.className = 'shortcut'
+    m.setAttribute('aria-hidden', 'true')
+    m.textContent = '›'
+    b.append(m)
   }
   if (cmd.check) b.insertAdjacentHTML('beforeend', TICK)
   const reason = cmd.enabled(d.ctx)
@@ -102,7 +112,7 @@ export function menuItems(spec: MenuSpec, d: MenuDeps): HTMLElement[] {
   k.setAttribute('aria-hidden', 'true')
   k.textContent = shortcutLabel('palette')
   more.append(k)
-  more.setAttribute('aria-keyshortcuts', shortcutLabel('palette').replace('Cmd', 'Meta'))
+  more.setAttribute('aria-keyshortcuts', shortcutAria('palette'))
   more.addEventListener('click', () => d.more())
   const foot = doc.createElement('div')
   foot.className = spec.entries.some((e) => typeof e !== 'string' && 'heading' in e)
