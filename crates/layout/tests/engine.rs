@@ -699,6 +699,61 @@ mod images {
         );
         assert_eq!(layout_hash(pages), fresh(&doc), "join");
     }
+
+    /// A picture fixed to a page other than its paragraph's: changing it
+    /// edits a page the paragraph's own rebuild range does not reach.
+    #[test]
+    fn a_picture_fixed_to_another_page_follows_an_incremental_edit() {
+        let mut doc = small(60, false);
+        let b = (0..doc.blocks.len())
+            .rev()
+            .find(|&b| matches!(doc.blocks[b], Block::Para(_)))
+            .unwrap();
+        let flat = doc.block_starts()[b];
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        let pages_of = |e: &Paginator| -> Vec<usize> {
+            let mut v = Vec::new();
+            for (i, p) in e.pages().pages.iter().enumerate() {
+                v.extend(p.images.iter().map(|_| i));
+            }
+            v
+        };
+        // None -> fixed to page 0 -> page 1 -> back to the paragraph's
+        // page -> removed.
+        for page in [Some(0), Some(1), None] {
+            let mut im = img(ImgAnchor::Page, 0, 40.0, 40.0);
+            im.page = page;
+            para_mut(&mut doc, b).images = vec![im];
+            e.layout(&doc, &EditHint::Para(flat));
+            assert_eq!(layout_hash(e.pages()), fresh(&doc), "page {page:?}");
+        }
+        assert_eq!(pages_of(&e).len(), 1);
+        para_mut(&mut doc, b).images.clear();
+        e.layout(&doc, &EditHint::Para(flat));
+        assert_eq!(layout_hash(e.pages()), fresh(&doc), "removed");
+        assert!(pages_of(&e).is_empty());
+        // Inserted and removed with a splice, fixed to the first page.
+        let mut im = img(ImgAnchor::Page, 0, 40.0, 40.0);
+        im.page = Some(0);
+        para_mut(&mut doc, b).images = vec![im];
+        e.layout(&doc, &EditHint::Para(flat));
+        assert_eq!(pages_of(&e), vec![0]);
+        let removed = doc.blocks.remove(b);
+        e.layout(
+            &doc,
+            &EditHint::Splice {
+                first: b,
+                removed: 1,
+                inserted: 0,
+                flat_delta: -1,
+            },
+        );
+        assert_eq!(layout_hash(e.pages()), fresh(&doc), "spliced out");
+        assert!(pages_of(&e).is_empty());
+        let _ = removed;
+    }
 }
 
 /// Cell boxes: bordered tables with padding, a row span and a background

@@ -101,6 +101,11 @@ pub struct Paginator {
     /// The flat index of each note's first paragraph, by citing paragraph
     /// and note index (note paragraphs are numbered after the body's).
     note_flats: HashMap<(usize, usize), usize>,
+    /// The pages (lowest, highest) the pictures of blocks re-placed or
+    /// removed by this layout were on, before or after. A picture can be
+    /// fixed to a page other than its paragraph's, so the pages to rebuild
+    /// must reach it (to draw it, or to stop drawing it).
+    img_pages: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -329,6 +334,7 @@ impl Paginator {
             stats: Stats::default(),
             rebuilt: 0..0,
             note_flats: HashMap::new(),
+            img_pages: None,
         }
     }
 
@@ -1095,6 +1101,23 @@ impl Paginator {
         }
     }
 
+    /// Note that pictures on these pages are being replaced or removed.
+    fn note_img_pages(&mut self, imgs: &[(usize, PlacedImage)]) {
+        for (pg, _) in imgs {
+            let (lo, hi) = self.img_pages.unwrap_or((*pg, *pg));
+            self.img_pages = Some((lo.min(*pg), hi.max(*pg)));
+        }
+    }
+
+    /// Widen the pages to rebuild, `first..=last` (`None`: to the end),
+    /// over the pages of the pictures this layout touched.
+    fn widen_for_imgs(&self, first: usize, last: Option<usize>) -> (usize, Option<usize>) {
+        match self.img_pages {
+            Some((lo, hi)) => (first.min(lo), last.map(|l| l.max(hi))),
+            None => (first, last),
+        }
+    }
+
     /// Paginate blocks from `from`, starting at `state`. Stops early once a
     /// block starts where it started in the previous layout. Returns the
     /// first block not re-placed.
@@ -1154,6 +1177,9 @@ impl Paginator {
                 }
             }
             self.placed[b] = out.lines;
+            let old_imgs = std::mem::take(&mut self.placed_img[b]);
+            self.note_img_pages(&old_imgs);
+            self.note_img_pages(&out.imgs);
             self.placed_img[b] = out.imgs;
             self.placed_cells[b] = out.cells;
             self.placed_rep[b] = out.rep;
@@ -1795,6 +1821,10 @@ impl Paginator {
                 }
             }
         }
+        for b in first..from {
+            let imgs = std::mem::take(&mut self.placed_img[b]);
+            self.note_img_pages(&imgs);
+        }
         self.starts
             .splice(first..after, std::iter::repeat_n(state, inserted));
         self.placed
@@ -1822,7 +1852,8 @@ impl Paginator {
             // after the one `stop` starts on are as they were, but for the
             // paragraph numbers on them if the splice moved those.
             let last = self.starts[stop].page;
-            self.rebuild_pages(doc, state.page, Some(last));
+            let (from_page, to_page) = self.widen_for_imgs(state.page, Some(last));
+            self.rebuild_pages(doc, from_page, to_page);
             if flat_delta != 0 {
                 let after = doc
                     .block_starts()
@@ -1836,7 +1867,8 @@ impl Paginator {
             }
         } else {
             // Pages after the splice hold renumbered lines: rebuild to the end.
-            self.rebuild_pages(doc, state.page, None);
+            let (from_page, _) = self.widen_for_imgs(state.page, None);
+            self.rebuild_pages(doc, from_page, None);
         }
         // The notes' paragraphs are numbered after the body's: those on the
         // pages before the splice (cited before it) moved with the body's
@@ -2303,6 +2335,7 @@ const NOTE_RULE: f32 = 0.018 * 72.0 / 2.54;
 impl Paginator {
     /// [`Engine::layout`] without the page furniture's follow-up.
     fn layout_core(&mut self, doc: &Doc, hint: &EditHint) {
+        self.img_pages = None;
         if let EditHint::Splice {
             first,
             removed,
@@ -2371,7 +2404,8 @@ impl Paginator {
                     None
                 };
                 let _ = old_last_page;
-                self.rebuild_pages(doc, state.page, last);
+                let (from_page, to_page) = self.widen_for_imgs(state.page, last);
+                self.rebuild_pages(doc, from_page, to_page);
             }
         }
         let _ = &self.keys;
