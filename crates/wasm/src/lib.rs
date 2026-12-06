@@ -33,6 +33,7 @@ use skriv_layout::{Line, Pages};
 use wasm_bindgen::prelude::*;
 
 mod collab;
+mod panics;
 mod find;
 
 /// The local date and time automatic date and time fields show. Set it
@@ -96,6 +97,7 @@ fn json<T: Serialize>(v: &T) -> String {
 impl Session {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Session {
+        panics::install_panic_hook();
         Session::default()
     }
 
