@@ -385,6 +385,40 @@ fn a_page_layout_from_a_file_leaves_room_for_the_body() {
 }
 
 #[test]
+fn many_spans_lay_out_the_same_in_order_or_not() {
+    // Spans in order are looked up in one pass; a span out of order makes
+    // the engine look each character up the slow way. Both must agree.
+    use skriv_layout::input::Block;
+    let mut doc = small(8, false);
+    if let Block::Para(p) = &mut doc.blocks[1] {
+        let n = p.char_len();
+        let proto = p.spans[0].clone();
+        p.spans = (0..n)
+            .step_by(3)
+            .map(|a| {
+                let mut s = proto.clone();
+                s.range = a..(a + 3).min(n);
+                s.bold = (a / 3) % 2 == 1;
+                s
+            })
+            .collect();
+    }
+    let ordered = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    if let Block::Para(p) = &mut doc.blocks[1] {
+        // An empty span at the end, out of order, changes nothing drawn.
+        let mut s = p.spans[0].clone();
+        s.range = 0..0;
+        p.spans.push(s);
+    }
+    let unordered = Paginator::new(test_fonts())
+        .layout(&doc, &EditHint::Full)
+        .clone();
+    assert_eq!(layout_hash(&ordered), layout_hash(&unordered));
+}
+
+#[test]
 fn knuth_plass_hyphenates_danish() {
     let doc = small(40, true);
     let pages = Paginator::new(test_fonts())
