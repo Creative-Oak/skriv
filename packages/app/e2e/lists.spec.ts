@@ -7,7 +7,16 @@
 // bullet off before it merges, Ctrl/Cmd+Shift+8 and 7, and the style menu
 // taking the keyboard. Driven with real input.
 
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { type App, expect, MOD, test } from './fixtures'
+
+const STYLES_DOCX = fileURLToPath(
+  new URL(
+    '../../../crates/docx/tests/fixtures/styles-inheritance-and-direct-formatting.docx',
+    import.meta.url,
+  ),
+)
 
 const LETTER = 'danish-municipal-letter.odt'
 
@@ -266,5 +275,118 @@ test.describe('the style menu', () => {
     await expect(page.locator('#style-name')).toHaveText('Overskrift 2')
     await page.keyboard.type('y')
     expect((await app.text(f)).includes('y')).toBe(true)
+  })
+})
+
+test.describe('undo and redo of edits that leave the text alone put the selection back', () => {
+  const kindOf = (page: App['page'], f: number) =>
+    page.evaluate((i) => window.skriv.doc.listKind(i), f)
+
+  test('a list toggle: the caret is where it was after undo and after redo', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    await app.select([f + 1, 5])
+    await app.bullets.click()
+    await expect.poll(() => kindOf(page, f + 1)).toBe('bullet')
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await kindOf(page, f + 1)).toBe('none')
+    expect(await app.head()).toEqual([f + 1, 5])
+    expect(await app.anchor()).toEqual([f + 1, 5])
+    await page.keyboard.press(`${MOD}+Shift+z`)
+    expect(await kindOf(page, f + 1)).toBe('bullet')
+    expect(await app.head()).toEqual([f + 1, 5])
+  })
+
+  test('Tab in a list, then undo and redo', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    await app.select([f + 2, 0], [f, 0])
+    await app.bullets.click()
+    await app.select([f + 1, 6])
+    await page.keyboard.press('Tab')
+    expect(await level(app, f + 1)).toBe(1)
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await level(app, f + 1)).toBe(0)
+    expect(await app.head()).toEqual([f + 1, 6])
+    await page.keyboard.press(`${MOD}+Shift+z`)
+    expect(await level(app, f + 1)).toBe(1)
+    expect(await app.head()).toEqual([f + 1, 6])
+  })
+
+  test('Backspace taking the bullet off, then undo', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    await app.select([f + 1, 0])
+    await app.bullets.click()
+    await app.select([f + 1, 0])
+    await page.keyboard.press('Backspace')
+    expect(await kindOf(page, f + 1)).toBe('none')
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await kindOf(page, f + 1)).toBe('bullet')
+    expect(await app.head()).toEqual([f + 1, 0])
+  })
+
+  test('bold on a range: undo and redo select the same range', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    await app.select([f + 1, 7], [f, 2])
+    await page.keyboard.press(`${MOD}+b`)
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await app.anchor()).toEqual([f, 2])
+    expect(await app.head()).toEqual([f + 1, 7])
+    await page.keyboard.press(`${MOD}+Shift+z`)
+    expect(await app.anchor()).toEqual([f, 2])
+    expect(await app.head()).toEqual([f + 1, 7])
+  })
+
+  test('typing and Enter: undo leaves the caret where the core puts it', async ({ app, page }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    const before = await app.text(f)
+    await app.select([f, 3])
+    await page.keyboard.type('xy')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await app.text(f)).toBe(`${before.slice(0, 3)}xy${before.slice(3)}`)
+    expect(await app.head()).toEqual([f, 5])
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await app.text(f)).toBe(before)
+    expect(await app.head()).toEqual([f, 3])
+  })
+})
+
+test.describe("a Word document's own body style starts a list too", () => {
+  test('a custom body style does, a title and a caption do not', async ({ app, page }) => {
+    await app.start()
+    await page.setInputFiles('#file', {
+      name: 'stil.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: readFileSync(STYLES_DOCX),
+    })
+    await app.ready()
+    const styles = await page.evaluate(() =>
+      (window.skriv.doc as unknown as { styles(): { name: string; display: string }[] }).styles(),
+    )
+    const custom = styles.find((s) => s.name.startsWith('Brdtekstkommune'))
+    expect(custom).toBeTruthy()
+    const f = await run(app, 1)
+    const typeIn = async (display: string) => {
+      await app.select([f, 0])
+      await app.command('Typografi', display)
+      await page.keyboard.type('- ')
+    }
+    await typeIn(custom?.display ?? '')
+    await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('bullet')
+    await page.keyboard.press(`${MOD}+z`)
+    await page.keyboard.press(`${MOD}+z`)
+    for (const display of ['Billedtekst']) {
+      await typeIn(display)
+      expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('none')
+      await page.keyboard.press('Backspace')
+      await page.keyboard.press('Backspace')
+    }
   })
 })

@@ -152,33 +152,53 @@ export interface TextBoxOptions {
   text?: string
 }
 
-/** Paragraph styles that are plain body text (as the file names them, or as the menu shows them). */
-const PLAIN_STYLES = new Set([
-  'standard',
-  'default',
-  'default paragraph style',
-  'normal',
-  'text body',
-  'body text',
-  'text body indent',
-  'first line indent',
-  'brødtekst',
-  'table contents',
-  'tabelindhold',
-  'list paragraph',
-  'list contents',
-])
+/**
+ * Paragraph styles that are not body text, by name with spaces, dashes and
+ * digits left out (the file's name or the menu's): a title, caption,
+ * quotation, note, header, footer, index entry, list style or source code.
+ * Anything else without an outline level is body text, as a Word file's own
+ * styles ("BodyText2", "Brevtekst") are.
+ */
+const NOT_BODY =
+  /^(title|titel|subtitle|undertitel|heading|overskrift|caption|billedtekst|illustration|figure|figur|table|tabel|drawing|tegning|quotation|quote|citat|blockquote|footnote|endnote|fodnote|slutnote|header|footer|sidehoved|sidefod|index|indeks|toc|contents|indholdsfortegnelse|preformatted|forformateret|sourcecode|kildekode|code|kode)|^(list|liste)$/
+
+/** `style` reduced to its letters: "Table_20_Contents" and "Table Contents" are alike. */
+const compact = (n: string) =>
+  n
+    .replace(/_20_/g, '')
+    .replace(/[^\p{L}]/gu, '')
+    .toLowerCase()
 
 /**
  * Whether a paragraph in this style is body text, where "- " or "1. " typed
- * first may start a list: not a title, caption, quotation, heading or any style
- * with an outline level. No style at all counts as plain.
+ * first may start a list: any style but a heading (it has an outline level) or
+ * one of `NOT_BODY`. No style at all counts as body text. `level` is the
+ * style's outline level (`StyleInfo.level`), null when it has none.
  */
-export function plainBody(style: { name: string | null; display: string } | null): boolean {
+export function plainBody(
+  style: { name: string | null; display: string } | null,
+  level: number | null = null,
+): boolean {
   if (!style?.name) return true
-  const norm = (n: string) => n.replace(/_20_/g, ' ').replace(/[_-]+/g, ' ').trim().toLowerCase()
-  return PLAIN_STYLES.has(norm(style.name)) || PLAIN_STYLES.has(norm(style.display))
+  if (level) return false
+  return !NOT_BODY.test(compact(style.name)) && !NOT_BODY.test(compact(style.display))
 }
+
+/**
+ * The selection around an edit that does not change the text (formatting, a
+ * list, an indent). The core records its caret before such an edit as the
+ * paragraph's start, so undo and redo put the selection back from this. The
+ * paragraph IDs (an edit may give a paragraph a new one, so before and after
+ * it) say it is still the same paragraphs: a remote edit may have moved or
+ * removed them, and then the core's caret stands.
+ */
+interface Sel {
+  anchor: Pos
+  head: Pos
+  before: Ids
+  after: Ids
+}
+type Ids = [string | undefined, string | undefined]
 
 export class Editing {
   doc: Doc
@@ -204,8 +224,8 @@ export class Editing {
   /** What the next edit is called, for "Fortrudt: …" (see `label`). */
   private what = 'Skrivning'
   /** Names of the undo and redo steps, newest last; the core's steps are not named. */
-  private done: { what: string; at: number; steps?: number }[] = []
-  private undone: { what: string; steps: number }[] = []
+  private done: { what: string; at: number; steps?: number; sel?: Sel }[] = []
+  private undone: { what: string; steps: number; sel?: Sel }[] = []
   private undoing = false
   private caretEl = document.createElement('div')
   /** "Skriv % for kommandoer", faint at the caret in an empty paragraph (see `refreshHint`). */
@@ -1008,7 +1028,9 @@ export class Editing {
     const kind = /^[-*] $/.test(marker) ? 'bullet' : /^1[.)] $/.test(marker) ? 'number' : null
     if (!kind) return false
     if (this.doc.listKind(p) !== 'none' || this.doc.inTable(p)) return false
-    if (!plainBody(this.doc.paraStyle(p))) return false
+    const style = this.doc.paraStyle(p)
+    const level = this.doc.styles().find((x) => x.name === style?.name)?.level ?? null
+    if (!plainBody(style, level)) return false
     let done = false
     this.compound('Liste', () => {
       if (!this.removeText(p, 0, o, now)) return
@@ -1634,7 +1656,13 @@ export class Editing {
   private keep(f: () => Outcome, anchor: Pos, head: Pos): boolean {
     const sel = this.picSel
     if (this.readOnly) return this.refuseReadOnly()
+    const top = this.done[this.done.length - 1]
+    const ids = (): Ids => [this.doc.idOf(anchor[0]), this.doc.idOf(head[0])]
+    const before = ids()
     if (!this.apply(f())) return false
+    // The step this edit made (not one it ran into, as typing runs together).
+    const made = this.done[this.done.length - 1]
+    if (made && made !== top && !this.undoing) made.sel = { anchor, head, before, after: ids() }
     this.picSel = sel
     this.anchor = anchor
     this.head = head
@@ -1681,6 +1709,15 @@ export class Editing {
     else if (p < this.doc.region(p)[1]) this.edit(() => this.doc.delete([p, o], [p + 1, 0], now))
   }
 
+  /** Put the selection of a text-neutral step back after its undo or redo. */
+  private restore(sel: Sel, undo: boolean): void {
+    const [a, h] = [sel.anchor, sel.head]
+    const ids = undo ? sel.before : sel.after
+    if (this.doc.idOf(a[0]) !== ids[0] || this.doc.idOf(h[0]) !== ids[1]) return
+    const at = (p: Pos): Pos => [p[0], Math.min(p[1], this.doc.length(p[0]))]
+    this.select(at(a), at(h))
+  }
+
   undo(): void {
     if (!this.doc.s.can_undo()) {
       this.host.announce('Intet at fortryde')
@@ -1696,7 +1733,8 @@ export class Editing {
       ok = this.edit(() => this.doc.undo())
     this.undoing = false
     if (!ok) return
-    if (was) this.undone.push({ what: was.what, steps })
+    if (was) this.undone.push({ what: was.what, steps, ...(was.sel ? { sel: was.sel } : {}) })
+    if (was?.sel) this.restore(was.sel, true)
     this.host.announce(`Fortrudt: ${was ? was.what.toLowerCase() : 'ændring'}`)
   }
 
@@ -1713,7 +1751,8 @@ export class Editing {
       ok = this.edit(() => this.doc.redo())
     this.undoing = false
     if (!ok) return
-    if (was) this.done.push({ what: was.what, at: 0, steps })
+    if (was) this.done.push({ what: was.what, at: 0, steps, ...(was.sel ? { sel: was.sel } : {}) })
+    if (was?.sel) this.restore(was.sel, false)
     this.host.announce(`Gentaget: ${was ? was.what.toLowerCase() : 'ændring'}`)
   }
 
