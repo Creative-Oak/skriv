@@ -32,6 +32,8 @@ import { type VersionInfo, Versions } from './versions'
 
 const VERSION = 1
 const UPDATE = 2
+/** A connection that has been up this long (ms) is a good one: the next failure starts the backoff over. */
+const STABLE_MS = 10_000
 /** Catch-up requests after a batch that would not go in, before it is given up on. */
 const MAX_RESYNCS = 3
 
@@ -71,6 +73,7 @@ class Collab implements CollabHandle {
   private shown: ConnectionState | null = null
   private attempts = 0
   private retry = 0
+  private stableTimer = 0
   private stopped = false
   private stopRetrying = false
   private canWrite = false
@@ -153,6 +156,7 @@ class Collab implements CollabHandle {
     if (this.stopped) return
     this.stopped = true
     clearTimeout(this.retry)
+    clearTimeout(this.stableTimer)
     clearTimeout(this.atTimer)
     cancelAnimationFrame(this.sendFrame)
     cancelAnimationFrame(this.incomingFrame)
@@ -196,7 +200,6 @@ class Collab implements CollabHandle {
     ws.addEventListener('open', () => {
       opened = true
       this.compatible = null
-      this.attempts = 0
       // A read-only ticket: the editor stops taking edits at once (the
       // service refuses them anyway).
       this.canWrite = !target.readOnly
@@ -208,6 +211,7 @@ class Collab implements CollabHandle {
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return
       this.ws = null
+      clearTimeout(this.stableTimer)
       if (opened) this.people.clear()
       this.presence.set([])
       for (const w of this.waiting.splice(0)) w.reject(new Error('closed'))
@@ -276,7 +280,11 @@ class Collab implements CollabHandle {
       let missing: Uint8Array
       try {
         missing = this.replica.since(body)
-      } catch {
+      } catch (e) {
+        if (isTrap(e) || e instanceof CoreCrashed) throw e
+        // Edits made offline can't be worked out for the service: say so, and retry with a new connection.
+        this.ctx.announce?.('Dine ændringer kunne ikke sendes til den delte version. Prøver igen.')
+        ws.close(1000)
         return
       }
       if (missing.length > 0) ws.send(frame(UPDATE, missing))
@@ -337,6 +345,12 @@ class Collab implements CollabHandle {
       if (!n.canWrite) this.ctx.setReadOnly(true)
       this.session = n.session
       this.readyAt = performance.now()
+      // A service that accepts the socket and then drops it must not reset the backoff: it only
+      // counts as a good connection once it has held for a while.
+      clearTimeout(this.stableTimer)
+      this.stableTimer = setTimeout(() => {
+        this.attempts = 0
+      }, STABLE_MS) as unknown as number
       this.setState('connected')
       this.lastAt = ''
       this.sayWhere()
@@ -407,7 +421,10 @@ class Collab implements CollabHandle {
     this.takeIn()
     const updates = this.replica.take()
     const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN || !this.canWrite) return
+    // Nothing goes out before the service's version has been checked against ours (`compatible`):
+    // what was taken but not sent is sent by the exchange that follows.
+    if (!ws || ws.readyState !== WebSocket.OPEN || !this.canWrite || this.compatible !== true)
+      return
     for (const u of updates) ws.send(frame(UPDATE, u))
   }
 
