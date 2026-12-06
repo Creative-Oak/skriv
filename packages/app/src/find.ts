@@ -118,7 +118,12 @@ export class Find {
     this.layer.setAttribute('aria-hidden', 'true')
     this.q.addEventListener('input', () => this.later(DEBOUNCE_MS, true, true))
     for (const box of [this.caseBox, this.wordBox, this.regexBox])
-      box.addEventListener('change', () => this.run({ select: true, say: true }))
+      box.addEventListener('change', () => {
+        // Safari does not focus a checkbox on click, so focus would fall to the page
+        // and Escape would no longer reach the bar. Keep it in the search field.
+        if (!this.bar.contains(this.bar.ownerDocument.activeElement)) this.q.focus()
+        this.run({ select: true, say: true })
+      })
     this.r.addEventListener('input', () => this.checkReplacement())
     this.$('find-next').addEventListener('click', () => this.step(1))
     this.$('find-prev').addEventListener('click', () => this.step(-1))

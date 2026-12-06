@@ -9,7 +9,7 @@
 // `%tekstboks{…}` token; a screen reader gets a group named "Tekstboks N".
 
 import type { Page } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, MOD, test } from './fixtures'
 
 const LETTER = 'danish-municipal-letter.odt'
 
@@ -69,7 +69,7 @@ test.describe('text boxes: insert and edit', () => {
     expect(await app.text(flat)).toBe('fed tekst')
     await page.keyboard.press('End')
     await page.keyboard.press('Shift+Home')
-    await page.keyboard.press('Control+b')
+    await page.keyboard.press(`${MOD}+b`)
     await expect(box(page).locator('.br').first()).toHaveCSS('font-weight', '700')
   })
 
@@ -78,7 +78,7 @@ test.describe('text boxes: insert and edit', () => {
     await insertBox(app, page)
     await page.keyboard.type('unikstreng')
     await app.select([0, 0])
-    await page.keyboard.press('Control+f')
+    await page.keyboard.press(`${MOD}+f`)
     await page.locator('#find-q').fill('unikstreng')
     await page.keyboard.press('Enter')
     await expect(page.locator('#find-count')).toContainText('1 af 1')
@@ -91,10 +91,10 @@ test.describe('text boxes: insert and edit', () => {
     await insertBox(app, page)
     await page.keyboard.type('flyt mig')
     await page.keyboard.press('Escape')
-    await page.keyboard.press('Control+x')
+    await page.keyboard.press(`${MOD}+x`)
     await expect(box(page)).toHaveCount(0)
     await app.select([8, 0])
-    await page.keyboard.press('Control+v')
+    await page.keyboard.press(`${MOD}+v`)
     await expect(box(page)).toHaveCount(1)
     await expect(box(page)).toContainText('flyt mig')
   })
