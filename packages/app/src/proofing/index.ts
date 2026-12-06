@@ -139,6 +139,11 @@ export class Proofing {
       remove: (w) => this.removeWord(w),
     })
     void this.loadWords()
+    this.worker.onRestarted = () => this.restarted()
+    this.worker.onGaveUp = () => {
+      this.inflight.clear()
+      if (!this.disposed) this.setState('failed')
+    }
     this.state = this.enabled ? 'loading' : 'off'
     this.layer.className = 'squiggles'
     this.layer.setAttribute('aria-hidden', 'true')
@@ -212,6 +217,21 @@ export class Proofing {
   }
 
   // ------------------------------------------------------------- scheduling
+
+  /**
+   * The worker was replaced (it crashed or was stuck): what was asked of the
+   * old one never came back, so nothing is in flight, the paragraphs it
+   * missed are asked for again and the rest of the document is gone over
+   * again (what is in the cache is skipped).
+   */
+  private restarted(): void {
+    this.inflight.clear()
+    this.bulk.cursor = 0
+    this.bulk.done = false
+    if (this.disposed || !this.enabled) return
+    this.setState('ready')
+    this.schedule(0)
+  }
 
   /** Look at what is on screen again, after `ms` (later calls replace earlier ones). */
   schedule(ms = DEBOUNCE_MS): void {
@@ -298,8 +318,12 @@ export class Proofing {
     const keys = [...items.keys()]
     const version = this.version
     for (const k of keys) this.inflight.add(k)
-    const res = await this.worker.check(keys.map((k) => items.get(k) as Item))
-    for (const k of keys) this.inflight.delete(k)
+    let res: Awaited<ReturnType<ProofingWorker['check']>> = null
+    try {
+      res = await this.worker.check(keys.map((k) => items.get(k) as Item))
+    } finally {
+      for (const k of keys) this.inflight.delete(k)
+    }
     if (!res || version !== this.version) return
     if (this.cache.size > CACHE_MAX) this.cache.clear()
     keys.forEach((k, i) => {

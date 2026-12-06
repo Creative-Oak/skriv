@@ -18,10 +18,8 @@ use skriv_proofing::spell::{self, Dictionary, Speller};
 use skriv_proofing::{Lang, grammar, text};
 use wasm_bindgen::prelude::*;
 
-/// Words longer than this get no n-gram suggestions: the suggester's slow
-/// cases are long compounds (Spike 6: up to 4 s per word in wasm).
-const NGRAM_MAX_CHARS: usize = 18;
-/// Words longer than this get no suggestions at all.
+/// Words longer than this get no suggestions at all. (How long a word the
+/// suggester searches whole is `skriv_proofing::spell::suggest_bounded`'s.)
 const SUGGEST_MAX_CHARS: usize = 40;
 
 /// The Danish and English dictionaries and what to do with them.
@@ -79,6 +77,14 @@ impl Proofer {
         Lang::ALL.iter().any(|&l| s.check_word(word, false, l))
     }
 
+    /// Whether `word` is correct in `lang` alone (tests).
+    #[cfg(test)]
+    fn check_in(&self, word: &str, lang: Lang) -> bool {
+        self.speller
+            .as_ref()
+            .is_none_or(|s| s.check_word(word, false, lang))
+    }
+
     /// The personal dictionary: words that are right whatever the
     /// dictionaries say (compared without regard to case). Replaces the
     /// earlier list.
@@ -87,8 +93,9 @@ impl Proofer {
     }
 
     /// Up to `n` suggestions for a misspelled word: Danish first, then
-    /// English. Each language is asked once; long words skip the slow
-    /// n-gram search, very long ones are not asked at all.
+    /// English. Each language is asked once, in bounded time (a long Danish
+    /// compound is searched in parts); very long words are not asked at all,
+    /// and a word the dictionaries accept has nothing to suggest.
     pub fn suggest(&self, word: &str, n: u32) -> Vec<String> {
         self.suggest_in(word, n, 0)
     }
@@ -104,15 +111,16 @@ impl Proofer {
         if n == 0 || len == 0 || len > SUGGEST_MAX_CHARS {
             return Vec::new();
         }
+        let langs = Mode::from_code(mode).langs();
+        if langs.iter().any(|&l| s.check_word(word, false, l)) {
+            return Vec::new();
+        }
         let ask = |lang: Lang| {
-            let mut out = Vec::new();
-            if Mode::from_code(mode).langs().contains(&lang) {
-                s.dict(lang)
-                    .suggester()
-                    .with_ngram_suggestions(len <= NGRAM_MAX_CHARS)
-                    .suggest(word, &mut out);
+            if langs.contains(&lang) {
+                s.suggest(word, lang)
+            } else {
+                Vec::new()
             }
-            out
         };
         // Nearest first across both, Danish first on a tie.
         spell::rank(word, &[ask(Lang::Da), ask(Lang::En)], n)
@@ -140,20 +148,26 @@ impl Proofer {
         // Words come in order: walk the characters once.
         let mut chars = 0u32;
         let mut at = 0usize;
+        // The runs are in order too: a moving index, not a search per word.
+        let mut run = 0usize;
         for w in text::words(paragraph) {
             if w.skip.is_some() {
                 continue;
             }
+            while run < modes.len() && modes[run].0.end <= w.range.start {
+                run += 1;
+            }
             let langs = modes
-                .iter()
-                .find(|(r, _)| r.contains(&w.range.start))
+                .get(run)
+                .filter(|(r, _)| r.contains(&w.range.start))
                 .map_or(Mode::Mixed, |(_, m)| *m)
                 .langs();
             if langs.is_empty()
                 || s.check(paragraph, &w, langs)
-                || self
-                    .personal
-                    .contains(&paragraph[w.range.clone()].to_lowercase())
+                || (!self.personal.is_empty()
+                    && self
+                        .personal
+                        .contains(&paragraph[w.range.clone()].to_lowercase()))
             {
                 continue;
             }
@@ -327,6 +341,60 @@ mod tests {
         assert_eq!(s.first().map(String::as_str), Some("kommune"));
         assert!(p.suggest("komune", 0).is_empty());
         assert!(p.suggest(&"x".repeat(41), 5).is_empty());
+        // A word the dictionaries accept has nothing to suggest, in the
+        // language that accepts it or by the marks that allow it.
+        assert!(p.suggest("kommunen", 5).is_empty());
+        assert!(p.suggest("house", 5).is_empty());
+        assert!(p.suggest_in("house", 5, 2).is_empty());
+    }
+
+    /// The moving index over the language runs gives what a search of them
+    /// for each word would: the words of a paragraph of many short runs.
+    #[test]
+    fn many_runs_mark_each_word() {
+        let p = toy();
+        // "hus house" repeated; runs alternate Danish, English, not checked
+        // and unmarked, with gaps between them.
+        let t = "hus house huss housee ".repeat(40);
+        let mut runs = Vec::new();
+        let (mut at, mut k) = (0u32, 0u32);
+        let n = t.chars().count() as u32;
+        while at + 7 < n {
+            runs.extend([at, at + 5 + k % 3, [1, 2, 3, 0][(k % 4) as usize]]);
+            at += 7 + k % 2;
+            k += 1;
+        }
+        let got = p.misspelled_in(&t, &runs);
+        // The reference: each word looked up in the runs on its own.
+        let chars: Vec<char> = t.chars().collect();
+        let mut want = Vec::new();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if !chars[i].is_alphabetic() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < chars.len() && chars[i].is_alphabetic() {
+                i += 1;
+            }
+            let w: String = chars[start..i].iter().collect();
+            let mode = runs
+                .chunks(3)
+                .find(|r| (r[0] as usize) <= start && start < r[1] as usize)
+                .map_or(0, |r| r[2]);
+            let ok = match mode {
+                1 => p.check_in(&w, Lang::Da),
+                2 => p.check_in(&w, Lang::En),
+                3 => true,
+                _ => p.check(&w),
+            };
+            if !ok {
+                want.extend([start as u32, i as u32]);
+            }
+        }
+        assert!(!want.is_empty());
+        assert_eq!(got, want);
     }
 
     /// The real dictionaries, when fetched (`crates/proofing/fetch-dicts.sh`).
