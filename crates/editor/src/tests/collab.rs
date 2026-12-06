@@ -802,3 +802,34 @@ fn remote_structural_edits_on_one_long_flow_converge() {
     assert!(o.ok && o.structural);
     converged(&mut a, &mut b);
 }
+
+#[test]
+fn peers_making_different_standard_styles_both_keep_theirs() {
+    let (mut a, mut b) = pair("danish-municipal-letter.odt");
+    let longs: Vec<usize> = (0..a.input().paras().len())
+        .filter(|&f| a.input().paras()[f].text.chars().count() >= 20 && a.place(f).is_none())
+        .collect();
+    let (fa, fb, c, d) = (longs[0], longs[1], longs[2], longs[3]);
+    assert!(a.styles().iter().all(|s| s.level != Some(3)));
+    // Each makes a style the file lacks, before they have met.
+    assert!(a.set_style(fa, fa, "Heading_20_3", 0.0).ok);
+    assert!(b.set_style(fb, fb, "Heading_20_4", 0.0).ok);
+    meet(&mut a, &mut b);
+    for ed in [&a, &b] {
+        let level = |n: u8| ed.styles().iter().any(|s| s.level == Some(n));
+        assert!(level(3) && level(4), "a style was lost");
+        assert_eq!(ed.input().paras()[fa].style.heading, Some(3));
+        assert_eq!(ed.input().paras()[fb].style.heading, Some(4));
+    }
+    converged(&mut a, &mut b);
+    // The same style made by both is one style, not two.
+    assert!(a.set_style(c, c, "Heading_20_5", 5.0).ok);
+    assert!(b.set_style(d, d, "Heading_20_5", 5.0).ok);
+    meet(&mut a, &mut b);
+    converged(&mut a, &mut b);
+    assert_eq!(a.styles().iter().filter(|s| s.level == Some(5)).count(), 1);
+    // And it survives a save.
+    let back = open(&a.save().unwrap().bytes);
+    assert_eq!(back.input().paras()[fa].style.heading, Some(3));
+    assert_eq!(back.input().paras()[fb].style.heading, Some(4));
+}

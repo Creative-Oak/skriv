@@ -232,10 +232,7 @@ impl Editor {
             .is_some()
             .then_some("Standard");
         let entry = style_entry(CAPTION_STYLE, "Billedtekst", parent);
-        let key = format!("named:{:05}", 90_000 + self.styles.named.len());
-        self.crdt.put_style(&key, &codec::style_json(&entry));
-        self.styles.named.push(entry);
-        self.named_added = true;
+        self.mint_style(&format!("paragraph:{CAPTION_STYLE}"), entry);
         CAPTION_STYLE.to_owned()
     }
 

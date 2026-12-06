@@ -794,6 +794,20 @@ fn a_standard_heading_the_document_lacks_is_made_when_chosen() {
 }
 
 #[test]
+fn a_refused_style_change_leaves_no_style_behind() {
+    let mut ed = open(&letter());
+    let before = ed.styles().len();
+    // A paragraph that is not there (or is locked) refuses the change...
+    let past = ed.input().paras().len() + 5;
+    let out = ed.set_style(past, past, "Heading_20_3", 0.0);
+    assert!(!out.ok);
+    // ...and does not make the standard style on the way.
+    assert_eq!(ed.styles().len(), before);
+    assert!(ed.styles().iter().all(|s| s.level != Some(3)));
+    assert!(!ed.edited());
+}
+
+#[test]
 fn enter_at_the_end_of_a_heading_gives_body_text() {
     let mut ed = open(&letter());
     let h = ed

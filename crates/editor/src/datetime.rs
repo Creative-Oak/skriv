@@ -189,10 +189,7 @@ impl Editor {
                 DKind::Time => "number:time-style",
             };
             let entry = StyleEntry::Opaque(Slot::odf(Some(tag), f.xml(&name)));
-            let key = format!("named:{:05}", 90_000 + self.styles.named.len());
-            self.crdt.put_style(&key, &codec::style_json(&entry));
-            self.styles.named.push(entry);
-            self.named_added = true;
+            self.mint_style(&format!("number:{name}"), entry);
         }
         name
     }

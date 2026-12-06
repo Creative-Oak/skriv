@@ -1752,7 +1752,7 @@ impl Editor {
     /// formatting stays; headings follow the style's outline level.
     pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> Outcome {
         let (a, b) = (a.min(b), a.max(b));
-        if !self.ensure_standard_style(name) {
+        if !self.is_known_style(name) {
             return self.refuse("no such style");
         }
         let ids: Vec<String> = (a..=b)
@@ -1762,6 +1762,7 @@ impl Editor {
         if ids.is_empty() {
             return self.refuse(LOCKED);
         }
+        self.ensure_standard_style(name);
         self.begin(Kind::Format, (a, 0), now);
         for id in &ids {
             self.apply_style(id, name);

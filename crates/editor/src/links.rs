@@ -269,11 +269,7 @@ impl Editor {
                 continue;
             }
             let entry = char_style(name, display, color);
-            let key = format!("named:{:05}", 90_000 + self.styles.named.len());
-            self.crdt
-                .put_style(&key, &skriv_crdt::codec::style_json(&entry));
-            self.styles.named.push(entry);
-            self.named_added = true;
+            self.mint_style(&format!("text:{name}"), entry);
         }
     }
 

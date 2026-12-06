@@ -397,11 +397,13 @@ impl Editor {
             entries.push(("t".into(), style_of(LINK_STYLE, "Index Link", "text", None)));
         }
         for (_, s) in entries {
+            let tag = format!(
+                "{}:{}",
+                s.attrs.get("style:family").unwrap_or("paragraph"),
+                s.attrs.get("style:name").unwrap_or_default()
+            );
             let entry = StyleEntry::Style(s);
-            let key = format!("named:{:05}", 90_000 + self.styles.named.len());
-            self.crdt.put_style(&key, &codec::style_json(&entry));
-            self.styles.named.push(entry);
-            self.named_added = true;
+            self.mint_style(&tag, entry);
         }
     }
 

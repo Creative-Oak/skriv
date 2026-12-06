@@ -63,6 +63,14 @@ fn style(
 }
 
 impl Editor {
+    /// Whether the document has the paragraph style `name` or it is one of
+    /// the standard ones that [`Editor::ensure_standard_style`] can make.
+    pub(crate) fn is_known_style(&self, name: &str) -> bool {
+        self.styles.find("paragraph", name).is_some()
+            || heading_level(name).is_some()
+            || name == "Text_20_body"
+    }
+
     /// Make the standard style `name` if it is one of them and the document
     /// has none by that name. False when it is not one of them.
     pub(crate) fn ensure_standard_style(&mut self, name: &str) -> bool {
@@ -83,6 +91,8 @@ impl Editor {
                 "Standard"
             };
             let level_text = level.to_string();
+            // blank.odt's own values: levels 1 and 2 as Heading, 3 and up a little closer.
+            let top = if level <= 2 { "0.42cm" } else { "0.35cm" };
             style(
                 name,
                 &format!("Heading {level}"),
@@ -95,7 +105,7 @@ impl Editor {
                     props(
                         "style:paragraph-properties",
                         &[
-                            ("fo:margin-top", "0.42cm"),
+                            ("fo:margin-top", top),
                             ("fo:margin-bottom", "0.21cm"),
                             ("fo:keep-with-next", "always"),
                         ],
@@ -123,10 +133,19 @@ impl Editor {
         } else {
             return false;
         };
-        let key = format!("named:{:05}", 90_000 + self.styles.named.len());
+        self.mint_style(&format!("paragraph:{name}"), entry);
+        true
+    }
+
+    /// Put a style the document lacked in the store and the style list. The
+    /// key comes from what the style is (`named:std:paragraph:Heading_20_3`),
+    /// never from how many styles there are: two peers that make the same
+    /// style meet in one entry, and two that make different ones cannot
+    /// overwrite each other. Saved styles follow the keys' order.
+    pub(crate) fn mint_style(&mut self, tag: &str, entry: StyleEntry) {
+        let key = format!("named:std:{tag}");
         self.crdt.put_style(&key, &codec::style_json(&entry));
         self.styles.named.push(entry);
         self.named_added = true;
-        true
     }
 }
