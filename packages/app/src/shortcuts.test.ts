@@ -104,10 +104,35 @@ describe('the palette and the numbered list across layouts', () => {
       expect(matches(key(init), 'palette')).toBe(true)
     expect(matches(key({ key: 'p', code: 'KeyP', ctrlKey: true }), 'palette')).toBe(false)
   })
-  it('shows both keys for the palette', () => {
-    expect(label('palette')).toBe(
-      `${formatKeys({ mod: true, key: '/' })} eller ${formatKeys({ mod: true, shift: true, key: 'p' })}`,
+  it('reads Ctrl/Cmd+. as the palette on every layout, but not with Shift or Alt', () => {
+    for (const init of [
+      { key: '.', code: 'Period', ctrlKey: true },
+      { key: '.', code: 'Period', metaKey: true },
+      // A layout that puts "." on another key.
+      { key: '.', code: 'Slash', ctrlKey: true },
+    ])
+      expect(matches(key(init), 'palette')).toBe(true)
+    expect(
+      matches(key({ key: ':', code: 'Period', ctrlKey: true, shiftKey: true }), 'palette'),
+    ).toBe(false)
+    expect(matches(key({ key: '.', code: 'Period', ctrlKey: true, altKey: true }), 'palette')).toBe(
+      false,
     )
-    expect(ariaLabel('palette')).toContain(' ')
+    expect(matches(key({ key: '.', code: 'Period' }), 'palette')).toBe(false)
+    // Dvorak: the Period key types "e", and Ctrl+E is the centred paragraph.
+    const dvorak = key({ key: 'e', code: 'Period', ctrlKey: true })
+    expect(matches(dvorak, 'palette')).toBe(false)
+    expect(matches(dvorak, 'alignCenter')).toBe(true)
+  })
+  it('shows Ctrl+. (the Mac symbol) as the palette label, and lists all three for aria', () => {
+    expect(label('palette')).toBe(formatKeys({ mod: true, key: '.' }))
+    expect(label('palette')).toMatch(/^(Ctrl\+|⌘)\.$/)
+    expect(ariaLabel('palette')).toBe(
+      [
+        ariaKeys({ mod: true, key: '.' }),
+        ariaKeys({ mod: true, key: '/' }),
+        ariaKeys({ mod: true, shift: true, key: 'p' }),
+      ].join(' '),
+    )
   })
 })

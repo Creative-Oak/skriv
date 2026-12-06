@@ -67,6 +67,35 @@ test.describe('the palette: opening and closing', () => {
     expect(await app.text(SIGN)).toBe(`${before}x`)
   })
 
+  test('Ctrl+. (Cmd+.) opens it and closes it again, also from a toolbar button', async ({
+    app,
+    page,
+  }) => {
+    await atSign(app)
+    await page.keyboard.press(`${MOD}+.`)
+    await expect(palette(page)).toBeVisible()
+    await page.keyboard.press(`${MOD}+.`)
+    await expect(palette(page)).toBeHidden()
+    // With the focus on a toolbar button, outside the text.
+    await page.locator('#file-btn').focus()
+    await page.keyboard.press(`${MOD}+.`)
+    await expect(palette(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(palette(page)).toBeHidden()
+  })
+
+  test('the toolbar button shows and exposes Ctrl+. first', async ({ app, page }) => {
+    await atSign(app)
+    const btn = page.locator('#palette-btn')
+    await expect(btn).toHaveAttribute('aria-keyshortcuts', /^(Control|Meta)\+\.( |$)/)
+    await expect(btn).toHaveAttribute(
+      'aria-keyshortcuts',
+      /(Control|Meta)\+\/ (Control|Meta)\+Shift\+P/,
+    )
+    await btn.hover()
+    await expect(page.locator('.tip .tip-keys')).toHaveText(/^(Ctrl\+|⌘)\.$/)
+  })
+
   test('Ctrl+Shift+P opens it on every layout, and closes it again', async ({ app, page }) => {
     await atSign(app)
     await page.keyboard.press(`${MOD}+Shift+P`)
@@ -338,8 +367,8 @@ test.describe('"Flere kommandoer…" at the foot of each menu', () => {
     await app.open(LETTER)
     await page.locator('#file-btn').click()
     const more = page.locator('#file-menu').getByRole('menuitem', { name: MORE })
-    await expect(more).toHaveAttribute('aria-keyshortcuts', /\//)
-    await expect(more).toContainText(/(Ctrl\+|⌘)\//)
+    await expect(more).toHaveAttribute('aria-keyshortcuts', /^(Control|Meta)\+\./)
+    await expect(more).toContainText(/(Ctrl\+|⌘)\./)
   })
 
   test('Formatér has lists, and font, size, colour and background that go on in the palette', async ({

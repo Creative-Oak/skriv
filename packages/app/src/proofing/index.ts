@@ -500,8 +500,8 @@ export class Proofing {
     const key =
       e.key === 'ContextMenu' ||
       (e.key === 'F10' && e.shiftKey) ||
-      (e.key === 'F7' && e.altKey) ||
-      (e.key === '.' && e.ctrlKey && !e.metaKey && !e.altKey)
+      // Ctrl+. used to be here too; it is the command palette's key now (`shortcuts.ts`).
+      (e.key === 'F7' && e.altKey)
     if (!key) return
     e.preventDefault()
     const flag = this.flagAt(this.ed.head, true)

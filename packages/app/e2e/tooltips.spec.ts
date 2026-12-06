@@ -74,7 +74,7 @@ test.describe('tooltips', () => {
     await expect(page.locator('#palette-btn')).toBeFocused()
     await expect(tip(page)).toBeVisible({ timeout: 300 })
     await expect(tip(page)).toContainText('Kommandoer')
-    await expect(tip(page).locator('.tip-keys')).toHaveText(/(Ctrl\+|⌘)\//)
+    await expect(tip(page).locator('.tip-keys')).toHaveText(/(Ctrl\+|⌘)\./)
     await page.keyboard.press('Escape')
     await expect(tip(page)).toBeHidden()
     // Still focused, still no tip.
