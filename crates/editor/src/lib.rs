@@ -219,6 +219,14 @@ pub struct Outcome {
     pub structural: bool,
     /// Where the caret goes.
     pub caret: Pos,
+    /// For a batch of remote updates: how many were taken in before it
+    /// stopped. Absent for every other outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied: Option<usize>,
+    /// For remote updates: some of it waits for changes that haven't arrived
+    /// yet (Loro holds it until they do).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// What [`Editor::replace_all`] did.
@@ -3176,6 +3184,7 @@ impl Editor {
             dirty,
             structural,
             caret,
+            ..Outcome::default()
         }
     }
 

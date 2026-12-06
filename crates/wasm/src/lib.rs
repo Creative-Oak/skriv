@@ -1942,6 +1942,38 @@ fn image_json(
 mod tests {
     use super::*;
 
+    #[test]
+    fn unframe_reports_truncation_without_overflowing() {
+        use crate::collab::unframe;
+        let frame = |b: &[u8]| {
+            let mut v = (b.len() as u32).to_le_bytes().to_vec();
+            v.extend_from_slice(b);
+            v
+        };
+        let mut ok = frame(b"ab");
+        ok.extend(frame(b""));
+        ok.extend(frame(b"xyz"));
+        let (u, e) = unframe(&ok);
+        assert_eq!((u.len(), e), (3, None));
+        // A header cut short keeps the whole frames before it.
+        let mut cut = frame(b"ab");
+        cut.extend_from_slice(&[1, 0]);
+        let (u, e) = unframe(&cut);
+        assert_eq!(u.len(), 1);
+        assert_eq!(e.as_deref(), Some("truncated update header"));
+        // A body cut short.
+        let mut cut = frame(b"ab");
+        cut.extend_from_slice(&[5, 0, 0, 0, 1]);
+        let (u, e) = unframe(&cut);
+        assert_eq!(u.len(), 1);
+        assert_eq!(e.as_deref(), Some("truncated update"));
+        // A length near usize::MAX (on 32-bit targets: u32::MAX) never
+        // overflows the end of the range.
+        let (u, e) = unframe(&[0xff, 0xff, 0xff, 0xff, 1, 2]);
+        assert!(u.is_empty());
+        assert_eq!(e.as_deref(), Some("truncated update"));
+    }
+
     fn session() -> Session {
         let mut s = Session::new();
         for (name, f) in skriv_layout::fonts::FILES
