@@ -331,6 +331,60 @@ fn a_splice_at_the_end_or_out_of_range_is_laid_out_in_full() {
 }
 
 #[test]
+fn a_page_layout_from_a_file_leaves_room_for_the_body() {
+    use skriv_model::{Attrs, MasterPage, PageLayout, Styles};
+    let hostile = [
+        // Margins as wide as the page.
+        [
+            ("fo:page-width", "21cm"),
+            ("fo:page-height", "29.7cm"),
+            ("fo:margin", "30cm"),
+        ],
+        // Negative and huge numbers.
+        [
+            ("fo:page-width", "-5cm"),
+            ("fo:page-height", "1000000cm"),
+            ("fo:margin", "-2cm"),
+        ],
+        // A page the size of a postage stamp.
+        [
+            ("fo:page-width", "0.1pt"),
+            ("fo:page-height", "0pt"),
+            ("fo:margin", "0pt"),
+        ],
+    ];
+    for attrs in hostile {
+        let mut a = Attrs::default();
+        for (k, v) in attrs {
+            a.set(k, v);
+        }
+        let master = MasterPage {
+            name: "Standard".into(),
+            layout: Some(PageLayout {
+                name: "pm1".into(),
+                usage: None,
+                attrs: a,
+                header: None,
+                footer: None,
+            }),
+            ..Default::default()
+        };
+        let (mut doc, _) = skriv_layout::from_model::shell(&Styles::default(), &[master]);
+        let spec = doc.formats[0].spec;
+        assert!(spec.body_width() >= 72.0, "{spec:?}");
+        assert!(spec.body_height() >= 72.0, "{spec:?}");
+        assert!(spec.width <= 14400.0 && spec.height <= 14400.0, "{spec:?}");
+        doc.page = spec;
+        doc.blocks = small(60, false).blocks;
+        let pages = Paginator::new(test_fonts())
+            .layout(&doc, &EditHint::Full)
+            .pages
+            .len();
+        assert!(pages < 1000, "{pages} pages for {attrs:?}");
+    }
+}
+
+#[test]
 fn knuth_plass_hyphenates_danish() {
     let doc = small(40, true);
     let pages = Paginator::new(test_fonts())

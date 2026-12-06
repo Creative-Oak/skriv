@@ -202,6 +202,12 @@ pub enum PageFieldKind {
     Count,
 }
 
+/// The smallest and largest page a file may ask for, in points (an inch
+/// to two hundred inches), and the least room it must leave for the body.
+pub const MIN_PAGE: f32 = 72.0;
+pub const MAX_PAGE: f32 = 14400.0;
+pub const MIN_BODY: f32 = 72.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PageSpec {
     pub width: f32,
@@ -239,6 +245,40 @@ impl PageSpec {
 
     pub fn body_height(&self) -> f32 {
         self.height - self.top - self.bottom - self.header - self.footer
+    }
+
+    /// The spec with a size and margins a document can be laid out in: a
+    /// page file claims whatever it likes, and a body of no width or height
+    /// makes one line per page, so a hostile file could ask for millions of
+    /// pages. The size is kept within [`MIN_PAGE`] and [`MAX_PAGE`] (a
+    /// non-number becomes A4's), negative margins become none, and margins
+    /// that leave less than [`MIN_BODY`] are scaled down to leave that.
+    /// Nothing a real document has is touched.
+    pub fn sanitised(mut self) -> PageSpec {
+        let a4 = PageSpec::a4();
+        let size = |v: f32, d: f32| {
+            if v.is_finite() {
+                v.clamp(MIN_PAGE, MAX_PAGE)
+            } else {
+                d
+            }
+        };
+        self.width = size(self.width, a4.width);
+        self.height = size(self.height, a4.height);
+        let margin = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let fit = |a: f32, b: f32, room: f32| {
+            let (a, b) = (margin(a), margin(b));
+            let keep = room - MIN_BODY.min(room / 2.0);
+            if a + b > keep {
+                let k = keep / (a + b);
+                (a * k, b * k)
+            } else {
+                (a, b)
+            }
+        };
+        (self.left, self.right) = fit(self.left, self.right, self.width);
+        (self.top, self.bottom) = fit(self.top, self.bottom, self.height);
+        self
     }
 
     /// Top of the body area.

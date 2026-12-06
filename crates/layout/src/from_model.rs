@@ -385,7 +385,7 @@ fn page_spec(styles: &Styles) -> PageSpec {
         spec.footer = area("footer");
         break;
     }
-    spec
+    spec.sanitised()
 }
 
 /// What the layout input leaves out of a document. A view shows this, so
@@ -871,6 +871,7 @@ fn page_format(styles: &Styles, m: &MasterPage, omitted: &RefCell<Omissions>) ->
         spec.bottom = side("bottom", spec.bottom);
         spec.left = side("left", spec.left);
         spec.right = side("right", spec.right);
+        spec = spec.sanitised();
         mirrored = l.usage.as_deref() == Some("mirrored");
         let area = |a: &Attrs, gap: &str| {
             (
