@@ -7,7 +7,7 @@
 // rest of the page is inert while it is open, Tab stays inside it, Escape
 // closes it, and focus goes back to the document.
 
-import type { Announce } from './a11y'
+import { type Announce, trapTab } from './a11y'
 import type { LineSpec, ParaChange, ParaValues, TabKind } from './core'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
@@ -230,18 +230,7 @@ export function paragraphDialog(
 
   dlg.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return
-    const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)]
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (!first || !last) return
-    const at = scope.document.activeElement
-    if (e.shiftKey && (at === first || !dlg.contains(at))) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && (at === last || !dlg.contains(at))) {
-      e.preventDefault()
-      first.focus()
-    }
+    trapTab(e, dlg, [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)])
   })
   // Escape (the dialog's own "cancel") and every other way of closing it end up
   // here: back to the document.

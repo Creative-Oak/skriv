@@ -87,9 +87,16 @@ export function dateDialog(
       }
       const chosen = formats.some((f) => f.id === saved) ? saved : formats[0]?.id
       const group = (kind: 'date' | 'time', title: string) => {
-        const fs = scope.document.createElement('fieldset')
-        const lg = scope.document.createElement('legend')
+        // A group, not a <fieldset>: WebKit lays a fieldset with a legend out 16px too
+        // tall until focus moves, which slid the radios from under a click.
+        const fs = scope.document.createElement('div')
+        fs.className = 'group'
+        fs.setAttribute('role', 'group')
+        const lg = scope.document.createElement('div')
+        lg.className = 'legend'
+        lg.id = `date-group-${kind}`
         lg.textContent = title
+        fs.setAttribute('aria-labelledby', lg.id)
         fs.append(lg)
         for (const f of formats.filter((x) => x.kind === kind)) {
           const label = scope.document.createElement('label')

@@ -2338,7 +2338,8 @@ button:disabled {
   gap: 4px;
 }
 .keys.insert .field label,
-.keys.insert legend {
+.keys.insert legend,
+.keys.insert .group > .legend {
   font-size: 13px;
   font-weight: 500;
   color: var(--sk-ink);
@@ -2382,7 +2383,8 @@ button:disabled {
   align-items: center;
   margin-top: 4px;
 }
-.keys.insert fieldset {
+.keys.insert fieldset,
+.keys.insert .group {
   margin: 0;
   padding: 0;
   border: 0;
