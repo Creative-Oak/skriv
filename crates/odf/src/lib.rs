@@ -104,11 +104,40 @@ enum HoleKind {
 struct Hole {
     kind: HoleKind,
     range: Range<usize>,
+    /// Set for a container that was an empty element in the file (`<office:text/>`):
+    /// the range is the whole element, and anything written into it is
+    /// wrapped in this start and end tag. If nothing is written the element
+    /// is copied as it was.
+    wrap: Option<(String, String)>,
 }
 
 fn inner(tree: &xml::Tree, i: usize) -> Option<Range<usize>> {
     let n = tree.node(i);
     (!n.is_empty_element()).then_some(n.start_tag_end..n.end_tag_start)
+}
+
+/// The place in `text` where the children of element `i` are written: between
+/// its tags, or, for an empty element, the element itself, which then gets
+/// opened up when something is written into it. Without this, a blank
+/// document from a minimal generator would silently lose everything typed
+/// into it.
+fn hole_of(text: &str, tree: &xml::Tree, i: usize, kind: HoleKind) -> Hole {
+    if let Some(range) = inner(tree, i) {
+        return Hole {
+            kind,
+            range,
+            wrap: None,
+        };
+    }
+    let n = tree.node(i);
+    let tag = &text[n.start..n.end];
+    let name = n.name().unwrap_or_default();
+    let open = format!("{}>", tag.trim_end_matches("/>").trim_end());
+    Hole {
+        kind,
+        range: n.start..n.end,
+        wrap: Some((open, format!("</{name}>"))),
+    }
 }
 
 /// A read document: the model plus what is needed to write it back faithfully.
@@ -159,11 +188,7 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         .ok_or_else(|| Error::NotText("no office:body/office:text".into()))?;
     let mut holes = Vec::new();
     {
-        let imp = import::Importer {
-            src: &content_text,
-            tree: &tree,
-            part: PartKind::Content,
-        };
+        let imp = import::Importer::new(&content_text, &tree, PartKind::Content);
         if let Some(auto) = tree.child(tree.root, "office:automatic-styles")
             && let Some(r) = inner(&tree, auto)
         {
@@ -171,15 +196,11 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
             holes.push(Hole {
                 kind: HoleKind::ContentAutoStyles,
                 range: r,
+                wrap: None,
             });
         }
-        if let Some(r) = inner(&tree, body) {
-            doc.body = imp.blocks(body);
-            holes.push(Hole {
-                kind: HoleKind::Body,
-                range: r,
-            });
-        }
+        doc.body = imp.blocks(body);
+        holes.push(hole_of(&content_text, &tree, body, HoleKind::Body));
     }
     let content = Source {
         text: content_text,
@@ -191,29 +212,15 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         Some(text) => {
             let tree = xml::parse(&text)?;
             check_namespaces(&tree)?;
-            let imp = import::Importer {
-                src: &text,
-                tree: &tree,
-                part: PartKind::Styles,
-            };
+            let imp = import::Importer::new(&text, &tree, PartKind::Styles);
             let mut holes = Vec::new();
-            if let Some(s) = tree.child(tree.root, "office:styles")
-                && let Some(r) = inner(&tree, s)
-            {
+            if let Some(s) = tree.child(tree.root, "office:styles") {
                 doc.styles.named = imp.style_entries(s);
-                holes.push(Hole {
-                    kind: HoleKind::NamedStyles,
-                    range: r,
-                });
+                holes.push(hole_of(&text, &tree, s, HoleKind::NamedStyles));
             }
-            if let Some(s) = tree.child(tree.root, "office:automatic-styles")
-                && let Some(r) = inner(&tree, s)
-            {
+            if let Some(s) = tree.child(tree.root, "office:automatic-styles") {
                 doc.styles.styles_automatic = imp.style_entries(s);
-                holes.push(Hole {
-                    kind: HoleKind::StylesAutoStyles,
-                    range: r,
-                });
+                holes.push(hole_of(&text, &tree, s, HoleKind::StylesAutoStyles));
             }
             Some(Source { text, holes })
         }
@@ -223,20 +230,11 @@ pub fn read(bytes: Vec<u8>) -> Result<Odt, Error> {
         None => None,
         Some(text) => {
             let tree = xml::parse(&text)?;
-            let imp = import::Importer {
-                src: &text,
-                tree: &tree,
-                part: PartKind::Meta,
-            };
+            let imp = import::Importer::new(&text, &tree, PartKind::Meta);
             let mut holes = Vec::new();
-            if let Some(m) = tree.child(tree.root, "office:meta")
-                && let Some(r) = inner(&tree, m)
-            {
+            if let Some(m) = tree.child(tree.root, "office:meta") {
                 doc.meta.entries = imp.meta_entries(m);
-                holes.push(Hole {
-                    kind: HoleKind::Meta,
-                    range: r,
-                });
+                holes.push(hole_of(&text, &tree, m, HoleKind::Meta));
             }
             Some(Source { text, holes })
         }
@@ -287,17 +285,7 @@ impl Odt {
 
     /// The media type the manifest gives a part, if it gives one.
     pub fn media_type(&self, name: &str) -> Option<String> {
-        let m = self.package.read_string("META-INF/manifest.xml").ok()??;
-        let key = format!("manifest:full-path=\"{name}\"");
-        m.split("<manifest:file-entry").find_map(|e| {
-            let e = e.split('>').next()?;
-            e.contains(&key).then(|| {
-                let k = "manifest:media-type=\"";
-                let s = e.find(k)? + k.len();
-                let n = e[s..].find('"')?;
-                Some(e[s..s + n].to_owned())
-            })?
-        })
+        self.package.media_type(name).map(str::to_owned)
     }
 
     /// Changes to make to the page styles on write: headers and footers
@@ -343,6 +331,11 @@ impl Odt {
             let mut pos = 0;
             for h in &src.holes {
                 w.out.push_str(&src.text[pos..h.range.start]);
+                let before = w.out.len();
+                if let Some((open, _)) = &h.wrap {
+                    w.out.push_str(open);
+                }
+                let opened = w.out.len();
                 match h.kind {
                     HoleKind::ContentAutoStyles => {
                         w.style_entries(&self.doc.styles.content_automatic)
@@ -353,6 +346,15 @@ impl Odt {
                         w.style_entries(&self.doc.styles.styles_automatic)
                     }
                     HoleKind::Meta => w.meta_entries(&self.doc.meta.entries),
+                }
+                if let Some((_, close)) = &h.wrap {
+                    if w.out.len() == opened {
+                        // Nothing to put in: the empty element stays as it was.
+                        w.out.truncate(before);
+                        w.out.push_str(&src.text[h.range.clone()]);
+                    } else {
+                        w.out.push_str(close);
+                    }
                 }
                 pos = h.range.end;
             }
@@ -450,33 +452,42 @@ impl Odt {
             }
             replace.insert("META-INF/manifest.xml", m.into_bytes());
         }
-        if !fresh.is_empty()
-            && let Ok(Some(m)) = match replace.get("META-INF/manifest.xml") {
-                Some(b) => Ok(String::from_utf8(b.clone()).ok()),
-                None => self.package.read_string("META-INF/manifest.xml"),
-            }
-            && let Some(end) = m.rfind("</manifest:manifest>")
-        {
-            // Entries go in LibreOffice's form, one per line, before the
-            // closing tag (indented like the file's own entries).
-            let lines = m[..end].ends_with('\n');
-            let mut out = String::with_capacity(m.len() + 160 * fresh.len());
-            out.push_str(&m[..end]);
-            for (n, _, mime) in &fresh {
-                if lines {
-                    out.push(' ');
+        if !fresh.is_empty() {
+            let entries: Vec<(&str, &str)> = fresh
+                .iter()
+                .map(|(n, _, mime)| (n.as_str(), mime.as_str()))
+                .collect();
+            let current = match replace.get("META-INF/manifest.xml") {
+                Some(b) => String::from_utf8(b.clone()).ok(),
+                None => self.package.read_string("META-INF/manifest.xml")?,
+            };
+            match current {
+                Some(m) => {
+                    let out = add_manifest_entries(&m, &entries).ok_or_else(|| {
+                        Error::Unsupported("cannot enter pictures in META-INF/manifest.xml".into())
+                    })?;
+                    replace.insert("META-INF/manifest.xml", out.into_bytes());
                 }
-                out.push_str(&format!(
-                    "<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{}\"/>",
-                    xml_attr(n),
-                    xml_attr(mime)
-                ));
-                if lines {
-                    out.push('\n');
+                None if self.package.has("META-INF/manifest.xml") => {
+                    return Err(Error::Unsupported(
+                        "cannot enter pictures in META-INF/manifest.xml".into(),
+                    ));
+                }
+                None => {
+                    // A package without a manifest gets a minimal one, so the
+                    // pictures are known to whoever opens it.
+                    let root = self
+                        .package
+                        .read_string("mimetype")?
+                        .unwrap_or_else(|| "application/vnd.oasis.opendocument.text".into());
+                    let m = format!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"{}\"/></manifest:manifest>",
+                        xml_attr(root.trim())
+                    );
+                    let out = add_manifest_entries(&m, &entries).unwrap_or(m);
+                    append.push(("META-INF/manifest.xml".into(), out.into_bytes()));
                 }
             }
-            out.push_str(&m[end..]);
-            replace.insert("META-INF/manifest.xml", out.into_bytes());
         }
         for (n, b, _) in fresh {
             append.push((n.clone(), b.clone()));
@@ -490,6 +501,58 @@ impl Odt {
             stats,
         })
     }
+}
+
+/// `manifest` with a `file-entry` for each (path, media type), in
+/// LibreOffice's form, one per line and indented like the file's own entries,
+/// before the closing tag of the root. Handles the prefix being something
+/// other than `manifest:` and a root written as an empty element. None if the
+/// root cannot be found.
+fn add_manifest_entries(manifest: &str, entries: &[(&str, &str)]) -> Option<String> {
+    let file_entries = |prefix: &str, lines: bool| {
+        let mut out = String::new();
+        for (n, mime) in entries {
+            if lines {
+                out.push(' ');
+            }
+            out.push_str(&format!(
+                "<{prefix}file-entry {prefix}full-path=\"{}\" {prefix}media-type=\"{}\"/>",
+                xml_attr(n),
+                xml_attr(mime)
+            ));
+            if lines {
+                out.push('\n');
+            }
+        }
+        out
+    };
+    let m = manifest;
+    // The usual form: a closing tag, whose prefix the entries borrow.
+    if let Some(at) = m.rfind("</") {
+        let name = m[at + 2..].trim_end().strip_suffix('>')?.trim_end();
+        if let Some(prefix) = name.strip_suffix("manifest") {
+            let lines = m[..at].ends_with('\n');
+            let mut out = String::with_capacity(m.len() + 160 * entries.len());
+            out.push_str(&m[..at]);
+            out.push_str(&file_entries(prefix, lines));
+            out.push_str(&m[at..]);
+            return Some(out);
+        }
+    }
+    // A root that is an empty element: open it up.
+    let start = m.char_indices().find_map(|(i, c)| {
+        (c == '<' && !matches!(m[i + 1..].chars().next(), Some('?' | '!'))).then_some(i)
+    })?;
+    let end = start + m[start..].find('>')?;
+    let tag = m[start..end].strip_suffix('/')?;
+    let name = tag[1..].split_whitespace().next()?;
+    let prefix = name.strip_suffix("manifest")?;
+    Some(format!(
+        "{}>{}</{name}>{}",
+        tag.trim_end(),
+        file_entries(prefix, false),
+        &m[end + 1..]
+    ))
 }
 
 /// `src` with a place for automatic styles: an empty
@@ -528,12 +591,14 @@ fn auto_styles_hole(src: &Source) -> Option<Source> {
         .map(|h| Hole {
             kind: h.kind,
             range: moved(h.range.start)..moved(h.range.end),
+            wrap: h.wrap.clone(),
         })
         .collect();
     let inner = at + OPEN.len();
     holes.push(Hole {
         kind: HoleKind::ContentAutoStyles,
         range: inner..inner,
+        wrap: None,
     });
     holes.sort_by_key(|h| h.range.start);
     Some(Source { text: out, holes })
