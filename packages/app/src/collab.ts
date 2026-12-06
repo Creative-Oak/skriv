@@ -25,12 +25,15 @@ import type {
   EditorContext,
   StartCollab,
 } from './collab-api'
+import { CoreCrashed, isTrap } from './crash'
 import { type Person, Presence } from './presence'
 import { Replica, toBase64 } from './replica'
 import { type VersionInfo, Versions } from './versions'
 
 const VERSION = 1
 const UPDATE = 2
+/** Catch-up requests after a batch that would not go in, before it is given up on. */
+const MAX_RESYNCS = 3
 
 /** The status bar's words. */
 export const STATE_TEXT: Record<ConnectionState, string> = {
@@ -85,6 +88,8 @@ class Collab implements CollabHandle {
   private readyAt = 0
   /** The service's document grew from the same file as ours (known once its version arrives). */
   private compatible: boolean | null = null
+  private resyncs = 0
+  private resyncGaveUp = false
   private versionsPanel: Versions | null = null
   private waiting: {
     type: 'versions' | 'restore'
@@ -290,8 +295,40 @@ class Collab implements CollabHandle {
     this.incomingFrame = 0
     const batch = this.incoming.splice(0)
     if (this.stopped || batch.length === 0) return
-    this.replica.applyAll(batch)
+    let ok = false
+    try {
+      ok = this.replica.applyAll(batch)
+    } catch (e) {
+      // A trap is the core's end (the editor says so); anything else is a damaged batch.
+      if (isTrap(e) || e instanceof CoreCrashed) throw e
+    }
     this.presence.redraw()
+    if (ok && !this.replica.gap) {
+      this.resyncs = 0
+      this.resyncGaveUp = false
+    } else this.resync()
+  }
+
+  /**
+   * Part of what arrived could not be taken in (or waits for updates this copy lacks): the core
+   * and the others are out of step. The service is asked again for what this copy lacks, a few
+   * times; then it is said that the shared version can't be followed, and the person is left
+   * editing their own copy, which the browser keeps.
+   */
+  private resync(): void {
+    const ws = this.ws
+    if (!ws || ws.readyState !== WebSocket.OPEN || this.stopped) return
+    if (this.resyncs >= MAX_RESYNCS) {
+      if (!this.resyncGaveUp) {
+        this.resyncGaveUp = true
+        this.ctx.announce?.(
+          'Nogle ændringer fra de andre kunne ikke hentes. Genindlæs siden, hvis du ikke kan se deres ændringer.',
+        )
+      }
+      return
+    }
+    this.resyncs++
+    ws.send(frame(VERSION, this.replica.version()))
   }
 
   private notice(n: Notice): void {

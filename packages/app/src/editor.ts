@@ -244,7 +244,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     interface FileHandle {
       name: string
       getFile(): Promise<File>
-      createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>
+      createWritable(): Promise<{
+        write(data: Blob): Promise<void>
+        close(): Promise<void>
+        abort?(): Promise<void>
+      }>
       queryPermission?(o: { mode: string }): Promise<string>
       requestPermission?(o: { mode: string }): Promise<string>
     }
@@ -367,12 +371,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       await open(new Uint8Array(await f.arrayBuffer()), f.name, h)
     }
 
+    /** Whether the last `open` brought the browser copy's edits (false when its snapshot would not open). */
+    let restoredEdits = false
     /**
      * Open a document: `bytes` is the ODT. A document restored from the browser
      * copy (`restored`) also brings the snapshot with the edits the file lacks.
      */
-    /** Whether the last `open` brought the browser copy's edits (false when its snapshot would not open). */
-    let restoredEdits = false
     async function open(
       bytes: Uint8Array,
       name: string,
@@ -381,7 +385,13 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       origin?: string,
     ): Promise<boolean> {
       // Whatever the previous document has pending goes to the browser copy
-      // before the session is given another.
+      // before the session is given another. It takes no edits meanwhile (the fonts
+      // may take a while to arrive), or they would be lost when it is replaced.
+      const leaving = current
+      if (leaving) leaving.readOnly = true
+      const unlock = () => {
+        if (leaving && current === leaving) leaving.readOnly = readOnly
+      }
       local.flush()
       let doc: Doc
       restoredEdits = false
@@ -410,6 +420,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           }
         }
         if (!fallback) {
+          unlock()
           showError(
             restored
               ? `Kunne ikke gendanne «${name}» med ændringerne: ${why} Dem ligger stadig i browseren.`
@@ -1483,6 +1494,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         let sent = false
         try {
           await prepareFormat(fmt)
+          // Edits made while the host takes the file are not in it: `delivered` keeps them.
+          const gen = local.generation
           const { odt, out } = bytesIn(session, fmt)
           // The core took these bytes as its baseline (or not): the browser copy goes on from them
           // whether or not the host takes the file.
@@ -1494,7 +1507,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           sent = true
           await embed.save(out, fmt, info)
           savedSeq = seq
-          local.delivered(await sha256(out))
+          local.delivered(await sha256(out), gen)
         } catch (e) {
           saveError = (e instanceof Error && e.message) || 'Kunne ikke gemme'
           if (sent) local.undelivered()
@@ -1542,15 +1555,22 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       const fmt = nativeFormat(session, fileName)
       let odt: Uint8Array
       let bytes: Uint8Array
+      // The edit count and the core's baseline as they were when the bytes were made: edits made
+      // while the file is written (a permission prompt, a slow disk) are not in it.
+      let gen = 0
+      let rebased = false
       try {
         await prepareFormat(fmt)
+        gen = local.generation
         ;({ odt, out: bytes } = bytesIn(session, fmt))
+        rebased = session.rebased()
       } catch (e) {
         note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
         return
       }
       const blob = new Blob([bytes as BlobPart], { type: mimeOf(fmt) })
       if (handle) {
+        let w: { abort?: () => Promise<void> } | null = null
         try {
           // A handle restored from the browser copy needs the person's yes
           // again: asked here, when saving, and not when opening.
@@ -1561,22 +1581,26 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
               throw new Error('permission')
           }
           setSaved(false, 'Gemmer…')
-          const w = await handle.createWritable()
-          await w.write(blob)
-          await w.close()
-          setSaved(true)
+          const writable = await handle.createWritable()
+          w = writable
+          await writable.write(blob)
+          await writable.close()
+          setSaved(local.generation === gen)
           announce('Gemt')
-          local.saved(odt, handle, session.rebased())
+          local.saved(odt, handle, rebased, gen)
           tabs?.saved()
           return
         } catch {
+          // A writable left open keeps the file locked: let it go before the download.
+          await w?.abort?.().catch(() => undefined)
           // Fall through to a download.
         }
       }
       download(blob, withExtension(fileName, fmt))
-      setSaved(true, 'Gemt som download')
+      const unchanged = local.generation === gen
+      setSaved(unchanged, unchanged ? 'Gemt som download' : undefined)
       announce('Gemt som download')
-      local.saved(odt, null, session.rebased())
+      local.saved(odt, null, rebased, gen)
       tabs?.saved()
     }
 

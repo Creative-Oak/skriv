@@ -594,6 +594,9 @@ export async function start(
   }
 }
 
+/** The open still running, per core (see `Doc.open`). */
+const opening = new WeakMap<Core, Promise<void>>()
+
 /** An open document: what the view reads, kept in step with each edit. */
 export class Doc {
   summary: Summary
@@ -650,7 +653,22 @@ export class Doc {
    * and read the pages. `snapshot` is the state saved by `Session.snapshot`
    * for this same file: edits made since.
    */
-  static async open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
+  static open(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
+    // The session has one document "begun" at a time (`begin`, then the fonts, then `finish`): a
+    // second open that began in between would be laid out as the first. They go one after another.
+    const prev = opening.get(core) ?? Promise.resolve()
+    const run = prev.then(() => Doc.openNow(core, bytes, snapshot))
+    opening.set(
+      core,
+      run.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
+    return run
+  }
+
+  private static async openNow(core: Core, bytes: Uint8Array, snapshot?: Uint8Array): Promise<Doc> {
     setClock()
     // A Word document is read through the ODT the Word module makes of it (the same ODT every time,
     // so a snapshot of edits still fits); the core keeps the DOCX for writing it back.
