@@ -32,6 +32,24 @@ describe('prefs', () => {
     expect(pref('outline')).toBe('1')
   })
 
+  it("namespaces an embed by the host's id, cleaned", () => {
+    usePrefs(true, 'left')
+    setPref('outline', '1')
+    usePrefs(true, 'right')
+    expect(pref('outline')).toBeNull()
+    setPref('outline', '0')
+    usePrefs(true, 'a b/c.d')
+    expect(prefKey('x')).toBe('skriv.embed.a_b_c_d.x')
+    expect(store).toEqual({ 'skriv.embed.left.outline': '1', 'skriv.embed.right.outline': '0' })
+  })
+
+  it('an empty namespace, or one in the standalone app, changes nothing', () => {
+    usePrefs(true, '')
+    expect(prefKey('x')).toBe('skriv.embed.x')
+    usePrefs(false, 'left')
+    expect(prefKey('x')).toBe('skriv.x')
+  })
+
   it("keeps an embed's choices apart from the host page's", () => {
     store['skriv.outline'] = '1'
     usePrefs(true)

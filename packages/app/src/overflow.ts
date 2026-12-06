@@ -175,11 +175,35 @@ export function trayOverflow(d: OverflowDeps): Overflow {
     return b
   }
 
+  /**
+   * A rule shows only between two visible items: an item that hides itself
+   * (Vis ankre in a document without anchors, say) must not leave one at the
+   * start, at the end or beside another rule.
+   */
+  function tidy(): void {
+    const kids = [...menu.children] as HTMLElement[]
+    const shown = (k: HTMLElement) => k.style.display !== 'none'
+    let last: 'none' | 'item' | 'rule' = 'none'
+    let pending: HTMLElement | null = null
+    for (const k of kids) {
+      if (k.getAttribute('role') === 'separator') {
+        k.style.display = 'none'
+        if (last === 'item') pending = k
+        continue
+      }
+      if (!shown(k)) continue
+      if (pending) pending.style.display = ''
+      pending = null
+      last = 'item'
+    }
+  }
+
   function open(): void {
     d.opening()
     syncs = []
     watch = new MutationObserver(() => {
       for (const s of syncs) s()
+      tidy()
     })
     const out: HTMLElement[] = []
     let group = ''
@@ -195,6 +219,7 @@ export function trayOverflow(d: OverflowDeps): Overflow {
       out.push(item(s))
     }
     menu.replaceChildren(...out)
+    tidy()
     menu.hidden = false
     button.setAttribute('aria-expanded', 'true')
     ;(menu.querySelector('button:not(:disabled)') as HTMLElement | null)?.focus()

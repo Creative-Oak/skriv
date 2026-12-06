@@ -304,6 +304,46 @@ test.describe('the overflow menu at 390 px', () => {
     ).toContainText('55 %')
   })
 
+  test('a rule is only ever between two visible groups, whatever hides', async ({ app, page }) => {
+    await open(app)
+    const rules = () =>
+      page.evaluate(() => {
+        // The menu as a person sees it: visible children, rules marked.
+        const seq = [...(document.getElementById('more-menu')?.children ?? [])]
+          .filter((c) => getComputedStyle(c).display !== 'none')
+          .map((c) => (c.getAttribute('role') === 'separator' ? '|' : 'i'))
+          .join('')
+        return seq
+      })
+    const ok = (seq: string) => !/^\||\|$|\|\|/.test(seq) && seq.includes('i')
+    expect(await rules()).toMatch(/\|/)
+    const hide = (ids: string[], on: boolean) =>
+      page.evaluate(
+        ([list, hidden]) => {
+          for (const id of list as string[]) {
+            const el = document.getElementById(id)
+            if (el) el.hidden = hidden as boolean
+          }
+        },
+        [ids, on] as const,
+      )
+    const zoom = ['zoom-out', 'zoom-fit', 'zoom-in']
+    // The first group goes: no rule at the start.
+    await hide(zoom, true)
+    await expect.poll(async () => ok(await rules())).toBe(true)
+    // The last group goes: no rule at the end.
+    await hide(['mode'], true)
+    await expect.poll(async () => ok(await rules())).toBe(true)
+    // A group between two others goes (Indhold and Tabel stay in view, so hide the menus too):
+    await hide(zoom, false)
+    await hide(['toggle-outline', 'toggle-anchors'], true)
+    await expect.poll(async () => ok(await rules())).toBe(true)
+    // Everything comes back with its rules.
+    await hide(['toggle-outline', 'mode'], false)
+    await expect.poll(async () => ok(await rules())).toBe(true)
+    expect(await rules()).toMatch(/\|/)
+  })
+
   test('a control hidden for another reason is not in "Mere"', async ({ app, page }) => {
     await app.open(LETTER)
     await page.addStyleTag({ content: '#zoom-out { display: none !important }' })

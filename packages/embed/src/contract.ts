@@ -59,6 +59,13 @@ export interface SkrivMountOptions {
    */
   docId?: string
   /**
+   * EXTENSION: names this editor's remembered choices (view options, recent
+   * commands, ...) in localStorage as `skriv.embed.<prefsNamespace>.<name>`, so
+   * two editors on one page keep their own. Letters, digits, `_` and `-`; any
+   * other character becomes `_`. Without it they share `skriv.embed.<name>`.
+   */
+  prefsNamespace?: string
+  /**
    * EXTENSION: where the person's own spelling words are kept (default: this
    * browser's localStorage). Each is called when the dictionary is read,
    * added to or removed from.

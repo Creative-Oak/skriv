@@ -73,6 +73,12 @@ All optional.
 - **`docId?: string`**. Unsaved edits are kept in IndexedDB under it and come
   back after a crash or a closed tab, if the file is still the one they were
   made from (compared by hash). Without it there is no recovery.
+- **`prefsNamespace?: string`**. The person's remembered choices (view options,
+  recent commands and characters, the date format) are kept in `localStorage`
+  as `skriv.embed.<name>`, so two editors on one page share them. Give each its
+  own `prefsNamespace` and they are kept as `skriv.embed.<prefsNamespace>.<name>`
+  instead. Letters, digits, `_` and `-` (at most 64); any other character
+  becomes `_`. Unset, the keys are as before.
 - **`handle.setTheme('light' | 'dark')`**. Follow the host's theme while open.
 - **`collab?: { connect(): Promise<{ url, readOnly }>, user: { id, name, color } }`**.
   Replaces the contract's `{ url, ticket, user }`: `connect` is called for every

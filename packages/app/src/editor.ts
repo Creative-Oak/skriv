@@ -89,6 +89,8 @@ export interface EmbedConfig {
   onStateChange?(state: { dirty: boolean; saving: boolean; error: string | null }): void
   /** The host's id for the document: crash recovery is kept under it. Without one, there is none. */
   docId?: string
+  /** Keeps this editor's preferences apart from other embedded editors on the page. */
+  prefsNamespace?: string
   dictionary?: {
     list(): Promise<string[]>
     add(w: string): Promise<void>
@@ -136,7 +138,7 @@ function sampleName(file: string): string {
 export async function createEditor(opts: EditorOptions): Promise<Editor> {
   const { assets, embed } = opts
   const standalone = !!opts.standalone
-  usePrefs(!!embed)
+  usePrefs(!!embed, embed?.prefsNamespace)
   const scope = new Scope(opts.root, { ...(standalone ? { prefix: '' } : {}), page: standalone })
   const root = opts.root
   mountMarkup(scope, embed?.theme ?? opts.theme)

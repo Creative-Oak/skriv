@@ -89,6 +89,7 @@ export async function mount(
         save: options.save,
         ...(options.onStateChange ? { onStateChange: options.onStateChange } : {}),
         ...(options.docId ? { docId: options.docId } : {}),
+        ...(options.prefsNamespace ? { prefsNamespace: options.prefsNamespace } : {}),
         ...(options.dictionary ? { dictionary: options.dictionary } : {}),
         ...(options.collab ? { collab: options.collab } : {}),
       },

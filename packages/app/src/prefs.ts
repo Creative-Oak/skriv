@@ -8,12 +8,20 @@
 // `skriv.<name>`. An embedded editor is a guest on the host's page: its keys
 // are `skriv.embed.<name>`, so it neither reads nor overwrites what the host
 // (or the standalone app on the same origin) keeps under the plain names.
+// Two embedded editors on one page would share those keys; a host that wants
+// them apart gives each a `prefsNamespace`: `skriv.embed.<id>.<name>`.
 
 let prefix = 'skriv.'
 
+/** What a host's id may keep: letters, digits, `_` and `-`; the rest becomes `_`. Nothing left: no namespace. */
+function cleanNamespace(id: string | undefined): string {
+  return (id ?? '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64)
+}
+
 /** Called once by `createEditor`, before anything reads a preference. */
-export function usePrefs(embedded: boolean): void {
-  prefix = embedded ? 'skriv.embed.' : 'skriv.'
+export function usePrefs(embedded: boolean, namespace?: string): void {
+  const id = embedded ? cleanNamespace(namespace) : ''
+  prefix = embedded ? (id ? `skriv.embed.${id}.` : 'skriv.embed.') : 'skriv.'
 }
 
 /** The storage key of the preference `name`. */
