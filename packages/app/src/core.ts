@@ -1131,6 +1131,14 @@ export class Doc {
     for (let i = 0; i < n; i++) this.readPage(i)
   }
 
+  /** Read everything again (after the core laid the document out afresh, say when a font face arrived late). */
+  refreshAll(): void {
+    this.readStructure()
+    this.readSizes()
+    const n = this.s.page_count()
+    for (let i = 0; i < n; i++) this.readPage(i)
+  }
+
   /** A page number (or, `count`, the page count) at the caret. */
   insertPageField(at: Pos, count: boolean, now: number): Outcome {
     if (this.readOnly) return this.refused()

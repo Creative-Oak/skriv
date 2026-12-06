@@ -81,7 +81,7 @@ export interface Host {
   overlay: HTMLElement
   scroller: HTMLElement
   /** After every applied edit; `touched`: paragraphs whose lines moved. */
-  changed(out: Outcome, touched: Set<string>): void
+  changed(out: Outcome, touched: Set<string>, remote?: boolean): void
   /** An edit the core refused (a locked part of the document, say). */
   refused(why: string): void
   save(): void
@@ -773,7 +773,7 @@ export class Editing {
     const touched = this.doc.absorb(out)
     if (out.structural || this.doc.notesChanged) this.view.reconcile()
     this.view.update(touched, before !== out.pages)
-    this.host.changed(out, touched)
+    this.host.changed(out, touched, true)
   }
 
   /**

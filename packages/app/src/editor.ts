@@ -373,6 +373,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     /** Whether the last `open` brought the browser copy's edits (false when its snapshot would not open). */
     let restoredEdits = false
+    /** Opens in progress: a face that arrives meanwhile is laid out by the open itself. */
+    let opening = 0
     /**
      * Open a document: `bytes` is the ODT. A document restored from the browser
      * copy (`restored`) also brings the snapshot with the edits the file lacks.
@@ -395,6 +397,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       local.flush()
       let doc: Doc
       restoredEdits = false
+      opening++
       try {
         doc = await Doc.open(core, bytes, restored?.snapshot ?? undefined)
         restoredEdits = !!restored
@@ -420,6 +423,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           }
         }
         if (!fallback) {
+          opening--
           unlock()
           showError(
             restored
@@ -430,6 +434,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         }
         doc = fallback
       }
+      opening--
       const previous = current
       current = doc
       fileName = name
@@ -688,6 +693,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     let lastEdit = 0
     /** The text changed since the `%` menu last looked (see `selection` below). */
     let percentEdited = false
+    let outlineTimer = 0
     function host() {
       return {
         scope,
@@ -699,10 +705,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         flowEl,
         overlay,
         scroller: ui.scroller,
-        changed(out: Outcome, touched: Set<string>) {
+        changed(out: Outcome, touched: Set<string>, remote?: boolean) {
           lastEdit = performance.now()
           percentEdited = true
-          if (embed) edited()
+          if (embed) edited(remote)
           else setSaved(false)
           local.edited()
           for (const f of [...updateSubs]) f()
@@ -713,9 +719,18 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           find.onEdit()
           // Headings: the outline follows their text.
           const p = doc.paras[out.caret[0]]
-          if (out.structural || p?.h) {
-            doc.outline = JSON.parse(doc.s.outline())
+          if (out.structural) {
+            // `readStructure` has read the outline already.
+            clearTimeout(outlineTimer)
             buildOutline()
+          } else if (p?.h) {
+            // Typing in a heading: the outline follows when the typing pauses, not on every key.
+            clearTimeout(outlineTimer)
+            outlineTimer = setTimeout(() => {
+              if (current !== doc || destroyed) return
+              doc.outline = JSON.parse(doc.s.outline())
+              buildOutline()
+            }, 200) as unknown as number
           }
           clearTimeout(wordsTimer)
           wordsTimer = setTimeout(() => {
@@ -1468,7 +1483,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     }
 
     /** The document changed (here, or in the sync): unsaved, and saved by itself when typing pauses. */
-    function edited(): void {
+    function edited(remote = false): void {
+      // Someone else's edit, in a room this editor is in: they deliver it to the host (each client
+      // serialising the whole document for every edit anyone makes is the cost of the alternative).
+      // Not connected: it is ours to keep, as before.
+      if (remote && collab?.sessionId?.()) return
       editSeq++
       emitState()
       if (!readOnly) scheduleAutosave(AUTOSAVE_MS)
@@ -2023,6 +2042,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     cleanups.push(() => {
       clearTimeout(wordsTimer)
+      clearTimeout(outlineTimer)
       clearTimeout(noteTimer)
       clearTimeout(resizeTimer)
       clearTimeout(autosaveTimer)
@@ -2041,6 +2061,20 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       current?.dispose()
     })
     applyReadOnly()
+
+    // A font face that arrives after the page is up changes the layout: read the document again.
+    let relayoutTimer = 0
+    core.fonts.onRelayout = () => {
+      if (opening > 0 || destroyed) return
+      clearTimeout(relayoutTimer)
+      relayoutTimer = setTimeout(() => {
+        const doc = current
+        if (!doc || !flow || destroyed || core.guard.dead) return
+        doc.refreshAll()
+        flow.build()
+      }, 100) as unknown as number
+    }
+    cleanups.push(() => clearTimeout(relayoutTimer))
 
     // The core trapped (a Rust panic): it is dead, so no more edits, snapshots or saves go into it.
     // What the browser copy holds is what a reload brings back.
