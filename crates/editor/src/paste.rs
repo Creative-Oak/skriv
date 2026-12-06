@@ -543,7 +543,7 @@ impl Editor {
             if self.para_at(b.0).is_none() {
                 return self.refuse(LOCKED);
             }
-            if (a.0..=b.0).any(|f| self.place(f) != self.place(a.0)) {
+            if self.any_place_not(a.0, b.0, self.place(a.0)) {
                 return self.refuse("a selection across a table can't be replaced yet");
             }
         }

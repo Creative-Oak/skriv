@@ -170,7 +170,7 @@ impl Editor {
         if ids.is_empty() {
             return self.refuse(LOCKED);
         }
-        if (a..=b).any(|f| self.place(f).is_some()) {
+        if self.any_place_not(a, b, None) {
             return self.refuse("lists in tables can't be made here yet");
         }
         let in_list: Vec<&String> = ids

@@ -1070,7 +1070,7 @@ impl Editor {
         let middle: Vec<String> = ((a.0 + 1)..b.0)
             .filter_map(|f| self.para_at(f).map(|(id, _)| id))
             .collect();
-        if ((a.0 + 1)..b.0).any(|f| self.place(f) != self.place(a.0)) {
+        if self.any_place_not(a.0 + 1, b.0 - 1, self.place(a.0)) {
             return self.refuse("a selection across a table can't be deleted yet");
         }
         self.begin(Kind::Structure, b, now);
@@ -1649,8 +1649,9 @@ impl Editor {
         if !format::ALIGNS.contains(&align) {
             return self.refuse("no such alignment");
         }
+        let region = self.region(a);
         let ids: Vec<(usize, String)> = (a..=b)
-            .filter(|f| self.region(*f) == self.region(a))
+            .filter(|f| self.region(*f) == region)
             .filter_map(|f| self.para_at(f).map(|(id, _)| (f, id)))
             .collect();
         if ids.is_empty() {
@@ -1728,10 +1729,22 @@ impl Editor {
                 v.font = None;
             }
         }
-        v.direct_size = self.has_direct(a, b, &ValueProp::Size.keys()[0]);
-        v.direct_color = self.has_direct(a, b, &ValueProp::Color.keys()[0]);
-        v.direct_background = self.has_direct(a, b, &ValueProp::Background.keys()[0]);
-        v.direct_font = self.has_direct(a, b, &ValueProp::Font.keys()[0]);
+        let direct = self.has_direct(
+            a,
+            b,
+            [
+                &ValueProp::Size.keys()[0],
+                &ValueProp::Color.keys()[0],
+                &ValueProp::Background.keys()[0],
+                &ValueProp::Font.keys()[0],
+            ],
+        );
+        [
+            v.direct_size,
+            v.direct_color,
+            v.direct_background,
+            v.direct_font,
+        ] = direct;
         v.align = paras.get(a.0).map(|p| match p.style.align {
             input::Align::Start => "start",
             input::Align::Center => "center",
@@ -1743,24 +1756,35 @@ impl Editor {
 
     /// Whether any character from `a` to `b` (at a caret: the one before
     /// it) has the direct mark `key`.
-    fn has_direct(&self, a: Pos, b: Pos, key: &str) -> bool {
+    fn has_direct<const N: usize>(&self, a: Pos, b: Pos, keys: [&str; N]) -> [bool; N] {
         let (a, b) = if a == b {
             let lo = a.1.saturating_sub(1);
             ((a.0, lo), (a.0, (lo + 1).min(self.para_len(a.0))))
         } else {
             (a, b)
         };
-        self.ranges(a, b).iter().any(|(_, pid, s, e)| {
-            let Some(p) = self.crdt.para(pid) else {
-                return false;
+        // Each paragraph is read once for all the keys, and no more once
+        // they all have been found.
+        let mut found = [false; N];
+        for (_, pid, s, e) in self.ranges(a, b) {
+            if found.iter().all(|f| *f) {
+                break;
+            }
+            let Some(p) = self.crdt.para(&pid) else {
+                continue;
             };
             let mut at = 0;
-            p.runs.iter().any(|r| {
+            for r in &p.runs {
                 let (rs, re) = (at, at + r.text.chars().count());
                 at = re;
-                rs < *e && re > *s && r.marks.contains_key(key)
-            })
-        })
+                if rs < e && re > s {
+                    for (f, key) in found.iter_mut().zip(keys) {
+                        *f |= r.marks.contains_key(key);
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The style of paragraph `flat`, and its direct formatting.
@@ -1791,8 +1815,9 @@ impl Editor {
         if self.styles.find("paragraph", name).is_none() {
             return self.refuse("no such style");
         }
+        let region = self.region(a);
         let ids: Vec<String> = (a..=b)
-            .filter(|f| self.region(*f) == self.region(a))
+            .filter(|f| self.region(*f) == region)
             .filter_map(|f| self.para_at(f).map(|(id, _)| id))
             .collect();
         if ids.is_empty() {
@@ -2104,8 +2129,7 @@ impl Editor {
     /// inside a table, a table the store can't model yet): not editable.
     fn para_at(&self, flat: usize) -> Option<(String, ParaMap)> {
         self.input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .filter(|p| !self.locked.contains(&p.id))
             .map(|p| (p.id.clone(), p.map.clone()))
     }
@@ -2158,6 +2182,11 @@ impl Editor {
     /// The region paragraph `flat` is in: `None` for the body, else the
     /// note (citing paragraph, index). A selection stays in one region.
     fn region(&self, flat: usize) -> Option<(usize, usize)> {
+        // The body is the common case, and the others' tests each walk the
+        // whole document: a body paragraph is in none of them.
+        if flat < self.input.body_len() {
+            return None;
+        }
         if let Some(h) = self.input.hf_at(flat) {
             // A header or footer (its slot) is a region of its own.
             return Some((usize::MAX, h.slot));
@@ -2231,15 +2260,19 @@ impl Editor {
     /// If the edit changed how many note paragraphs there are, the notes
     /// after it are renumbered, so the blocks from there on are placed again.
     fn hint(&self, flat: usize) -> EditHint {
-        if self.input.hf_at(flat).is_some() {
+        let body = flat < self.input.body_len();
+        if !body && self.input.hf_at(flat).is_some() {
             return EditHint::Full;
         }
-        let f = self
-            .input
-            .note_at(flat)
-            .map(|n| n.0)
-            .or_else(|| self.input.box_at(flat).map(|n| n.0))
-            .unwrap_or(flat);
+        let f = if body {
+            flat
+        } else {
+            self.input
+                .note_at(flat)
+                .map(|n| n.0)
+                .or_else(|| self.input.box_at(flat).map(|n| n.0))
+                .unwrap_or(flat)
+        };
         if self.notes_shifted
             && let Some((b, _)) = self.block_of(f)
         {
@@ -2260,8 +2293,7 @@ impl Editor {
 
     fn map(&self, flat: usize) -> ParaMap {
         self.input
-            .all_paras()
-            .get(flat)
+            .para_at_flat(flat)
             .map(|p| p.map.clone())
             .unwrap_or_default()
     }
@@ -2290,6 +2322,42 @@ impl Editor {
             }
         }
         None
+    }
+
+    /// Whether any paragraph from `from` to `to` (inclusive) has a
+    /// [`Editor::place`] other than `base`: the same answer as asking
+    /// `place` of each, in one walk over the blocks instead of one each.
+    fn any_place_not(&self, from: usize, to: usize, base: Option<CellAt>) -> bool {
+        if from > to {
+            return false;
+        }
+        let mut i = 0;
+        for (b, blk) in self.input.blocks.iter().enumerate() {
+            if i > to {
+                return false;
+            }
+            match blk {
+                Block::Para(_) => {
+                    if (from..=to).contains(&i) && base.is_some() {
+                        return true;
+                    }
+                    i += 1;
+                }
+                Block::Table(t) => {
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            let n = cell.paras.len();
+                            if n > 0 && i <= to && i + n > from && base != Some((b, r, c)) {
+                                return true;
+                            }
+                            i += n;
+                        }
+                    }
+                }
+            }
+        }
+        // Past the body nothing is in a table.
+        base.is_some() && to >= i && to >= from
     }
 
     /// Paste: lines become paragraphs.
@@ -2495,20 +2563,25 @@ impl Editor {
 
     fn rederive_raw(&mut self, flat: usize) {
         from_model::set_refs(self.refs.clone());
-        // A header's or footer's paragraph: the master pages are derived
-        // again (the paragraph is on every page that has the header).
-        if self.input.hf_at(flat).is_some() {
-            return self.refresh_hf();
-        }
-        // A note's paragraph: the paragraph citing the note is derived again
-        // (the note's paragraphs are part of its layout input).
-        if let Some((c, _, _)) = self.input.note_at(flat) {
-            return self.rederive(c);
-        }
-        // A text box's paragraph: the paragraph anchoring the box is derived
-        // again (the box's paragraphs are part of its layout input).
-        if let Some((c, _, _)) = self.input.box_at(flat) {
-            return self.rederive(c);
+        // Only a paragraph past the body can be in a header, a note or a
+        // text box (and finding that walks the document).
+        if flat >= self.input.body_len() {
+            // A header's or footer's paragraph: the master pages are derived
+            // again (the paragraph is on every page that has the header).
+            if self.input.hf_at(flat).is_some() {
+                return self.refresh_hf();
+            }
+            // A note's paragraph: the paragraph citing the note is derived
+            // again (the note's paragraphs are part of its layout input).
+            if let Some((c, _, _)) = self.input.note_at(flat) {
+                return self.rederive(c);
+            }
+            // A text box's paragraph: the paragraph anchoring the box is
+            // derived again (the box's paragraphs are part of its layout
+            // input).
+            if let Some((c, _, _)) = self.input.box_at(flat) {
+                return self.rederive(c);
+            }
         }
         let Some((pid, old)) = self.para_at(flat) else {
             return;
