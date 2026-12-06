@@ -1115,6 +1115,7 @@ export class Doc {
 
   /** The date or time in format `id` at `at`: an automatic field, or (not `auto`) its text. One undo step. */
   insertDateTime(at: Pos, id: string, auto: boolean, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     setClock()
     return JSON.parse(this.s.insert_date_time(at[0], at[1], id, auto, now))
   }
@@ -1551,11 +1552,13 @@ export class Doc {
    * caret in a link and nothing selected: pass the link's extent. One undo step.
    */
   setLink(a: Pos, b: Pos, text: string, href: string, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.set_link(a[0], a[1], b[0], b[1], text, href, now))
   }
 
   /** Take the link off `a` to `b`, or, if they are the same place, off the link there. */
   removeLink(a: Pos, b: Pos, now: number): Outcome {
+    if (this.readOnly) return this.refused()
     return JSON.parse(this.s.remove_link(a[0], a[1], b[0], b[1], now))
   }
 
