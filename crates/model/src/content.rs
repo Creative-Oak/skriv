@@ -157,6 +157,16 @@ pub struct TableGroup {
     pub children: Vec<TableChild>,
 }
 
+/// The most columns one `table:table-column` stands for (the widest
+/// spreadsheet sheet has 16,384): a file that asks for more would only make
+/// the reader allocate.
+pub const MAX_COLUMN_REPEAT: usize = 16_384;
+
+/// The most spaces (or tabs, line breaks) one `text:s` stands for. Real
+/// files use a few dozen; a count from a hostile file would otherwise
+/// allocate a string of any size.
+pub const MAX_CONTROL_COUNT: usize = 100_000;
+
 /// `table:table-column`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableColumn {
@@ -169,11 +179,12 @@ impl TableColumn {
         self.attrs.get("table:style-name")
     }
 
+    /// How many columns this one stands for, at most [`MAX_COLUMN_REPEAT`].
     pub fn repeat(&self) -> usize {
         self.attrs
             .get("table:number-columns-repeated")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1)
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or(1, |n| n.min(MAX_COLUMN_REPEAT))
     }
 }
 
@@ -502,11 +513,12 @@ pub struct Control {
 }
 
 impl Control {
+    /// How many times the control stands, at most [`MAX_CONTROL_COUNT`].
     pub fn count(&self) -> usize {
         self.attrs
             .get("text:c")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1)
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or(1, |n| n.min(MAX_CONTROL_COUNT))
     }
 }
 
