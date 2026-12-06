@@ -160,7 +160,7 @@ export interface TextBoxOptions {
  * styles ("BodyText2", "Brevtekst") are.
  */
 const NOT_BODY =
-  /^(title|titel|subtitle|undertitel|heading|overskrift|caption|billedtekst|illustration|figure|figur|table|tabel|drawing|tegning|quotation|quote|citat|blockquote|footnote|endnote|fodnote|slutnote|header|footer|sidehoved|sidefod|index|indeks|toc|contents|indholdsfortegnelse|preformatted|forformateret|sourcecode|kildekode|code|kode)|^(list|liste)$/
+  /^(title|titel|subtitle|undertitel|heading|overskrift|caption|billedtekst|illustration|figure|figur|table|tabel|drawing|tegning|quotation|quote|citat|blockquote|footnote|endnote|fodnote|slutnote|header|footer|sidehoved|sidefod|index|indeks|toc|contents|indholdsfortegnelse|preformatted|forformateret|sourcecode|kildekode|code|kode|balloontext|comment|kommentar|annotation|bibliography|litteraturliste|horizontalline|marginalia)|^(list|liste)$/
 
 /** `style` reduced to its letters: "Table_20_Contents" and "Table Contents" are alike. */
 const compact = (n: string) =>
@@ -177,7 +177,7 @@ const compact = (n: string) =>
  */
 export function plainBody(
   style: { name: string | null; display: string } | null,
-  level: number | null = null,
+  level: number | null,
 ): boolean {
   if (!style?.name) return true
   if (level) return false
@@ -199,6 +199,23 @@ interface Sel {
   after: Ids
 }
 type Ids = [string | undefined, string | undefined]
+
+/**
+ * Whether the paragraph `p` is body text: its style's outline level is looked
+ * up in the document's styles (`StyleInfo.level`), as a file's own heading-like
+ * style has one whatever it is called.
+ */
+export function bodyParagraph(
+  doc: {
+    paraStyle(p: number): { name: string | null; display: string } | null
+    styles(): { name: string; level?: number | null }[]
+  },
+  p: number,
+): boolean {
+  const style = doc.paraStyle(p)
+  const level = doc.styles().find((x) => x.name === style?.name)?.level ?? null
+  return plainBody(style, level)
+}
 
 export class Editing {
   doc: Doc
@@ -223,8 +240,12 @@ export class Editing {
   readonly useEC: boolean
   /** What the next edit is called, for "Fortrudt: …" (see `label`). */
   private what = 'Skrivning'
+  /** The next edit is a command's, not typing or deleting: it never runs into the step before (see `record`). */
+  private solo = false
   /** Names of the undo and redo steps, newest last; the core's steps are not named. */
-  private done: { what: string; at: number; steps?: number; sel?: Sel }[] = []
+  private done: { what: string; at: number; steps?: number; sel?: Sel; n: number }[] = []
+  /** Numbers the steps in `done`, in the order they were made. */
+  private serial = 0
   private undone: { what: string; steps: number; sel?: Sel }[] = []
   private undoing = false
   private caretEl = document.createElement('div')
@@ -847,6 +868,7 @@ export class Editing {
     this.lastOutcome = out
     if (!out.ok) {
       this.what = 'Skrivning'
+      this.solo = false
       this.host.refused(out.error ?? '')
       return false
     }
@@ -872,6 +894,8 @@ export class Editing {
   }
 
   private refuseReadOnly(): false {
+    this.what = 'Skrivning'
+    this.solo = false
     this.host.refused('read-only')
     return false
   }
@@ -895,14 +919,16 @@ export class Editing {
    */
   private record(): void {
     const what = this.what
+    const solo = this.solo
     this.what = 'Skrivning'
+    this.solo = false
     if (this.undoing) return
     this.undone = []
     const now = performance.now()
     const top = this.done[this.done.length - 1]
-    const burst = what === 'Skrivning' || what === 'Sletning'
+    const burst = !solo && (what === 'Skrivning' || what === 'Sletning')
     if (top && burst && top.what === what && now - top.at <= 1000) top.at = now
-    else this.done.push({ what, at: now, steps: 1 })
+    else this.done.push({ what, at: now, steps: 1, n: ++this.serial })
     if (this.done.length > 200) this.done.shift()
   }
 
@@ -969,12 +995,16 @@ export class Editing {
    * removes), as one step for undo and redo, named `what`.
    */
   compound(what: string, f: () => void): void {
-    const first = this.done.length
+    // The steps `f` made are the newest ones numbered after `start`: counting
+    // by position would be off once the 200-step cap drops the oldest.
+    const start = this.serial
     f()
+    let first = this.done.length
+    while (first > 0 && (this.done[first - 1]?.n ?? 0) > start) first--
     const made = this.done.splice(first)
     if (made.length === 0) return
-    const steps = made.reduce((n, m) => n + (m.steps ?? 1), 0)
-    this.done.push({ what, at: performance.now(), steps })
+    const steps = made.reduce((k, m) => k + (m.steps ?? 1), 0)
+    this.done.push({ what, at: performance.now(), steps, n: ++this.serial })
   }
 
   /** Take characters `a` to `b` of paragraph `flat` out, the caret where they were. */
@@ -1028,9 +1058,7 @@ export class Editing {
     const kind = /^[-*] $/.test(marker) ? 'bullet' : /^1[.)] $/.test(marker) ? 'number' : null
     if (!kind) return false
     if (this.doc.listKind(p) !== 'none' || this.doc.inTable(p)) return false
-    const style = this.doc.paraStyle(p)
-    const level = this.doc.styles().find((x) => x.name === style?.name)?.level ?? null
-    if (!plainBody(style, level)) return false
+    if (!bodyParagraph(this.doc, p)) return false
     let done = false
     this.compound('Liste', () => {
       if (!this.removeText(p, 0, o, now)) return
@@ -1659,7 +1687,10 @@ export class Editing {
     const top = this.done[this.done.length - 1]
     const ids = (): Ids => [this.doc.idOf(anchor[0]), this.doc.idOf(head[0])]
     const before = ids()
-    if (!this.apply(f())) return false
+    const out = f()
+    // A command's step: never part of the typing before it.
+    this.solo = true
+    if (!this.apply(out)) return false
     // The step this edit made (not one it ran into, as typing runs together).
     const made = this.done[this.done.length - 1]
     if (made && made !== top && !this.undoing) made.sel = { anchor, head, before, after: ids() }
@@ -1715,7 +1746,10 @@ export class Editing {
     const ids = undo ? sel.before : sel.after
     if (this.doc.idOf(a[0]) !== ids[0] || this.doc.idOf(h[0]) !== ids[1]) return
     const at = (p: Pos): Pos => [p[0], Math.min(p[1], this.doc.length(p[0]))]
-    this.select(at(a), at(h))
+    // edit() has scrolled to the core's caret already: scroll again only if
+    // the selection puts the caret somewhere else.
+    const head = at(h)
+    this.select(at(a), head, false, cmp(head, this.head) !== 0)
   }
 
   undo(): void {
@@ -1751,7 +1785,14 @@ export class Editing {
       ok = this.edit(() => this.doc.redo())
     this.undoing = false
     if (!ok) return
-    if (was) this.done.push({ what: was.what, at: 0, steps, ...(was.sel ? { sel: was.sel } : {}) })
+    if (was)
+      this.done.push({
+        what: was.what,
+        at: 0,
+        steps,
+        n: ++this.serial,
+        ...(was.sel ? { sel: was.sel } : {}),
+      })
     if (was?.sel) this.restore(was.sel, false)
     this.host.announce(`Gentaget: ${was ? was.what.toLowerCase() : 'ændring'}`)
   }
@@ -1946,12 +1987,14 @@ export class Editing {
           // Tab in the last cell adds a row.
           e.preventDefault()
           const out = this.doc.tableTab(at[0], e.shiftKey, now)
+          this.named('Tabel')
           if (out.structural) this.edit(() => out)
           else if (out.ok) this.select(out.caret)
           else this.host.refused(out.error ?? '')
           return
         }
         e.preventDefault()
+        this.named('Indrykning')
         this.keep(() => this.doc.indent(at[0], !e.shiftKey, now), this.anchor, this.head)
         return
       }

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { describe, expect, it } from 'vitest'
-import { plainBody } from './editing'
+import { bodyParagraph, plainBody } from './editing'
 
 const style = (name: string | null, display = name ?? '') => ({ name, display })
 
@@ -21,9 +21,9 @@ describe('plainBody: where "- " and "1. " may start a list', () => {
       'List_20_Paragraph',
       'Listeafsnit',
     ])
-      expect(plainBody(style(n)), n).toBe(true)
-    expect(plainBody(null)).toBe(true)
-    expect(plainBody(style(null))).toBe(true)
+      expect(plainBody(style(n), null), n).toBe(true)
+    expect(plainBody(null, null)).toBe(true)
+    expect(plainBody(style(null), null)).toBe(true)
   })
 
   it('is not a heading (an outline level), nor a title, caption, quotation, note, header, index or code', () => {
@@ -61,12 +61,36 @@ describe('plainBody: where "- " and "1. " may start a list', () => {
       'Source_20_Code',
       'List',
       'Heading',
+      'Balloon_20_Text',
+      'Comment',
+      'Kommentar',
+      'Annotation',
+      'Bibliography',
+      'Litteraturliste',
+      'Horizontal_20_Line',
+      'Marginalia',
     ])
-      expect(plainBody(style(n)), n).toBe(false)
+      expect(plainBody(style(n), null), n).toBe(false)
   })
 
   it('goes by the name the menu shows too', () => {
-    expect(plainBody(style('P7', 'Billedtekst'))).toBe(false)
-    expect(plainBody(style('P7', 'Brevtekst'))).toBe(true)
+    expect(plainBody(style('P7', 'Billedtekst'), null)).toBe(false)
+    expect(plainBody(style('P7', 'Brevtekst'), null)).toBe(true)
+  })
+})
+
+describe('bodyParagraph: the style is looked up in the document for its outline level', () => {
+  const doc = (name: string, levels: Record<string, number | null>) => ({
+    paraStyle: () => ({ name, display: name }),
+    styles: () => Object.entries(levels).map(([n, level]) => ({ name: n, level })),
+  })
+
+  it('is not a style with an outline level, whatever it is called', () => {
+    expect(bodyParagraph(doc('Brodtekst1', { Brodtekst1: 2 }), 0)).toBe(false)
+  })
+
+  it('is a style with none, and takes the level of its own style only', () => {
+    expect(bodyParagraph(doc('Brodtekst1', { Brodtekst1: null, Other: 1 }), 0)).toBe(true)
+    expect(bodyParagraph(doc('Brodtekst1', { Other: 1 }), 0)).toBe(true)
   })
 })

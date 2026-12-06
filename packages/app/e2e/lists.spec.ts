@@ -327,6 +327,32 @@ test.describe('undo and redo of edits that leave the text alone put the selectio
     await page.keyboard.press(`${MOD}+z`)
     expect(await kindOf(page, f + 1)).toBe('bullet')
     expect(await app.head()).toEqual([f + 1, 0])
+    await page.keyboard.press(`${MOD}+Shift+z`)
+    expect(await kindOf(page, f + 1)).toBe('none')
+    expect(await app.head()).toEqual([f + 1, 0])
+    expect(await app.anchor()).toEqual([f + 1, 0])
+  })
+
+  test('Tab right after typing is its own undo step, and undo puts the caret back', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const f = await run(app)
+    await app.select([f + 2, 0], [f, 0])
+    await app.bullets.click()
+    const text = await page.evaluate((i) => window.skriv.doc.text(i), f + 1)
+    await app.select([f + 1, 3])
+    await page.keyboard.type('foo')
+    await page.keyboard.press('Tab')
+    expect(await level(app, f + 1)).toBe(1)
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await level(app, f + 1)).toBe(0)
+    expect(await app.head()).toEqual([f + 1, 6])
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await app.head()).toEqual([f + 1, 3])
+    expect(await page.evaluate((i) => window.skriv.doc.text(i), f + 1)).toBe(text)
+    expect(await level(app, f + 1)).toBe(0)
   })
 
   test('bold on a range: undo and redo select the same range', async ({ app, page }) => {
@@ -382,7 +408,7 @@ test.describe("a Word document's own body style starts a list too", () => {
     await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('bullet')
     await page.keyboard.press(`${MOD}+z`)
     await page.keyboard.press(`${MOD}+z`)
-    for (const display of ['Billedtekst']) {
+    for (const display of ['Billedtekst', 'Overskrift 1', 'Indeks']) {
       await typeIn(display)
       expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('none')
       await page.keyboard.press('Backspace')
