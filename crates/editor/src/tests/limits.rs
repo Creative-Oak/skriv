@@ -103,3 +103,56 @@ fn replace_all_puts_the_caret_after_the_last_of_several_matches_in_a_paragraph()
     assert!(r.outcome.ok && r.replaced == 2);
     assert_eq!(r.outcome.caret, (f, " yy ".chars().count()));
 }
+
+/// A selection from before a table to after it deletes the table with the
+/// rest (and so does pasting over one); one that starts or ends inside the
+/// table still doesn't.
+#[test]
+fn a_selection_across_a_table_is_deleted_whole() {
+    let mut ed = open(&letter());
+    // Somewhere with text before and after it.
+    let n = ed.input().paras().len();
+    let f = (0..n)
+        .filter(|g| ed.para_len(*g) > 2 && ed.place(*g).is_none())
+        .nth(2)
+        .unwrap();
+    assert!(ed.insert_table(f, 2, 2, 0.0).ok);
+    let cells: Vec<usize> = (0..ed.input().paras().len())
+        .filter(|g| ed.place(*g).is_some())
+        .collect();
+    assert!(!cells.is_empty());
+    // The letter has a table of its own; this is the new one, the last.
+    let last = *cells.last().unwrap();
+    let mine = ed.place(last).unwrap().0;
+    let first = *cells.iter().find(|g| ed.place(**g).unwrap().0 == mine).unwrap();
+    let a = (0..first)
+        .rev()
+        .find(|g| ed.para_len(*g) > 2 && ed.place(*g).is_none())
+        .unwrap();
+    let b = (last + 1..ed.input().paras().len())
+        .find(|g| ed.para_len(*g) > 2 && ed.place(*g).is_none())
+        .unwrap();
+    // From inside the table out: still refused.
+    assert!(!ed.delete((first, 0), (b, 1), 1.0).ok);
+    assert!(!ed.delete((a, 1), (last, 0), 1.0).ok);
+    let (ta, tb) = (texts(&ed)[a].clone(), texts(&ed)[b].clone());
+    let before = texts(&ed);
+    let o = ed.delete((a, 1), (b, 2), 2.0);
+    assert!(o.ok, "{:?}", o.error);
+    ed.check_derived().unwrap();
+    assert!(
+        (0..ed.input().paras().len()).all(|g| ed.place(g).is_none_or(|p| p.0 != mine)),
+        "the table is gone"
+    );
+    let joined: String = ta.chars().take(1).chain(tb.chars().skip(2)).collect();
+    assert_eq!(texts(&ed)[a], joined);
+    assert!(ed.undo().ok);
+    assert_eq!(texts(&ed), before);
+    ed.check_derived().unwrap();
+    // Pasting over the same selection.
+    let blocks = ed.copy_blocks((a, 0), (a, 1));
+    let o = ed.paste_blocks((a, 1), (b, 2), &blocks, 9000.0);
+    assert!(o.ok, "{:?}", o.error);
+    assert!((0..ed.input().paras().len()).all(|g| ed.place(g).is_none_or(|p| p.0 != mine)));
+    ed.check_derived().unwrap();
+}

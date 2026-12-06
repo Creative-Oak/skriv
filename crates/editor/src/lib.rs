@@ -1067,12 +1067,10 @@ impl Editor {
         if self.place(a.0) != self.place(b.0) {
             return self.refuse("a selection that leaves or enters a table can't be deleted yet");
         }
-        let middle: Vec<String> = ((a.0 + 1)..b.0)
-            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
-            .collect();
-        if self.any_place_not(a.0 + 1, b.0 - 1, self.place(a.0)) {
-            return self.refuse("a selection across a table can't be deleted yet");
-        }
+        let middle = match self.middle_ids(a.0, b.0) {
+            Ok(m) => m,
+            Err(why) => return self.refuse(why),
+        };
         self.begin(Kind::Structure, b, now);
         let s = ma.to_pos(a.1, true, Snap::Before);
         let len_a = self.crdt.para_len(&pa).unwrap_or(s);
@@ -2314,6 +2312,55 @@ impl Editor {
             }
         }
         None
+    }
+
+    /// What to delete for the paragraphs strictly between `a` and `b` when a
+    /// selection from one to the other is deleted: the paragraphs' IDs, and
+    /// for the top-level blocks wholly inside the selection (a table, a list,
+    /// a section) the block's own ID, so a table in the middle goes with the
+    /// rest. The text of `a` and `b` themselves is dealt with by the caller.
+    /// Err when a table is in the way in a place this can't take apart (a
+    /// table inside the block that `a` or `b` is in).
+    fn middle_ids(&self, a: usize, b: usize) -> Result<Vec<String>, &'static str> {
+        const ACROSS_TABLE: &str = "a selection across a table can't be deleted yet";
+        let ids = |from: usize, to: usize, ed: &Editor| -> Vec<String> {
+            (from..to)
+                .filter_map(|f| ed.para_at(f).map(|(id, _)| id))
+                .collect()
+        };
+        if b <= a + 1 {
+            return Ok(Vec::new());
+        }
+        let (ta, tb) = (self.top_at(a), self.top_at(b));
+        let (Some(ta), Some(tb)) = (ta, tb) else {
+            return Err(ACROSS_TABLE);
+        };
+        if ta == tb {
+            if self.any_place_not(a + 1, b - 1, self.place(a)) {
+                return Err(ACROSS_TABLE);
+            }
+            return Ok(ids(a + 1, b, self));
+        }
+        // The first flat paragraph of each top-level block from `ta` on.
+        let mut start: usize = self.tops[..ta].iter().map(|t| t.paras).sum();
+        let mut out = Vec::new();
+        for (i, t) in self.tops.iter().enumerate().take(tb + 1).skip(ta) {
+            let end = start + t.paras;
+            if i == ta || i == tb {
+                // Only part of it is deleted: its own paragraphs one by one.
+                let (from, to) = (start.max(a + 1), end.min(b));
+                if from < to {
+                    if self.any_place_not(from, to - 1, None) {
+                        return Err(ACROSS_TABLE);
+                    }
+                    out.extend(ids(from, to, self));
+                }
+            } else {
+                out.push(t.id.clone());
+            }
+            start = end;
+        }
+        Ok(out)
     }
 
     /// Whether any paragraph from `from` to `to` (inclusive) has a

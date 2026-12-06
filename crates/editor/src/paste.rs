@@ -543,7 +543,10 @@ impl Editor {
             if self.para_at(b.0).is_none() {
                 return self.refuse(LOCKED);
             }
-            if self.any_place_not(a.0, b.0, self.place(a.0)) {
+            if self.place(a.0) != self.place(b.0) {
+                return self.refuse("a selection that leaves or enters a table can't be replaced yet");
+            }
+            if self.middle_ids(a.0, b.0).is_err() {
                 return self.refuse("a selection across a table can't be replaced yet");
             }
         }
@@ -821,9 +824,7 @@ impl Editor {
             }
             return s;
         }
-        let middle: Vec<String> = ((a.0 + 1)..b.0)
-            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
-            .collect();
+        let middle = self.middle_ids(a.0, b.0).unwrap_or_default();
         let len_a = self.crdt.para_len(pid).unwrap_or(s);
         if len_a > s {
             self.crdt.delete_text(pid, s, len_a - s);
