@@ -302,9 +302,7 @@ impl Editor {
                 self.crdt.mark(pid, *s, *e, "link", Some(&json));
             }
             self.crdt.commit();
-            for (flat, ..) in &ranges {
-                self.rederive(*flat);
-            }
+            self.rederive_all(ranges.iter().map(|r| r.0));
             return self.finish(skriv_layout::EditHint::Full, true, b);
         }
         let Some((pid, map)) = self.para_at(a.0) else {
@@ -382,9 +380,7 @@ impl Editor {
             self.crdt.mark(pid, *s, *e, "link", None);
         }
         self.crdt.commit();
-        for (flat, ..) in &ranges {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ranges.iter().map(|r| r.0));
         let hint = if a.0 == b.0 {
             self.hint(a.0)
         } else {

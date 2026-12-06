@@ -327,9 +327,7 @@ impl Editor {
             }
         }
         self.crdt.commit();
-        for (flat, ..) in &todo {
-            self.rederive(*flat);
-        }
+        self.rederive_all(todo.iter().map(|r| r.0));
         let hint = if a == b {
             self.hint(a)
         } else {

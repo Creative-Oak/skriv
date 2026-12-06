@@ -1479,9 +1479,7 @@ impl Editor {
             }
         }
         self.crdt.commit();
-        for (flat, ..) in &ranges {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ranges.iter().map(|r| r.0));
         if !on && self.has(a, b, prop) {
             // The style sets it: override.
             for (_, pid, s, e) in &ranges {
@@ -1490,9 +1488,7 @@ impl Editor {
                 }
             }
             self.crdt.commit();
-            for (flat, ..) in &ranges {
-                self.rederive(*flat);
-            }
+            self.rederive_all(ranges.iter().map(|r| r.0));
         }
         let hint = if a.0 == b.0 {
             self.hint(a.0)
@@ -1632,9 +1628,7 @@ impl Editor {
             }
         }
         self.crdt.commit();
-        for (flat, ..) in &ranges {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ranges.iter().map(|r| r.0));
         let hint = if a.0 == b.0 {
             self.hint(a.0)
         } else {
@@ -1662,9 +1656,7 @@ impl Editor {
             self.crdt.set_para_prop(id, format::ALIGN_KEY, Some(align));
         }
         self.crdt.commit();
-        for (flat, _) in &ids {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ids.iter().map(|r| r.0));
         let hint = if a == b { self.hint(a) } else { EditHint::Full };
         let caret = self.caret;
         self.finish(hint, false, caret)
@@ -2476,6 +2468,21 @@ impl Editor {
     fn rederive(&mut self, flat: usize) {
         self.rederive_raw(flat);
         self.fix_dups(Some(flat));
+    }
+
+    /// [`Editor::rederive`] for each of `flats` (edits in many paragraphs):
+    /// the pictures anchored twice are looked for once, not after each.
+    fn rederive_all(&mut self, flats: impl IntoIterator<Item = usize>) {
+        let mut last = None;
+        let mut many = false;
+        for f in flats {
+            self.rederive_raw(f);
+            many |= last.is_some();
+            last = Some(f);
+        }
+        if last.is_some() {
+            self.fix_dups(if many { None } else { last });
+        }
     }
 
     /// A picture anchored more than once counts once: the first anchor in
@@ -3453,19 +3460,65 @@ fn image_mime(name: &str, bytes: &[u8], manifest: Option<&str>) -> Option<&'stat
     }
 }
 
+/// A fast hasher for [`page_hash`] (the multiply-and-rotate of rustc's Fx
+/// hash): it only tells a page that changed from one that didn't, and runs
+/// over every character and run of every page a structural edit moved.
+#[derive(Default)]
+struct PageHasher(u64);
+
+impl PageHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(Self::K);
+    }
+}
+
+impl std::hash::Hasher for PageHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.add(u64::from(*b));
+        }
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.add(u64::from(v));
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.add(u64::from(v));
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+}
+
 /// What a page shows, independent of flat paragraph numbering.
 fn page_hash(p: &skriv_layout::Page, paras: &[&input::Para]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = PageHasher::default();
     let q = |v: f32| (v * 64.0).round() as i64;
     p.lines.len().hash(&mut h);
+    // The characters of the paragraph the lines are in, taken once (the
+    // lines of a paragraph follow each other).
+    let mut chars: (usize, Vec<char>) = (usize::MAX, Vec::new());
     for l in &p.lines {
         (&l.id, l.range.start, l.range.end, l.hyphen).hash(&mut h);
         if let Some(para) = paras.get(l.para) {
-            para.text
-                .chars()
-                .skip(l.range.start)
-                .take(l.range.len() + 1)
-                .for_each(|c| c.hash(&mut h));
+            if chars.0 != l.para {
+                chars = (l.para, para.text.chars().collect());
+            }
+            let from = l.range.start.min(chars.1.len());
+            let to = (l.range.end + 1).min(chars.1.len()).max(from);
+            chars.1[from..to].hash(&mut h);
         }
         (q(l.y), q(l.height), q(l.baseline)).hash(&mut h);
         for c in &l.carets {

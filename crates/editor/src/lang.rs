@@ -250,9 +250,7 @@ impl Editor {
             set(self, pid, *s, *e);
         }
         self.crdt.commit();
-        for (flat, ..) in &ranges {
-            self.rederive(*flat);
-        }
+        self.rederive_all(ranges.iter().map(|r| r.0));
         let hint = if a.0 == b.0 {
             self.hint(a.0)
         } else {
