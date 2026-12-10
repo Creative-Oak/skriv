@@ -48,6 +48,7 @@ export interface PillDeps {
   getDoc(): Doc | null
   getEditing(): Editing | null
   getLastEdit(): number
+  isDead(): boolean
   cmdCtx(): Ctx
   runById(id: string, arg?: string): void
   closeNav(): void
@@ -109,6 +110,7 @@ export class PillController {
   }
 
   update(): void {
+    if (this.d.isDead() || this.d.scope.isDisposed) return
     const doc = this.d.getDoc()
     const ed = this.d.getEditing()
     if (!doc || !ed) return

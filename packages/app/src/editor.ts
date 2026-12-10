@@ -391,6 +391,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       getDoc: () => current,
       getEditing: () => editing,
       getLastEdit: () => lastEdit,
+      isDead: () => core.guard.dead,
       cmdCtx: () => cmdCtx(),
       runById: (id, arg) => runById(id, arg),
       closeNav: () => closeNav(),
@@ -872,11 +873,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       find.syncReadOnly(readOnly)
       io.resumeAutosaveIfDirty()
       if (current) current.readOnly = readOnly
-      editing?.setReadOnly()
+      const dead = core.guard.dead
+      editing?.setReadOnly(dead)
       proofing.disabledChanged()
       ui.stProofing.hidden = readOnly || !current
       showProofing()
-      syncButtons()
+      if (!dead) syncButtons()
     }
 
     function setReadOnly(on: boolean): void {
@@ -1057,14 +1059,14 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       if (destroyed) return
       local.halt()
       clearDocTimers()
-      readOnly = true
-      applyReadOnly()
       const msg = local.safe()
         ? 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden: ændringerne fra det seneste automatiske gem gendannes fra browseren.'
         : 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden.'
       io.onCrash(msg)
       status.showError(msg)
       announce(msg)
+      readOnly = true
+      applyReadOnly()
     })
 
     const onTrap = (e: unknown) => {

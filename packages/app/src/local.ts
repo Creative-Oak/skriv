@@ -384,6 +384,7 @@ export class Local {
     const store = this.store
     // Edits made while the save ran (`gen`: the count when its bytes were made) are not in the file.
     const raced = gen !== this.gen
+    this.awaitingDelivery = false
     if (!raced) {
       this.cancel()
       this.dirty = false
@@ -423,7 +424,7 @@ export class Local {
   rebase(odt: Uint8Array, rebased: boolean): void {
     const rec = this.rec
     if (!rec) return
-    this.awaitingDelivery = true
+    if (this.key) this.awaitingDelivery = true
     if (!rebased) return
     rec.base = odt
     rec.storedIsBase = false

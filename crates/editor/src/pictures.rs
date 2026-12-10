@@ -217,9 +217,9 @@ fn webp(b: &[u8]) -> Option<Sniffed> {
 }
 
 /// Reject SVGs containing active or scriptable constructs (`<script`,
-/// `<foreignObject`, `on[a-z]+=`, `javascript:`), case-insensitively across
-/// the full document.
-fn svg_is_safe(b: &[u8]) -> bool {
+/// `<foreignObject`, `on[a-z]+=` inside start tags, or `javascript:` URLs
+/// including zero-padded entities and control-character obfuscation).
+pub(crate) fn svg_is_safe(b: &[u8]) -> bool {
     let Ok(full) = std::str::from_utf8(b) else {
         return false;
     };
@@ -227,51 +227,95 @@ fn svg_is_safe(b: &[u8]) -> bool {
     let bytes = lower.as_bytes();
     let n = bytes.len();
 
-    // Check for `javascript:` directly and after decoding basic XML entities
-    // (defends against `&#x6a;avascript:` etc.).
-    if lower.contains("javascript:") {
+    // Check for `javascript:` after stripping ASCII control chars (\t, \r, \n, \0)
+    // directly and after decoding XML character references (defends against
+    // `&#0000000106;avascript:` and `java&#x09;script:`).
+    if strip_scheme_noise(&lower).contains("javascript:") {
         return false;
     }
     if lower.contains("&#") {
         let decoded = decode_xml_char_refs(&lower);
-        if decoded.contains("javascript:") {
+        if strip_scheme_noise(&decoded).contains("javascript:") {
             return false;
         }
     }
 
     let mut i = 0;
+    let mut in_tag = false;
+    let mut quote: u8 = 0;
     while i < n {
-        if bytes[i] == b'<' {
-            // Skip `<` and optional `/` and namespace prefix `ns:`.
-            let mut j = i + 1;
-            if j < n && bytes[j] == b'/' {
-                j += 1;
+        if !in_tag {
+            if bytes[i..].starts_with(b"<!--") {
+                if let Some(end) = lower[i + 4..].find("-->") {
+                    i += 4 + end + 3;
+                    continue;
+                }
+                return false;
             }
-            let start = j;
-            while j < n
-                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_')
-            {
-                j += 1;
+            if bytes[i..].starts_with(b"<![cdata[") {
+                if let Some(end) = lower[i + 9..].find("]]>") {
+                    i += 9 + end + 3;
+                    continue;
+                }
+                return false;
             }
-            let name_start = if j < n && bytes[j] == b':' {
-                j += 1;
-                let s = j;
+            if bytes[i] == b'<' {
+                in_tag = true;
+                quote = 0;
+                // Skip `<` and optional `/` and namespace prefix `ns:`.
+                let mut j = i + 1;
+                if j < n && bytes[j] == b'/' {
+                    j += 1;
+                }
+                let start = j;
                 while j < n
                     && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_')
                 {
                     j += 1;
                 }
-                s
-            } else {
-                start
-            };
-            let tag_name = &lower[name_start..j];
-            if tag_name == "script" || tag_name == "foreignobject" {
-                return false;
+                let name_start = if j < n && bytes[j] == b':' {
+                    j += 1;
+                    let s = j;
+                    while j < n
+                        && (bytes[j].is_ascii_alphanumeric()
+                            || bytes[j] == b'-'
+                            || bytes[j] == b'_')
+                    {
+                        j += 1;
+                    }
+                    s
+                } else {
+                    start
+                };
+                let tag_name = &lower[name_start..j];
+                if tag_name == "script" || tag_name == "foreignobject" {
+                    return false;
+                }
             }
+            i += 1;
+            continue;
         }
-        // Event handler attribute: whitespace or `/` followed by `on[a-z]+\s*=`.
-        if (bytes[i].is_ascii_whitespace() || bytes[i] == b'/')
+
+        let ch = bytes[i];
+        if quote != 0 {
+            if ch == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == b'"' || ch == b'\'' {
+            quote = ch;
+            i += 1;
+            continue;
+        }
+        if ch == b'>' {
+            in_tag = false;
+            i += 1;
+            continue;
+        }
+        // Event handler attribute inside a start tag: whitespace or `/` followed by `on[a-z]+\s*=`.
+        if (ch.is_ascii_whitespace() || ch == b'/')
             && i + 4 < n
             && bytes[i + 1] == b'o'
             && bytes[i + 2] == b'n'
@@ -293,6 +337,13 @@ fn svg_is_safe(b: &[u8]) -> bool {
     true
 }
 
+fn strip_scheme_noise(s: &str) -> String {
+    s.bytes()
+        .filter(|b| !matches!(b, b'\t' | b'\r' | b'\n' | 0))
+        .map(char::from)
+        .collect()
+}
+
 fn decode_xml_char_refs(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -300,13 +351,21 @@ fn decode_xml_char_refs(s: &str) -> String {
         out.push_str(&rest[..i]);
         let after = &rest[i + 2..];
         if let Some(semi) = after.find(';')
-            && semi <= 8
+            && semi <= 32
         {
             let body = &after[..semi];
             let code = if let Some(hex) = body.strip_prefix('x') {
-                u32::from_str_radix(hex, 16).ok()
+                let trimmed = hex.trim_start_matches('0');
+                let trimmed = if trimmed.is_empty() { "0" } else { trimmed };
+                (trimmed.len() <= 6)
+                    .then(|| u32::from_str_radix(trimmed, 16).ok())
+                    .flatten()
             } else {
-                body.parse::<u32>().ok()
+                let trimmed = body.trim_start_matches('0');
+                let trimmed = if trimmed.is_empty() { "0" } else { trimmed };
+                (trimmed.len() <= 7)
+                    .then(|| trimmed.parse::<u32>().ok())
+                    .flatten()
             };
             if let Some(ch) = code.and_then(char::from_u32) {
                 out.push(ch.to_ascii_lowercase());

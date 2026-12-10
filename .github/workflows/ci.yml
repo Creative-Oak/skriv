@@ -70,9 +70,22 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@0.2.130
-      # Native Binaryen wasm-opt (~10x faster than npm wasm-opt) and poppler's
-      # pdfinfo/pdftotext for the print end-to-end tests.
-      - run: sudo apt-get update && sudo apt-get install -y binaryen poppler-utils
+      # poppler's pdfinfo/pdftotext for the print end-to-end tests.
+      # Do NOT apt-get install binaryen on Ubuntu 24.04 (ships Binaryen 108,
+      # too old for Rust 1.100 / wasm-bindgen 0.2.130); fetch Binaryen 123 instead.
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: Cache native Binaryen (wasm-opt)
+        id: binaryen-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/binaryen-123
+          key: binaryen-version_123-${{ runner.os }}
+      - if: steps.binaryen-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/binaryen-123
+          curl -sSL https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz \
+            | tar -xz -C ~/.local/binaryen-123 --strip-components=1
+      - run: echo "$HOME/.local/binaryen-123/bin" >> "$GITHUB_PATH"
       # Ubuntu's fonts-liberation 2.1.5-3, downloaded and hash-checked: the
       # runner's own package may be another build with other bytes.
       - name: Cache layout fonts
@@ -105,6 +118,7 @@ jobs:
       - run: pnpm --filter @skriv/proofing build
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm check:invariants
       - run: pnpm test
       - run: pnpm --filter @skriv/app build
       - run: pnpm --filter @skriv/embed build

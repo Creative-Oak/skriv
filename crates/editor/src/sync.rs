@@ -616,6 +616,9 @@ impl Editor {
             })
             .collect();
         bodies.dedup();
+        if self.notes_shifted {
+            return Some(EditHint::Full);
+        }
         if let [one] = bodies[..] {
             return Some(self.hint(one));
         }

@@ -302,10 +302,10 @@ export class Editing {
     return this.host.readOnly
   }
 
-  setReadOnly(): void {
+  setReadOnly(skipDraw = false): void {
     this.surface.setEditable(!this.readOnly)
     this.pics.setReadOnly(this.readOnly)
-    this.draw(false)
+    if (!skipDraw) this.draw(false)
   }
 
   /** The editor is destroyed: clear timers, detach surface, cancel drags/crop. */

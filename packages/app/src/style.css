@@ -1781,7 +1781,8 @@ button:disabled {
   flex: 1 1 0;
   min-width: 0;
 }
-.status > :is(.local, .note, .collab-state, .save, #st-lang, #st-format, #st-mode) {
+.status
+  > :is(.local, .note, .collab-state, .save, [id$="st-lang"], [id$="st-format"], [id$="st-mode"]) {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -1917,7 +1918,7 @@ button:disabled {
   gap: 4px 12px;
   padding-inline: 12px;
 }
-.skriv-root[data-phone] .status > :is(#st-lang, .st-proofing, #st-format) {
+.skriv-root[data-phone] .status > :is([id$="st-lang"], .st-proofing, [id$="st-format"]) {
   display: none;
 }
 

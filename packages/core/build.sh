@@ -20,8 +20,11 @@ if [ -z "$wasm_opt" ]; then
   for d in $PATH; do
     case $d in *node_modules*|"") continue ;; esac
     if [ -x "$d/wasm-opt" ] && [ ! -d "$d/wasm-opt" ]; then
-      wasm_opt="$d/wasm-opt"
-      break
+      ver=$("$d/wasm-opt" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')
+      if [ "${ver:-0}" -ge 118 ]; then
+        wasm_opt="$d/wasm-opt"
+        break
+      fi
     fi
   done
   IFS=$old_ifs

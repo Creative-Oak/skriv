@@ -553,7 +553,7 @@ fn a_picture_in_a_bare_file_declares_what_it_needs() {
 
 #[test]
 fn dangerous_svg_is_rejected_on_ingest() {
-    let safe = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#123456"/><text direction="ltr">version=1</text></svg>"##;
+    let safe = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#123456"/><text direction="ltr">one = 1, version=1</text></svg>"##;
     assert_eq!(
         crate::pictures::sniff(safe).map(|s| s.mime),
         Some("image/svg+xml")
@@ -568,6 +568,8 @@ fn dangerous_svg_is_rejected_on_ingest() {
         br#"<svg width="100" height="50"><rect onclick = "alert(1)" width="10" height="10"/></svg>"#,
         br#"<svg width="100" height="50"><a href="javascript:alert(1)"><rect width="10" height="10"/></a></svg>"#,
         br#"<svg width="100" height="50"><a href="&#x6a;avascript:alert(1)"><rect width="10" height="10"/></a></svg>"#,
+        br#"<svg width="100" height="50"><a href="&#0000000106;avascript:alert(1)"><rect width="10" height="10"/></a></svg>"#,
+        br#"<svg width="100" height="50"><a href="java&#x09;script:alert(1)"><rect width="10" height="10"/></a></svg>"#,
     ];
     for svg in dangerous {
         assert!(

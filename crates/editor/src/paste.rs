@@ -973,7 +973,17 @@ impl Editor {
                 && valid_odf_attr(attr)
                 && !k.ends_with("fo:break-before")
             {
-                props.insert(k.clone(), v.clone());
+                if attr == skriv_crdt::codec::TAB_STOPS {
+                    // `style:tab-stops` is emitted as raw child XML on ODF export;
+                    // always parse and re-emit through `tab_stops_xml` so untrusted
+                    // clipboard payloads cannot inject arbitrary XML.
+                    let stops = skriv_layout::from_model::parse_tab_stops(v);
+                    if !stops.is_empty() {
+                        props.insert(k.clone(), crate::parafmt::tab_stops_xml(&stops));
+                    }
+                } else {
+                    props.insert(k.clone(), v.clone());
+                }
             }
         }
         Para {

@@ -254,7 +254,7 @@ fn kind_name(k: TabKind) -> &'static str {
 }
 
 /// The `style:tab-stops` element for `stops`.
-fn tab_stops_xml(stops: &[TabStop]) -> String {
+pub(crate) fn tab_stops_xml(stops: &[TabStop]) -> String {
     let mut s = String::from("<style:tab-stops>");
     for t in stops {
         s.push_str(&format!(

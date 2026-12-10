@@ -1,13 +1,13 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
+    "scripts/*.ts",
     "packages/app/src/main.ts",
     "packages/app/src/proofing/worker.ts",
     "packages/app/scripts/*.mjs",
     "packages/embed/src/skriv.ts",
     "packages/embed/scripts/*.mjs"
   ],
-  "ignorePatterns": ["prototypes/**"],
   "ignoreDependencies": ["@skriv/core", "@skriv/docx", "@skriv/proofing", "binaryen"],
   "rules": {
     "unused-types": "off",

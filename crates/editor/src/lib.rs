@@ -635,6 +635,9 @@ impl Editor {
         }
         let bytes = self.odt.part(href)?;
         let mime = image_mime(href, &bytes, self.odt.media_type(href).as_deref())?;
+        if mime == "image/svg+xml" && !pictures::svg_is_safe(&bytes) {
+            return None;
+        }
         Some((bytes, mime.to_owned()))
     }
 

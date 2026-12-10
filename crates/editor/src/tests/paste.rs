@@ -481,10 +481,15 @@ fn paste_rejects_malformed_odf_attribute_names() {
     );
     b.props
         .insert("Δstyle:paragraph-properties|bad attr".into(), "1cm".into());
+    b.props.insert(
+        "Δstyle:paragraph-properties|style:tab-stops".into(),
+        "<style:tab-stops><evil:injected/></style:tab-stops>".into(),
+    );
     let blocks = vec![para(vec![run("head")]), b];
     assert!(ed.paste_blocks((f, 0), (f, 0), &blocks, 0.0).ok);
     let saved = ed.save().unwrap();
     assert!(!saved.content_xml.contains("evil:x"));
+    assert!(!saved.content_xml.contains("evil:injected"));
     assert!(!saved.content_xml.contains("nocolon"));
     assert!(!saved.content_xml.contains("bad attr"));
     assert!(!saved.content_xml.contains("<bad/>"));
