@@ -9,12 +9,12 @@ html,
 body {
   height: 100%;
   margin: 0;
-  background: #eceef1;
+  background: #eeece6;
 }
 @media (prefers-color-scheme: dark) {
   html,
   body {
-    background: #15181c;
+    background: #121315;
   }
 }
 #skriv-app {

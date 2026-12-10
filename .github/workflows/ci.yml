@@ -39,7 +39,14 @@ jobs:
       # The layout fonts (crates/layout/fonts.sha256 pins the exact files).
       # Ubuntu's fonts-liberation 2.1.5-3, downloaded and hash-checked: the
       # runner's own package may be another build with other bytes.
-      - run: crates/layout/fetch-fonts.sh --deb
+      - name: Cache layout fonts
+        id: fonts-cache
+        uses: actions/cache@v4
+        with:
+          path: crates/layout/fonts
+          key: layout-fonts-${{ hashFiles('crates/layout/fonts.sha256') }}
+      - if: steps.fonts-cache.outputs.cache-hit != 'true'
+        run: crates/layout/fetch-fonts.sh --deb
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -48,7 +55,7 @@ jobs:
           command: check licenses
 
   typescript:
-    name: TypeScript (lint, typecheck, app build, end-to-end)
+    name: TypeScript (lint, typecheck, tests, builds, end-to-end)
     # Not ubuntu-latest: that is Ubuntu 26.04 now, which Playwright 1.56.1
     # cannot install its browsers on. Move this with the Playwright version.
     runs-on: ubuntu-24.04
@@ -63,9 +70,28 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@0.2.130
+      # Native Binaryen wasm-opt (~10x faster than npm wasm-opt) and poppler's
+      # pdfinfo/pdftotext for the print end-to-end tests.
+      - run: sudo apt-get update && sudo apt-get install -y binaryen poppler-utils
       # Ubuntu's fonts-liberation 2.1.5-3, downloaded and hash-checked: the
       # runner's own package may be another build with other bytes.
-      - run: crates/layout/fetch-fonts.sh --deb
+      - name: Cache layout fonts
+        id: fonts-cache
+        uses: actions/cache@v4
+        with:
+          path: crates/layout/fonts
+          key: layout-fonts-${{ hashFiles('crates/layout/fonts.sha256') }}
+      - if: steps.fonts-cache.outputs.cache-hit != 'true'
+        run: crates/layout/fetch-fonts.sh --deb
+      # The da_DK and en_US dictionaries (pinned, hash-checked; app & embed serve them).
+      - name: Cache proofing dictionaries
+        id: dicts-cache
+        uses: actions/cache@v4
+        with:
+          path: crates/proofing/dicts
+          key: proofing-dicts-${{ hashFiles('crates/proofing/dicts.sha256') }}
+      - if: steps.dicts-cache.outputs.cache-hit != 'true'
+        run: crates/proofing/fetch-dicts.sh
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -75,24 +101,40 @@ jobs:
       - run: pnpm --filter @skriv/core build
       # Word documents (crates/docx-wasm): the app imports @skriv/docx.
       - run: pnpm --filter @skriv/docx build
-      # Spell-checking: the checker (crates/proofing-wasm) and the da_DK and
-      # en_US dictionaries (pinned, hash-checked; the app serves them).
-      - run: crates/proofing/fetch-dicts.sh
+      # Spell-checking (crates/proofing-wasm).
       - run: pnpm --filter @skriv/proofing build
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm test
       - run: pnpm --filter @skriv/app build
-      # The print tests read the PDFs with poppler's pdfinfo and pdftotext.
-      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - run: pnpm --filter @skriv/embed build
       # End-to-end: the app in real browsers (EditContext in Chromium, the
-      # hidden textarea in WebKit and in Chromium with ?input=textarea).
-      - run: pnpm --filter @skriv/app exec playwright install --with-deps chromium webkit
+      # hidden textarea in WebKit and in Chromium with ?input=textarea) and
+      # the embed bundle in Chromium.
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --filter @skriv/app exec playwright install --with-deps chromium webkit
+      - if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --filter @skriv/app exec playwright install-deps chromium webkit
       - run: pnpm --filter @skriv/app e2e
+      - run: pnpm --filter @skriv/embed e2e
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-report
           path: packages/app/playwright-report/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: embed-playwright-report
+          path: packages/embed/playwright-report/
+          if-no-files-found: ignore
 
   fidelity:
     name: Fidelity harness (LibreOffice oracle)

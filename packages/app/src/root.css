@@ -21,7 +21,6 @@
   line-height: normal;
   letter-spacing: normal;
   text-transform: none;
-  background: var(--ground);
 }
 /* It fills its element (style.css sizes it to the window: 100dvh). */
 .skriv-root .app {

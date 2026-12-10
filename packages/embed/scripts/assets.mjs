@@ -65,5 +65,5 @@ for (const f of DICTS)
   copyFileSync(need(join(dicts, f), 'crates/proofing/fetch-dicts.sh'), join(dist, 'dicts', f))
 
 console.log(
-  `@skriv/embed: dist has ${ttf.length} fonts, ${DICTS.length} dictionary files, two wasm`,
+  `@skriv/embed: dist has ${ttf.length} fonts, ${DICTS.length} dictionary files, three wasm`,
 )

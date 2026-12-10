@@ -181,10 +181,9 @@
    is Birk's token when the page defines it (embedded in Birk: live, light and
    dark switches included) and otherwise Daylight's value, kept in --sk-d-*.
    The Daylight values are copied from @birk/tokens (tokens.css) and are the
-   same in the same two themes:
-     light       by default;
-     dark        under prefers-color-scheme, unless data-theme="light";
-     dark, light explicit: data-theme on <html> or on skriv's root (.app).
+   same in the same two themes on `.skriv-root` (`:root` before css-scope.mjs):
+     light       by default (`data-theme="light"` or unset);
+     dark        `data-theme="dark"` (set by main.ts or embed options/setTheme).
    Keep --sk-d-* in step with tokens.css when a Birk token changes. */
 
 :root {
@@ -227,138 +226,7 @@
   --sk-d-scrim: rgb(27 29 31 / 0.28);
   --sk-d-shadow-raised: 0 1px 2px rgb(27 29 31 / 0.06);
   --sk-d-shadow-overlay: 0 8px 28px rgb(27 29 31 / 0.14), 0 1px 2px rgb(27 29 31 / 0.08);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --sk-d-paper: #16181a;
-    --sk-d-surface: #1e2124;
-    --sk-d-sunken: #121315;
-    --sk-d-sunken-hover: #24272b;
-    --sk-d-line: #2e3236;
-    --sk-d-line-subtle: #24272b;
-    --sk-d-line-strong: #3a3f45;
-    --sk-d-ink: #f2f1ec;
-    --sk-d-ink-2: #c4c3bd;
-    --sk-d-ink-3: #a9acaf;
-    --sk-d-ink-inverse: #16181a;
-    --sk-d-inverse-surface: #2a2e33;
-    --sk-d-inverse-raised: #353a40;
-    --sk-d-inverse-line: #454b52;
-    --sk-d-inverse-ink: #f2f1ec;
-    --sk-d-inverse-ink-2: #c4c3bd;
-    --sk-d-inverse-accent: #9cc3e3;
-    --sk-d-accent: #7fb0d6;
-    --sk-d-accent-ink: #9cc3e3;
-    --sk-d-accent-tint: #1b2a36;
-    --sk-d-accent-line: #2c4459;
-    --sk-d-focus-ring: rgb(127 176 214 / 0.4);
-    --sk-d-warning: #e0b15a;
-    --sk-d-warning-ink: #e8c46a;
-    --sk-d-warning-tint: #2a2216;
-    --sk-d-warning-line: #4a3b1f;
-    --sk-d-danger: #e49488;
-    --sk-d-danger-tint: #2c1a17;
-    --sk-d-danger-line: #4e2b26;
-    --sk-d-success: #6fbf8e;
-    --sk-d-success-ink: #8fd1a8;
-    --sk-d-success-tint: #17271e;
-    --sk-d-documents: #8c9de0;
-    --sk-d-documents-ink: #aebaec;
-    --sk-d-documents-tint: #1c2133;
-    --sk-d-scrim: rgb(0 0 0 / 0.5);
-    --sk-d-shadow-raised: 0 1px 2px rgb(0 0 0 / 0.4);
-    --sk-d-shadow-overlay: 0 8px 28px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
-  }
-}
-:root[data-theme="dark"],
-.app[data-theme="dark"] {
-  color-scheme: dark;
-  --sk-d-paper: #16181a;
-  --sk-d-surface: #1e2124;
-  --sk-d-sunken: #121315;
-  --sk-d-sunken-hover: #24272b;
-  --sk-d-line: #2e3236;
-  --sk-d-line-subtle: #24272b;
-  --sk-d-line-strong: #3a3f45;
-  --sk-d-ink: #f2f1ec;
-  --sk-d-ink-2: #c4c3bd;
-  --sk-d-ink-3: #a9acaf;
-  --sk-d-ink-inverse: #16181a;
-  --sk-d-inverse-surface: #2a2e33;
-  --sk-d-inverse-raised: #353a40;
-  --sk-d-inverse-line: #454b52;
-  --sk-d-inverse-ink: #f2f1ec;
-  --sk-d-inverse-ink-2: #c4c3bd;
-  --sk-d-inverse-accent: #9cc3e3;
-  --sk-d-accent: #7fb0d6;
-  --sk-d-accent-ink: #9cc3e3;
-  --sk-d-accent-tint: #1b2a36;
-  --sk-d-accent-line: #2c4459;
-  --sk-d-focus-ring: rgb(127 176 214 / 0.4);
-  --sk-d-warning: #e0b15a;
-  --sk-d-warning-ink: #e8c46a;
-  --sk-d-warning-tint: #2a2216;
-  --sk-d-warning-line: #4a3b1f;
-  --sk-d-danger: #e49488;
-  --sk-d-danger-tint: #2c1a17;
-  --sk-d-danger-line: #4e2b26;
-  --sk-d-success: #6fbf8e;
-  --sk-d-success-ink: #8fd1a8;
-  --sk-d-success-tint: #17271e;
-  --sk-d-documents: #8c9de0;
-  --sk-d-documents-ink: #aebaec;
-  --sk-d-documents-tint: #1c2133;
-  --sk-d-scrim: rgb(0 0 0 / 0.5);
-  --sk-d-shadow-raised: 0 1px 2px rgb(0 0 0 / 0.4);
-  --sk-d-shadow-overlay: 0 8px 28px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
-}
-.app[data-theme="light"] {
-  color-scheme: light;
-  --sk-d-paper: #f6f5f1;
-  --sk-d-surface: #ffffff;
-  --sk-d-sunken: #eeece6;
-  --sk-d-sunken-hover: #e8e6df;
-  --sk-d-line: #e2dfd7;
-  --sk-d-line-subtle: #eeece6;
-  --sk-d-line-strong: #ccc8be;
-  --sk-d-ink: #1b1d1f;
-  --sk-d-ink-2: #474a4e;
-  --sk-d-ink-3: #686b6f;
-  --sk-d-ink-inverse: #ffffff;
-  --sk-d-inverse-surface: #1b1d1f;
-  --sk-d-inverse-raised: #2a2e33;
-  --sk-d-inverse-line: #3a3f45;
-  --sk-d-inverse-ink: #f2f1ec;
-  --sk-d-inverse-ink-2: #a9acaf;
-  --sk-d-inverse-accent: #9cc3e3;
-  --sk-d-accent: #255e86;
-  --sk-d-accent-ink: #1c4a6b;
-  --sk-d-accent-tint: #e4edf4;
-  --sk-d-accent-line: #c3d6e6;
-  --sk-d-focus-ring: rgb(37 94 134 / 0.28);
-  --sk-d-warning: #8a6212;
-  --sk-d-warning-ink: #7a5610;
-  --sk-d-warning-tint: #fdf5e7;
-  --sk-d-warning-line: #ebd9c2;
-  --sk-d-danger: #a33a2e;
-  --sk-d-danger-tint: #fbf0ee;
-  --sk-d-danger-line: #e8cfca;
-  --sk-d-success: #2a6b45;
-  --sk-d-success-ink: #22583a;
-  --sk-d-success-tint: #e4efe8;
-  --sk-d-documents: #4258ae;
-  --sk-d-documents-ink: #3a4d9c;
-  --sk-d-documents-tint: #e7eaf6;
-  --sk-d-scrim: rgb(27 29 31 / 0.28);
-  --sk-d-shadow-raised: 0 1px 2px rgb(27 29 31 / 0.06);
-  --sk-d-shadow-overlay: 0 8px 28px rgb(27 29 31 / 0.14), 0 1px 2px rgb(27 29 31 / 0.08);
-}
 
-/* The mapping is declared on :root and again on .app, so a theme set on .app
-   re-resolves it; elsewhere .app simply inherits. */
-:root,
-.app {
   --sk-paper: var(--birk-paper, var(--sk-d-paper));
   --sk-surface: var(--birk-surface, var(--sk-d-surface));
   --sk-sunken: var(--birk-sunken, var(--sk-d-sunken));
@@ -434,15 +302,48 @@
   font-size: 13px;
   color: var(--sk-ink);
 }
-/* Dark ground: the page is the one bright thing on it. */
-:root[data-theme="dark"],
-.app[data-theme="dark"] {
+/* Dark ground: the chrome switches to dark tokens; the page stays bright. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sk-d-paper: #16181a;
+  --sk-d-surface: #1e2124;
+  --sk-d-sunken: #121315;
+  --sk-d-sunken-hover: #24272b;
+  --sk-d-line: #2e3236;
+  --sk-d-line-subtle: #24272b;
+  --sk-d-line-strong: #3a3f45;
+  --sk-d-ink: #f2f1ec;
+  --sk-d-ink-2: #c4c3bd;
+  --sk-d-ink-3: #a9acaf;
+  --sk-d-ink-inverse: #16181a;
+  --sk-d-inverse-surface: #2a2e33;
+  --sk-d-inverse-raised: #353a40;
+  --sk-d-inverse-line: #454b52;
+  --sk-d-inverse-ink: #f2f1ec;
+  --sk-d-inverse-ink-2: #c4c3bd;
+  --sk-d-inverse-accent: #9cc3e3;
+  --sk-d-accent: #7fb0d6;
+  --sk-d-accent-ink: #9cc3e3;
+  --sk-d-accent-tint: #1b2a36;
+  --sk-d-accent-line: #2c4459;
+  --sk-d-focus-ring: rgb(127 176 214 / 0.4);
+  --sk-d-warning: #e0b15a;
+  --sk-d-warning-ink: #e8c46a;
+  --sk-d-warning-tint: #2a2216;
+  --sk-d-warning-line: #4a3b1f;
+  --sk-d-danger: #e49488;
+  --sk-d-danger-tint: #2c1a17;
+  --sk-d-danger-line: #4e2b26;
+  --sk-d-success: #6fbf8e;
+  --sk-d-success-ink: #8fd1a8;
+  --sk-d-success-tint: #17271e;
+  --sk-d-documents: #8c9de0;
+  --sk-d-documents-ink: #aebaec;
+  --sk-d-documents-tint: #1c2133;
+  --sk-d-scrim: rgb(0 0 0 / 0.5);
+  --sk-d-shadow-raised: 0 1px 2px rgb(0 0 0 / 0.4);
+  --sk-d-shadow-overlay: 0 8px 28px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
   --sk-page-shadow: 0 0 0 1px #000, 0 2px 10px rgb(0 0 0 / 0.5);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --sk-page-shadow: 0 0 0 1px #000, 0 2px 10px rgb(0 0 0 / 0.5);
-  }
 }
 
 ::selection {
@@ -450,12 +351,9 @@
 }
 /* Scrollbars: thin, in the line colours. */
 * {
+  box-sizing: border-box;
   scrollbar-width: thin;
   scrollbar-color: var(--sk-line-strong) transparent;
-}
-
-* {
-  box-sizing: border-box;
 }
 html,
 body {
@@ -492,13 +390,11 @@ button {
 
 /* Buttons, as @birk/ui's Button: 32 high, radius 8, 13 px medium. Ink is the
    primary action, never blue. */
-button.primary,
-button.chip,
 .find-btn,
-.keys.para button,
-.dict button,
-.versions button,
-.note-editor .row button {
+button.chip,
+button.primary,
+.keys button,
+.note-editor button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -519,24 +415,20 @@ button.chip,
     opacity var(--sk-state) var(--sk-ease),
     box-shadow var(--sk-state) var(--sk-ease);
 }
-button.chip:hover,
 .find-btn:hover,
-.keys.para button:hover:not(:disabled),
-.dict button:hover:not(:disabled),
-.versions button:not(.primary):hover:not(:disabled),
-.note-editor .row button:hover {
+button.chip:hover,
+.keys button:hover:not(:disabled),
+.note-editor button:hover:not(:disabled) {
   background: var(--sk-sunken);
 }
 button.primary,
-.keys.para .row .primary,
-.note-editor .row [id$="alt-save"] {
+.note-editor [id$="alt-save"] {
   border-color: transparent;
   background: var(--sk-ink);
   color: var(--sk-ink-inverse);
 }
-button.primary:hover,
-.keys.para .row .primary:hover,
-.note-editor .row [id$="alt-save"]:hover {
+button.primary:hover:not(:disabled),
+.note-editor [id$="alt-save"]:hover:not(:disabled) {
   background: var(--sk-ink);
   opacity: 0.9;
 }
@@ -712,7 +604,7 @@ button:disabled {
   color: var(--sk-ink);
   font-weight: 500;
 }
-.tray .labelled svg {
+.labelled svg {
   color: var(--sk-ink-2);
 }
 /* A toggle that is on: Fjord tint, as Birk's pressed IconButton. */
@@ -720,7 +612,7 @@ button:disabled {
   background: var(--sk-accent-tint);
   color: var(--sk-accent-ink);
 }
-.tray .labelled[aria-pressed="true"] svg {
+.labelled[aria-pressed="true"] svg {
   color: inherit;
 }
 .tray .sep {
@@ -1050,9 +942,6 @@ button:disabled {
   overflow: visible;
   pointer-events: none;
 }
-.flow {
-  color: var(--sk-doc-ink);
-}
 /* A page's header and footer: part of the paper, not of the text flow. */
 .page > .furniture {
   position: absolute;
@@ -1125,6 +1014,7 @@ button:disabled {
 
 /* Editing: our own caret and selection (view B), drawn over the text. */
 .flow {
+  color: var(--sk-doc-ink);
   outline: none;
   caret-color: transparent;
   cursor: text;
@@ -1199,11 +1089,6 @@ button:disabled {
     opacity: 0;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .caret.blink {
-    animation: none;
-  }
-}
 /* The hint in an empty paragraph. Dark enough on the white page for 4.5:1. */
 .caret-hint {
   position: absolute;
@@ -1213,9 +1098,6 @@ button:disabled {
   white-space: nowrap;
   pointer-events: none;
   user-select: none;
-}
-.caret-hint[hidden] {
-  display: none;
 }
 /* The hidden textarea that takes input in Firefox and Safari, kept at the
    caret so input-method windows open there. */
@@ -1283,7 +1165,7 @@ button:disabled {
   text-overflow: ellipsis;
   max-width: 180px;
 }
-.style-btn svg {
+.pill .style-btn svg {
   color: var(--sk-inverse-ink-2);
   flex: none;
 }
@@ -1366,7 +1248,7 @@ button:disabled {
 .style-menu button,
 .pic-menu button,
 .spell-menu button,
-.tray .fmt-menu button {
+.fmt-menu button {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1391,14 +1273,14 @@ button:disabled {
 .pic-menu button:focus-visible,
 .spell-menu button:hover,
 .spell-menu button:focus-visible,
-.tray .fmt-menu button:hover:not(:disabled),
-.tray .fmt-menu button:focus-visible {
+.fmt-menu button:hover:not(:disabled),
+.fmt-menu button:focus-visible {
   background: var(--sk-sunken);
   color: var(--sk-ink);
 }
 .style-menu button[aria-checked="true"],
 .pic-menu button[aria-checked="true"],
-.tray .fmt-menu button[aria-checked="true"] {
+.fmt-menu button[aria-checked="true"] {
   font-weight: 600;
 }
 /* Each style drawn after itself, scaled down: weight and size only, in the interface font. */
@@ -1448,7 +1330,7 @@ button:disabled {
   padding-top: 2px;
   border-top: 1px solid var(--sk-line-subtle);
 }
-.style-menu .more-styles .heading {
+.style-menu .heading {
   padding: 6px 10px 4px;
   font-size: 12px;
   font-weight: 500;
@@ -1542,10 +1424,6 @@ button:disabled {
 .viewport:has(.outline:not([hidden])) .find {
   width: min(560px, calc(100% - 252px));
 }
-.find[hidden],
-.find [hidden] {
-  display: none;
-}
 .find-row {
   display: flex;
   flex-wrap: wrap;
@@ -1554,6 +1432,8 @@ button:disabled {
 }
 /* Fields: one height, one border, one ring (Birk's field.tsx). */
 .find-input,
+.keys input[type="text"],
+.keys input[type="search"],
 .keys input[type="number"],
 .keys select,
 .dict-add input,
@@ -1612,10 +1492,10 @@ button:disabled {
   background: var(--sk-sunken);
   color: var(--sk-ink);
 }
-.find-toggle svg {
+.find .find-toggle svg {
   transition: transform var(--sk-state) var(--sk-ease);
 }
-.find-toggle[aria-expanded="true"] svg {
+.find .find-toggle[aria-expanded="true"] svg {
   transform: rotate(90deg);
 }
 .find-opt {
@@ -1629,6 +1509,7 @@ button:disabled {
 }
 .find-opt input,
 .keys input[type="checkbox"],
+.keys input[type="radio"],
 .note-editor input[type="checkbox"] {
   width: 16px;
   height: 16px;
@@ -1638,13 +1519,10 @@ button:disabled {
 .find [id$="find-replace-row"] {
   padding-left: 40px;
 }
-.find-error,
-.find-note {
-  margin: 0;
-  color: var(--sk-warning-ink);
-}
 .find-error {
+  margin: 0;
   padding-left: 40px;
+  color: var(--sk-warning-ink);
 }
 .find-input[aria-invalid="true"] {
   border-color: var(--sk-warning);
@@ -1690,9 +1568,6 @@ button:disabled {
   border-radius: var(--sk-radius-overlay);
   background: var(--sk-surface);
   box-shadow: var(--sk-shadow-overlay);
-}
-.note-editor[hidden] {
-  display: none;
 }
 .note-editor label {
   font-size: 13px;
@@ -1806,18 +1681,18 @@ button:disabled {
   flex-wrap: wrap;
   gap: 2px;
 }
-.tray .fmt-menu .size {
+.fmt-menu .size {
   width: auto;
   min-width: 44px;
   justify-content: center;
   font-variant-numeric: tabular-nums;
 }
-.tray .fmt-menu button:disabled {
+.fmt-menu button:disabled {
   color: var(--sk-ink-3);
   opacity: 0.6;
   pointer-events: none;
 }
-.fmt-menu .swatch {
+.swatch {
   flex: none;
   width: 14px;
   height: 14px;
@@ -1826,10 +1701,10 @@ button:disabled {
   /* Colours are the document's, on any theme: a ring that shows on both. */
   box-shadow: inset 0 0 0 1px var(--sk-line-strong);
 }
-.fmt-menu .swatch.auto {
+.swatch.auto {
   background: linear-gradient(135deg, #fff 50%, var(--sk-doc-ink) 50%);
 }
-.fmt-menu .swatch.none {
+.swatch.none {
   background:
     linear-gradient(
       to top right,
@@ -1840,7 +1715,7 @@ button:disabled {
     ),
     #fff;
 }
-.tray .fmt-menu .highlight {
+.fmt-menu .highlight {
   min-width: 38px;
 }
 .fmt-menu .highlight .swatch {
@@ -1855,6 +1730,9 @@ button:disabled {
   width: 14px;
   height: 14px;
   visibility: hidden;
+}
+.fmt-menu .shortcut + .tick {
+  margin-left: 8px;
 }
 .fmt-menu button[aria-checked="true"] .tick {
   visibility: visible;
@@ -2128,7 +2006,6 @@ button:disabled {
   outline-offset: -3px;
   box-shadow: none;
 }
-/* biome-ignore lint/style/noDescendingSpecificity: only the ring's placement; the menus' own rules set the hover fill. */
 [role="menu"] button:focus-visible,
 .status :focus-visible,
 .recent .recent-open:focus-visible,
@@ -2267,7 +2144,7 @@ button:disabled {
 .keys.para select {
   width: 100%;
 }
-.keys.para input:disabled {
+.keys input:disabled {
   opacity: 0.5;
 }
 .keys.para .unit {
@@ -2278,7 +2155,9 @@ button:disabled {
 .keys.para .checks {
   grid-template-columns: 1fr;
 }
-.keys.para .checks label {
+.keys .checks label,
+.keys.insert .date-formats label,
+.keys.insert .ref-list label {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2347,26 +2226,9 @@ button:disabled {
 .keys.insert input[type="text"],
 .keys.insert input[type="search"] {
   width: 100%;
-  min-width: 0;
-  height: var(--sk-control);
-  padding: 0 10px;
-  border: 1px solid var(--sk-line-strong);
-  border-radius: var(--sk-radius-control);
-  background: var(--sk-surface);
-  color: var(--sk-ink);
-  font: inherit;
-  transition:
-    border-color var(--sk-state) var(--sk-ease),
-    box-shadow var(--sk-state) var(--sk-ease);
 }
 .keys.insert input::placeholder {
   color: var(--sk-ink-2);
-}
-.keys.insert input:focus-visible {
-  border-color: var(--sk-accent);
-}
-.keys.insert input:disabled {
-  opacity: 0.5;
 }
 .keys.insert input[aria-invalid="true"] {
   border-color: var(--sk-warning);
@@ -2392,30 +2254,11 @@ button:disabled {
   flex-direction: column;
   gap: 6px;
 }
-.keys.insert .checks label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 400;
-}
-.keys.insert input[type="radio"],
-.keys.insert input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--sk-accent);
-}
 
 .keys.insert .date-formats {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-.keys.insert .date-formats label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 400;
 }
 
 /* Henvisning: the targets a reference can point at, grouped, scrolling. */
@@ -2427,26 +2270,9 @@ button:disabled {
   overflow-y: auto;
   padding: 2px;
 }
-.keys.insert .ref-list label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 400;
-}
-.keys.insert select {
-  height: var(--sk-control);
-  padding: 0 8px;
-  border: 1px solid var(--sk-line-strong);
-  border-radius: var(--sk-radius-control);
-  background: var(--sk-surface);
-  color: var(--sk-ink);
-  font: inherit;
-}
 
 /* Specialtegn: a search box over a scrolling grid of characters. */
-.keys.insert.chars[open] {
-  display: flex;
-  flex-direction: column;
+.keys.insert.chars {
   gap: 12px;
   width: min(560px, calc(100vw - 32px));
 }
@@ -2542,9 +2368,6 @@ button:disabled {
   box-shadow: var(--sk-shadow-overlay);
   pointer-events: auto;
 }
-.pic-bar[hidden] {
-  display: none;
-}
 .pic-place,
 .pic-crop {
   min-height: 28px;
@@ -2568,9 +2391,6 @@ button:disabled {
   position: fixed;
   z-index: 30;
   min-width: 240px;
-}
-.pic-menu[hidden] {
-  display: none;
 }
 .overlay .pic-ghost {
   position: absolute;
@@ -2614,9 +2434,6 @@ button:disabled {
   margin-top: 4px;
   padding: 4px 0 0;
   border-top: 1px solid var(--sk-line-subtle);
-}
-.fmt-menu .shortcut + .tick {
-  margin-left: 8px;
 }
 
 /* The command palette (Ctrl+/): a Dialog-like card near the top, a search
@@ -2752,17 +2569,6 @@ button:disabled {
   font-size: 11px;
   color: var(--sk-ink-2);
 }
-.pal-row .pal-pct {
-  color: var(--sk-ink-2);
-}
-.pal-row .swatch {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
-  background: var(--c, transparent);
-  box-shadow: inset 0 0 0 1px var(--sk-line-strong);
-}
 .pal-empty {
   margin: 0;
   padding: 16px;
@@ -2783,9 +2589,6 @@ button:disabled {
   z-index: 30;
   min-width: 260px;
   max-width: min(480px, calc(100vw - 16px));
-}
-.pct-menu[hidden] {
-  display: none;
 }
 .pct-list {
   max-height: 260px;
@@ -2821,9 +2624,6 @@ button:disabled {
   white-space: nowrap;
   pointer-events: none;
 }
-.tip[hidden] {
-  display: none;
-}
 .tip-keys {
   font-family: var(--sk-font-mono);
   font-size: 11px;
@@ -2837,9 +2637,6 @@ button:disabled {
   position: absolute;
   z-index: 4;
   pointer-events: none;
-}
-.crop-ui[hidden] {
-  display: none;
 }
 .crop-clip {
   position: absolute;

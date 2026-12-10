@@ -47,20 +47,23 @@ function preload(): Plugin {
 }
 
 /**
- * Write `.br` and `.gz` next to every file worth compressing, so a static
- * host that serves precompressed files (nginx `brotli_static` and
- * `gzip_static`, Caddy `precompressed`, most CDNs) sends the best encoding
- * with no per-request cost. The wasm goes from 5 MB to 1.4 MB over the wire.
- * Hosts that compress on the fly need nothing from these.
+ * Write `.br` and `.gz` next to every file worth compressing when
+ * `SKRIV_PRECOMPRESS=1`, so a static host that serves precompressed files
+ * (nginx `brotli_static` and `gzip_static`, Caddy `precompressed`, most CDNs)
+ * sends the best encoding with no per-request cost. The wasm goes from 5 MB to
+ * 1.4 MB over the wire. `.woff2` (already Brotli-compressed) and `samples/`
+ * (demo/test corpus files) are excluded.
  */
 function precompress(): Plugin {
   const types = new Set(['.wasm', '.js', '.css', '.html', '.ttf', '.json', '.dic', '.aff', '.svg'])
   let out = 'dist'
   const walk = (dir: string, files: string[] = []): string[] => {
     for (const name of readdirSync(dir)) {
+      if (dir === out && name === 'samples') continue
       const f = join(dir, name)
+      const ext = extname(f)
       if (statSync(f).isDirectory()) walk(f, files)
-      else if (types.has(extname(f)) && statSync(f).size > 1024) files.push(f)
+      else if (ext !== '.woff2' && types.has(ext) && statSync(f).size > 1024) files.push(f)
     }
     return files
   }
@@ -96,7 +99,7 @@ export default defineConfig({
   build: { target: 'es2023' },
   // The proofing worker imports wasm: it needs modules, not a classic script.
   worker: { format: 'es' },
-  plugins: [preload(), precompress()],
+  plugins: [preload(), ...(process.env.SKRIV_PRECOMPRESS === '1' ? [precompress()] : [])],
   // The stylesheets are written for a page of their own and scoped to the editor's root here.
   css: { postcss: { plugins: [skrivScope()] } },
   server: { port: 5190 },
