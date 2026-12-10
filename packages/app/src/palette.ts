@@ -26,7 +26,7 @@ import {
   type Registry,
 } from './commands'
 import { score } from './fuzzy'
-import { pref, setPref } from './prefs'
+import { type PrefScope, pref, setPref } from './prefs'
 import type { Scope } from './scope'
 
 export interface PaletteHost {
@@ -69,9 +69,9 @@ interface Section {
 const RECENT = 'recentCommands'
 const MAX_RECENT = 6
 
-function recentIds(): string[] {
+function recentIds(scope?: PrefScope): string[] {
   try {
-    const v = JSON.parse(pref(RECENT) ?? '[]')
+    const v = JSON.parse(pref(RECENT, scope) ?? '[]')
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
   } catch {
     return []
@@ -79,10 +79,10 @@ function recentIds(): string[] {
 }
 
 /** Remember that a command was used: it comes first in the palette next time. */
-export function rememberCommand(id: string): void {
+export function rememberCommand(id: string, scope?: PrefScope): void {
   try {
-    const next = [id, ...recentIds().filter((x) => x !== id)].slice(0, MAX_RECENT)
-    setPref(RECENT, JSON.stringify(next))
+    const next = [id, ...recentIds(scope).filter((x) => x !== id)].slice(0, MAX_RECENT)
+    setPref(RECENT, JSON.stringify(next), scope)
   } catch {
     // Not remembered: no harm.
   }
@@ -132,7 +132,7 @@ export function palette(h: PaletteHost): Palette {
     }
     const out: Section[] = []
     const pool = new Set(found.map((x) => x.id))
-    const recent = recentIds()
+    const recent = recentIds(scope)
       .filter((id) => pool.has(id))
       .map((id) => h.registry.get(id))
       .filter((x): x is Command => !!x)
@@ -223,13 +223,15 @@ export function palette(h: PaletteHost): Palette {
     $('palette-empty').hidden = n > 0
     $('palette-empty').textContent = asking ? 'Ingen valg passer' : 'Ingen kommandoer passer'
     // Said after the typing pauses, so it does not talk over what is being typed.
-    clearTimeout(countTimer)
-    countTimer = setTimeout(() => {
-      say(asking ? countText(n, 'valg', 'valg') : countText(n, 'kommando', 'kommandoer'))
-    }, 250) as unknown as number
+    cancelCount?.()
+    cancelCount = scope.timeout(() => {
+      cancelCount = null
+      if (dlg.open)
+        say(asking ? countText(n, 'valg', 'valg') : countText(n, 'kommando', 'kommandoer'))
+    }, 250)
   }
-  let countTimer = 0
-  scope.onDispose(() => clearTimeout(countTimer))
+  let cancelCount: (() => void) | null = null
+  let cancelSayFrame: (() => void) | null = null
 
   const sameRow = (a: Row, b: Row) =>
     a.kind === b.kind &&
@@ -342,8 +344,13 @@ export function palette(h: PaletteHost): Palette {
     const { row } = o
     if (row.kind === 'cmd') {
       if (row.reason !== true) {
+        cancelSayFrame?.()
         say('')
-        setTimeout(() => say(`${nameOf(row.cmd, ctx())}: ${row.reason}`), 50)
+        const msg = `${nameOf(row.cmd, ctx())}: ${row.reason}`
+        cancelSayFrame = scope.frame(() => {
+          cancelSayFrame = null
+          if (dlg.open) say(msg)
+        })
         return
       }
       if (row.cmd.param) {
@@ -439,6 +446,10 @@ export function palette(h: PaletteHost): Palette {
     if (e.target === dlg) dlg.close()
   })
   dlg.addEventListener('close', () => {
+    cancelCount?.()
+    cancelCount = null
+    cancelSayFrame?.()
+    cancelSayFrame = null
     asking = null
     group = undefined
     options = []

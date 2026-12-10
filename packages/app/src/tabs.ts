@@ -29,8 +29,6 @@ export interface Tabs {
   stop(): void
   /** The document was saved from this tab (the others must write their own base again). */
   saved(): void
-  /** Another tab has this document open (or had, since this one opened it). */
-  shared(): boolean
 }
 
 export interface TabsHooks {
@@ -41,11 +39,11 @@ export interface TabsHooks {
 }
 
 /** The channel name for a document. */
-export const channelName = (key: string) => `skriv:doc:${key}`
+const channelName = (key: string) => `skriv:doc:${key}`
 
 export function startTabs(ctx: EditorContext, key: string, hooks: TabsHooks = {}): Tabs {
   if (typeof BroadcastChannel === 'undefined') {
-    return { stop() {}, saved() {}, shared: () => false }
+    return { stop() {}, saved() {} }
   }
   const me = crypto.randomUUID()
   const ch = new BroadcastChannel(channelName(key))
@@ -96,36 +94,40 @@ export function startTabs(ctx: EditorContext, key: string, hooks: TabsHooks = {}
 
   ch.onmessage = (e: MessageEvent<Message>) => {
     const m = e.data
-    if (stopped || m.from === me) return
-    if (m.k === 'hello') {
-      // A tab whose document grew from another save of the file is not this
-      // document: no merging, no carets.
-      if (!ctx.session.sync_compatible(m.vv)) return
-      meet(m.from)
-      known.add(m.from)
-      if (!m.reply) post({ k: 'hello', from: me, vv: replica.version(), reply: true })
-      const missing = replica.since(m.vv)
-      if (missing.length > 0) post({ k: 'update', from: me, bytes: missing })
-      lastAt = ''
-      sayWhere()
-    } else if (m.k === 'update') {
-      if (!known.has(m.from)) return
-      meet(m.from)
-      replica.apply(m.bytes)
-      presence.redraw()
-    } else if (m.k === 'at') {
-      if (!known.has(m.from)) return
-      meet(m.from)
-      const p = others.get(m.from)
-      if (p) {
-        p.at = m.at
-        presence.set([...others.values()])
+    if (stopped || !m || m.from === me) return
+    try {
+      if (m.k === 'hello') {
+        // A tab whose document grew from another save of the file is not this
+        // document: no merging, no carets.
+        if (!ctx.session.sync_compatible(m.vv)) return
+        meet(m.from)
+        known.add(m.from)
+        if (!m.reply) post({ k: 'hello', from: me, vv: replica.version(), reply: true })
+        const missing = replica.since(m.vv)
+        if (missing.length > 0) post({ k: 'update', from: me, bytes: missing })
+        lastAt = ''
+        sayWhere()
+      } else if (m.k === 'update') {
+        if (!known.has(m.from)) return
+        meet(m.from)
+        replica.apply(m.bytes)
+        presence.redraw()
+      } else if (m.k === 'at') {
+        if (!known.has(m.from)) return
+        meet(m.from)
+        const p = others.get(m.from)
+        if (p) {
+          p.at = m.at
+          presence.set([...others.values()])
+        }
+      } else if (m.k === 'bye') {
+        known.delete(m.from)
+        if (others.delete(m.from)) presence.set([...others.values()])
+      } else if (m.k === 'saved') {
+        hooks.onSaved?.()
       }
-    } else if (m.k === 'bye') {
-      known.delete(m.from)
-      if (others.delete(m.from)) presence.set([...others.values()])
-    } else if (m.k === 'saved') {
-      hooks.onSaved?.()
+    } catch {
+      // Ignore malformed cross-tab messages or calls on a dead/disposed core.
     }
   }
 
@@ -135,6 +137,7 @@ export function startTabs(ctx: EditorContext, key: string, hooks: TabsHooks = {}
       if (frame) return
       frame = requestAnimationFrame(() => {
         frame = 0
+        if (stopped) return
         for (const bytes of replica.take()) post({ k: 'update', from: me, bytes })
       })
     }),
@@ -142,12 +145,17 @@ export function startTabs(ctx: EditorContext, key: string, hooks: TabsHooks = {}
       if (atTimer) return
       atTimer = setTimeout(() => {
         atTimer = 0
-        sayWhere()
+        if (!stopped) sayWhere()
       }, 120) as unknown as number
     }),
   ]
+  const win = ctx.scope?.window ?? ctx.root?.ownerDocument.defaultView ?? window
   const bye = () => post({ k: 'bye', from: me })
-  addEventListener('pagehide', bye)
+  const onShow = (e: PageTransitionEvent) => {
+    if (e.persisted && !stopped) post({ k: 'hello', from: me, vv: replica.version(), reply: false })
+  }
+  win.addEventListener('pagehide', bye)
+  win.addEventListener('pageshow', onShow)
   post({ k: 'hello', from: me, vv: replica.version(), reply: false })
 
   const tabs: Tabs = {
@@ -156,7 +164,8 @@ export function startTabs(ctx: EditorContext, key: string, hooks: TabsHooks = {}
       bye()
       stopped = true
       for (const f of un) f()
-      removeEventListener('pagehide', bye)
+      win.removeEventListener('pagehide', bye)
+      win.removeEventListener('pageshow', onShow)
       cancelAnimationFrame(frame)
       clearTimeout(atTimer)
       ch.close()
@@ -164,7 +173,6 @@ export function startTabs(ctx: EditorContext, key: string, hooks: TabsHooks = {}
       replica.stop()
     },
     saved: () => post({ k: 'saved', from: me }),
-    shared: () => sharedNow,
   }
   ctx.onDispose(() => tabs.stop())
   return tabs

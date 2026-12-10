@@ -3,12 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The "Dato og klokkeslæt" dialog (Indsæt › Dato og klokkeslæt…): the Danish
-// formats, each shown as it reads now, and whether the field updates itself
-// ("Opdater automatisk": a date or time field that shows the clock whenever
-// the document is shown or printed) or is the text as it reads now. A modal
-// <dialog>; the choice is a radio group, so the arrows move between formats.
+// formats, each shown as it reads now, and whether the field updates itself.
 
-import { trapTab } from './a11y'
+import { bindModal } from './dialog'
 import type { Editing } from './editing'
 import { pref, setPref } from './prefs'
 import type { Scope } from './scope'
@@ -25,57 +22,37 @@ export function dateDialog(
   const form = $<HTMLFormElement>('date-form')
   const list = $('date-formats')
   const auto = $<HTMLInputElement>('date-auto')
-  let opener: HTMLElement | null = null
-
-  /** The last format chosen, kept for the next time the dialog opens. */
   const KEY = 'dateFormat'
+
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: FOCUSABLE,
+    cancelId: 'date-cancel',
+    restoreFocus: (opener) => {
+      const ed = getEditing()
+      if (ed) ed.focus()
+      else if (opener) opener.focus()
+      else fallback()
+    },
+  })
 
   form.addEventListener('submit', (e) => {
     e.preventDefault()
     const ed = getEditing()
     const chosen = form.querySelector<HTMLInputElement>('input[name="date-format"]:checked')
-    dlg.close()
+    modal.close()
     if (!ed || !chosen) return
-    try {
-      setPref(KEY, chosen.value)
-    } catch {
-      // Not remembered: no harm.
-    }
+    setPref(KEY, chosen.value, scope)
     ed.dateTime(chosen.value, auto.checked, performance.now())
-  })
-  $('date-cancel').addEventListener('click', () => dlg.close())
-  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
-  dlg.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return
-    const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-      (x) => !(x instanceof HTMLInputElement && x.type === 'radio' && !x.checked),
-    )
-    trapTab(e, dlg, items)
-  })
-  dlg.addEventListener('close', () => {
-    const ed = getEditing()
-    if (ed) ed.focus()
-    else if (opener?.isConnected) opener.focus()
-    else fallback()
-    opener = null
-  })
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
   })
 
   return {
     open() {
       const ed = getEditing()
-      if (!ed || dlg.open) return
-      if (!ed.canEditHere()) return
-      opener = scope.document.activeElement as HTMLElement | null
+      if (!ed || modal.isOpen || !ed.canEditHere()) return
       const formats = ed.doc.dateFormats()
-      let saved: string | null = null
-      try {
-        saved = pref(KEY)
-      } catch {
-        // No storage: the first format.
-      }
+      const saved = pref(KEY, scope)
       const chosen = formats.some((f) => f.id === saved) ? saved : formats[0]?.id
       const group = (kind: 'date' | 'time', title: string) => {
         // A group, not a <fieldset>: WebKit lays a fieldset with a legend out 16px too
@@ -85,7 +62,7 @@ export function dateDialog(
         fs.setAttribute('role', 'group')
         const lg = scope.document.createElement('div')
         lg.className = 'legend'
-        lg.id = `date-group-${kind}`
+        lg.id = scope.id(`date-group-${kind}`)
         lg.textContent = title
         fs.setAttribute('aria-labelledby', lg.id)
         fs.append(lg)
@@ -103,8 +80,7 @@ export function dateDialog(
       }
       list.replaceChildren(group('date', 'Dato'), group('time', 'Klokkeslæt'))
       auto.checked = true
-      dlg.showModal()
-      list.querySelector<HTMLInputElement>('input:checked')?.focus()
+      modal.open(() => list.querySelector<HTMLInputElement>('input:checked'))
     },
   }
 }

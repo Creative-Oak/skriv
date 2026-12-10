@@ -146,7 +146,15 @@ describe('invalid and dangerous patterns', () => {
   })
 
   it('refuses a repetition of a repetition and does not hang on the classic', () => {
-    for (const p of ['(a+)+$', '(a*)*b', '(\\w+\\s?)+$', '((a|b)+)*', '(a{2,})+']) {
+    for (const p of [
+      '(a+)+$',
+      '(a*)*b',
+      '(\\w+\\s?)+$',
+      '((a|b)+)*',
+      '(a{2,})+',
+      '(a{1,50}){1,50}',
+      '.*.*.*.*.*!',
+    ]) {
       expect(repeatsRepetition(p), p).toBe(true)
     }
     for (const p of [

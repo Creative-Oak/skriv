@@ -3,12 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The "Afsnit" dialog: indents, space before and after, line spacing, page
-// breaking and tab stops of the selected paragraphs. A modal <dialog>: the
-// rest of the page is inert while it is open, Tab stays inside it, Escape
-// closes it, and focus goes back to the document.
+// breaking and tab stops of the selected paragraphs.
 
-import { type Announce, trapTab } from './a11y'
-import type { LineSpec, ParaChange, ParaValues, TabKind } from './core'
+import type { Announce } from './a11y'
+import type { LineSpec, ParaChange, ParaValues, TabKind } from './core-types'
+import { bindModal, formatCm } from './dialog'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
 
@@ -22,9 +21,6 @@ const KIND_NAMES: Record<TabKind, string> = {
 }
 
 const PRESETS = ['100', '115', '150', '200']
-
-/** Centimetres as Danes write them: "1,25". */
-const cm = (v: number): string => `${Math.round(v * 1000) / 1000}`.replace('.', ',')
 
 const same = (a: number, b: number): boolean => Math.abs(a - b) < 0.0005
 
@@ -60,7 +56,22 @@ export function paragraphDialog(
   }
   let start: ParaValues | null = null
   let stops: Stop[] = []
-  let opener: HTMLElement | null = null
+
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: FOCUSABLE,
+    cancelId: 'pf-cancel',
+    onClose: () => {
+      start = null
+    },
+    restoreFocus: (opener) => {
+      const ed = getEditing()
+      if (ed) ed.focus()
+      else if (opener) opener.focus()
+      else fallback()
+    },
+  })
 
   const fail = (msg: string, field?: HTMLElement) => {
     error.textContent = msg
@@ -70,11 +81,12 @@ export function paragraphDialog(
   }
 
   const drawStops = () => {
+    const doc = scope.document
     f.tabs.replaceChildren(
       ...stops.map((t) => {
-        const li = document.createElement('li')
-        const label = `${cm(t.pos)} cm, ${KIND_NAMES[t.kind]}`
-        const rm = document.createElement('button')
+        const li = doc.createElement('li')
+        const label = `${formatCm(t.pos)} cm, ${KIND_NAMES[t.kind]}`
+        const rm = doc.createElement('button')
         rm.type = 'button'
         rm.textContent = 'Fjern'
         rm.setAttribute('aria-label', `Fjern tabulator ved ${label}`)
@@ -90,7 +102,6 @@ export function paragraphDialog(
     f.tabClear.disabled = stops.length === 0
   }
 
-  /** Line spacing as the select and the points field say it; null: the style's. */
   const lineSpec = (): LineSpec | null | undefined => {
     const v = f.line.value
     if (v === 'style') return null
@@ -124,15 +135,14 @@ export function paragraphDialog(
     f.by.disabled = v.first === 0
     f.before.value = `${v.before}`
     f.after.value = `${v.after}`
-    // A line spacing the select has no entry for gets one.
     for (const o of f.line.querySelectorAll('option[data-extra]')) o.remove()
     if (v.line_kind === 'percent') {
       const val = `${v.line_value}`
       if (!PRESETS.includes(val)) {
-        const o = document.createElement('option')
+        const o = scope.document.createElement('option')
         o.value = val
         o.dataset.extra = ''
-        o.textContent = `${cm(v.line_value)} %`
+        o.textContent = `${formatCm(v.line_value)} %`
         f.line.prepend(o)
       }
       f.line.value = val
@@ -164,7 +174,6 @@ export function paragraphDialog(
     f.tabPos.focus()
   }
   f.tabSet.addEventListener('click', setStop)
-  // Enter in the position field sets the stop; it doesn't close the dialog.
   f.tabPos.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return
     e.preventDefault()
@@ -176,13 +185,12 @@ export function paragraphDialog(
     f.tabPos.focus()
   })
 
-  /** What changed since the dialog opened, or a message saying why not. */
   const collect = (v: ParaValues): ParaChange | string => {
     const num = (el: HTMLInputElement, what: string): number => {
       const n = el.value === '' ? 0 : el.valueAsNumber
       const [lo, hi] = [Number(el.min), Number(el.max)]
       if (Number.isFinite(n) && n >= lo && n <= hi) return n
-      throw new Error(`${what}: skriv et tal mellem ${cm(lo)} og ${cm(hi)} cm.`)
+      throw new Error(`${what}: skriv et tal mellem ${formatCm(lo)} og ${formatCm(hi)} cm.`)
     }
     const change: ParaChange = {}
     try {
@@ -216,47 +224,24 @@ export function paragraphDialog(
   form.addEventListener('submit', (e) => {
     e.preventDefault()
     const ed = getEditing()
-    if (!ed || !start) return dlg.close()
+    if (!ed || !start) return modal.close()
     const change = collect(start)
     if (typeof change === 'string') return fail(change)
-    if (Object.keys(change).length === 0) return dlg.close()
-    // `tabs` rides in the same change: one undo step for all of it.
+    if (Object.keys(change).length === 0) return modal.close()
     if (!ed.paragraph(change, 'Afsnit ændret', performance.now()))
       return fail('Afsnittet kunne ikke ændres.')
-    dlg.close()
-  })
-  $('pf-cancel').addEventListener('click', () => dlg.close())
-  dlg.querySelector('.dialog-x')?.addEventListener('click', () => dlg.close())
-
-  dlg.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return
-    trapTab(e, dlg, [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)])
-  })
-  // Escape (the dialog's own "cancel") and every other way of closing it end up
-  // here: back to the document.
-  dlg.addEventListener('close', () => {
-    const ed = getEditing()
-    if (ed) ed.focus()
-    else if (opener?.isConnected) opener.focus()
-    else fallback()
-    opener = null
-    start = null
-  })
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
+    modal.close()
   })
 
   return {
     open() {
       const ed = getEditing()
-      if (!ed || dlg.open) return
+      if (!ed || modal.isOpen) return
       const v = ed.paraValues()
       if (!v) return
-      opener = scope.document.activeElement as HTMLElement | null
       start = v
       fill(v)
-      dlg.showModal()
-      f.left.focus()
+      modal.open(() => f.left)
     },
   }
 }

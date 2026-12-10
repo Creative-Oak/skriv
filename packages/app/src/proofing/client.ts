@@ -2,12 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The page's side of the proofing worker: promises for checks and
-// suggestions. Nothing here waits for the worker for ever. A suggestion that
-// takes too long is abandoned (the worker is left to finish it: it is bounded
-// in the checker, so checking is only held up briefly). A worker that crashes
-// (a wasm trap) or does not answer a check is replaced, and the page is told
-// so it can ask again for what was lost.
+// The page's side of the proofing worker: serialized promises for checks and
+// suggestions. Nothing here waits for the worker for ever. A client-side FIFO
+// queue (prioritizing interactive `suggest` over `check`) starts each request's
+// watchdog only when it is dispatched to the single-threaded worker.
 
 import type { FromWorker, GrammarIssue, ToWorker } from './protocol'
 
@@ -49,26 +47,45 @@ export interface WorkerSource {
   wasm?: string
 }
 
+interface QueuedReq {
+  id: number
+  priority: boolean
+  ms: number
+  send: () => void
+  resolve: (m: FromWorker | null) => void
+  timer?: number
+}
+
 /**
  * A module worker from a script that may be on another origin than the
  * page (a CDN, an `assetBase` on another host): those can't be started
- * directly, so a same-origin blob imports the script.
+ * directly, so a same-origin blob imports the script. Returns a `revoke`
+ * callback invoked deterministically once the worker boots, fails, or terminates.
  */
-function workerFrom(script: string): Worker {
+function workerFrom(script: string): { worker: Worker; revoke: () => void } {
   const url = new URL(script, location.href)
-  if (url.origin === location.origin) return new Worker(url, { type: 'module' })
+  if (url.origin === location.origin) {
+    return { worker: new Worker(url, { type: 'module' }), revoke: () => {} }
+  }
   const blob = new Blob([`import ${JSON.stringify(url.href)}`], { type: 'text/javascript' })
   const boot = URL.createObjectURL(blob)
-  const w = new Worker(boot, { type: 'module' })
-  setTimeout(() => URL.revokeObjectURL(boot), 10_000)
-  return w
+  let revoked = false
+  const revoke = () => {
+    if (revoked) return
+    revoked = true
+    URL.revokeObjectURL(boot)
+  }
+  return { worker: new Worker(boot, { type: 'module' }), revoke }
 }
 
 export class ProofingWorker {
   private worker: Worker | null = null
+  private revokeBoot: (() => void) | null = null
   private next = 1
-  private waiting = new Map<number, (m: FromWorker) => void>()
+  private queue: QueuedReq[] = []
+  private active: QueuedReq | null = null
   private ready: Promise<boolean> | null = null
+  private resolveReady: ((ok: boolean) => void) | null = null
   /** How long the dictionaries took to load, once they have. */
   loaded: LoadTimes | null = null
   /** Counts up when the worker is replaced: results of the old one are void. */
@@ -91,50 +108,91 @@ export class ProofingWorker {
   /** Stop the worker: its dictionaries and the wasm go with it. */
   terminate(): void {
     this.stopped = true
+    this.revokeBoot?.()
+    this.revokeBoot = null
     this.worker?.terminate()
     this.worker = null
+    this.settleReady(false)
+    this.ready = null
     this.flush('stopped')
+  }
+
+  private settleReady(ok: boolean): void {
+    const r = this.resolveReady
+    this.resolveReady = null
+    r?.(ok)
   }
 
   /** Answer everything the worker was asked as failed (promises do not hang). */
   private flush(error: string): void {
-    const waiting = [...this.waiting.values()]
-    this.waiting.clear()
-    for (const f of waiting) f({ t: 'failed', error })
+    const active = this.active
+    this.active = null
+    if (active) {
+      clearTimeout(active.timer)
+      active.resolve({ t: 'failed', error })
+    }
+    for (const q of this.queue.splice(0)) q.resolve({ t: 'failed', error })
   }
 
   /** Start the worker (once); resolves true when the dictionaries are loaded. */
   start(): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(false)
     this.ready ??= new Promise<boolean>((resolve) => {
-      const w = this.src.script
-        ? workerFrom(this.src.script)
-        : new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+      this.resolveReady = resolve
+      let w: Worker
+      if (this.src.script) {
+        const created = workerFrom(this.src.script)
+        w = created.worker
+        this.revokeBoot = created.revoke
+      } else {
+        w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+        this.revokeBoot = null
+      }
       this.worker = w
+      const cleanupBoot = () => {
+        this.revokeBoot?.()
+        this.revokeBoot = null
+      }
       w.onmessage = (e: MessageEvent<FromWorker>) => {
         if (this.worker !== w) return
+        cleanupBoot()
         const m = e.data
         if (m.t === 'ready') {
           this.loaded = { ms: m.ms, fetchMs: m.fetchMs, parseMs: m.parseMs }
-          resolve(true)
+          this.settleReady(true)
         } else if (m.t === 'failed') {
           console.warn(`proofing: ${m.error}`)
-          resolve(false)
+          w.terminate()
+          this.worker = null
+          this.settleReady(false)
         } else {
-          this.waiting.get(m.id)?.(m)
-          this.waiting.delete(m.id)
+          if (this.active && this.active.id === m.id) {
+            const done = this.active
+            this.active = null
+            clearTimeout(done.timer)
+            done.resolve(m)
+          }
           if (m.crashed) {
             console.warn(`proofing: the checker crashed: ${m.crashed}`)
             this.restart()
+          } else {
+            this.pump()
           }
         }
       }
       // A worker that fails after it has loaded is replaced; one that fails
-      // to load answers the start.
+      // to load terminates and answers the start.
       w.onerror = (e) => {
         if (this.worker !== w) return
         e.preventDefault()
-        if (this.loaded) this.restart()
-        else resolve(false)
+        cleanupBoot()
+        if (this.loaded) {
+          this.restart()
+        } else {
+          w.terminate()
+          this.worker = null
+          this.settleReady(false)
+        }
       }
       this.post({
         t: 'init',
@@ -165,7 +223,7 @@ export class ProofingWorker {
     if (!(await this.start())) return null
     const gen = this.generation
     const id = this.next++
-    const m = await this.ask(id, CHECK_TIMEOUT_MS, () =>
+    const m = await this.ask(id, CHECK_TIMEOUT_MS, false, () =>
       this.post({
         t: 'check',
         id,
@@ -186,29 +244,47 @@ export class ProofingWorker {
     return out
   }
 
-  /** Post a request and wait for its answer: null after `ms`. */
-  private ask(id: number, ms: number, send: () => void): Promise<FromWorker | null> {
+  /** Enqueue a request so its watchdog only runs while executing on the worker. */
+  private ask(
+    id: number,
+    ms: number,
+    priority: boolean,
+    send: () => void,
+  ): Promise<FromWorker | null> {
+    if (this.stopped || !this.worker) return Promise.resolve(null)
     return new Promise<FromWorker | null>((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiting.delete(id)
-        resolve(null)
-      }, ms)
-      this.waiting.set(id, (m) => {
-        clearTimeout(timer)
-        resolve(m)
-      })
-      send()
+      const req: QueuedReq = { id, priority, ms, send, resolve }
+      if (priority) {
+        const idx = this.queue.findIndex((q) => !q.priority)
+        if (idx >= 0) this.queue.splice(idx, 0, req)
+        else this.queue.push(req)
+      } else {
+        this.queue.push(req)
+      }
+      this.pump()
     })
+  }
+
+  private pump(): void {
+    if (this.active || this.stopped || !this.worker) return
+    const next = this.queue.shift()
+    if (!next) return
+    this.active = next
+    next.timer = setTimeout(() => {
+      if (this.active === next) {
+        this.active = null
+        next.resolve(null)
+        this.pump()
+      }
+    }, next.ms) as unknown as number
+    next.send()
   }
 
   /** Suggestions for a word in the language `mode` (0 none set, 1 Danish, 2 English); empty when the worker is slow or has none. */
   async suggest(word: string, n: number, mode = 0): Promise<string[]> {
     if (!(await this.start())) return []
     const id = this.next++
-    // A slow answer is given up on, not paid for with the worker: its
-    // dictionaries are not loaded again, and the checks queued behind the
-    // suggestion only wait (they have their own timeout).
-    const m = await this.ask(id, SUGGEST_TIMEOUT_MS, () =>
+    const m = await this.ask(id, SUGGEST_TIMEOUT_MS, true, () =>
       this.post({ t: 'suggest', id, word, n, mode }),
     )
     return m?.t === 'suggested' ? m.words : []
@@ -217,8 +293,11 @@ export class ProofingWorker {
   /** Stop a worker that is stuck or has crashed and start a fresh one. */
   private restart(): void {
     if (this.stopped) return
+    this.revokeBoot?.()
+    this.revokeBoot = null
     this.worker?.terminate()
     this.worker = null
+    this.settleReady(false)
     this.ready = null
     this.loaded = null
     this.generation++

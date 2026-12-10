@@ -123,6 +123,15 @@ export function menuItems(spec: MenuSpec, d: MenuDeps): HTMLElement[] {
   return out
 }
 
+export interface MenuKeyOptions {
+  /** Also stop propagation on Escape (so a surrounding document listener ignores it). */
+  stopEscape?: boolean
+  /** Move with Left/Right in addition to Up/Down (default: true). */
+  horizontal?: boolean
+  /** Selector for navigable items (default: `button:not(:disabled)`). */
+  selector?: string
+}
+
 /**
  * The keys of an open menu: arrows (and Home, End) move between its items,
  * Escape and Tab close it. `byEscape` says whether it was Escape.
@@ -131,20 +140,27 @@ export function menuKeys(
   menu: HTMLElement,
   scope: Scope,
   close: (byEscape: boolean) => void,
+  opts: MenuKeyOptions = {},
 ): (e: KeyboardEvent) => void {
+  const horiz = opts.horizontal ?? true
+  const sel = opts.selector ?? 'button:not(:disabled)'
   return (e) => {
-    const buttons = [...menu.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+    const buttons = [...menu.querySelectorAll<HTMLElement>(sel)]
     const i = buttons.indexOf(scope.document.activeElement as HTMLElement)
     const n = buttons.length
-    const next = e.key === 'ArrowDown' || e.key === 'ArrowRight'
-    if (next || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    const next = e.key === 'ArrowDown' || (horiz && e.key === 'ArrowRight')
+    const prev = e.key === 'ArrowUp' || (horiz && e.key === 'ArrowLeft')
+    if (next || prev) {
+      if (!n) return
       e.preventDefault()
       buttons[(i + (next ? 1 : n - 1) + n) % n]?.focus()
     } else if (e.key === 'Home' || e.key === 'End') {
+      if (!n) return
       e.preventDefault()
       buttons[e.key === 'Home' ? 0 : n - 1]?.focus()
     } else if (e.key === 'Escape') {
       e.preventDefault()
+      if (opts.stopEscape) e.stopPropagation()
       close(true)
     } else if (e.key === 'Tab') {
       close(false)

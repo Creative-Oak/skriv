@@ -5,34 +5,30 @@
 // The "Henvisning" dialog (Indsæt › Henvisning…): everything a reference can
 // point at, in groups (Figurer, Tabeller, Overskrifter, Fodnoter), each with
 // the number and text it has now, a search box over them, and the form the
-// reference shows ("Figur 3", "3", "side 4", ovenfor/nedenfor, the heading's
-// text). A modal <dialog>; the targets are a radio group, so the arrows move
-// between them. Nothing here is built from document text except as text.
+// reference shows.
 
-import { trapTab } from './a11y'
-import type { XrefFormat, XrefTarget } from './core'
+import type { XrefFormat, XrefTarget } from './core-types'
+import { bindModal } from './dialog'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled)'
 
-export const GROUPS: [XrefTarget['group'], string][] = [
+const GROUPS: [XrefTarget['group'], string][] = [
   ['figures', 'Figurer'],
   ['tables', 'Tabeller'],
   ['headings', 'Overskrifter'],
   ['notes', 'Fodnoter'],
 ]
 
-/** A form a reference can take: the value the core knows, whether "side " goes before a page number. */
-export interface RefForm {
+interface RefForm {
   id: string
   label: string
   format: XrefFormat
   word?: boolean
 }
 
-/** The forms a target of this group offers, as they would read. */
-export function formsFor(t: XrefTarget): RefForm[] {
+function formsFor(t: XrefTarget): RefForm[] {
   const page: RefForm[] = [
     { id: 'page-word', label: 'Sidetal med "side" (side 4)', format: 'page', word: true },
     { id: 'page', label: 'Kun sidetal (4)', format: 'page' },
@@ -54,8 +50,7 @@ export function formsFor(t: XrefTarget): RefForm[] {
   return [{ id: 'number', label: `Notens nummer (${t.number})`, format: 'value' }, ...page]
 }
 
-/** How a target reads in the list: its number, then its text. */
-export function targetLine(t: XrefTarget): string {
+function targetLine(t: XrefTarget): string {
   if (t.group === 'figures' || t.group === 'tables')
     return t.text ? `${t.label}: ${t.text}` : t.label
   if (t.group === 'headings') return t.number ? `${t.number} ${t.text}` : t.text
@@ -76,8 +71,20 @@ export function refDialog(
   const ok = $<HTMLButtonElement>('ref-ok')
   const hint = $('ref-hint')
   let targets: XrefTarget[] = []
-  let opener: HTMLElement | null = null
   const HINT = 'Figurer, tabeller, overskrifter og fodnoter, som de er nummereret nu.'
+
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: FOCUSABLE,
+    cancelId: 'ref-cancel',
+    restoreFocus: (opener) => {
+      const ed = getEditing()
+      if (ed) ed.focus()
+      else if (opener) opener.focus()
+      else fallback()
+    },
+  })
 
   const chosen = (): XrefTarget | undefined => {
     const r = list.querySelector<HTMLInputElement>('input[name="ref-target"]:checked')
@@ -151,39 +158,18 @@ export function refDialog(
     const f = t && formsFor(t).find((x) => x.id === format.value)
     const ed = getEditing()
     if (!t || !f) return
-    dlg.close()
+    modal.close()
     ed?.insertReference(t.key, f.format, !!f.word, performance.now())
-  })
-  $('ref-cancel').addEventListener('click', () => dlg.close())
-  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
-  dlg.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return
-    const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-      (x) => !(x instanceof HTMLInputElement && x.type === 'radio' && !x.checked),
-    )
-    trapTab(e, dlg, items)
-  })
-  dlg.addEventListener('close', () => {
-    const ed = getEditing()
-    if (ed) ed.focus()
-    else if (opener?.isConnected) opener.focus()
-    else fallback()
-    opener = null
-  })
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
   })
 
   return {
     open() {
       const ed = getEditing()
-      if (!ed || dlg.open || !ed.canEditHere()) return
-      opener = scope.document.activeElement as HTMLElement | null
+      if (!ed || modal.isOpen || !ed.canEditHere()) return
       targets = ed.doc.xrefTargets()
       search.value = ''
       fillList()
-      dlg.showModal()
-      search.focus()
+      modal.open(() => search)
     },
   }
 }

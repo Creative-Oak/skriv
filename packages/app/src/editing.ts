@@ -2,26 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Editing in the owned view (ADR 0004, view B from Spike 2:
-// `prototypes/view/web/src/b/main.ts`). The engine lays out lines and
-// pages; this module draws the caret and selection itself and takes text
-// input from
-//
-// - EditContext (Chrome, Edge): the flow element is the editing host; the
-//   EditContext holds the caret's paragraph, and the DOM selection mirrors
-//   ours so assistive technology can follow the caret; or
-// - a hidden textarea (Firefox, Safari, or `?input=textarea`) holding the
-//   caret's paragraph, placed at the caret for IME windows; edits are read
-//   back by diffing its value.
-//
-// Paragraph text is the unit both surfaces hold, so IME and autocorrect
-// see real context; edits across paragraphs (Enter, Backspace at a
-// paragraph's start, deleting a selection) are handled here. Every edit
-// goes to the core, which answers with the pages to redraw.
-//
-// Footnotes and endnotes are edited in place: their paragraphs have flat
-// indices after the body's, and the caret and selection stay in one region,
-// the body or one note (the core keeps edits there too).
+// Editing in the owned view (ADR 0004): caret, selection, undo/redo, keyboard
+// dispatch, pointer selection, clipboard, and formatting. Input surfaces live
+// in `surfaces.ts` and picture/text-box interactions live in `editing-pictures.ts`.
 
 import {
   type Block,
@@ -36,7 +19,6 @@ import {
 import type {
   Align,
   CharValues,
-  Crop,
   Doc,
   LangChoice,
   LangValue,
@@ -49,26 +31,19 @@ import type {
   ParaChange,
   ParaValues,
   Pending,
-  PictureAnchor,
-  PictureMode,
   Pos,
   ReplaceOutcome,
-  TabKind,
   XrefFormat,
 } from './core'
-import { CropMode } from './crop'
+import { PictureController, type TextBoxOptions } from './editing-pictures'
 import type { Flow } from './flow'
-import { PX, pageTop } from './geometry'
-import {
-  type PictureAction,
-  PictureBar,
-  type PictureChoice,
-  type PictureState,
-  WRAP_MODES,
-} from './picbar'
-import { isPictureFile, PictureFrame } from './pictures'
+import type { PictureAction, PictureChoice } from './picbar'
+import { isPictureFile } from './pictures'
 import type { Scope } from './scope'
-import { isMenuKey, matches, pictureNudge } from './shortcuts'
+import { headingLevel, isMenuKey, matches, pictureNudge, type ShortcutId } from './shortcuts'
+import { EditContextSurface, type Surface, TextareaSurface } from './surfaces'
+
+export type { TextBoxOptions } from './editing-pictures'
 
 export interface Host {
   scope: Scope
@@ -103,6 +78,8 @@ export interface Host {
   reference(): void
   /** The caret or selection moved, or its formatting changed. */
   selection(): void
+  /** Called deterministically when an IME composition ends (triggers deferred autosave). */
+  onCompositionEnd?(): void
   /** The layout fonts: bold, italic and styles may need a face that is still coming. */
   fonts: { readonly complete: boolean; rest(): Promise<void> }
   /** Something to say to a screen reader: a formatting change, an undo (polite, not every keystroke). */
@@ -136,33 +113,19 @@ const LANGUAGE_NAMES: Record<LangChoice, string> = {
 }
 
 const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
-/** UTF-16 offset in `text` → character offset, and back. */
-const toChars = (text: string, u: number) => [...text.slice(0, u)].length
-const toUnits = (text: string, c: number) => [...text].slice(0, c).join('').length
 
-/** What `insertTextBox` takes: all optional (a size of 0 is the core's default). */
-export interface TextBoxOptions {
-  /** Width and height in points. */
-  width?: number
-  height?: number
-  /** The placement (the picture menu's names): `ht` (float at the top) by default. */
-  mode?: PictureMode
-  anchor?: PictureAnchor
-  /** The text it starts with: line breaks make paragraphs. */
-  text?: string
+/** Whether `blocks` contain a picture or cross-reference token needing `blocksToText`. */
+function hasCopyTokens(blocks: Block[]): boolean {
+  for (const b of blocks) {
+    for (const r of b.runs ?? []) if (r.pic || r.xref) return true
+    for (const row of b.table ?? []) for (const cell of row) if (hasCopyTokens(cell)) return true
+  }
+  return false
 }
 
-/**
- * Paragraph styles that are not body text, by name with spaces, dashes and
- * digits left out (the file's name or the menu's): a title, caption,
- * quotation, note, header, footer, index entry, list style or source code.
- * Anything else without an outline level is body text, as a Word file's own
- * styles ("BodyText2", "Brevtekst") are.
- */
 const NOT_BODY =
   /^(title|titel|subtitle|undertitel|heading|overskrift|caption|billedtekst|illustration|figure|figur|table|tabel|drawing|tegning|quotation|quote|citat|blockquote|footnote|endnote|fodnote|slutnote|header|footer|sidehoved|sidefod|index|indeks|toc|contents|indholdsfortegnelse|preformatted|forformateret|sourcecode|kildekode|code|kode|balloontext|comment|kommentar|annotation|bibliography|litteraturliste|horizontalline|marginalia)|^(list|liste)$/
 
-/** `style` reduced to its letters: "Table_20_Contents" and "Table Contents" are alike. */
 const compact = (n: string) =>
   n
     .replace(/_20_/g, '')
@@ -171,9 +134,7 @@ const compact = (n: string) =>
 
 /**
  * Whether a paragraph in this style is body text, where "- " or "1. " typed
- * first may start a list: any style but a heading (it has an outline level) or
- * one of `NOT_BODY`. No style at all counts as body text. `level` is the
- * style's outline level (`StyleInfo.level`), null when it has none.
+ * first may start a list.
  */
 export function plainBody(
   style: { name: string | null; display: string } | null,
@@ -184,14 +145,6 @@ export function plainBody(
   return !NOT_BODY.test(compact(style.name)) && !NOT_BODY.test(compact(style.display))
 }
 
-/**
- * The selection around an edit that does not change the text (formatting, a
- * list, an indent). The core records its caret before such an edit as the
- * paragraph's start, so undo and redo put the selection back from this. The
- * paragraph IDs (an edit may give a paragraph a new one, so before and after
- * it) say it is still the same paragraphs: a remote edit may have moved or
- * removed them, and then the core's caret stands.
- */
 interface Sel {
   anchor: Pos
   head: Pos
@@ -200,11 +153,6 @@ interface Sel {
 }
 type Ids = [string | undefined, string | undefined]
 
-/**
- * Whether the paragraph `p` is body text: its style's outline level is looked
- * up in the document's styles (`StyleInfo.level`), as a file's own heading-like
- * style has one whatever it is called.
- */
 export function bodyParagraph(
   doc: {
     paraStyle(p: number): { name: string | null; display: string } | null
@@ -216,6 +164,25 @@ export function bodyParagraph(
   const level = doc.styles().find((x) => x.name === style?.name)?.level ?? null
   return plainBody(style, level)
 }
+
+/** Declarative shortcut dispatch table for editable document actions. */
+const SHORTCUT_HANDLERS: readonly [ShortcutId, (ed: Editing, now: number) => void][] = [
+  ['link', (ed) => ed.host.insertLink()],
+  ['bullets', (ed, now) => ed.toggleList(false, now)],
+  ['numbers', (ed, now) => ed.toggleList(true, now)],
+  ['redo', (ed) => ed.redo()],
+  ['undo', (ed) => ed.undo()],
+  ['save', (ed) => ed.host.save()],
+  ['bold', (ed, now) => ed.toggle('bold', now)],
+  ['italic', (ed, now) => ed.toggle('italic', now)],
+  ['underline', (ed, now) => ed.toggle('underline', now)],
+  ['superscript', (ed, now) => ed.toggle('superscript', now)],
+  ['subscript', (ed, now) => ed.toggle('subscript', now)],
+  ['alignLeft', (ed, now) => ed.align('start', now)],
+  ['alignCenter', (ed, now) => ed.align('center', now)],
+  ['alignRight', (ed, now) => ed.align('end', now)],
+  ['justify', (ed, now) => ed.align('justify', now)],
+]
 
 export class Editing {
   doc: Doc
@@ -238,43 +205,23 @@ export class Editing {
   lastCoreMs = 0
   readonly surface: Surface
   readonly useEC: boolean
-  /** What the next edit is called, for "Fortrudt: …" (see `label`). */
+  private readonly pics: PictureController
+  private disposed = false
   private what = 'Skrivning'
-  /** The next edit is a command's, not typing or deleting: it never runs into the step before (see `record`). */
   private solo = false
-  /** Names of the undo and redo steps, newest last; the core's steps are not named. */
   private done: { what: string; at: number; steps?: number; sel?: Sel; n: number }[] = []
-  /** Numbers the steps in `done`, in the order they were made. */
   private serial = 0
   private undone: { what: string; steps: number; sel?: Sel }[] = []
   private undoing = false
-  private caretEl = document.createElement('div')
-  /** "Skriv % for kommandoer", faint at the caret in an empty paragraph (see `refreshHint`). */
-  private hintEl = document.createElement('div')
-  /** Where the caret was drawn last (left, top, height in the overlay's pixels), for the hint. */
+  private readonly caretEl: HTMLDivElement
+  private readonly hintEl: HTMLDivElement
   private hintAt: [number, number, number] | null = null
-  /** The frame with handles round the selected picture. */
-  private picFrame: PictureFrame
-  /** The bar and the menu of the ways a picture can be placed. */
-  private picBar: PictureBar
-  /** Crop mode ("Beskær") for the selected picture. */
-  private cropMode: CropMode
-  /** A picture being dragged to another place (see `mouse`). */
-  private picDrag: {
-    im: PageImage
-    x: number
-    y: number
-    moved: boolean
-    ghost: HTMLElement
-  } | null = null
-  /** A picture selected by a click that is not in the line (`as-char` ones are selected as their character). */
-  private picSel: { flat: number; ord: number } | null = null
-  /** The picture the frame was last drawn for (it is announced once). */
-  private shownPic = ''
   private rects: HTMLElement[] = []
   private blinkTimer = 0
-  /** The scroller's place on screen and the doc's place in it (cached). */
+  /** Cached layout metrics updated in `measure()` to avoid forced reflows per keystroke. */
   private frame = { left: 0, top: 0, docLeft: 0, docTop: 0 }
+  private scrollerView = { top: 0, bottom: 0, height: 0 }
+  private cachedDocRect = new DOMRect(0, 0, 0, 0)
 
   constructor(
     readonly host: Host,
@@ -283,32 +230,16 @@ export class Editing {
   ) {
     this.doc = doc
     this.view = view
+    const ownerDoc = host.scope.document
+    this.caretEl = ownerDoc.createElement('div')
     this.caretEl.className = 'caret'
+    this.hintEl = ownerDoc.createElement('div')
     this.hintEl.className = 'caret-hint'
     this.hintEl.textContent = 'Skriv % for kommandoer'
     this.hintEl.hidden = true
-    this.picFrame = new PictureFrame(
-      host.overlay,
-      (im, w, h) => this.resizePicture(im, w, h, performance.now()),
-      !host.readOnly,
-    )
-    this.picBar = new PictureBar(
-      host.scope,
-      host.overlay.parentElement ?? host.overlay,
-      (c) => this.placePicture(c, performance.now()),
-      () => this.focus(),
-      (a) => this.pictureAction(a),
-    )
-    this.cropMode = new CropMode(
-      host.scope,
-      host.overlay.parentElement ?? host.overlay,
-      (im, crop) => this.applyCrop(im, crop, performance.now()),
-      () => {
-        this.draw(false)
-        this.focus()
-      },
-      (t) => host.announce(t),
-    )
+    host.overlay.append(this.caretEl, this.hintEl)
+
+    this.pics = new PictureController(this)
     view.onChip = (im) => this.selectPicture(im)
     this.useEC = 'EditContext' in window && host.input !== 'textarea'
     this.surface = this.useEC ? new EditContextSurface(this) : new TextareaSurface(this)
@@ -316,7 +247,6 @@ export class Editing {
     if (this.useEC) host.flowEl.addEventListener('keydown', (e) => this.onKey(e))
     this.mouse()
     this.clipboard()
-    // The hint is for the focused document only.
     this.surface.el.addEventListener('focus', () => this.refreshHint())
     this.surface.el.addEventListener('blur', () => this.refreshHint())
     host.scope.on(host.scope.window, 'resize', () => this.measure())
@@ -330,7 +260,7 @@ export class Editing {
     this.view = view
     view.onChip = (im) => this.selectPicture(im)
     this.composing = null
-    this.picSel = null
+    this.pics.reset()
     this.pending = {}
     this.done = []
     this.undone = []
@@ -342,28 +272,48 @@ export class Editing {
     this.select([first, 0], [first, 0], false, false)
   }
 
+  /** Cached bounding rect of `docEl` (avoids forced layout reads inside `surface.place()`). */
+  docRect(): DOMRect {
+    return this.cachedDocRect
+  }
+
   measure(): void {
-    const r = this.host.scroller.getBoundingClientRect()
-    this.frame.left = r.left + this.host.scroller.clientLeft - this.host.scroller.scrollLeft
-    this.frame.top = r.top + this.host.scroller.clientTop - this.host.scroller.scrollTop
+    const s = this.host.scroller
+    const r = s.getBoundingClientRect()
+    this.scrollerView.top = r.top
+    this.scrollerView.bottom = r.bottom
+    this.scrollerView.height = r.height
+    this.frame.left = r.left + s.clientLeft - s.scrollLeft
+    this.frame.top = r.top + s.clientTop - s.scrollTop
     this.frame.docLeft = this.host.docEl.offsetLeft
     this.frame.docTop = this.host.docEl.offsetTop
+    const docLeft = this.frame.left + this.frame.docLeft
+    const docTop = this.frame.top + this.frame.docTop
+    this.cachedDocRect = new DOMRect(
+      docLeft,
+      docTop,
+      this.host.docEl.offsetWidth,
+      this.host.docEl.offsetHeight,
+    )
   }
 
   get readOnly(): boolean {
     return this.host.readOnly
   }
 
-  /** `host.readOnly` changed: the surface takes text again, or stops taking it. */
   setReadOnly(): void {
     this.surface.setEditable(!this.readOnly)
-    this.picFrame.setHandles(!this.readOnly)
+    this.pics.setReadOnly(this.readOnly)
     this.draw(false)
   }
 
-  /** The editor is destroyed: no timers left. */
+  /** The editor is destroyed: clear timers, detach surface, cancel drags/crop. */
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
     clearTimeout(this.blinkTimer)
+    this.pics.dispose()
+    this.surface.dispose()
   }
 
   collapsed(): boolean {
@@ -385,7 +335,8 @@ export class Editing {
     const { overlay } = this.host
     for (const r of this.rects) r.remove()
     this.rects.length = 0
-    overlay.append(this.caretEl, this.hintEl)
+    if (!this.caretEl.isConnected) overlay.append(this.caretEl)
+    if (!this.hintEl.isConnected) overlay.append(this.hintEl)
     this.hintAt = null
     if (!this.collapsed()) {
       const [a, b] = this.ordered()
@@ -394,32 +345,18 @@ export class Editing {
     const comp = this.composing
     if (comp && cmp(comp, this.head) < 0)
       this.addRects(this.doc.selectionRects(comp, this.head), 'comp')
-    // A selected picture: the frame with its handles; no caret beside it.
-    const pic = this.selectedPicture()
-    const cropping = this.cropMode.active
-    this.picFrame.show(cropping ? null : pic)
-    this.picFrame.setHandles(!this.readOnly && !pic?.im.r)
-    this.picBar.show(pic && !this.readOnly && !cropping ? pic : null, this.pictureState(pic))
+    const pic = this.pics.draw()
     this.caretEl.style.visibility = pic ? 'hidden' : ''
-    const picKey = pic ? `${pic.im.p}.${pic.im.o}` : ''
-    if (picKey && picKey !== this.shownPic)
-      this.host.announce(
-        pic?.im.bx?.l
-          ? `Tekstboks ${this.doc.boxNumber(pic.im)} markeret. Enter går ind i den, Escape forlader den`
-          : pic?.im.alt
-            ? `Billede markeret: ${pic.im.alt}`
-            : 'Billede markeret, uden alternativ tekst',
-      )
-    this.shownPic = picKey
     const c = this.doc.locate(this.head[0], this.head[1])
     if (c.length < 5) {
       this.refreshHint()
       return
     }
+    const geo = this.doc.geo
     const [page, , x, y, h] = c as unknown as number[]
-    const left = (x as number) * PX
-    const top = pageTop(page as number) + (y as number) * PX
-    const height = (h as number) * PX
+    const left = (x as number) * geo.px
+    const top = geo.pageTop(page as number) + (y as number) * geo.px
+    const height = (h as number) * geo.px
     this.hintAt = [left, top, height]
     this.refreshHint()
     Object.assign(this.caretEl.style, {
@@ -427,13 +364,11 @@ export class Editing {
       top: `${top}px`,
       height: `${height}px`,
     })
-    // Solid while typing, blinking when idle; no forced layout.
     this.caretEl.classList.remove('blink')
     clearTimeout(this.blinkTimer)
-    this.blinkTimer = setTimeout(
-      () => this.caretEl.classList.add('blink'),
-      500,
-    ) as unknown as number
+    this.blinkTimer = setTimeout(() => {
+      if (!this.disposed) this.caretEl.classList.add('blink')
+    }, 500) as unknown as number
     const f = this.frame
     const rect = new DOMRect(f.left + f.docLeft + left, f.top + f.docTop + top, 1, height)
     if (scroll) this.reveal(rect)
@@ -443,12 +378,6 @@ export class Editing {
     this.host.selection()
   }
 
-  /**
-   * "Skriv % for kommandoer" beside the caret, in an empty plain paragraph of
-   * the body (not a heading, a list item, a table cell, a note or the header
-   * and footer), with the document focused and editable. It is in the overlay,
-   * which is hidden from assistive technology and from print.
-   */
   private refreshHint(): void {
     const at = this.hintAt
     const p = this.head[0]
@@ -468,8 +397,6 @@ export class Editing {
       !this.doc.inTable(p) &&
       !this.doc.noteOf(p) &&
       !this.inHeaderFooter() &&
-      // Only where it fits: the text is placed at the caret, and in a centred or
-      // right-aligned paragraph the caret is somewhere it would run off the page.
       this.state().align === 'start'
     this.hintEl.hidden = !show
     if (!show || !at) return
@@ -481,13 +408,10 @@ export class Editing {
     })
   }
 
-  /**
-   * Scroll the scroller so `rect` (on screen) is comfortably in view: clear of
-   * the scroller's edges and of the chrome that floats over them.
-   */
   private reveal(rect: DOMRect): void {
     const s = this.host.scroller
-    const view = s.getBoundingClientRect()
+    const view = this.scrollerView
+    if (view.height === 0) this.measure()
     const cover = this.host.obscured?.(rect.left, rect.right)
     const top = Math.max(view.top, cover?.top ?? view.top) + 8
     const bottom = Math.min(view.bottom - 48, (cover?.bottom ?? view.bottom) - 16)
@@ -498,360 +422,96 @@ export class Editing {
   }
 
   private addRects(rs: Float32Array | number[], cls: string): void {
+    const ownerDoc = this.host.scope.document
+    const geo = this.doc.geo
     for (let i = 0; i + 4 < rs.length; i += 5) {
-      const el = document.createElement('div')
+      const el = ownerDoc.createElement('div')
       el.className = cls
       const page = rs[i] as number
       Object.assign(el.style, {
-        left: `${(rs[i + 1] as number) * PX}px`,
-        top: `${pageTop(page) + (rs[i + 2] as number) * PX}px`,
-        width: `${(rs[i + 3] as number) * PX}px`,
-        height: `${(rs[i + 4] as number) * PX}px`,
+        left: `${(rs[i + 1] as number) * geo.px}px`,
+        top: `${geo.pageTop(page) + (rs[i + 2] as number) * geo.px}px`,
+        width: `${(rs[i + 3] as number) * geo.px}px`,
+        height: `${(rs[i + 4] as number) * geo.px}px`,
       })
       this.host.overlay.append(el)
       this.rects.push(el)
     }
   }
 
-  /**
-   * The selected picture, if one is: the selection is exactly the character
-   * of an `as-char` picture (a click, or Shift+Arrow over it), or a picture
-   * that is not in the line was clicked.
-   */
+  // ------------------------------------------------------------- pictures (delegated)
+
   selectedPicture(): { im: PageImage; page: number } | null {
-    const pics = (flat: number) => this.doc.picturesOf(flat)
-    if (this.picSel) {
-      const sel = this.picSel
-      const f = pics(sel.flat).find(([im]) => im.o === sel.ord)
-      return f ? { im: f[0], page: f[1] } : null
-    }
-    if (this.collapsed()) return null
-    const [a, b] = this.ordered()
-    if (a[0] !== b[0] || b[1] !== a[1] + 1) return null
-    const f = pics(a[0]).find(([im]) => (im.a === 'char' || im.c) && im.t === a[1])
-    return f ? { im: f[0], page: f[1] } : null
+    return this.pics.selected()
   }
 
-  /** Select a picture (a click on it). */
   selectPicture(im: PageImage): void {
-    if (im.a === 'char' || im.c) this.select([im.p, im.t], [im.p, im.t + 1], false, false)
-    else {
-      this.select([im.p, im.t], [im.p, im.t], false, false)
-      this.picSel = { flat: im.p, ord: im.o }
-      this.draw(false)
-    }
-    this.focus()
+    this.pics.select(im)
   }
 
-  /** Whether `im` is the selected picture or text box. */
-  private isSelected(im: PageImage): boolean {
-    const sel = this.selectedPicture()
-    return !!sel && sel.im.p === im.p && sel.im.o === im.o
-  }
-
-  /** Put the caret in the text of text box `im` (Enter on the selected box). */
   enterBox(im: PageImage): void {
-    const first = this.doc.boxFirst(im.p, im.o)
-    if (first < 0) return
-    this.select([first, 0], [first, 0])
-    this.host.announce('I tekstboksen')
-    this.focus()
+    this.pics.enterBox(im)
   }
 
-  /** Leave the text box the caret is in, selecting it (Escape): false when the caret is not in one. */
   leaveBox(): boolean {
-    const b = this.doc.boxOf(this.head[0])
-    if (!b) return false
-    const f = this.doc.picturesOf(b[0]).find(([im]) => im.o === b[1])
-    if (!f) return false
-    this.selectPicture(f[0])
-    this.host.announce('Tekstboksen er valgt')
-    return true
+    return this.pics.leaveBox()
   }
 
-  /** The picture (in the line or at its paragraph) under the pointer. */
-  private pictureUnder(e: { clientX: number; clientY: number }): PageImage | null {
-    const r = this.host.docEl.getBoundingClientRect()
-    const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
-    const im = this.doc.pictureAt(page, x, y)
-    if (!im) return null
-    // Text over a picture behind it is still text: a click there is a caret,
-    // the picture is chosen by its chip.
-    if (im.c && this.doc.picturePlacement(im.p, im.o)?.mode === 'behind') return null
-    return im
-  }
-
-  /** Delete the selected picture (Delete, Backspace): one undo step. */
-  private deletePicture(pic: { im: PageImage }, now: number): void {
-    const { im } = pic
-    this.named('Sletning')
-    if (im.a === 'char' || im.c)
-      this.edit(() => this.doc.delete([im.p, im.t], [im.p, im.t + 1], now))
-    else this.edit(() => this.doc.removePicture(im.p, im.o, now))
-  }
-
-  /** Make a picture `w` by `h` points (one undo step); it stays selected. */
   resizePicture(im: PageImage, w: number, h: number, now: number): void {
-    this.named('Billedstørrelse')
-    this.keepPicture(() => this.doc.resizePicture(im.p, im.o, w, h, now))
-    this.host.announce(
-      `Billedet er ${Math.round((w / 72) * 2.54 * 10) / 10} gange ${Math.round((h / 72) * 2.54 * 10) / 10} cm`,
-    )
+    this.pics.resize(im, w, h, now)
   }
 
-  /** Set a picture's alternative text (one undo step); it stays selected. */
   setPictureAlt(im: PageImage, text: string, now: number): void {
-    this.named('Alternativ tekst')
-    this.keepPicture(() => this.doc.setPictureAlt(im.p, im.o, text, now))
+    this.pics.setAlt(im, text, now)
   }
 
-  /** The picture menu's choice for the selected picture: one undo step; it stays selected. */
   placePicture(c: PictureChoice, now: number): void {
-    const pic = this.selectedPicture()
-    if (!pic || this.readOnly) return
-    const { im } = pic
-    this.named('Billedplacering')
-    // Where the anchor character is afterwards: a picture put in the line or out of it keeps its place.
-    const flat = im.p
-    if (!this.edit(() => this.doc.setPicturePlacement(flat, im.o, c.mode, c.anchor, now))) return
-    this.host.announce(`Billedet er sat til: ${c.label}`)
-    this.reselect(flat, im.o)
+    this.pics.place(c, now)
   }
 
-  /** Select picture `ord` of paragraph `flat` again after an edit. */
-  private reselect(flat: number, ord: number): void {
-    const f = this.doc.picturesOf(flat).find(([im]) => im.o === ord)
-    if (f) this.selectPicture(f[0])
-  }
-
-  /** Whether the selected picture has an offset from its anchor (a wrap mode). */
-  private nudgeable(im: PageImage): boolean {
-    const p = this.doc.picturePlacement(im.p, im.o)
-    return !!p && WRAP_MODES.includes(p.mode)
-  }
-
-  /** Nudge the selected picture (the arrow keys): one undo step; it stays selected. */
-  private nudgePicture(im: PageImage, dx: number, dy: number, now: number): void {
-    this.named('Billedet flyttet')
-    this.keepPicture(() => this.doc.nudgePicture(im.p, im.o, dx, dy, now))
-    this.host.announce('Billedet er flyttet')
-  }
-
-  /** The picture is being dragged: a ghost of its frame follows the pointer. */
-  private dragPicture(e: PointerEvent): void {
-    const d = this.picDrag
-    if (!d) return
-    const dx = e.clientX - d.x
-    const dy = e.clientY - d.y
-    if (!d.moved && Math.hypot(dx, dy) < 5) return
-    if (!d.moved) {
-      d.moved = true
-      this.host.overlay.append(d.ghost)
-    }
-    const page = this.doc.picturesOf(d.im.p).find(([im]) => im.o === d.im.o)?.[1] ?? 0
-    Object.assign(d.ghost.style, {
-      left: `${d.im.x * PX + dx}px`,
-      top: `${pageTop(page) + d.im.y * PX + dy}px`,
-      width: `${d.im.w * PX}px`,
-      height: `${d.im.h * PX}px`,
-    })
-  }
-
-  private endPictureDrag(): void {
-    this.picDrag?.ghost.remove()
-    this.picDrag = null
-  }
-
-  /**
-   * The picture is let go. A float (or one in the line) moves its anchor to
-   * the text under the pointer; a wrapped one keeps its anchor and moves by
-   * what the pointer moved (its offset), unless it is dropped in another
-   * paragraph, where the anchor goes. One undo step either way.
-   */
-  private dropPicture(e: PointerEvent): void {
-    const d = this.picDrag
-    this.endPictureDrag()
-    if (!d?.moved || this.readOnly) return
-    const { im } = d
-    const dx = (e.clientX - d.x) / PX
-    const dy = (e.clientY - d.y) / PX
-    const to = this.posAt(e)
-    const pl = this.doc.picturePlacement(im.p, im.o)
-    const wrapped = !!pl && WRAP_MODES.includes(pl.mode)
-    this.named('Billedet flyttet')
-    if (wrapped && (pl.anchor === 'page' || (to && to[0] === im.p))) {
-      this.keepPicture(() => this.doc.nudgePicture(im.p, im.o, dx, dy, performance.now()))
-    } else if (to && !(to[0] === im.p && (to[1] === im.t || to[1] === im.t + 1))) {
-      if (!this.edit(() => this.doc.movePicture(im.p, im.o, to, performance.now()))) return
-      const [flat, off] = this.head
-      const f = this.doc.picturesOf(flat).find(([x]) => (x.a === 'char' || x.c) && x.t === off - 1)
-      if (f) this.selectPicture(f[0])
-    } else return
-    this.host.announce('Billedet er flyttet')
-  }
-
-  /** What the menu and the bar need to know of a picture: its placement, and whether it is cropped or turned. */
-  private pictureState(pic: { im: PageImage } | null): PictureState {
-    if (!pic) return { placement: null, cropped: false, turned: false }
-    if (pic.im.bx?.l)
-      return {
-        placement: this.doc.picturePlacement(pic.im.p, pic.im.o),
-        cropped: false,
-        turned: false,
-        box: true,
-        captioned: !this.doc.captionDefaults(pic.im.p, pic.im.o),
-      }
-    const look = this.doc.pictureLook(pic.im.p, pic.im.o)
-    return {
-      placement: this.doc.picturePlacement(pic.im.p, pic.im.o),
-      cropped: look.crop.some((v) => v > 0.0001),
-      turned: look.rotation !== 0,
-      captioned: !this.doc.captionDefaults(pic.im.p, pic.im.o),
-    }
-  }
-
-  /** Whether the selected picture is cropped or turned (null: no picture is selected). */
   pictureLookState(): { cropped: boolean; turned: boolean } | null {
-    const pic = this.selectedPicture()
-    if (!pic) return null
-    const { cropped, turned } = this.pictureState(pic)
-    return { cropped, turned }
+    return this.pics.lookState()
   }
 
-  /** Crop, reset the crop, turn: the picture menu's other entries. One undo step each. */
   pictureAction(a: PictureAction): void {
-    const pic = this.selectedPicture()
-    if (!pic || this.readOnly) return
-    const { im } = pic
-    const keep = (name: string, say: string, f: () => Outcome) => {
-      this.named(name)
-      if (!this.keepPicture2(f)) return
-      this.host.announce(say)
-    }
-    if (a === 'crop') {
-      this.beginCrop()
-      return
-    }
-    if (a === 'caption') {
-      this.openCaption()
-      return
-    }
-    if (a === 'rotation') {
-      this.host.rotation(this.doc.pictureLook(im.p, im.o).rotation)
-      return
-    }
-    if (a === 'reset-crop') {
-      keep('Nulstil beskæring', 'Beskæringen er nulstillet', () =>
-        this.doc.resetCrop(im.p, im.o, performance.now()),
-      )
-      return
-    }
-    const by = a === 'rotate-left' ? -90 : 90
-    keep('Rotation', `Billedet er drejet 90° til ${by < 0 ? 'venstre' : 'højre'}`, () =>
-      this.doc.rotatePictureBy(im.p, im.o, by, performance.now()),
-    )
+    this.pics.action(a)
   }
 
-  /** Turn the selected picture to `deg` degrees clockwise (the "Rotation…" dialog): one undo step. */
   rotatePictureTo(deg: number): void {
-    const pic = this.selectedPicture()
-    if (!pic || this.readOnly) return
-    const { im } = pic
-    this.named('Rotation')
-    if (this.keepPicture2(() => this.doc.rotatePicture(im.p, im.o, deg, performance.now())))
-      this.host.announce(`Billedet er drejet til ${Math.round(deg * 10) / 10}°`)
+    this.pics.rotateTo(deg)
   }
 
-  /** Start crop mode on the selected picture. */
   beginCrop(): void {
-    const pic = this.selectedPicture()
-    if (!pic || this.readOnly) return
-    const { im, page } = pic
-    const look = this.doc.pictureLook(im.p, im.o)
-    if (look.rotation !== 0) {
-      this.host.announce('Sæt rotationen til 0° for at beskære billedet')
-      return
-    }
-    const src = this.doc.imageUrl(im.href)
-    if (!src) return
-    this.cropMode.begin(im, page, src, look.crop)
-    this.draw(false)
+    this.pics.beginCrop()
   }
 
-  private applyCrop(im: PageImage, crop: Crop, now: number): void {
-    this.named('Beskæring')
-    if (this.keepPicture2(() => this.doc.cropPicture(im.p, im.o, crop, now)))
-      this.host.announce('Billedet er beskåret')
+  openPictureMenu(x: number, y: number): void {
+    this.pics.openMenu(x, y)
   }
 
-  /** Like `keepPicture`, and says whether the edit was done. */
-  private keepPicture2(f: () => Outcome): boolean {
+  insertPicture(bytes: Uint8Array, at: Pos | null, now: number): PageImage | null {
+    return this.pics.insertPicture(bytes, at, now)
+  }
+
+  insertTextBox(at: Pos | null, opts: TextBoxOptions, now: number): PageImage | null {
+    return this.pics.insertTextBox(at, opts, now)
+  }
+
+  /** Named edit helper used by `PictureController` and internal edits. */
+  namedEdit(what: string, f: () => Outcome): boolean {
+    this.named(what)
+    return this.edit(f)
+  }
+
+  /** An edit of a picture that leaves the selection where it was; returns whether applied. */
+  keepPicture(what: string, f: () => Outcome): boolean {
+    this.named(what)
     return this.keep(f, this.anchor, this.head)
   }
 
-  /** Open the placement menu for the selected picture at a point of the window. */
-  openPictureMenu(x: number, y: number): void {
-    const pic = this.selectedPicture()
-    if (!pic || this.readOnly) return
-    this.picBar.openMenu(x, y, this.pictureState(pic))
-  }
-
-  /** An edit of a picture that leaves the selection where it was. */
-  private keepPicture(f: () => Outcome): void {
-    this.keep(f, this.anchor, this.head)
-  }
-
-  /**
-   * Put a picture (an image file's bytes) in at `at` (the caret when none),
-   * replacing a selection; the new picture is selected. Returns it, or null
-   * when the core refused the file.
-   */
-  insertPicture(bytes: Uint8Array, at: Pos | null, now: number): PageImage | null {
-    if (at) this.select(at, at, false, false)
-    else this.deleteSelection(now)
-    this.named('Billede')
-    if (!this.edit(() => this.doc.insertPicture(this.head, bytes, now))) return null
-    const [flat, off] = this.head
-    const f = this.doc
-      .picturesOf(flat)
-      .find(([im]) => (im.a === 'char' || im.c) && im.t === off - 1)
-    if (!f) return null
-    this.selectPicture(f[0])
-    return f[0]
-  }
-
-  /**
-   * Put a text box in at `at` (the caret when none): its size in points, its
-   * placement (a float at the top of its paragraph's column by default) and its
-   * first text. The caret ends inside it, ready to type. Returns the box, or
-   * null when the core refused.
-   */
-  insertTextBox(at: Pos | null, opts: TextBoxOptions, now: number): PageImage | null {
-    if (at) this.select(at, at, false, false)
-    else this.deleteSelection(now)
-    const o = {
-      w: opts.width ?? 0,
-      h: opts.height ?? 0,
-      mode: opts.mode ?? 'ht',
-      anchor: opts.anchor ?? 'para',
-      text: opts.text ?? '',
-    }
-    const flat = this.head[0]
-    const before = new Set(this.doc.picturesOf(flat).map(([im]) => im.o))
-    this.named('Tekstboks')
-    if (!this.edit(() => this.doc.insertTextBox(this.head, o, now))) return null
-    const f = this.doc.picturesOf(flat).find(([im]) => im.bx?.l && !before.has(im.o))
-    if (!f) return null
-    this.selectPicture(f[0])
-    this.enterBox(f[0])
-    return f[0]
-  }
-
   select(a: Pos, h: Pos = a, keepGoal = false, scroll = true): void {
-    // A selection stays in the body or in one note.
     h = this.doc.clamp(a, h)
-    this.picSel = null
-    // The caret left the header or footer (an undo, say).
+    this.pics.sel = null
     if (this.doc.hfPage >= 0 && h[0] < this.doc.hfBase) this.doc.setHfPage(-1)
     if (cmp(a, this.anchor) !== 0 || cmp(h, this.head) !== 0) this.pending = {}
     this.anchor = a
@@ -863,7 +523,6 @@ export class Editing {
 
   // ------------------------------------------------------------- editing
 
-  /** Apply an edit's outcome to the view. */
   apply(out: Outcome): boolean {
     this.lastOutcome = out
     if (!out.ok) {
@@ -873,7 +532,7 @@ export class Editing {
       return false
     }
     this.record()
-    this.picSel = null
+    this.pics.sel = null
     const before = this.doc.pages.length
     const touched = this.doc.absorb(out)
     if (out.structural || this.doc.notesChanged) this.view.reconcile()
@@ -900,12 +559,8 @@ export class Editing {
     return false
   }
 
-  /**
-   * Draw a change somebody else made (the sync's): not an undo step of ours,
-   * and the selection is the caller's to put back (`select`).
-   */
   applyRemote(out: Outcome): void {
-    this.picSel = null
+    this.pics.sel = null
     const before = this.doc.pages.length
     const touched = this.doc.absorb(out)
     if (out.structural || this.doc.notesChanged) this.view.reconcile()
@@ -913,10 +568,6 @@ export class Editing {
     this.host.changed(out, touched, true)
   }
 
-  /**
-   * Name the undo step an edit makes. Typing and deleting run together into
-   * one step within a second, as the core groups them (BURST_MS).
-   */
   private record(): void {
     const what = this.what
     const solo = this.solo
@@ -932,12 +583,10 @@ export class Editing {
     if (this.done.length > 200) this.done.shift()
   }
 
-  /** The next edit is an `what` (for the undo announcement). */
   private named(what: string): void {
     this.what = what
   }
 
-  /** Delete the selection (if any); true when something was deleted. */
   deleteSelection(now: number): boolean {
     if (this.collapsed()) return false
     const [a, b] = this.ordered()
@@ -946,16 +595,11 @@ export class Editing {
     return true
   }
 
-  /** Replace a range of one paragraph (a spelling correction): one undo step. */
   replaceRange(flat: number, a: number, b: number, text: string, now: number): void {
     this.named('Stavning')
     this.edit(() => this.doc.replace(flat, a, b, text, now))
   }
 
-  /**
-   * Replace found text (find and replace): `ranges` are `[flat, from, to]`.
-   * One undo step, however many; null when the core refused it.
-   */
   replaceAll(ranges: [number, number, number][], text: string, now: number): ReplaceOutcome | null {
     this.named('Erstatning')
     let res: ReplaceOutcome | null = null
@@ -968,7 +612,6 @@ export class Editing {
     return res
   }
 
-  /** As `replaceAll`, with a replacement of its own for each range (regular-expression groups). */
   replaceEach(
     ranges: [number, number, number][],
     texts: string[],
@@ -985,18 +628,11 @@ export class Editing {
     return res
   }
 
-  /** The element that has the focus while editing (the `%` menu describes itself on it). */
   get inputEl(): HTMLElement {
     return this.surface.el
   }
 
-  /**
-   * Run `f`, several edits that belong together (a `%` command and the text it
-   * removes), as one step for undo and redo, named `what`.
-   */
   compound(what: string, f: () => void): void {
-    // The steps `f` made are the newest ones numbered after `start`: counting
-    // by position would be off once the 200-step cap drops the oldest.
     const start = this.serial
     f()
     let first = this.done.length
@@ -1007,13 +643,11 @@ export class Editing {
     this.done.push({ what, at: performance.now(), steps, n: ++this.serial })
   }
 
-  /** Take characters `a` to `b` of paragraph `flat` out, the caret where they were. */
   removeText(flat: number, a: number, b: number, now: number): boolean {
     this.named('Kommando')
     return this.edit(() => this.doc.delete([flat, a], [flat, b], now))
   }
 
-  /** `%fig{label}`: the picture of the document with that label, again, at the caret (the clipboard's token and parser). */
   insertFigure(label: string, now: number): boolean {
     const figs = figBlocks(figToken(label), (l) => this.doc.pictureForLabel(l))
     if (!figs) return false
@@ -1021,7 +655,6 @@ export class Editing {
     return true
   }
 
-  /** `%tekstboks{label}`: the text box of the document with that label, again, at the caret. */
   insertBoxToken(label: string, now: number): boolean {
     const token = `%tekstboks{${label.replace(/[{}\n\r]/g, ' ').trim()}}`
     const blocks = figBlocks(token, (l, box) =>
@@ -1032,7 +665,6 @@ export class Editing {
     return true
   }
 
-  /** A link to `href` with the selection as its text (the address itself when nothing is selected); false: refused. */
   linkTo(href: string, now: number): boolean {
     const check = this.doc.checkLink(href)
     if ('error' in check) {
@@ -1044,12 +676,6 @@ export class Editing {
     return this.setLink(a, b, text, check.href, now)
   }
 
-  /**
-   * "- ", "* ", "1. " or "1) " typed at the start of a plain body paragraph
-   * becomes a list item: the marker goes and the paragraph is made a list,
-   * as one undo step (undone, the typed marker is back, as in Word).
-   * Called after a typed space has landed in the paragraph.
-   */
   autoformatList(now: number): boolean {
     if (this.readOnly || this.composing || !this.collapsed()) return false
     const [p, o] = this.head
@@ -1074,21 +700,14 @@ export class Editing {
     this.edit(() => this.insertAt(this.head, text, now))
   }
 
-  /** Insert with the formatting chosen at the caret, if any. */
   insertAt(at: Pos, text: string, now: number): Outcome {
     return this.doc.insert(at, text, now, this.pending)
   }
 
-  /**
-   * Bold, italic, underline or strikethrough. Over a selection: on unless
-   * all of it has it already. At a caret inside a word: the word.
-   * Elsewhere: what is typed next.
-   */
   toggle(
     prop: 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript',
     now: number,
   ): void {
-    // Lines need no face of their own (nor do the smaller, raised characters).
     const lines = prop !== 'bold' && prop !== 'italic'
     if (!lines && this.waitForFaces(() => this.toggle(prop, performance.now()))) return
     const idx = (
@@ -1106,7 +725,6 @@ export class Editing {
     if (this.collapsed() && !at) {
       const s = this.state()
       const current = s[prop]
-      // Raised and lowered exclude each other: what is typed next is one or the other.
       const other =
         prop === 'superscript' ? 'subscript' : prop === 'subscript' ? 'superscript' : null
       const pending = { ...this.pending, [prop]: !current }
@@ -1124,18 +742,25 @@ export class Editing {
   }
 
   /**
-   * A change that can bring a new face (bold, italic, a style) never lays
-   * out without it: until every face is in, it waits for them and runs then
-   * (true: it was put off).
+   * Wait for layout fonts to finish loading, guarding against disposal,
+   * document switch, or read-only change before re-running `again`.
    */
   private waitForFaces(again: () => void): boolean {
     if (this.host.fonts.complete) return false
+    const targetDoc = this.doc
     this.host.announce('Henter skrifttyper …')
-    this.host.fonts.rest().then(again, () => this.host.announce('Skrifttyperne kunne ikke hentes'))
+    this.host.fonts.rest().then(
+      () => {
+        if (this.disposed || this.doc !== targetDoc || this.readOnly) return
+        again()
+      },
+      () => {
+        if (!this.disposed) this.host.announce('Skrifttyperne kunne ikke hentes')
+      },
+    )
     return true
   }
 
-  /** The word the caret is inside (not at its edge), if it is collapsed. */
   private wordAtCaret(): [Pos, Pos] | null {
     if (!this.collapsed()) return null
     const [p, o] = this.head
@@ -1152,11 +777,6 @@ export class Editing {
       : null
   }
 
-  /**
-   * Font size in points, text colour, background colour or font (by name),
-   * or null to take the direct formatting away. Same ranges as `toggle`:
-   * selection, word, or what is typed next.
-   */
   setValue(
     prop: 'size' | 'color' | 'background' | 'font',
     value: number | string | null,
@@ -1183,7 +803,6 @@ export class Editing {
     this.keep(() => this.doc.formatValue(a, b, idx, value, now), this.anchor, this.head)
   }
 
-  /** Align the selected paragraphs. */
   align(align: Align, now: number): void {
     const [a, b] = this.ordered()
     this.named('Justering')
@@ -1191,7 +810,6 @@ export class Editing {
       this.host.announce(`Justering: ${ALIGN_NAMES[align]}`)
   }
 
-  /** A change to the selected paragraphs' layout (the Afsnit dialog and the menu). */
   paragraph(change: ParaChange, what: string, now: number): boolean {
     const [a, b] = this.ordered()
     this.named(what)
@@ -1204,7 +822,6 @@ export class Editing {
     return ok
   }
 
-  /** Line spacing on the selected paragraphs. */
   lineSpacing(spec: LineSpec | null, now: number): void {
     const text = !spec
       ? 'Linjeafstand som typografien'
@@ -1214,10 +831,6 @@ export class Editing {
     this.paragraph({ line: spec }, text, now)
   }
 
-  /**
-   * Increase or decrease the indent by 1.25 cm. A list item changes level
-   * instead (as Tab does).
-   */
   indentBy(increase: boolean, now: number): void {
     const [a, b] = this.ordered()
     if (this.doc.listKind(a[0]) !== 'none') {
@@ -1235,7 +848,6 @@ export class Editing {
     else if (!increase) this.host.announce('Ingen indrykning at fjerne')
   }
 
-  /** Space before (or after) the selected paragraphs: added, or taken away if there is some. */
   spaceAround(before: boolean, now: number): void {
     const [a, b] = this.ordered()
     const had = this.paraValues()?.[before ? 'before' : 'after'] ?? 0
@@ -1245,28 +857,10 @@ export class Editing {
       this.host.announce(what)
   }
 
-  /** The layout of the paragraph the selection starts in. */
   paraValues(): ParaValues | null {
     return this.doc.paraValues(this.ordered()[0][0])
   }
 
-  /** Tab stops on the selected paragraphs (the Afsnit dialog). */
-  tabStop(op: 'set' | 'clear' | 'clear-all', pos: number, kind: TabKind, now: number): boolean {
-    const [a, b] = this.ordered()
-    this.named('Tabulator')
-    return this.keep(
-      () =>
-        op === 'set'
-          ? this.doc.setTabStop(a[0], b[0], pos, kind, now)
-          : op === 'clear'
-            ? this.doc.clearTabStop(a[0], b[0], pos, now)
-            : this.doc.clearTabStops(a[0], b[0], now),
-      this.anchor,
-      this.head,
-    )
-  }
-
-  /** A page break at the caret: what follows starts a new page. */
   pageBreak(now: number): void {
     this.deleteSelection(now)
     this.named('Sideskift')
@@ -1274,14 +868,12 @@ export class Editing {
       this.host.announce('Sideskift indsat')
   }
 
-  /** A tab character at the caret (over a selection: replacing it). */
   tab(now: number): void {
     this.deleteSelection(now)
     this.named('Tabulator')
     this.edit(() => this.doc.insertTab(this.head, now))
   }
 
-  /** Give the selection a language, or the paragraph at a caret (one undo step). */
   setLanguage(lang: LangChoice, now: number): void {
     const [a, b] = this.ordered()
     this.named('Sprog')
@@ -1289,13 +881,11 @@ export class Editing {
       this.host.announce(`Sprog: ${LANGUAGE_NAMES[lang]}`)
   }
 
-  /** The language at the caret or over the selection. */
   language(): LangValue {
     const [a, b] = this.ordered()
     return this.doc.languageAt(a, b)
   }
 
-  /** A page number (or, `count`, the number of pages) at the caret: a field, drawn per page. */
   pageField(count: boolean, now: number): void {
     this.deleteSelection(now)
     this.named(count ? 'Antal sider' : 'Sidetal')
@@ -1303,7 +893,6 @@ export class Editing {
       this.host.announce(count ? 'Antal sider indsat' : 'Sidetal indsat')
   }
 
-  /** A table of contents at the caret: one undo step. */
   insertToc(now: number): boolean {
     this.named('Indholdsfortegnelse')
     const ok = this.edit(() => this.doc.insertToc(this.head, now))
@@ -1311,12 +900,6 @@ export class Editing {
     return ok
   }
 
-  /** Whether the caret is in a table of contents. */
-  inToc(): boolean {
-    return this.doc.tocAt(this.head[0])
-  }
-
-  /** Make the table of contents again from the headings and the pages: one undo step. */
   updateToc(now: number): boolean {
     this.named('Opdater indholdsfortegnelse')
     const ok = this.keep(() => this.doc.updateToc(now), this.anchor, this.head)
@@ -1324,14 +907,12 @@ export class Editing {
     return ok
   }
 
-  /** What a caption would go on: the selected picture or box, else the table the caret is in (`ord` -1). */
   private captionSubject(): { flat: number; ord: number } | null {
     const pic = this.selectedPicture()
     if (pic) return { flat: pic.im.p, ord: pic.im.o }
     return this.doc.inTable(this.head[0]) ? { flat: this.head[0], ord: -1 } : null
   }
 
-  /** true when "Billedtekst…" can run here, else why not (for the command). */
   captionState(): true | string {
     if (this.readOnly) return 'Dokumentet er skrivebeskyttet'
     const sub = this.captionSubject()
@@ -1339,7 +920,6 @@ export class Editing {
     return this.doc.captionDefaults(sub.flat, sub.ord) ? true : 'Der er en billedtekst allerede'
   }
 
-  /** Open the caption dialog for the selected picture, box or table. */
   openCaption(): void {
     const sub = this.captionSubject()
     const d = sub && this.doc.captionDefaults(sub.flat, sub.ord)
@@ -1347,7 +927,6 @@ export class Editing {
     this.host.caption(d)
   }
 
-  /** The caption dialog's OK: "Figur N: text" below or above the picture, box or table. One undo step. */
   addCaption(label: string, above: boolean, text: string, now: number): boolean {
     const sub = this.captionSubject()
     if (!sub) return false
@@ -1357,12 +936,6 @@ export class Editing {
     return ok
   }
 
-  /** Open the reference picker. */
-  openReference(): void {
-    if (this.canEditHere()) this.host.reference()
-  }
-
-  /** The picker's OK: a reference to `key` at the caret (replacing a selection). One undo step. */
   insertReference(key: string, format: XrefFormat, withWord: boolean, now: number): boolean {
     this.deleteSelection(now)
     this.named('Henvisning')
@@ -1373,7 +946,6 @@ export class Editing {
     return ok
   }
 
-  /** Ctrl/Cmd+click on a reference: the caret goes to its target. True when there was a reference there. */
   followReference(at: Pos): boolean {
     const t = this.doc.referenceTarget(at[0], at[1])
     if (t === null) return false
@@ -1387,18 +959,15 @@ export class Editing {
     return true
   }
 
-  /** The references that point at nothing: where each is and what it says. */
   brokenReferences(): [number, number, string][] {
     return this.doc.brokenReferences()
   }
 
-  /** Put the caret at a broken reference. */
   goToReference(flat: number, offset: number): void {
     this.select([flat, offset])
     this.focus()
   }
 
-  /** The date or time in format `id` at the caret (replacing a selection): an automatic field, or its text. */
   dateTime(id: string, auto: boolean, now: number): void {
     this.deleteSelection(now)
     this.named(auto ? 'Dato og klokkeslæt' : 'Dato')
@@ -1406,23 +975,19 @@ export class Editing {
       this.host.announce(auto ? 'Dato indsat som felt, der opdateres' : 'Dato indsat')
   }
 
-  /** The page setup of the page style under the caret's page (or the first page). */
   pageSetup(): PageSetup | null {
     const w = this.doc.hfPage >= 0 ? { page: this.doc.hfPage } : this.doc.where(this.head[0])
     return this.doc.pageSetup(this.doc.pageStyle(w?.page ?? 0))
   }
 
-  /** Change a page style's setup: one undo step. */
   setPageSetup(setup: PageSetup, now: number): boolean {
     this.named('Sideopsætning')
     return this.edit(() => this.doc.setPageSetup(setup.style, setup, now))
   }
 
-  /** Bulleted or numbered list on the selected paragraphs. */
   toggleList(numbered: boolean, now: number): boolean {
     const [a, b] = this.ordered()
     this.named('Liste')
-    // The text is the same: the caret and the selection stay where they were.
     if (!this.keep(() => this.doc.toggleList(a[0], b[0], numbered, now), this.anchor, this.head))
       return false
     const kind = this.doc.listKind(this.head[0])
@@ -1432,13 +997,11 @@ export class Editing {
     return true
   }
 
-  /** A table of `rows` by `cols` at the caret (`%tabel{3x4}`). */
   insertTable(rows: number, cols: number, now: number): boolean {
     this.named('Tabel')
     return this.edit(() => this.doc.insertTable(this.head[0], rows, cols, now))
   }
 
-  /** A table edit at the caret (the Tabel menu). */
   tableEdit(op: TableOp, now: number): void {
     const f = this.head[0]
     const d = this.doc
@@ -1463,11 +1026,6 @@ export class Editing {
     })
   }
 
-  /**
-   * Insert a footnote (or endnote) at the caret and put the caret in its
-   * (empty) paragraph, where its text is typed. Returns the new note's first
-   * paragraph, or null if refused.
-   */
   insertNote(endnote: boolean, now: number): NotePara | null {
     this.deleteSelection(now)
     this.named(endnote ? 'Slutnote' : 'Fodnote')
@@ -1482,7 +1040,6 @@ export class Editing {
     return n
   }
 
-  /** The note cited at the caret (at or right after its citation), if any. */
   citedNote(): NotePara | undefined {
     const [flat, off] = this.head
     if (this.doc.noteOf(flat)) return undefined
@@ -1491,14 +1048,12 @@ export class Editing {
     return this.doc.noteParas.find((p) => p.note[0] === flat && p.note[1] === k && p.note[2] === 0)
   }
 
-  /** From a citation to the end of its note's text. */
   goToNote(n: NotePara): void {
     const [, last] = this.doc.region(n.flat)
     this.select([last, this.doc.length(last)])
     this.focus()
   }
 
-  /** From a note back to just after its citation in the text. */
   backToCitation(): void {
     const n = this.doc.noteOf(this.head[0])
     if (!n) return
@@ -1508,11 +1063,6 @@ export class Editing {
 
   // ------------------------------------------------------------- links
 
-  /**
-   * What the link dialog starts from: the selection (several paragraphs: the
-   * text is left as it is), or the link the caret is in (all of it), or
-   * nothing. `link` is set when the range is, or lies inside, an existing link.
-   */
   linkTarget(): {
     a: Pos
     b: Pos
@@ -1548,12 +1098,10 @@ export class Editing {
     return { a, b, text: '', href: '', link: false, several: false }
   }
 
-  /** The caret is in a paragraph that can be edited (not a locked part of the document). */
   canEditHere(): boolean {
     return !this.readOnly && this.doc.s.editable(this.head[0])
   }
 
-  /** Make or change a link (the dialog's OK): one undo step. */
   setLink(a: Pos, b: Pos, text: string, href: string, now: number): boolean {
     this.named('Link')
     const ok = this.edit(() => this.doc.setLink(a, b, text, href, now))
@@ -1563,7 +1111,6 @@ export class Editing {
     return true
   }
 
-  /** Take the link at the caret (or on the selection) away: "Fjern link". */
   removeLink(now: number): boolean {
     const [a, b] = this.ordered()
     this.named('Fjern link')
@@ -1572,15 +1119,6 @@ export class Editing {
     return ok
   }
 
-  /** The link the caret is in (or touches), if any. */
-  linkAtCaret(): LinkInfo | null {
-    return this.collapsed() ? this.doc.linkAt(this.head) : null
-  }
-
-  /**
-   * The link under a point, if there is one: the point must be on the link's
-   * text (a click beside the end of a line is not on it).
-   */
   linkUnder(e: { clientX: number; clientY: number }): LinkInfo | null {
     const p = this.posAt(e)
     if (!p) return null
@@ -1603,11 +1141,6 @@ export class Editing {
     return null
   }
 
-  /**
-   * Follow a link: http, https and mailto in a new tab, with `noopener`; a
-   * `#bookmark` by moving the caret to it. Anything else is not opened (a
-   * file can hold any address).
-   */
   openLink(link: LinkInfo): boolean {
     if (link.internal) {
       const at = this.doc.bookmark(link.href.slice(1))
@@ -1632,7 +1165,6 @@ export class Editing {
     return true
   }
 
-  /** Give the selected paragraphs a style. */
   setStyle(name: string, now: number): void {
     if (this.waitForFaces(() => this.setStyle(name, performance.now()))) return
     const [a, b] = this.ordered()
@@ -1641,14 +1173,11 @@ export class Editing {
     this.host.announce(this.doc.paraStyle(this.head[0])?.display || name)
   }
 
-  /** Heading level 1 to 6 (Ctrl+Alt+1 to 6): the document's own style of that level. */
   heading(level: number, now: number): void {
     const s = this.doc.styles().find((x) => x.level === level)
-    // A document without that level gets the standard style when it is first used.
     this.setStyle(s?.name ?? `Heading_20_${level}`, now)
   }
 
-  /** The formatting at the caret or over the selection (pending included). */
   state(): CharValues {
     const [a, b] = this.ordered()
     const s = this.doc.charValues(a, b)
@@ -1680,21 +1209,18 @@ export class Editing {
     }
   }
 
-  /** An edit that keeps the selection where it was (formatting). */
   private keep(f: () => Outcome, anchor: Pos, head: Pos): boolean {
-    const sel = this.picSel
+    const sel = this.pics.sel
     if (this.readOnly) return this.refuseReadOnly()
     const top = this.done[this.done.length - 1]
     const ids = (): Ids => [this.doc.idOf(anchor[0]), this.doc.idOf(head[0])]
     const before = ids()
     const out = f()
-    // A command's step: never part of the typing before it.
     this.solo = true
     if (!this.apply(out)) return false
-    // The step this edit made (not one it ran into, as typing runs together).
     const made = this.done[this.done.length - 1]
     if (made && made !== top && !this.undoing) made.sel = { anchor, head, before, after: ids() }
-    this.picSel = sel
+    this.pics.sel = sel
     this.anchor = anchor
     this.head = head
     this.surface.sync()
@@ -1708,16 +1234,12 @@ export class Editing {
     this.edit(() => this.doc.split(this.head, now))
   }
 
-  // At the start of a note's first paragraph (the end of its last) there
-  // is nothing to join: the note's text stops there.
   backspace(now: number): void {
     if (this.deleteSelection(now)) return
     const [p, o] = this.head
     this.named('Sletning')
     if (o > 0) this.edit(() => this.doc.delete([p, o - 1], [p, o], now))
     else if (this.doc.listKind(p) !== 'none') {
-      // At the start of a list item the bullet goes first (an item in a
-      // nested list: one level out), as in Word; the text stays where it is.
       if (this.doc.listLevel(p) > 0) this.named('Indrykning')
       else this.named('Liste')
       this.keep(
@@ -1740,14 +1262,11 @@ export class Editing {
     else if (p < this.doc.region(p)[1]) this.edit(() => this.doc.delete([p, o], [p + 1, 0], now))
   }
 
-  /** Put the selection of a text-neutral step back after its undo or redo. */
   private restore(sel: Sel, undo: boolean): void {
     const [a, h] = [sel.anchor, sel.head]
     const ids = undo ? sel.before : sel.after
     if (this.doc.idOf(a[0]) !== ids[0] || this.doc.idOf(h[0]) !== ids[1]) return
     const at = (p: Pos): Pos => [p[0], Math.min(p[1], this.doc.length(p[0]))]
-    // edit() has scrolled to the core's caret already: scroll again only if
-    // the selection puts the caret somewhere else.
     const head = at(h)
     this.select(at(a), head, false, cmp(head, this.head) !== 0)
   }
@@ -1758,8 +1277,6 @@ export class Editing {
       return
     }
     const was = this.done.pop()
-    // A step that was several edits made together (a `%` command and the text
-    // it removed) is taken back together.
     const steps = was?.steps ?? 1
     this.undoing = true
     let ok = true
@@ -1797,7 +1314,6 @@ export class Editing {
     this.host.announce(`Gentaget: ${was ? was.what.toLowerCase() : 'ændring'}`)
   }
 
-  /** The selected text, paragraphs separated by line breaks. */
   selectedText(): string {
     const [a, b] = this.ordered()
     const out: string[] = []
@@ -1817,7 +1333,6 @@ export class Editing {
     return line ? [line.s, line.e] : [0, this.doc.length(pos[0])]
   }
 
-  /** The first and last paragraphs shown (not hidden text) of the region the caret is in. */
   firstShown(): number {
     const [lo, hi] = this.doc.region(this.head[0])
     for (let q = lo; q <= hi; q++) if (!this.doc.paras[q]?.hidden) return q
@@ -1833,9 +1348,7 @@ export class Editing {
   private step(pos: Pos, dir: number, word: boolean): Pos {
     const [p, o] = pos
     const text = [...this.doc.text(p)]
-    // The caret stays in its region (the body, or its note).
     const [lo, hi] = this.doc.region(p)
-    // Hidden paragraphs have no lines to stand in: the caret goes past them.
     const shown = (q: number) => !this.doc.paras[q]?.hidden
     if (dir < 0) {
       if (o === 0) {
@@ -1863,72 +1376,78 @@ export class Editing {
     return [p, k]
   }
 
-  // Returns whatever the action returned (nothing): the early returns keep
-  // each case one line.
-  onKey(e: KeyboardEvent) {
-    if (e.isComposing || e.keyCode === 229) return
-    if (this.host.preKey?.(e)) return
-    const mod = e.metaKey || e.ctrlKey
-    const word = e.altKey || (e.ctrlKey && !e.metaKey)
-    const now = e.timeStamp
+  private selectAll(): void {
+    const last = this.lastShown()
+    this.select([this.firstShown(), 0], [last, this.doc.length(last)], false, false)
+  }
+
+  private onPictureKey(
+    e: KeyboardEvent,
+    pic: { im: PageImage; page: number },
+    mod: boolean,
+    now: number,
+  ): boolean {
+    if (this.readOnly) return false
+    if (isMenuKey(e)) {
+      e.preventDefault()
+      const geo = this.doc.geo
+      const r = this.host.docEl.getBoundingClientRect()
+      this.openPictureMenu(
+        r.left + pic.im.x * geo.px,
+        r.top + geo.pageTop(pic.page) + (pic.im.y + pic.im.h) * geo.px,
+      )
+      return true
+    }
+    if (mod || e.altKey) return false
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault()
+      this.pics.delete(pic, now)
+      return true
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      this.select(this.ordered()[1])
+      return true
+    }
+    if (e.key === 'Enter' && pic.im.bx?.l) {
+      e.preventDefault()
+      this.enterBox(pic.im)
+      return true
+    }
+    if (e.key === 'Enter') this.select(this.ordered()[1])
+    const n = pictureNudge(e)
+    if (n && this.pics.nudgeable(pic.im)) {
+      e.preventDefault()
+      this.pics.nudge(pic.im, n[0], n[1], now)
+      return true
+    }
+    return false
+  }
+
+  private onNavigationKey(e: KeyboardEvent, mod: boolean, word: boolean): boolean {
     const move = (to: Pos, keepGoal = false) => {
       e.preventDefault()
       this.select(e.shiftKey ? this.anchor : to, to, keepGoal)
     }
-    // Crop mode takes Enter, Escape and the arrow keys.
-    if (this.cropMode.active && this.cropMode.key(e)) return
-    // A selected picture: Delete and Backspace take it out, Escape leaves it,
-    // Enter goes on below it (the arrow keys move off it as over any selection).
-    const pic = this.selectedPicture()
-    if (pic && !mod && !e.altKey && !this.readOnly) {
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault()
-        return this.deletePicture(pic, now)
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        return this.select(this.ordered()[1])
-      }
-      if (e.key === 'Enter' && pic.im.bx?.l) {
-        e.preventDefault()
-        return this.enterBox(pic.im)
-      }
-      if (e.key === 'Enter') this.select(this.ordered()[1])
-      // Arrow keys nudge a floating picture (Shift: further); a picture in the
-      // line or a float by rule has no offset, and they move the caret off it.
-      const n = pictureNudge(e)
-      if (n && this.nudgeable(pic.im)) {
-        e.preventDefault()
-        return this.nudgePicture(pic.im, n[0], n[1], now)
-      }
-    }
-    if (pic && !this.readOnly && isMenuKey(e)) {
-      e.preventDefault()
-      const r = this.host.docEl.getBoundingClientRect()
-      return this.openPictureMenu(
-        r.left + pic.im.x * PX,
-        r.top + pageTop(pic.page) + (pic.im.y + pic.im.h) * PX,
-      )
-    }
-    if (e.key === 'Escape' && !mod && !e.altKey && !pic && this.leaveBox()) {
-      e.preventDefault()
-      return
-    }
-    if (e.key === 'Escape' && !mod && !e.altKey && this.inHeaderFooter()) {
-      e.preventDefault()
-      return this.leaveHeaderFooter()
-    }
     switch (e.key) {
       case 'ArrowLeft':
-        if (!e.shiftKey && !this.collapsed()) return move(this.ordered()[0])
-        return move(
-          e.metaKey ? [this.head[0], this.lineEnds(this.head)[0]] : this.step(this.head, -1, word),
+        move(
+          !e.shiftKey && !this.collapsed()
+            ? this.ordered()[0]
+            : e.metaKey
+              ? [this.head[0], this.lineEnds(this.head)[0]]
+              : this.step(this.head, -1, word),
         )
+        return true
       case 'ArrowRight':
-        if (!e.shiftKey && !this.collapsed()) return move(this.ordered()[1])
-        return move(
-          e.metaKey ? [this.head[0], this.lineEnds(this.head)[1]] : this.step(this.head, 1, word),
+        move(
+          !e.shiftKey && !this.collapsed()
+            ? this.ordered()[1]
+            : e.metaKey
+              ? [this.head[0], this.lineEnds(this.head)[1]]
+              : this.step(this.head, 1, word),
         )
+        return true
       case 'ArrowUp':
       case 'ArrowDown': {
         const c = this.doc.locate(this.head[0], this.head[1])
@@ -1938,147 +1457,138 @@ export class Editing {
         if (to.length === 2) move([to[0] as number, to[1] as number], true)
         else e.preventDefault()
         this.goalX = g
-        return
+        return true
       }
       case 'Home':
-        return move(mod ? [this.firstShown(), 0] : [this.head[0], this.lineEnds(this.head)[0]])
+        move(mod ? [this.firstShown(), 0] : [this.head[0], this.lineEnds(this.head)[0]])
+        return true
       case 'End': {
         if (mod) {
           const last = this.lastShown()
-          return move([last, this.doc.length(last)])
+          move([last, this.doc.length(last)])
+        } else {
+          move([this.head[0], this.lineEnds(this.head)[1]])
         }
-        return move([this.head[0], this.lineEnds(this.head)[1]])
+        return true
       }
-      case 'Enter':
-        if (this.readOnly) return void this.refuseReadOnly()
+      default:
+        return false
+    }
+  }
+
+  private onDeleteOrTabKey(e: KeyboardEvent, mod: boolean, now: number): boolean {
+    if (e.key === 'Enter') {
+      if (this.readOnly) {
+        this.refuseReadOnly()
+        return true
+      }
+      e.preventDefault()
+      if (matches(e, 'pageBreak')) this.pageBreak(now)
+      else this.enter(now)
+      return true
+    }
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      if (this.readOnly) {
+        this.refuseReadOnly()
+        return true
+      }
+      const back = e.key === 'Backspace'
+      const atEdge = back ? this.head[1] === 0 : this.head[1] === this.doc.length(this.head[0])
+      const across = !this.collapsed() && this.anchor[0] !== this.head[0]
+      if (across || (this.collapsed() && atEdge) || (this.useEC && !this.collapsed())) {
         e.preventDefault()
-        // Ctrl/Cmd+Enter: a page break, as in LibreOffice and Word.
-        if (mod && !e.altKey && !e.shiftKey) return this.pageBreak(now)
-        return this.enter(now)
-      // Deletions the surface can't make: across a paragraph boundary, or
-      // over a selection spanning paragraphs (each surface holds one
-      // paragraph). Safari fires no beforeinput for Backspace at the start
-      // of a textarea, so the textarea path needs this too.
-      case 'Backspace':
-      case 'Delete': {
-        if (this.readOnly) return void this.refuseReadOnly()
-        const back = e.key === 'Backspace'
-        const atEdge = back ? this.head[1] === 0 : this.head[1] === this.doc.length(this.head[0])
-        const across = !this.collapsed() && this.anchor[0] !== this.head[0]
-        if (across || (this.collapsed() && atEdge) || (this.useEC && !this.collapsed())) {
-          e.preventDefault()
-          if (back) this.backspace(now)
-          else this.forwardDelete(now)
-        }
-        return
+        if (back) this.backspace(now)
+        else this.forwardDelete(now)
       }
-      case 'Tab': {
-        // In a list item: a level in or out. In a table cell: the next
-        // (Shift+Tab: previous) cell. Elsewhere in the text: a tab character
-        // (F6 leaves the document by keyboard; Shift+Tab does too).
-        if (mod || e.altKey || this.readOnly) return
-        const at = this.head
-        if (this.doc.listKind(at[0]) === 'none') {
-          if (!this.doc.inTable(at[0])) {
-            if (e.shiftKey) return
-            e.preventDefault()
-            return this.tab(now)
-          }
-          // Tab in the last cell adds a row.
-          e.preventDefault()
-          const out = this.doc.tableTab(at[0], e.shiftKey, now)
-          this.named('Tabel')
-          if (out.structural) this.edit(() => out)
-          else if (out.ok) this.select(out.caret)
-          else this.host.refused(out.error ?? '')
-          return
-        }
+      return true
+    }
+    if (e.key === 'Tab') {
+      if (mod || e.altKey || this.readOnly) return true
+      const at = this.head
+      if (this.doc.listKind(at[0]) !== 'none') {
         e.preventDefault()
         this.named('Indrykning')
         this.keep(() => this.doc.indent(at[0], !e.shiftKey, now), this.anchor, this.head)
+        return true
+      }
+      if (!this.doc.inTable(at[0])) {
+        if (e.shiftKey) return true
+        e.preventDefault()
+        this.tab(now)
+        return true
+      }
+      e.preventDefault()
+      const out = this.doc.tableTab(at[0], e.shiftKey, now)
+      this.named('Tabel')
+      if (out.structural) this.edit(() => out)
+      else if (out.ok) this.select(out.caret)
+      else this.host.refused(out.error ?? '')
+      return true
+    }
+    return false
+  }
+
+  private onShortcutKey(e: KeyboardEvent, mod: boolean, now: number): void {
+    if (matches(e, 'selectAll')) {
+      e.preventDefault()
+      this.selectAll()
+      return
+    }
+    if (this.readOnly) return
+    const lvl = headingLevel(e)
+    if (lvl !== null) {
+      e.preventDefault()
+      this.heading(lvl, now)
+      return
+    }
+    if (mod && e.shiftKey && e.key.toLowerCase() === 'v') {
+      this.plainUntil = performance.now() + 1500
+      return
+    }
+    for (const [id, run] of SHORTCUT_HANDLERS) {
+      if (matches(e, id)) {
+        e.preventDefault()
+        run(this, now)
         return
       }
     }
-    if (this.readOnly) {
-      // Nothing below changes the document but "select all" (and Ctrl+S, which a read-only one ignores).
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
-        e.preventDefault()
-        const last = this.lastShown()
-        this.select([this.firstShown(), 0], [last, this.doc.length(last)], false, false)
-      }
-      return
-    }
-    // Ctrl+Alt+1 to 6: headings (by code: Alt changes the character on a Mac).
-    const digit = /^Digit([1-6])$/.exec(e.code)
-    if (mod && e.altKey && !e.shiftKey && digit) {
-      e.preventDefault()
-      return this.heading(Number(digit[1]), now)
-    }
-    const k = e.key.toLowerCase()
-    // Shift+Ctrl/Cmd+V: the paste that follows is plain text.
-    if (mod && e.shiftKey && k === 'v') this.plainUntil = performance.now() + 1500
-    if (mod && k === 'a') {
-      e.preventDefault()
-      const last = this.lastShown()
-      return this.select([this.firstShown(), 0], [last, this.doc.length(last)], false, false)
-    }
-    if (matches(e, 'link')) {
-      e.preventDefault()
-      return this.host.insertLink()
-    }
-    if (matches(e, 'bullets') || matches(e, 'numbers')) {
-      e.preventDefault()
-      return this.toggleList(matches(e, 'numbers'), now)
-    }
-    if (mod && k === 'z') {
-      e.preventDefault()
-      return e.shiftKey ? this.redo() : this.undo()
-    }
-    if (mod && k === 'y') {
-      e.preventDefault()
-      return this.redo()
-    }
-    if (mod && k === 's') {
-      e.preventDefault()
-      return this.host.save()
-    }
-    if (mod && (k === 'b' || k === 'i' || k === 'u') && !e.altKey) {
-      e.preventDefault()
-      return this.toggle(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline', now)
-    }
-    // Hævet skrift: Ctrl/Cmd+Skift+= ; sænket skrift: Ctrl/Cmd+= (as in Word).
-    if (mod && !e.altKey && (e.code === 'Equal' || k === '=' || k === '+')) {
-      if (e.shiftKey || k === '+') {
-        e.preventDefault()
-        return this.toggle('superscript', now)
-      }
-      e.preventDefault()
-      return this.toggle('subscript', now)
-    }
-    const aligns: Record<string, Align> = { l: 'start', e: 'center', r: 'end', j: 'justify' }
-    if (mod && !e.altKey && !e.shiftKey && aligns[k]) {
-      e.preventDefault()
-      return this.align(aligns[k] as Align, now)
-    }
-    // Typing over a selection that spans paragraphs: the surface only
-    // holds one, so delete it here first and let the key through.
     if (!mod && e.key.length === 1 && !this.collapsed() && this.anchor[0] !== this.head[0]) {
       this.deleteSelection(now)
       this.surface.sync()
     }
   }
 
+  onKey(e: KeyboardEvent): void {
+    if (e.isComposing || e.keyCode === 229) return
+    if (this.host.preKey?.(e)) return
+    if (this.pics.crop.active && this.pics.crop.key(e)) return
+    const mod = e.metaKey || e.ctrlKey
+    const word = e.altKey || (e.ctrlKey && !e.metaKey)
+    const now = e.timeStamp
+    const pic = this.selectedPicture()
+    if (pic && this.onPictureKey(e, pic, mod, now)) return
+    if (e.key === 'Escape' && !mod && !e.altKey && !pic) {
+      if (this.leaveBox()) {
+        e.preventDefault()
+        return
+      }
+      if (this.inHeaderFooter()) {
+        e.preventDefault()
+        this.leaveHeaderFooter()
+        return
+      }
+    }
+    if (this.onNavigationKey(e, mod, word)) return
+    if (this.onDeleteOrTabKey(e, mod, now)) return
+    this.onShortcutKey(e, mod, now)
+  }
+
   // ------------------------------------------------------------- mouse
 
-  /** The caret is in a header or footer (drawn on every page: `doc.hfPage` is its page). */
   inHeaderFooter(): boolean {
     return this.doc.hfPage >= 0 && this.head[0] >= this.doc.hfBase
   }
 
-  /**
-   * Leave the header or footer for the body: the first paragraph of the
-   * page the caret was on, or of the document. Escape does it.
-   */
   leaveHeaderFooter(): void {
     const page = this.doc.hfPage
     this.doc.setHfPage(-1)
@@ -2092,7 +1602,6 @@ export class Editing {
     this.host.announce('Tilbage i teksten')
   }
 
-  /** Put the caret in the header or footer under (x, y) on `page`, if there is one. */
   private enterHeaderFooter(page: number, x: number, y: number): Pos | null {
     const zone = this.doc.hfZone(page, y)
     if (!zone) return null
@@ -2106,20 +1615,13 @@ export class Editing {
   posAt(e: { clientX: number; clientY: number }): Pos | null {
     const r = this.host.docEl.getBoundingClientRect()
     const { page, x, y } = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
-    // In a header or footer the pointer picks places there, on that page.
     if (this.inHeaderFooter()) return page === this.doc.hfPage ? this.doc.hitHf(page, x, y) : null
-    // A point inside a text box is a place in its text.
     const inBox = this.doc.hitBox(page, x, y)
     if (inBox) return inBox
     const h = this.doc.s.hit(page, x, y)
     return h.length === 2 ? [h[0] as number, h[1] as number] : null
   }
 
-  /**
-   * The word (letters and digits), the run of spaces, or the run of one
-   * punctuation mark at `p` (1), or its whole paragraph (2 and more): what
-   * a double and a triple click select.
-   */
   private unitAt(p: Pos, clicks: number): [Pos, Pos] {
     const text = [...this.doc.text(p[0])]
     if (clicks >= 3)
@@ -2129,7 +1631,6 @@ export class Editing {
       ]
     const word = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c)
     const space = (c: string | undefined) => c !== undefined && /\s/u.test(c)
-    // On a word's end (or the paragraph's), the character before counts.
     let i = p[1]
     if (i >= text.length || (!word(text[i]) && word(text[i - 1]))) i = Math.max(0, i - 1)
     const c = text[i]
@@ -2149,9 +1650,6 @@ export class Editing {
     const el = this.host.docEl
     let dragging = false
     let downAt: { x: number; y: number; type: string } | null = null
-    // Clicks in a row at one place (the browser's `detail` is 0 for
-    // pointer events in Chromium): 2 selects a word, 3 the paragraph, and a
-    // drag from there extends by words or paragraphs.
     let clicks = 0
     let last = { t: -1e9, x: 0, y: 0 }
     let unit: [Pos, Pos] | null = null
@@ -2161,7 +1659,6 @@ export class Editing {
       last = { t: e.timeStamp, x: e.clientX, y: e.clientY }
       return clicks
     }
-    /** Select the word or paragraph at `p` (`n` clicks); true if `n` > 1. */
     const selectUnit = (p: Pos, n: number) => {
       if (n < 2) {
         unit = null
@@ -2173,24 +1670,17 @@ export class Editing {
     }
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return
-      // A picture is selected, not a place in the text.
-      let pic = this.pictureUnder(e)
-      // A text box that is not selected is typed in: a click is a place in its
-      // text. Once selected (its chip, Escape), it is dragged like a picture.
-      if (pic?.bx?.l && !this.isSelected(pic) && this.posAt(e)) pic = null
+      let pic = this.pics.under(e)
+      if (pic?.bx?.l && !this.pics.isSelected(pic) && this.posAt(e)) pic = null
       if (pic) {
         e.preventDefault()
         this.selectPicture(pic)
-        // Held and moved, it is dragged to another place.
         if (!this.readOnly && e.pointerType !== 'touch') {
-          const ghost = document.createElement('div')
-          ghost.className = 'pic-ghost'
-          this.picDrag = { im: pic, x: e.clientX, y: e.clientY, moved: false, ghost }
+          this.pics.startDrag(pic, e)
           el.setPointerCapture(e.pointerId)
         }
         return
       }
-      // Ctrl/Cmd+click follows a link or a reference; a plain click only places the caret.
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.pointerType !== 'touch') {
         const link = this.linkUnder(e)
         if (link) {
@@ -2205,11 +1695,9 @@ export class Editing {
         }
       }
       downAt = { x: e.clientX, y: e.clientY, type: e.pointerType }
-      if (e.pointerType === 'touch') return // a tap places the caret on pointerup
+      if (e.pointerType === 'touch') return
       e.preventDefault()
       const n = e.shiftKey ? 1 : count(e)
-      // A double click in the header or footer area edits it; a click there
-      // while editing it stays; a click elsewhere goes back to the body.
       const inHf = this.inHeaderFooter()
       if (inHf || n >= 2) {
         const r = this.host.docEl.getBoundingClientRect()
@@ -2232,15 +1720,12 @@ export class Editing {
       el.setPointerCapture(e.pointerId)
     })
     el.addEventListener('pointermove', (e) => {
-      if (this.picDrag) return this.dragPicture(e)
+      if (this.pics.drag) return this.pics.moveDrag(e)
       if (!dragging) return
-      // A drag doesn't leave the region it started in (the body, or a note).
       const at = this.posAt(e)
       const p = at && this.doc.clamp(this.anchor, at)
       if (!p) return
       if (unit) {
-        // By whole words or paragraphs: the first one stays selected, and
-        // the selection reaches the far side of the one under the pointer.
         const [a, b] = unit
         const [s, t] = this.unitAt(p, clicks)
         const back = cmp(p, a) < 0
@@ -2259,22 +1744,20 @@ export class Editing {
         this.draw(false)
       }
     })
-    el.addEventListener('pointercancel', () => this.endPictureDrag())
-    // A right click on a picture opens its placement menu.
+    el.addEventListener('pointercancel', () => this.pics.endDrag())
     el.addEventListener('contextmenu', (e) => {
-      const pic = this.pictureUnder(e)
+      const pic = this.pics.under(e)
       if (!pic || this.readOnly) return
       e.preventDefault()
       this.selectPicture(pic)
       this.openPictureMenu(e.clientX, e.clientY)
     })
     el.addEventListener('pointerup', (e) => {
-      if (this.picDrag) return this.dropPicture(e)
+      if (this.pics.drag) return this.pics.dropDrag(e)
       dragging = false
       if (downAt?.type === 'touch' && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10) {
         const p = this.posAt(e)
         if (p) {
-          // A double tap selects the word, a triple tap the paragraph.
           if (!selectUnit(p, count(e))) this.select(p, p, false, false)
           this.focus()
         }
@@ -2286,11 +1769,6 @@ export class Editing {
 
   // ------------------------------------------------------------- clipboard
 
-  /**
-   * Copy, cut and paste, for both surfaces alike (see `clipboard.ts`): plain
-   * text, HTML and skriv's own blocks go out; skriv's blocks, then HTML,
-   * then plain text come in. Shift+Ctrl/Cmd+V pastes plain text.
-   */
   private clipboard(): void {
     const inside = (e: Event) => this.host.docEl.contains(e.target as Node)
     const put = (e: ClipboardEvent) => {
@@ -2298,17 +1776,14 @@ export class Editing {
       const blocks = this.doc.copyBlocks(a, b)
       const dt = e.clipboardData
       if (!dt) return
-      // A picture's chip is `%fig{...}` in the plain text.
-      // A reference is `%ref{...}`.
-      const json = JSON.stringify(blocks)
-      const tokens = json.includes('"pic":') || json.includes('"xref":')
-      const text = tokens ? blocksToText(blocks) : this.selectedText()
+      const text = hasCopyTokens(blocks) ? blocksToText(blocks) : this.selectedText()
       dt.setData('text/plain', text)
       rememberCopy(blocks, text)
       if (blocks.length === 0) return
-      dt.setData('text/html', blocksToHtml(blocks))
+      const json = JSON.stringify(blocks)
+      dt.setData('text/html', blocksToHtml(blocks, json))
       try {
-        dt.setData('application/x-skriv', JSON.stringify(blocks))
+        dt.setData('application/x-skriv', json)
       } catch {
         // A browser that takes only standard types: the HTML carries them.
       }
@@ -2332,7 +1807,6 @@ export class Editing {
       if (this.readOnly) return
       const dt = e.clipboardData
       if (!dt) return
-      // An image on the clipboard (a screenshot, a copied picture) goes in as a picture.
       const files = [...dt.files].filter(isPictureFile)
       if (files.length) {
         this.host.pictures(files, null)
@@ -2347,14 +1821,11 @@ export class Editing {
           this.pasteBlocks(blocks, e.timeStamp, text)
           return
         }
-        // One plain paragraph in HTML: the text, as it is typed.
         if (blocks && !text) {
           this.pasteText(blocksToText(blocks), e.timeStamp)
           return
         }
       }
-      // `%fig{...}` brings the picture back if its bytes are known (this
-      // document, or the copy just made here); otherwise it stays text.
       if (text && !plain) {
         const figs = figBlocks(text, (label, box) =>
           box ? this.doc.boxForLabel(label) : this.doc.pictureForLabel(label),
@@ -2364,14 +1835,12 @@ export class Editing {
           return
         }
       }
-      // `%ref{Figur 3}` is a reference again when one target has that label.
       const ref = plain ? null : /^%ref\{([^{}\n]+)\}$/.exec(text)
       if (ref?.[1] && this.pasteReference(ref[1], e.timeStamp)) return
       if (text) this.pasteText(text, e.timeStamp)
     })
   }
 
-  /** A pasted `%ref{label}`: a reference to the one target with that label; false when there is not one. */
   private pasteReference(label: string, now: number): boolean {
     this.deleteSelection(now)
     this.named('Henvisning')
@@ -2383,7 +1852,6 @@ export class Editing {
     return true
   }
 
-  /** Plain text: what is typed, but a selection and the text are one undo step. */
   private pasteText(text: string, now: number): void {
     if (this.collapsed()) {
       this.typeText(text, now)
@@ -2396,11 +1864,6 @@ export class Editing {
     )
   }
 
-  /**
-   * Replace the selection with blocks, as one undo step. Bold, italic and
-   * headings may need a face that is still coming: wait for it. A paste the
-   * core refuses (across a table's cells) falls back to the text.
-   */
   pasteBlocks(blocks: Block[], now: number, text = ''): void {
     const formatted = blocks.some(
       (b) => b.heading || b.style || b.table || b.runs?.some((r) => r.b || r.i),
@@ -2412,387 +1875,4 @@ export class Editing {
     if (this.edit(() => this.doc.pasteBlocks(a, b, blocks, now))) return
     if (text) this.typeText(text, now)
   }
-}
-
-// ------------------------------------------------------------- surfaces
-
-interface Surface {
-  readonly name: string
-  /** The element that has the focus while editing. */
-  readonly el: HTMLElement
-  focus(): void
-  /** Load the caret's paragraph and the selection into the surface. */
-  sync(): void
-  /** Tell the surface where the caret is on screen (IME windows). */
-  place(caret: DOMRect): void
-  /** Mirror our selection into the DOM (for assistive technology). */
-  mirror(): void
-  /** Take text, or stop taking it (a read-only document). */
-  setEditable(on: boolean): void
-}
-
-function domPoint(ed: Editing, pos: Pos): [Node, number] | null {
-  const id = ed.doc.idOf(pos[0])
-  const el = id ? ed.view.paraEls.get(id) : undefined
-  if (!el) return null
-  let best: [Node, number] | null = [el, 0]
-  for (const span of el.querySelectorAll<HTMLElement>('.r')) {
-    const s = Number(span.dataset.s)
-    const t = span.firstChild
-    if (!t) continue
-    const text = t.textContent ?? ''
-    const n = [...text].length
-    if (pos[1] >= s && pos[1] <= s + n) best = [t, toUnits(text, pos[1] - s)]
-    if (pos[1] < s + n) break
-  }
-  return best
-}
-
-class EditContextSurface implements Surface {
-  readonly name = 'EditContext'
-  get el(): HTMLElement {
-    return this.ed.host.flowEl
-  }
-  ec: EditContext
-  para = -1
-  text = ''
-
-  constructor(readonly ed: Editing) {
-    const flowEl = ed.host.flowEl
-    this.ec = new EditContext()
-    // A read-only document takes no text: with no EditContext the element
-    // is only focusable, and keys reach `onKey` as they do anyway.
-    flowEl.editContext = ed.host.readOnly ? null : this.ec
-    if (ed.host.readOnly) flowEl.setAttribute('aria-readonly', 'true')
-    flowEl.tabIndex = 0
-    // The editing host is an editable, multi-line text area to assistive
-    // technology; the headings, lists and tables inside it keep their roles.
-    flowEl.setAttribute('role', 'textbox')
-    flowEl.setAttribute('aria-multiline', 'true')
-    flowEl.setAttribute('aria-label', 'Dokumenttekst')
-    flowEl.addEventListener('focus', () => this.mirror())
-    this.ec.addEventListener('textupdate', (e) => this.onText(e as TextUpdateEvent))
-    this.ec.addEventListener('textformatupdate', (e) => {
-      const fs = (e as TextFormatUpdateEvent).getTextFormats()
-      const f0 = fs[0]
-      ed.composing = f0 ? [this.para, toChars(this.text, f0.rangeStart)] : null
-      ed.draw(false)
-    })
-    this.ec.addEventListener('compositionstart', () => {
-      this.ime = true
-    })
-    this.ec.addEventListener('compositionend', () => {
-      this.ime = false
-      ed.composing = null
-      ed.draw(false)
-    })
-    this.ec.addEventListener('characterboundsupdate', (e) => {
-      const ev = e as CharacterBoundsUpdateEvent
-      const rects: DOMRect[] = []
-      const base = ed.host.docEl.getBoundingClientRect()
-      for (let u = ev.rangeStart; u < ev.rangeEnd; u++) {
-        const c = ed.doc.locate(this.para, toChars(this.text, u))
-        const c2 = ed.doc.locate(this.para, toChars(this.text, u + 1))
-        if (c.length < 5 || c2.length < 5) continue
-        const [pg, , x, y, h] = c as unknown as number[]
-        const x2 = (c2[1] === c[1] ? (c2[2] as number) : (x as number) + 4) * PX
-        rects.push(
-          new DOMRect(
-            base.left + (x as number) * PX,
-            base.top + pageTop(pg as number) + (y as number) * PX,
-            Math.max(1, x2 - (x as number) * PX),
-            (h as number) * PX,
-          ),
-        )
-      }
-      this.ec.updateCharacterBounds(ev.rangeStart, rects)
-    })
-  }
-
-  setEditable(on: boolean): void {
-    const flowEl = this.ed.host.flowEl
-    flowEl.editContext = on ? this.ec : null
-    if (on) flowEl.removeAttribute('aria-readonly')
-    else flowEl.setAttribute('aria-readonly', 'true')
-    if (on) {
-      this.para = -1
-      this.sync()
-    }
-  }
-
-  /** An IME is composing (its text is not what the person typed, as the `%` menu reads it). */
-  private ime = false
-
-  onText(e: TextUpdateEvent): void {
-    // The text of this event is typed, unless an IME is composing it.
-    this.ed.typing = !!e.text && !this.ime
-    try {
-      this.textUpdate(e)
-      if (this.ed.typing && e.text === ' ' && this.ed.autoformatList(e.timeStamp)) this.sync()
-    } finally {
-      this.ed.typing = false
-    }
-  }
-
-  private textUpdate(e: TextUpdateEvent): void {
-    const ed = this.ed
-    if (ed.readOnly) {
-      this.sync()
-      return
-    }
-    // The EditContext has already changed its own copy of the paragraph.
-    const a = toChars(this.text, e.updateRangeStart)
-    const b = toChars(this.text, e.updateRangeEnd)
-    const p = this.para
-    let out: Outcome | null = null
-    if (b > a) out = ed.doc.delete([p, a], [p, b], e.timeStamp)
-    if (e.text && (!out || out.ok)) out = ed.insertAt([p, a], e.text, e.timeStamp)
-    if (out && ed.apply(out)) {
-      const caret: Pos = [p, toChars(this.ec.text, e.selectionEnd)]
-      this.text = this.ec.text
-      // The core may have changed the text differently (a locked object
-      // snapped, a paste split): trust the core.
-      if (this.text !== ed.doc.text(p)) {
-        this.para = -1
-        ed.select(out.caret)
-        return
-      }
-      ed.anchor = caret
-      ed.head = caret
-      ed.draw()
-    } else {
-      // Refused: put the EditContext back as the document is.
-      this.para = -1
-      this.sync()
-    }
-  }
-
-  focus(): void {
-    this.ed.host.flowEl.focus({ preventScroll: true })
-  }
-
-  sync(): void {
-    const ed = this.ed
-    if (ed.composing) return
-    const p = ed.head[0]
-    const text = ed.doc.text(p)
-    if (p !== this.para) {
-      this.ec.updateText(0, this.ec.text.length, text)
-    } else if (text !== this.text) {
-      // Only the changed range, as typing into the EditContext would.
-      const old = this.text
-      let pre = 0
-      while (pre < old.length && pre < text.length && old[pre] === text[pre]) pre++
-      let suf = 0
-      while (
-        suf < old.length - pre &&
-        suf < text.length - pre &&
-        old[old.length - 1 - suf] === text[text.length - 1 - suf]
-      )
-        suf++
-      this.ec.updateText(pre, old.length - suf, text.slice(pre, text.length - suf))
-    }
-    this.para = p
-    this.text = text
-    const a = ed.anchor[0] === p ? ed.anchor[1] : ed.head[1]
-    this.ec.updateSelection(toUnits(text, a), toUnits(text, ed.head[1]))
-  }
-
-  place(caret: DOMRect): void {
-    const r = this.ed.host.docEl.getBoundingClientRect()
-    this.ec.updateControlBounds(r)
-    this.ec.updateSelectionBounds(caret)
-  }
-
-  mirror(): void {
-    // Setting the selection inside an editing host moves the focus there:
-    // an editor that has not been given the focus (an embedded one, mounted
-    // into a host's page) must not take it. `focus` mirrors it.
-    const flowEl = this.ed.host.flowEl
-    if (flowEl.getRootNode() instanceof Document && flowEl.ownerDocument.activeElement !== flowEl)
-      return
-    const a = domPoint(this.ed, this.ed.anchor)
-    const h = domPoint(this.ed, this.ed.head)
-    if (!a || !h) return
-    getSelection()?.setBaseAndExtent(a[0], a[1], h[0], h[1])
-  }
-}
-
-class TextareaSurface implements Surface {
-  readonly name = 'textarea'
-  get el(): HTMLElement {
-    return this.ta
-  }
-  ta = document.createElement('textarea')
-  para = -1
-  text = ''
-
-  constructor(readonly ed: Editing) {
-    const ta = this.ta
-    ta.className = 'input'
-    // A textarea is an editable multi-line text area by nature. It holds the
-    // paragraph the caret is in, so that is what is read by line; the whole
-    // document, for reading, is the flow beside it.
-    ta.setAttribute('aria-label', 'Dokumenttekst ved markøren')
-    ta.setAttribute('aria-multiline', 'true')
-    ed.host.flowEl.setAttribute('role', 'document')
-    ed.host.flowEl.setAttribute('aria-label', 'Dokumentets tekst')
-    ta.spellcheck = false
-    ta.readOnly = ed.host.readOnly
-    ed.host.docEl.append(ta)
-    ta.addEventListener('beforeinput', (e) => this.onBeforeInput(e))
-    ta.addEventListener('input', (e) => this.onInput(e as InputEvent))
-    ta.addEventListener('compositionstart', () => {
-      if (!ed.collapsed() && ed.anchor[0] !== ed.head[0]) ed.deleteSelection(performance.now())
-      ed.composing = [this.para, toChars(ta.value, ta.selectionStart)]
-    })
-    ta.addEventListener('compositionend', (e) => {
-      ed.composing = null
-      this.onInput(e as unknown as InputEvent)
-    })
-    ta.addEventListener('keydown', (e) => ed.onKey(e))
-  }
-
-  onBeforeInput(e: InputEvent): void {
-    const ed = this.ed
-    const t = e.inputType
-    const ta = this.ta
-    const atStart = ta.selectionStart === 0 && ta.selectionEnd === 0
-    const atEnd = ta.selectionStart === ta.value.length && ta.selectionEnd === ta.value.length
-    if (t === 'insertParagraph' || t === 'insertLineBreak') {
-      e.preventDefault()
-      ed.enter(e.timeStamp)
-    } else if (
-      !ed.collapsed() &&
-      ed.anchor[0] !== ed.head[0] &&
-      !e.isComposing &&
-      t !== 'insertCompositionText'
-    ) {
-      // A selection across paragraphs: the textarea only holds one.
-      e.preventDefault()
-      if (t.startsWith('delete')) ed.deleteSelection(e.timeStamp)
-      else if (e.data) ed.typeText(e.data, e.timeStamp)
-    } else if (t === 'deleteContentBackward' && atStart && ed.collapsed()) {
-      e.preventDefault()
-      ed.backspace(e.timeStamp)
-    } else if (t === 'deleteContentForward' && atEnd && ed.collapsed()) {
-      e.preventDefault()
-      ed.forwardDelete(e.timeStamp)
-    }
-  }
-
-  /** Read the textarea back: whatever changed is the edit. */
-  onInput(e: InputEvent): void {
-    this.ed.typing = e.inputType === 'insertText' && !e.isComposing
-    try {
-      this.input(e)
-      if (this.ed.typing && e.data === ' ' && this.ed.autoformatList(e.timeStamp)) this.sync()
-    } finally {
-      this.ed.typing = false
-    }
-  }
-
-  private input(e: InputEvent): void {
-    const ed = this.ed
-    const ta = this.ta
-    if (ed.readOnly) {
-      this.sync()
-      return
-    }
-    const old = this.text
-    const now = ta.value
-    if (now === old) {
-      this.selectFromTextarea()
-      return
-    }
-    let pre = 0
-    while (pre < old.length && pre < now.length && old[pre] === now[pre]) pre++
-    let suf = 0
-    while (
-      suf < old.length - pre &&
-      suf < now.length - pre &&
-      old[old.length - 1 - suf] === now[now.length - 1 - suf]
-    )
-      suf++
-    // Don't split a surrogate pair.
-    if (pre > 0 && /[\uD800-\uDBFF]/.test(old[pre - 1] ?? '')) pre--
-    const p = this.para
-    const a = toChars(old, pre)
-    const b = toChars(old, old.length - suf)
-    const ins = now.slice(pre, now.length - suf)
-    const ts = e.timeStamp ?? performance.now()
-    let out: Outcome | null = null
-    if (b > a) out = ed.doc.delete([p, a], [p, b], ts)
-    if (ins && (!out || out.ok)) out = ed.insertAt([p, a], ins, ts)
-    if (out && ed.apply(out)) {
-      if (ed.doc.text(p) !== now) {
-        // The core changed it differently (a paste split it): trust the core.
-        this.para = -1
-        ed.select(out.caret)
-        return
-      }
-      this.text = now
-      ed.anchor = [p, toChars(now, ta.selectionStart)]
-      ed.head = [p, toChars(now, ta.selectionEnd)]
-      ed.draw()
-    } else {
-      this.para = -1
-      this.sync()
-    }
-  }
-
-  setEditable(on: boolean): void {
-    this.ta.readOnly = !on
-    if (on) this.sync()
-  }
-
-  selectFromTextarea(): void {
-    const ed = this.ed
-    const p = this.para
-    ed.anchor = [p, toChars(this.text, this.ta.selectionStart)]
-    ed.head = [p, toChars(this.text, this.ta.selectionEnd)]
-    ed.draw()
-  }
-
-  focus(): void {
-    this.ta.focus({ preventScroll: true })
-    // After a dialog closed by a click, Chromium focuses the textarea with a
-    // stale selection and then drops the keys typed into it: put the editor's
-    // caret into it again.
-    this.sync()
-  }
-
-  sync(): void {
-    const ed = this.ed
-    if (ed.composing) return
-    const p = ed.head[0]
-    const text = ed.doc.text(p)
-    if (p !== this.para || text !== this.ta.value) {
-      this.ta.value = text
-      this.para = p
-    }
-    this.text = text
-    const a = ed.anchor[0] === p ? ed.anchor[1] : ed.head[1]
-    const [s, e] = [toUnits(text, a), toUnits(text, ed.head[1])]
-    this.ta.setSelectionRange(Math.min(s, e), Math.max(s, e), s <= e ? 'forward' : 'backward')
-  }
-
-  place(caret: DOMRect): void {
-    const r = this.ed.host.docEl.getBoundingClientRect()
-    this.ta.style.left = `${caret.left - r.left}px`
-    this.ta.style.top = `${caret.top - r.top}px`
-    this.ta.style.height = `${caret.height}px`
-  }
-
-  mirror(): void {}
-}
-
-/** Put a text box in at `at` (the caret when null): what the command palette and the Indsæt menu call. */
-export function insertTextBox(
-  ed: Editing,
-  at: Pos | null,
-  opts: TextBoxOptions = {},
-  now = performance.now(),
-): PageImage | null {
-  return ed.insertTextBox(at, opts, now)
 }

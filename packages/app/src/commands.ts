@@ -19,6 +19,7 @@
 import type { Doc, Outcome } from './core'
 import type { Editing } from './editing'
 import { type Field, score } from './fuzzy'
+import type { PrefScope } from './prefs'
 import { type ShortcutId, ariaLabel as shortcutAria, label as shortcutLabel } from './shortcuts'
 
 /** The palette's groups: the menus' names, and the rest of what skriv can do. */
@@ -48,6 +49,8 @@ export interface Ctx {
   /** A sync service with version history is connected. */
   readonly versions: boolean
   readonly app: Actions
+  /** Editor scope for per-instance preferences. */
+  readonly scope?: PrefScope
   /** Something to say to the person: the status row and the screen reader. */
   say(msg: string): void
 }
@@ -235,7 +238,7 @@ export class Registry {
 }
 
 /** The names a command is found by. */
-export function fields(c: Command, ctx?: Ctx): Field[] {
+function fields(c: Command, ctx?: Ctx): Field[] {
   const out: Field[] = [
     { text: c.da, weight: 1 },
     { text: c.en, weight: 1 },

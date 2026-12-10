@@ -3,14 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The "Link" dialog (Indsæt › Link…, Ctrl+K): the link's text and address,
-// prefilled from the selection or from the link the caret is in. It adds,
-// edits and removes ("Fjern link"). A modal <dialog>: the rest of the page is
-// inert while it is open, Tab stays inside it, Escape closes it, and focus
-// goes back to the document. What the address may be is the core's rule
-// (`check_href`: http, https, mailto and #bookmark; `javascript:` and other
-// schemes are refused); the dialog only says why in Danish.
+// prefilled from the selection or from the link the caret is in.
 
-import { type Announce, trapTab } from './a11y'
+import type { Announce } from './a11y'
+import { bindModal } from './dialog'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
 
@@ -39,7 +35,22 @@ export function linkDialog(
   const title = $('link-h')
   const hint = $('link-text-hint')
   let start: ReturnType<Editing['linkTarget']> | null = null
-  let opener: HTMLElement | null = null
+
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: FOCUSABLE,
+    cancelId: 'link-cancel',
+    onClose: () => {
+      start = null
+    },
+    restoreFocus: (opener) => {
+      const ed = getEditing()
+      if (ed) ed.focus()
+      else if (opener) opener.focus()
+      else fallback()
+    },
+  })
 
   const fail = (msg: string, field: HTMLElement) => {
     error.textContent = msg
@@ -53,7 +64,7 @@ export function linkDialog(
   form.addEventListener('submit', (e) => {
     e.preventDefault()
     const ed = getEditing()
-    if (!ed || !start) return dlg.close()
+    if (!ed || !start) return modal.close()
     const typed = href.value.trim()
     if (!typed) return fail(WHY.empty, href)
     const check = ed.doc.checkLink(typed)
@@ -61,53 +72,30 @@ export function linkDialog(
     const shown = start.several ? '' : text.value
     if (!shown.trim() && start.a[0] === start.b[0] && start.a[1] === start.b[1])
       return fail('Skriv den tekst, linket skal vise.', text)
-    // Nothing changed: nothing to undo.
     if (start.link && check.href === start.href && (start.several || shown === start.text))
-      return dlg.close()
-    dlg.close()
-    ed.setLink(start.a, start.b, shown, check.href, performance.now())
+      return modal.close()
+    const target = start
+    modal.close()
+    ed.setLink(target.a, target.b, shown, check.href, performance.now())
   })
 
-  $('link-cancel').addEventListener('click', () => dlg.close())
-  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
   remove.addEventListener('click', () => {
     const ed = getEditing()
     const t = start
-    dlg.close()
+    modal.close()
     if (!ed || !t) return
-    // The caret was in the link or the selection was part of one: take it off that range.
     ed.select(t.a, t.b)
     ed.removeLink(performance.now())
-  })
-
-  dlg.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return
-    const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-      (x) => !x.closest('[hidden]'),
-    )
-    trapTab(e, dlg, items)
-  })
-  dlg.addEventListener('close', () => {
-    const ed = getEditing()
-    if (ed) ed.focus()
-    else if (opener?.isConnected) opener.focus()
-    else fallback()
-    opener = null
-    start = null
-  })
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
   })
 
   return {
     open() {
       const ed = getEditing()
-      if (!ed || dlg.open) return
+      if (!ed || modal.isOpen) return
       if (!ed.canEditHere()) {
         announce('Her kan der ikke indsættes et link')
         return
       }
-      opener = scope.document.activeElement as HTMLElement | null
       start = ed.linkTarget()
       error.hidden = true
       error.textContent = ''
@@ -119,9 +107,8 @@ export function linkDialog(
       href.value = start.href
       remove.hidden = !start.link
       title.textContent = start.link ? 'Rediger link' : 'Indsæt link'
-      dlg.showModal()
-      // Text first where there is none to prefill from the selection; else the address.
-      ;(start.text && !start.several ? href : text.disabled ? href : text).focus()
+      const first = start.text && !start.several ? href : text.disabled ? href : text
+      modal.open(() => first)
       if (scope.document.activeElement === href) href.select()
     },
   }

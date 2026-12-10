@@ -6,7 +6,7 @@
 // (so what people have chosen survives), `skriv.embed.<name>` in an embed.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { pref, prefKey, setPref, usePrefs } from './prefs'
+import { pref, prefKey, prefsPrefix, setPref, usePrefs } from './prefs'
 
 describe('prefs', () => {
   let store: Record<string, string>
@@ -56,6 +56,17 @@ describe('prefs', () => {
     expect(pref('outline')).toBeNull()
     setPref('outline', '0')
     expect(store).toEqual({ 'skriv.outline': '1', 'skriv.embed.outline': '0' })
+  })
+
+  it('keeps two mounted editors with different Scope prefixes isolated', () => {
+    const scopeA = { prefPrefix: prefsPrefix(true, 'docA') }
+    const scopeB = { prefPrefix: prefsPrefix(true, 'docB') }
+    setPref('outline', '1', scopeA)
+    setPref('outline', '0', scopeB)
+    expect(pref('outline', scopeA)).toBe('1')
+    expect(pref('outline', scopeB)).toBe('0')
+    expect(prefKey('anchors', scopeA)).toBe('skriv.embed.docA.anchors')
+    expect(prefKey('anchors', scopeB)).toBe('skriv.embed.docB.anchors')
   })
 
   it('forgets quietly where storage is refused', () => {

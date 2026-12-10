@@ -4,11 +4,11 @@
 
 // Every command skriv has (see `commands.ts` for what one is) and the menus
 // that show some of them. The menus are everyday commands only; the palette
-// (Ctrl+/) has all of them. Adding a command here is adding an object to
-// `COMMANDS`; a menu shows it when its id is in `MENUS`.
+// (Ctrl+/) has all of them.
 
 import { search as searchChars } from './chars'
 import {
+  type Actions,
   type Choice,
   type Command,
   type CommandDef,
@@ -17,16 +17,17 @@ import {
   type GroupId,
   register,
 } from './commands'
-import type { Align, LangChoice } from './core'
-import { choiceOf, PLACEMENTS } from './picbar'
+import type { Align, LangChoice } from './core-types'
+import { choiceOf, type PictureAction, PLACEMENTS } from './picbar'
 import { pref } from './prefs'
 import { LANGUAGE_CHOICES, ticked } from './proofing/language'
+import type { ShortcutId } from './shortcuts'
 
 const now = () => performance.now()
 
-export const SIZES = [9, 10, 11, 12, 14, 16, 18, 24, 28, 36]
+const SIZES = [9, 10, 11, 12, 14, 16, 18, 24, 28, 36]
 /** Dark enough for 4.5:1 or better on white. */
-export const COLOURS: [string, string][] = [
+const COLOURS: [string, string][] = [
   ['Rød', '#c9211e'],
   ['Orange', '#a64b00'],
   ['Gul', '#7a5a00'],
@@ -37,7 +38,7 @@ export const COLOURS: [string, string][] = [
   ['Grå', '#5a6270'],
 ]
 /** Highlights light enough for black text at 4.5:1 or better. */
-export const BACKGROUNDS: [string, string][] = [
+const BACKGROUNDS: [string, string][] = [
   ['Gul', '#fff176'],
   ['Grøn', '#c5e8b7'],
   ['Blå', '#bfdcf5'],
@@ -45,7 +46,7 @@ export const BACKGROUNDS: [string, string][] = [
   ['Grå', '#dde1e6'],
 ]
 /** The families skriv can draw; other fonts in a file show as the nearest of these. */
-export const FONTS: [string, string][] = [
+const FONTS: [string, string][] = [
   ['Liberation Serif', 'Med fødder (serif)'],
   ['Liberation Sans', 'Uden fødder (sans)'],
 ]
@@ -55,31 +56,59 @@ const LINE_SPACINGS: [string, number][] = [
   ['1,5', 150],
   ['Dobbelt', 200],
 ]
-const ZOOMS = [50, 67, 75, 90, 100, 110, 125, 150, 175, 200]
+/** Zoom steps in percent, shared with the view's zoom controls. */
+export const ZOOMS = [50, 67, 75, 90, 100, 110, 125, 150, 175, 200] as const
 
-/** Why a command cannot run where it cannot. */
 const NOT_IN_TABLE = 'Markøren står ikke i en tabel'
 const NEEDS_PICTURE = 'Markér et billede først'
 const NO_HERE = 'Her kan der ikke indsættes noget'
+const HF_ONLY = 'Kun i sidehoved eller sidefod: i selve teksten kan sidetallet ikke vises rigtigt'
 
 const canEdit = (ctx: Ctx): true | string => (ctx.ed?.canEditHere() ? true : NO_HERE)
+const hasPicture = (ctx: Ctx): true | string => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE)
 const inNote = (ctx: Ctx) => !!ctx.ed && !!ctx.doc?.noteOf(ctx.ed.head[0])
 const inHf = (ctx: Ctx) => !!ctx.ed?.inHeaderFooter()
 const inTable = (ctx: Ctx) => !!ctx.ed && !!ctx.doc?.inTable(ctx.ed.head[0])
 
 const state = (ctx: Ctx) => ctx.ed?.state()
 
-/** A number the person typed: "14", "11,5". */
 const number = (text: string): number | null => {
   const t = text.trim().replace(',', '.')
   return /^\d{1,3}(\.\d)?$/.test(t) ? Number(t) : null
 }
 
-const align = (a: Align, da: string, short: string, en: string, key: string): CommandDef => ({
+const appCmd = (
+  id: string,
+  da: string,
+  en: string,
+  group: GroupId,
+  action: (app: Actions) => void,
+  extra: Partial<Omit<CommandDef, 'id' | 'da' | 'en' | 'group' | 'run'>> = {},
+): CommandDef => ({
+  id,
+  da,
+  en,
+  group,
+  ...extra,
+  run: (ctx) => {
+    action(ctx.app)
+    return null
+  },
+})
+
+const align = (
+  a: Align,
+  da: string,
+  short: string,
+  en: string,
+  key: string,
+  shortcut: ShortcutId,
+): CommandDef => ({
   id: `align-${a}`,
   da,
   en,
   short,
+  shortcut,
   synonyms: [short, key],
   group: 'format',
   edits: true,
@@ -124,7 +153,59 @@ const tableOp = (
   run: (ctx) => edit(ctx, (ed) => ed.tableEdit(op, now())),
 })
 
-/** "3x4", "3 × 4", "3 gange 4": rows and columns. */
+const picCmd = (
+  id: string,
+  da: string,
+  en: string,
+  action: PictureAction,
+  synonyms: string[],
+): CommandDef => ({
+  id,
+  da,
+  en,
+  synonyms,
+  group: 'insert',
+  edits: true,
+  enabled: hasPicture,
+  run: (ctx) => edit(ctx, (ed) => ed.pictureAction(action)),
+})
+
+const noteCmd = (
+  id: string,
+  da: string,
+  en: string,
+  endnote: boolean,
+  synonyms: string[],
+  percent?: string,
+): CommandDef => ({
+  id,
+  da,
+  en,
+  synonyms,
+  group: 'insert',
+  ...(percent ? { percent } : {}),
+  edits: true,
+  enabled: (ctx) => (inNote(ctx) || inHf(ctx) ? 'En note kan ikke stå her' : canEdit(ctx)),
+  run: (ctx) => edit(ctx, (ed) => ed.insertNote(endnote, now())),
+})
+
+const hfFieldCmd = (
+  id: string,
+  da: string,
+  en: string,
+  count: boolean,
+  synonyms: string[],
+): CommandDef => ({
+  id,
+  da,
+  en,
+  synonyms,
+  group: 'insert',
+  edits: true,
+  enabled: (ctx) => (inHf(ctx) ? true : HF_ONLY),
+  run: (ctx) => edit(ctx, (ed) => ed.pageField(count, now())),
+})
+
 function tableSize(text: string): [number, number] | null {
   const m = /^\s*(\d{1,3})\s*(?:x|×|\*|gange|by)?\s*(\d{1,3})?\s*$/i.exec(text)
   if (!m) return null
@@ -150,7 +231,6 @@ const heading = (level: number): CommandDef => ({
   run: (ctx) => edit(ctx, (ed) => ed.heading(level, now())),
 })
 
-/** The document's body style: "Brødtekst" (Text body, or what a Word file calls Normal). */
 function bodyStyle(ctx: Ctx): string | undefined {
   const all = ctx.doc?.styles() ?? []
   return (
@@ -159,13 +239,11 @@ function bodyStyle(ctx: Ctx): string | undefined {
   )?.name
 }
 
-/** Styles that are the document's own machinery, not something to put on a paragraph. */
 const INTERNAL_STYLE =
   /^(Header|Footer|Header_20_and_20_Footer|Heading|Footnote|Endnote|Index|Index_20_.*|Contents_20_.*|Table_20_Contents|Table_20_Heading|Frame_20_contents)$/
 const INTERNAL_DISPLAY =
   /^(sidehoved|sidefod|sidehoved og sidefod|indeks|fodnote|slutnote|overskrift|header|footer|footnote text|endnote text)$/i
 
-/** How a style is drawn in the style menu: by its level, or by what it is for. */
 function stylePreview(s: { name: string; level: number | null }, body: string): string {
   if (s.level) return `h${Math.min(s.level, 4)}`
   if (s.name === body) return 'body'
@@ -176,15 +254,9 @@ function stylePreview(s: { name: string; level: number | null }, body: string): 
   return 'plain'
 }
 
-/**
- * The paragraph styles the style menu and the palette offer: the body style and
- * Overskrift 1 to 3 first, always (a style the document lacks is made when it
- * is chosen), then the document's other styles that are for people to use.
- * The palette, where a style is looked for by name, takes `all` of them.
- */
 export function styleChoices(ctx: Ctx, all = false): Choice[] {
   const styles = ctx.doc?.styles() ?? []
-  const now = ctx.ed && ctx.doc?.paraStyle(ctx.ed.head[0])
+  const current = ctx.ed && ctx.doc?.paraStyle(ctx.ed.head[0])
   const hasBody = bodyStyle(ctx) !== undefined
   const body = bodyStyle(ctx) ?? 'Text_20_body'
   const used = new Set<string>()
@@ -194,7 +266,7 @@ export function styleChoices(ctx: Ctx, all = false): Choice[] {
     out.push({
       value: s.name,
       label: s.display,
-      on: s.name === now?.name,
+      on: s.name === current?.name,
       preview: stylePreview(s, body),
       ...(s.level ? { hint: `Niveau ${s.level}` } : {}),
       ...(more ? { more: true } : {}),
@@ -212,12 +284,9 @@ export function styleChoices(ctx: Ctx, all = false): Choice[] {
   }
   for (const s of styles) {
     if (used.has(s.name)) continue
-    // The paragraph's own style is shown even when it is one the menu leaves out.
-    // "Standard" is the root of the styles, not a second body text: left out
-    // where the document has a Brødtekst.
     if (
       !all &&
-      s.name !== now?.name &&
+      s.name !== current?.name &&
       (INTERNAL_STYLE.test(s.name) ||
         INTERNAL_DISPLAY.test(s.display) ||
         (s.name === 'Standard' && hasBody))
@@ -228,119 +297,53 @@ export function styleChoices(ctx: Ctx, all = false): Choice[] {
   return out
 }
 
-export const COMMANDS: CommandDef[] = [
+const COMMANDS: CommandDef[] = [
   // ----------------------------------------------------------------- Filer
-  // No shortcut: Ctrl/Cmd+N belongs to the browser (a new window), and a page cannot take it.
-  {
-    id: 'new',
-    da: 'Nyt dokument',
-    en: 'New document',
+  appCmd('new', 'Nyt dokument', 'New document', 'file', (a) => a.newDocument(), {
     synonyms: ['ny', 'nyt', 'tomt dokument', 'blankt', 'new', 'blank', 'create'],
-    group: 'file',
     needsDoc: false,
     hidden: (ctx) => ctx.embed,
-    run: (ctx) => {
-      ctx.app.newDocument()
-      return null
-    },
-  },
-  {
-    id: 'open',
-    da: 'Åbn…',
-    en: 'Open',
+  }),
+  appCmd('open', 'Åbn…', 'Open', 'file', (a) => a.open(), {
     synonyms: ['åbn fil', 'open file', 'load', 'dokument'],
-    group: 'file',
     needsDoc: false,
     hidden: (ctx) => ctx.embed,
-    run: (ctx) => {
-      ctx.app.open()
-      return null
-    },
-  },
-  {
-    id: 'save',
-    da: 'Gem',
-    en: 'Save',
-    group: 'file',
+  }),
+  appCmd('save', 'Gem', 'Save', 'file', (a) => a.save(), {
     shortcut: 'save',
     edits: true,
-    run: (ctx) => {
-      ctx.app.save()
-      return null
+  }),
+  appCmd(
+    'save-docx',
+    'Gem som Word-dokument (.docx)',
+    'Save as Word document',
+    'file',
+    (a) => a.saveAs('docx'),
+    {
+      label: (ctx) =>
+        ctx.embed ? 'Hent som Word-dokument (.docx)' : 'Gem som Word-dokument (.docx)',
+      synonyms: ['docx', 'word', 'download', 'hent', 'eksportér', 'export'],
     },
-  },
-  {
-    id: 'save-docx',
-    da: 'Gem som Word-dokument (.docx)',
-    en: 'Save as Word document',
-    label: (ctx) =>
-      ctx.embed ? 'Hent som Word-dokument (.docx)' : 'Gem som Word-dokument (.docx)',
-    synonyms: ['docx', 'word', 'download', 'hent', 'eksportér', 'export'],
-    group: 'file',
-    run: (ctx) => {
-      ctx.app.saveAs('docx')
-      return null
-    },
-  },
-  {
-    id: 'save-odt',
-    da: 'Gem som ODT',
-    en: 'Save as ODT',
+  ),
+  appCmd('save-odt', 'Gem som ODT', 'Save as ODT', 'file', (a) => a.saveAs('odt'), {
     label: (ctx) => (ctx.embed ? 'Hent som ODT (.odt)' : 'Gem som ODT'),
     synonyms: ['odt', 'opendocument', 'libreoffice', 'download', 'hent', 'eksportér', 'export'],
-    group: 'file',
-    run: (ctx) => {
-      ctx.app.saveAs('odt')
-      return null
-    },
-  },
-  {
-    id: 'versions',
-    da: 'Versionshistorik…',
-    en: 'Version history',
+  }),
+  appCmd('versions', 'Versionshistorik…', 'Version history', 'file', (a) => a.versions(), {
     synonyms: ['versioner', 'versions', 'history', 'historik'],
-    group: 'file',
     hidden: (ctx) => !ctx.versions,
-    run: (ctx) => {
-      ctx.app.versions()
-      return null
-    },
-  },
-  {
-    id: 'print',
-    da: 'Udskriv…',
-    en: 'Print',
+  }),
+  appCmd('print', 'Udskriv…', 'Print', 'file', (a) => a.print(false), {
     synonyms: ['printer', 'papir'],
-    group: 'file',
     shortcut: 'print',
-    run: (ctx) => {
-      ctx.app.print(false)
-      return null
-    },
-  },
-  {
-    id: 'pdf',
-    da: 'Gem som PDF…',
-    en: 'Save as PDF',
+  }),
+  appCmd('pdf', 'Gem som PDF…', 'Save as PDF', 'file', (a) => a.print(true), {
     synonyms: ['pdf', 'eksportér', 'export'],
-    group: 'file',
-    run: (ctx) => {
-      ctx.app.print(true)
-      return null
-    },
-  },
-  {
-    id: 'keys',
-    da: 'Tastaturgenveje',
-    en: 'Keyboard shortcuts',
+  }),
+  appCmd('keys', 'Tastaturgenveje', 'Keyboard shortcuts', 'file', (a) => a.keys(), {
     synonyms: ['genveje', 'shortcuts', 'hotkeys', 'taster', 'hjælp', 'help'],
-    group: 'file',
     needsDoc: false,
-    run: (ctx) => {
-      ctx.app.keys()
-      return null
-    },
-  },
+  }),
 
   // ----------------------------------------------------------------- Redigér
   {
@@ -379,66 +382,26 @@ export const COMMANDS: CommandDef[] = [
       return null
     },
   },
-  {
-    id: 'find',
-    da: 'Søg…',
-    en: 'Find',
+  appCmd('find', 'Søg…', 'Find', 'edit', (a) => a.find(false), {
     synonyms: ['søg i dokumentet', 'search'],
-    group: 'edit',
     shortcut: 'find',
-    run: (ctx) => {
-      ctx.app.find(false)
-      return null
-    },
-  },
-  {
-    id: 'replace',
-    da: 'Søg og erstat…',
-    en: 'Find and replace',
+  }),
+  appCmd('replace', 'Søg og erstat…', 'Find and replace', 'edit', (a) => a.find(true), {
     synonyms: ['erstat', 'replace'],
-    group: 'edit',
     shortcut: 'replace',
     edits: true,
-    run: (ctx) => {
-      ctx.app.find(true)
-      return null
-    },
-  },
+  }),
 
   // ----------------------------------------------------------------- Vis
-  {
-    id: 'zoom-in',
-    da: 'Zoom ind',
-    en: 'Zoom in',
+  appCmd('zoom-in', 'Zoom ind', 'Zoom in', 'view', (a) => a.zoom('in'), {
     synonyms: ['forstør', 'larger'],
-    group: 'view',
-    run: (ctx) => {
-      ctx.app.zoom('in')
-      return null
-    },
-  },
-  {
-    id: 'zoom-out',
-    da: 'Zoom ud',
-    en: 'Zoom out',
+  }),
+  appCmd('zoom-out', 'Zoom ud', 'Zoom out', 'view', (a) => a.zoom('out'), {
     synonyms: ['formindsk', 'smaller'],
-    group: 'view',
-    run: (ctx) => {
-      ctx.app.zoom('out')
-      return null
-    },
-  },
-  {
-    id: 'zoom-fit',
-    da: 'Tilpas til bredden',
-    en: 'Fit to width',
+  }),
+  appCmd('zoom-fit', 'Tilpas til bredden', 'Fit to width', 'view', (a) => a.zoom('fit'), {
     synonyms: ['zoom', 'tilpas'],
-    group: 'view',
-    run: (ctx) => {
-      ctx.app.zoom('fit')
-      return null
-    },
-  },
+  }),
   {
     id: 'zoom',
     da: 'Zoom…',
@@ -466,45 +429,41 @@ export const COMMANDS: CommandDef[] = [
       return null
     },
   },
-  {
-    id: 'toggle-outline',
-    da: 'Vis eller skjul indhold',
-    en: 'Show or hide the outline',
-    synonyms: ['indhold', 'oversigt', 'overskrifter', 'outline', 'navigation'],
-    group: 'view',
-    check: { kind: 'check', on: (ctx) => ctx.app.outlineShown },
-    run: (ctx) => {
-      ctx.app.toggleOutline()
-      return null
+  appCmd(
+    'toggle-outline',
+    'Vis eller skjul indhold',
+    'Show or hide the outline',
+    'view',
+    (a) => a.toggleOutline(),
+    {
+      synonyms: ['indhold', 'oversigt', 'overskrifter', 'outline', 'navigation'],
+      check: { kind: 'check', on: (ctx) => ctx.app.outlineShown },
     },
-  },
-  {
-    id: 'toggle-anchors',
-    da: 'Vis eller skjul ankre',
-    en: 'Show or hide anchors',
-    synonyms: ['ankre', 'anchors', 'billedankre'],
-    group: 'view',
-    // Without anything anchored there is nothing to show: the button is hidden too.
-    enabled: (ctx) => (ctx.app.hasAnchors ? true : 'Dokumentet har ingen ankre'),
-    check: { kind: 'check', on: (ctx) => ctx.app.anchorsShown },
-    run: (ctx) => {
-      ctx.app.toggleAnchors()
-      return null
+  ),
+  appCmd(
+    'toggle-anchors',
+    'Vis eller skjul ankre',
+    'Show or hide anchors',
+    'view',
+    (a) => a.toggleAnchors(),
+    {
+      synonyms: ['ankre', 'anchors', 'billedankre'],
+      enabled: (ctx) => (ctx.app.hasAnchors ? true : 'Dokumentet har ingen ankre'),
+      check: { kind: 'check', on: (ctx) => ctx.app.anchorsShown },
     },
-  },
-  {
-    id: 'toggle-proofing',
-    da: 'Stavekontrol til eller fra',
-    en: 'Spell check on or off',
-    synonyms: ['stavekontrol', 'rettelser', 'proofing', 'spelling', 'grammatik', 'grammar'],
-    group: 'view',
-    edits: true,
-    check: { kind: 'check', on: (ctx) => ctx.app.proofingOn },
-    run: (ctx) => {
-      ctx.app.toggleProofing()
-      return null
+  ),
+  appCmd(
+    'toggle-proofing',
+    'Stavekontrol til eller fra',
+    'Spell check on or off',
+    'view',
+    (a) => a.toggleProofing(),
+    {
+      synonyms: ['stavekontrol', 'rettelser', 'proofing', 'spelling', 'grammatik', 'grammar'],
+      edits: true,
+      check: { kind: 'check', on: (ctx) => ctx.app.proofingOn },
     },
-  },
+  ),
 
   // ----------------------------------------------------------------- Formatér
   toggle('bold', 'Fed', 'Bold', ['fed skrift', 'strong'], 'bold'),
@@ -638,10 +597,10 @@ export const COMMANDS: CommandDef[] = [
         ? null
         : edit(ctx, (ed) => ed.setValue('background', arg === 'none' ? null : arg, now())),
   },
-  align('start', 'Justering: venstre', 'Venstre', 'Align left', 'left'),
-  align('center', 'Justering: centreret', 'Centreret', 'Align centre', 'center'),
-  align('end', 'Justering: højre', 'Højre', 'Align right', 'right'),
-  align('justify', 'Justering: lige margener', 'Lige margener', 'Justify', 'justify'),
+  align('start', 'Justering: venstre', 'Venstre', 'Align left', 'left', 'alignLeft'),
+  align('center', 'Justering: centreret', 'Centreret', 'Align centre', 'center', 'alignCenter'),
+  align('end', 'Justering: højre', 'Højre', 'Align right', 'right', 'alignRight'),
+  align('justify', 'Justering: lige margener', 'Lige margener', 'Justify', 'justify', 'justify'),
   {
     id: 'style',
     da: 'Typografi',
@@ -777,22 +736,11 @@ export const COMMANDS: CommandDef[] = [
     edits: true,
     run: (ctx) => edit(ctx, (ed) => ed.spaceAround(false, now())),
   },
-  {
-    id: 'paragraph',
-    da: 'Afsnit…',
-    en: 'Paragraph',
+  appCmd('paragraph', 'Afsnit…', 'Paragraph', 'format', (a) => a.paragraph(), {
     synonyms: ['afsnitsformat', 'indrykning', 'tabulator', 'tabs', 'indent', 'spacing'],
-    group: 'format',
     edits: true,
-    run: (ctx) => {
-      ctx.app.paragraph()
-      return null
-    },
-  },
-  {
-    id: 'page-setup',
-    da: 'Sideopsætning…',
-    en: 'Page setup',
+  }),
+  appCmd('page-setup', 'Sideopsætning…', 'Page setup', 'format', (a) => a.pageSetup(), {
     synonyms: [
       'side',
       'margener',
@@ -805,13 +753,8 @@ export const COMMANDS: CommandDef[] = [
       'footer',
       'page',
     ],
-    group: 'format',
     edits: true,
-    run: (ctx) => {
-      ctx.app.pageSetup()
-      return null
-    },
-  },
+  }),
   {
     id: 'language',
     da: 'Sprog',
@@ -834,17 +777,16 @@ export const COMMANDS: CommandDef[] = [
     run: (ctx, arg) =>
       arg === undefined ? null : edit(ctx, (ed) => ed.setLanguage(arg as LangChoice, now())),
   },
-  {
-    id: 'dictionary',
-    da: 'Personlig ordbog…',
-    en: 'Personal dictionary',
-    synonyms: ['ordbog', 'dictionary', 'stavekontrol', 'egne ord', 'my words'],
-    group: 'format',
-    run: (ctx) => {
-      ctx.app.dictionary()
-      return null
+  appCmd(
+    'dictionary',
+    'Personlig ordbog…',
+    'Personal dictionary',
+    'format',
+    (a) => a.dictionary(),
+    {
+      synonyms: ['ordbog', 'dictionary', 'stavekontrol', 'egne ord', 'my words'],
     },
-  },
+  ),
 
   // ----------------------------------------------------------------- Tabel
   {
@@ -900,7 +842,6 @@ export const COMMANDS: CommandDef[] = [
         ed.insertTextBox(null, {}, now())
         return ed.lastOutcome
       }
-      // `%tekstboks{label}`: the clipboard's token brings a box of this document back.
       if (!ed.insertBoxToken(arg, now()))
         ctx.say(`Der er ingen tekstboks med navnet «${arg}» i dokumentet`)
       return ed.lastOutcome
@@ -924,7 +865,6 @@ export const COMMANDS: CommandDef[] = [
         ctx.app.pickPicture()
         return null
       }
-      // `%fig{label}`: the clipboard's token and parser bring a picture of this document back.
       const ed = ctx.ed
       if (!ed) return null
       ed.lastOutcome = null
@@ -961,27 +901,8 @@ export const COMMANDS: CommandDef[] = [
       return ed.lastOutcome
     },
   },
-  {
-    id: 'footnote',
-    da: 'Fodnote',
-    en: 'Footnote',
-    synonyms: ['note', 'fodnoter', 'footnotes'],
-    group: 'insert',
-    percent: 'fodnote',
-    edits: true,
-    enabled: (ctx) => (inNote(ctx) || inHf(ctx) ? 'En note kan ikke stå her' : canEdit(ctx)),
-    run: (ctx) => edit(ctx, (ed) => ed.insertNote(false, now())),
-  },
-  {
-    id: 'endnote',
-    da: 'Slutnote',
-    en: 'Endnote',
-    synonyms: ['noter', 'endnotes', 'note'],
-    group: 'insert',
-    edits: true,
-    enabled: (ctx) => (inNote(ctx) || inHf(ctx) ? 'En note kan ikke stå her' : canEdit(ctx)),
-    run: (ctx) => edit(ctx, (ed) => ed.insertNote(true, now())),
-  },
+  noteCmd('footnote', 'Fodnote', 'Footnote', false, ['note', 'fodnoter', 'footnotes'], 'fodnote'),
+  noteCmd('endnote', 'Slutnote', 'Endnote', true, ['noter', 'endnotes', 'note']),
   {
     id: 'go-note',
     da: 'Gå til noten',
@@ -1015,32 +936,12 @@ export const COMMANDS: CommandDef[] = [
         : true,
     run: (ctx) => edit(ctx, (ed) => ed.pageBreak(now())),
   },
-  {
-    id: 'page-number',
-    da: 'Sidetal',
-    en: 'Page number',
-    synonyms: ['sidenummer', 'page numbers'],
-    group: 'insert',
-    edits: true,
-    enabled: (ctx) =>
-      inHf(ctx)
-        ? true
-        : 'Kun i sidehoved eller sidefod: i selve teksten kan sidetallet ikke vises rigtigt',
-    run: (ctx) => edit(ctx, (ed) => ed.pageField(false, now())),
-  },
-  {
-    id: 'page-count',
-    da: 'Antal sider',
-    en: 'Page count',
-    synonyms: ['sider i alt', 'number of pages', 'total pages'],
-    group: 'insert',
-    edits: true,
-    enabled: (ctx) =>
-      inHf(ctx)
-        ? true
-        : 'Kun i sidehoved eller sidefod: i selve teksten kan sidetallet ikke vises rigtigt',
-    run: (ctx) => edit(ctx, (ed) => ed.pageField(true, now())),
-  },
+  hfFieldCmd('page-number', 'Sidetal', 'Page number', false, ['sidenummer', 'page numbers']),
+  hfFieldCmd('page-count', 'Antal sider', 'Page count', true, [
+    'sider i alt',
+    'number of pages',
+    'total pages',
+  ]),
   {
     id: 'toc',
     da: 'Indholdsfortegnelse',
@@ -1063,19 +964,11 @@ export const COMMANDS: CommandDef[] = [
     enabled: (ctx) => (ctx.doc?.hasToc() ? true : 'Dokumentet har ingen indholdsfortegnelse'),
     run: (ctx) => edit(ctx, (ed) => ed.updateToc(now())),
   },
-  {
-    id: 'date-time',
-    da: 'Dato og klokkeslæt…',
-    en: 'Date and time',
+  appCmd('date-time', 'Dato og klokkeslæt…', 'Date and time', 'insert', (a) => a.date(), {
     synonyms: ['dato', 'tid', 'date', 'time', 'klokken', 'felt'],
-    group: 'insert',
     edits: true,
     enabled: canEdit,
-    run: (ctx) => {
-      ctx.app.date()
-      return null
-    },
-  },
+  }),
   dateCommand('date', 'Indsæt dato', 'Insert date', 'dato', 'date', ['i dag', 'today']),
   dateCommand('time', 'Indsæt klokkeslæt', 'Insert time', 'tid', 'time', ['klokken', 'now', 'nu']),
   {
@@ -1108,10 +1001,7 @@ export const COMMANDS: CommandDef[] = [
       return edit(ctx, (e) => e.typeText(text, now()))
     },
   },
-  {
-    id: 'alt-text',
-    da: 'Alternativ tekst…',
-    en: 'Alternative text',
+  appCmd('alt-text', 'Alternativ tekst…', 'Alternative text', 'insert', (a) => a.altEditor(false), {
     synonyms: [
       'alt-tekst',
       'alt text',
@@ -1120,27 +1010,14 @@ export const COMMANDS: CommandDef[] = [
       'accessibility',
       'beskrivelse',
     ],
-    group: 'insert',
     edits: true,
-    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
-    run: (ctx) => {
-      ctx.app.altEditor(false)
-      return null
-    },
-  },
-  {
-    id: 'pic-size',
-    da: 'Billedstørrelse…',
-    en: 'Picture size',
+    enabled: hasPicture,
+  }),
+  appCmd('pic-size', 'Billedstørrelse…', 'Picture size', 'insert', (a) => a.altEditor(true), {
     synonyms: ['størrelse', 'bredde', 'højde', 'width', 'height', 'resize', 'size'],
-    group: 'insert',
     edits: true,
-    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
-    run: (ctx) => {
-      ctx.app.altEditor(true)
-      return null
-    },
-  },
+    enabled: hasPicture,
+  }),
   {
     id: 'crop',
     da: 'Beskær',
@@ -1169,36 +1046,27 @@ export const COMMANDS: CommandDef[] = [
     },
     run: (ctx) => edit(ctx, (ed) => ed.pictureAction('reset-crop')),
   },
-  {
-    id: 'rotate-left',
-    da: 'Rotér 90° til venstre',
-    en: 'Rotate 90° left',
-    synonyms: ['drej', 'vend', 'rotate', 'counterclockwise', 'mod uret'],
-    group: 'insert',
-    edits: true,
-    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
-    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('rotate-left')),
-  },
-  {
-    id: 'rotate-right',
-    da: 'Rotér 90° til højre',
-    en: 'Rotate 90° right',
-    synonyms: ['drej', 'vend', 'rotate', 'clockwise', 'med uret'],
-    group: 'insert',
-    edits: true,
-    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
-    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('rotate-right')),
-  },
-  {
-    id: 'rotation',
-    da: 'Rotation…',
-    en: 'Rotation',
-    synonyms: ['vinkel', 'grader', 'angle', 'degrees', 'rotér billede'],
-    group: 'insert',
-    edits: true,
-    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
-    run: (ctx) => edit(ctx, (ed) => ed.pictureAction('rotation')),
-  },
+  picCmd('rotate-left', 'Rotér 90° til venstre', 'Rotate 90° left', 'rotate-left', [
+    'drej',
+    'vend',
+    'rotate',
+    'counterclockwise',
+    'mod uret',
+  ]),
+  picCmd('rotate-right', 'Rotér 90° til højre', 'Rotate 90° right', 'rotate-right', [
+    'drej',
+    'vend',
+    'rotate',
+    'clockwise',
+    'med uret',
+  ]),
+  picCmd('rotation', 'Rotation…', 'Rotation', 'rotation', [
+    'vinkel',
+    'grader',
+    'angle',
+    'degrees',
+    'rotér billede',
+  ]),
   {
     id: 'picture-placement',
     da: 'Billedplacering',
@@ -1215,7 +1083,7 @@ export const COMMANDS: CommandDef[] = [
     ],
     group: 'insert',
     edits: true,
-    enabled: (ctx) => (ctx.ed?.selectedPicture() ? true : NEEDS_PICTURE),
+    enabled: hasPicture,
     param: {
       kind: 'choice',
       prompt: 'Vælg placering',
@@ -1250,20 +1118,12 @@ export const COMMANDS: CommandDef[] = [
     enabled: (ctx) => ctx.ed?.captionState() ?? NEEDS_PICTURE,
     run: (ctx) => edit(ctx, (ed) => ed.openCaption()),
   },
-  {
-    id: 'ref',
-    da: 'Henvisning…',
-    en: 'Cross-reference',
+  appCmd('ref', 'Henvisning…', 'Cross-reference', 'insert', (a) => a.reference(), {
     synonyms: ['krydshenvisning', 'reference', 'ref', 'figurhenvisning', 'se figur', 'side'],
-    group: 'insert',
     percent: 'ref',
     edits: true,
     enabled: canEdit,
-    run: (ctx) => {
-      ctx.app.reference()
-      return null
-    },
-  },
+  }),
   {
     id: 'broken-refs',
     da: 'Find brudte henvisninger',
@@ -1293,7 +1153,6 @@ export const COMMANDS: CommandDef[] = [
   },
 ]
 
-/** "Indsæt dato" / "Indsæt klokkeslæt": the first format (or the last one chosen in the dialog), or one named. */
 function dateCommand(
   id: string,
   da: string,
@@ -1314,10 +1173,7 @@ function dateCommand(
     param: {
       kind: 'choice',
       prompt: kind === 'date' ? 'Vælg datoformat' : 'Vælg tidsformat',
-      optional:
-        kind === 'date'
-          ? 'Som feltet, der opdateres (standard)'
-          : 'Som feltet, der opdateres (standard)',
+      optional: 'Som feltet, der opdateres (standard)',
       choices: (ctx) =>
         (ctx.doc?.dateFormats() ?? [])
           .filter((f) => f.kind === kind)
@@ -1327,12 +1183,7 @@ function dateCommand(
       const ed = ctx.ed
       if (!ed) return null
       const formats = ctx.doc?.dateFormats().filter((f) => f.kind === kind) ?? []
-      let saved: string | null = null
-      try {
-        saved = pref('dateFormat')
-      } catch {
-        // No storage: the first format.
-      }
+      const saved = pref('dateFormat', ctx.scope)
       const f =
         formats.find((x) => x.id === arg) ?? formats.find((x) => x.id === saved) ?? formats[0]
       if (!f) return null
@@ -1345,7 +1196,6 @@ for (const c of COMMANDS) register(c)
 
 // ----------------------------------------------------------------- the menus
 
-/** One entry of a menu. */
 export type MenuEntry =
   | string
   | { command: string; label: string }
@@ -1354,16 +1204,10 @@ export type MenuEntry =
 export type MenuId = 'file' | 'format' | 'table' | 'insert'
 
 export interface MenuSpec {
-  /** The palette's group "Flere kommandoer…" opens. */
   group: GroupId
-  /** The label of the menu (and of its group in the palette). */
   entries: MenuEntry[]
 }
 
-/**
- * What the menus show, by command id: everyday commands only. The rest is in
- * the palette, in the menu's group ("Flere kommandoer…" opens it there).
- */
 export const MENUS: Record<MenuId, MenuSpec> = {
   file: {
     group: 'file',
@@ -1375,7 +1219,6 @@ export const MENUS: Record<MenuId, MenuSpec> = {
       {
         heading: 'Skrift',
         id: 'fmt-style',
-        // The last four ask for their value in the palette's list (the `›`).
         items: ['bold', 'italic', 'underline', 'strike', 'font', 'size', 'color', 'background'],
       },
       {

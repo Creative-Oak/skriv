@@ -2,37 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The clipboard carries structure and formatting.
-//
-// Copy and cut put three flavours on the clipboard:
-//
-// - `text/plain`: the selected text, paragraphs apart by line breaks;
-// - `text/html`: semantic and minimal (`p`, `h1`-`h6`, nested `ul`/`ol`,
-//   `table`, `b`, `i`, `u`, and an inline `style` for colour, size and
-//   font where the text has them directly), for other applications; and
-// - skriv's own blocks (below), for lossless skriv-to-skriv paste. They
-//   travel as JSON in a `data-skriv` attribute of the HTML's outermost
-//   element, which survives every browser (only the standard types are
-//   certain to cross the clipboard: Safari and Firefox drop or rewrite
-//   custom formats set from a copy event, and Chromium keeps them only for
-//   `web `-prefixed types written through the asynchronous Clipboard API,
-//   which needs a user gesture and permission). The copy event also sets
-//   `application/x-skriv` with the same JSON, where the browser takes it.
-//
-// Paste prefers skriv's blocks (`application/x-skriv`, then `data-skriv`),
-// then HTML, then plain text. HTML is parsed with `DOMParser` into an inert
-// document (nothing is ever inserted into the page) and mapped to the same
-// blocks: paragraphs, headings, nested lists (also Word's `mso-list`
-// paragraphs), tables, and bold, italic, underline, strikethrough, colour and
-// background (highlight) colour from tags and inline CSS, and links
-// (`a href` to http, https, mailto or a bookmark). Everything else
-// (scripts, images, sizes, fonts, classes and unknown styles) is
-// dropped. An image *file* on the clipboard (a
-// screenshot, a copied picture) is not read here: `editing.ts` hands it to
-// the core as a picture (docs/phase1/m10-pictures.md). The core inserts the blocks at the caret,
-// replacing the selection, as one undo step.
+// The clipboard carries structure and formatting: `text/plain`, `text/html`,
+// and skriv's own validated JSON blocks (`application/x-skriv` and `data-skriv`).
+// External HTML is parsed once into an inert DOMParser document and mapped to
+// sanitized blocks (dropping scripts, media, active tags, and unsafe URLs).
 
-import type { ClipPicture } from './core'
+import type { ClipPicture } from './core-types'
 
 /** A stretch of text with one set of character formatting. */
 export interface Run {
@@ -54,16 +29,9 @@ export interface Run {
   marks?: Record<string, string>
   /** The address the text links to: http, https, mailto or `#bookmark` (the core checks it again). */
   link?: string
-  /**
-   * A picture's anchor (the chip): this run is that one character, and the
-   * picture goes with it, its frame and bytes (skriv to skriv).
-   */
+  /** A picture's anchor (the chip): its frame and bytes (skriv to skriv). */
   pic?: ClipPicture
-  /**
-   * A reference (its field, as the core keeps it): `text` is what it showed.
-   * Pasted where its target is it is a reference again, else that text; the
-   * plain-text flavour has `%ref{text}`.
-   */
+  /** A reference (its field, as the core keeps it): `text` is what it showed. */
   xref?: string
 }
 
@@ -85,7 +53,7 @@ const escAttr = (s: string): string => esc(s).replace(/"/g, '&quot;')
 const FAMILY = 'Δstyle:text-properties|fo:font-family'
 
 /** An address that may leave or enter the document: http, https, mailto or a bookmark. */
-export function safeHref(href: string | null | undefined): string | undefined {
+function safeHref(href: string | null | undefined): string | undefined {
   const h = (href ?? '').trim()
   // White space and control characters can hide a scheme (`java\tscript:`).
   if (
@@ -97,25 +65,21 @@ export function safeHref(href: string | null | undefined): string | undefined {
   return /^(https?:\/\/[^/]|mailto:[^?]|#.)/i.test(h) ? h : undefined
 }
 
+const tokenLabel = (label: string): string => label.replace(/[{}\n\r]/g, ' ').trim()
+
 /** The token the plain-text flavour has in place of a picture's chip. */
-export const figToken = (label: string): string => `%fig{${label.replace(/[{}\n\r]/g, ' ').trim()}}`
+export const figToken = (label: string): string => `%fig{${tokenLabel(label)}}`
 
-/** A text box on the clipboard rides as a `pic` with its paragraphs' text (`texts`) or the box it was copied from (`src`). */
-export const isBoxClip = (p: ClipPicture): boolean => !!p.src || !!p.texts?.length
+const isBoxClip = (p: ClipPicture): boolean => !!p.src || !!p.texts?.length
 
-/** The token that stands for a picture or a text box (`%tekstboks{...}`) in the plain-text flavour. */
-export const picToken = (p: ClipPicture): string =>
+const picToken = (p: ClipPicture): string =>
   isBoxClip(p) ? `%tekstboks{${tokenLabel(p.label)}}` : figToken(p.label)
 
-/** The token a reference is in the plain-text flavour: `%ref{Figur 3}`. */
-export const refToken = (label: string): string => `%ref{${tokenLabel(label)}}`
-
-const tokenLabel = (label: string): string => label.replace(/[{}\n\r]/g, ' ').trim()
+const refToken = (label: string): string => `%ref{${tokenLabel(label)}}`
 
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'])
 
 function runHtml(r: Run): string {
-  // A picture is a real <img> (a data: URL: nothing is fetched, in or out).
   if (r.pic && isBoxClip(r.pic))
     return `<span>${esc((r.pic.texts ?? []).join(' ') || r.pic.label)}</span>`
   if (r.pic) {
@@ -124,10 +88,8 @@ function runHtml(r: Run): string {
     return `<img src="data:${mime};base64,${r.pic.bytes}" alt="${escAttr(r.pic.label)}">`
   }
   let h = esc(r.text)
-  // A tab keeps its width in another program only where white space is kept.
   if (r.text.includes('\t')) h = `<span style="white-space:pre">${h}</span>`
   const css: string[] = []
-  // Values come from the document: only well-formed ones reach the attribute.
   if (r.color && /^#[0-9a-fA-F]{3,8}$/.test(r.color)) css.push(`color:${r.color}`)
   if (r.bg && /^#[0-9a-fA-F]{3,8}$/.test(r.bg)) css.push(`background-color:${r.bg}`)
   if (typeof r.size === 'number' && Number.isFinite(r.size) && r.size > 0)
@@ -150,8 +112,8 @@ const runsHtml = (b: Block): string => (b.runs ?? []).map(runHtml).join('')
 const isPlainPara = (b: Block): boolean => !b.heading && !b.list && !b.table
 
 /** The blocks as HTML, with skriv's blocks in `data-skriv` on the outermost element. */
-export function blocksToHtml(blocks: Block[]): string {
-  const data = escAttr(JSON.stringify(blocks))
+export function blocksToHtml(blocks: Block[], serialized?: string): string {
+  const data = escAttr(serialized ?? JSON.stringify(blocks))
   const first = blocks[0]
   if (blocks.length === 1 && first && isPlainPara(first))
     return `<meta charset="utf-8"><span data-skriv="${data}">${runsHtml(first)}</span>`
@@ -160,7 +122,6 @@ export function blocksToHtml(blocks: Block[]): string {
 
 function bodyHtml(blocks: Block[]): string {
   const out: string[] = []
-  // Open lists, outermost first: `<li>` stays open until the next item at its level.
   const open: string[] = []
   const closeTo = (depth: number) => {
     while (open.length > depth) out.push(`</li></${open.pop()}>`)
@@ -172,9 +133,7 @@ function bodyHtml(blocks: Block[]): string {
       closeTo(depth)
       if (open.length === depth) {
         if (open[depth - 1] === tag) out.push('</li>')
-        else {
-          closeTo(depth - 1)
-        }
+        else closeTo(depth - 1)
       }
       while (open.length < depth) {
         out.push(`<${tag}>`)
@@ -217,9 +176,103 @@ export function blocksToText(blocks: Block[]): string {
 const blockText = (b: Block): string =>
   (b.runs ?? []).map((r) => (r.pic ? picToken(r.pic) : r.xref ? refToken(r.text) : r.text)).join('')
 
+/** Whether `blocks` contain any embedded picture or text-box clip. */
+export function hasClipPicture(blocks: Block[]): boolean {
+  for (const b of blocks) {
+    for (const r of b.runs ?? []) if (r.pic) return true
+    for (const row of b.table ?? []) for (const cell of row) if (hasClipPicture(cell)) return true
+  }
+  return false
+}
+
 // ------------------------------------------------------------------- in
 
-/** Skriv's own blocks from a clipboard, if it has them; else HTML's; else none. */
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+const isOptStr = (v: unknown): boolean => v === undefined || typeof v === 'string'
+const isOptBool = (v: unknown): boolean => v === undefined || typeof v === 'boolean'
+
+function isValidPic(v: unknown): boolean {
+  if (!isRecord(v)) return false
+  if (
+    typeof v.frame !== 'string' ||
+    typeof v.bytes !== 'string' ||
+    typeof v.label !== 'string' ||
+    typeof v.mime !== 'string'
+  )
+    return false
+  if (
+    v.texts !== undefined &&
+    (!Array.isArray(v.texts) || !v.texts.every((t) => typeof t === 'string'))
+  )
+    return false
+  return isOptStr(v.src)
+}
+
+function isValidRun(v: unknown): v is Run {
+  if (!isRecord(v) || typeof v.text !== 'string') return false
+  if (!isOptBool(v.b) || !isOptBool(v.i) || !isOptBool(v.u) || !isOptBool(v.s)) return false
+  if (v.size !== undefined && (typeof v.size !== 'number' || !Number.isFinite(v.size))) return false
+  if (
+    !isOptStr(v.color) ||
+    !isOptStr(v.bg) ||
+    !isOptStr(v.font) ||
+    !isOptStr(v.link) ||
+    !isOptStr(v.xref)
+  )
+    return false
+  if (v.marks !== undefined) {
+    if (!isRecord(v.marks)) return false
+    for (const val of Object.values(v.marks)) if (typeof val !== 'string') return false
+  }
+  if (v.pic !== undefined && !isValidPic(v.pic)) return false
+  return true
+}
+
+function isValidBlock(v: unknown, depth = 0): v is Block {
+  if (depth > 8 || !isRecord(v)) return false
+  if (v.runs !== undefined && (!Array.isArray(v.runs) || !v.runs.every(isValidRun))) return false
+  if (!isOptStr(v.style)) return false
+  if (v.heading !== undefined && (typeof v.heading !== 'number' || !Number.isFinite(v.heading)))
+    return false
+  if (v.list !== undefined) {
+    if (
+      !isRecord(v.list) ||
+      typeof v.list.ordered !== 'boolean' ||
+      typeof v.list.level !== 'number' ||
+      !Number.isFinite(v.list.level)
+    )
+      return false
+  }
+  if (v.table !== undefined) {
+    if (
+      !Array.isArray(v.table) ||
+      !v.table.every(
+        (row) =>
+          Array.isArray(row) &&
+          row.every(
+            (cell) => Array.isArray(cell) && cell.every((blk) => isValidBlock(blk, depth + 1)),
+          ),
+      )
+    )
+      return false
+  }
+  return true
+}
+
+/** Validate untrusted `application/x-skriv` or `data-skriv` JSON before it touches paste logic. */
+export function parseBlocks(json: string): Block[] | null {
+  try {
+    const v: unknown = JSON.parse(json)
+    if (Array.isArray(v) && v.length > 0 && v.every((b) => isValidBlock(b))) return v
+  } catch {
+    // Not valid skriv blocks.
+  }
+  return null
+}
+
+/** Skriv's own blocks from a clipboard, if valid; else parsed HTML blocks (single DOMParser pass). */
 export function blocksFromClipboard(dt: DataTransfer): Block[] | null {
   const own = dt.getData('application/x-skriv')
   if (own) {
@@ -234,18 +287,8 @@ export function blocksFromClipboard(dt: DataTransfer): Block[] | null {
     const b = parseBlocks(tagged)
     if (b) return b
   }
-  const blocks = htmlToBlocks(html)
+  const blocks = new Importer().run(doc.body, { b: false, i: false, u: false, s: false })
   return blocks.length > 0 ? blocks : null
-}
-
-function parseBlocks(json: string): Block[] | null {
-  try {
-    const v: unknown = JSON.parse(json)
-    if (Array.isArray(v) && v.length > 0 && v.every((b) => b && typeof b === 'object')) return v
-  } catch {
-    // Not ours.
-  }
-  return null
 }
 
 /** Whether pasting the blocks adds nothing to the text: one paragraph, no formatting. */
@@ -340,7 +383,6 @@ const BLOCK = new Set([
   'HTML',
 ])
 
-/** Character formatting in force. */
 interface Fmt {
   b: boolean
   i: boolean
@@ -355,14 +397,13 @@ interface Ctx {
   heading?: number
   list?: { ordered: boolean; level: number }
   pre: boolean
-  /** Enclosing lists, outermost first: whether each is ordered. */
   lists: boolean[]
 }
 
 const MAX_DEPTH = 120
 const MAX_NODES = 300_000
+const MARK = '#fff176'
 
-/** `#rrggbb` for a CSS colour that isn't trivial (not black, not near white); else none. */
 function colour(value: string | null | undefined): string | undefined {
   if (!value) return undefined
   const v = value.trim().toLowerCase()
@@ -382,14 +423,6 @@ function colour(value: string | null | undefined): string | undefined {
   return `#${rgb.map((c) => c.toString(16).padStart(2, '0')).join('')}`
 }
 
-/** Yellow, as `<mark>` highlights. */
-const MARK = '#fff176'
-
-/**
- * `#rrggbb` for a CSS background that is a real highlight: opaque enough,
- * not white or black (a page's or a code block's own background is not
- * the text's); else none.
- */
 function backgroundColour(value: string | null | undefined): string | undefined {
   if (!value) return undefined
   const a = /^rgba\([^)]*,\s*([\d.]+)\s*\)$/.exec(value.trim().toLowerCase())
@@ -397,9 +430,7 @@ function backgroundColour(value: string | null | undefined): string | undefined 
   return colour(value)
 }
 
-/** The formatting an element adds to what is in force: its tag, then its inline CSS. */
-function formatOf(el: Element, fmt: Fmt): Fmt {
-  const out = { ...fmt }
+function applyTagFormat(el: Element, out: Fmt): void {
   switch (el.tagName) {
     case 'B':
     case 'STRONG':
@@ -428,12 +459,13 @@ function formatOf(el: Element, fmt: Fmt): Fmt {
       out.color = colour(el.getAttribute('color')) ?? out.color
       break
     case 'A':
-      // An address that isn't http, https, mailto or a bookmark is not kept (the text is).
       if (el.hasAttribute('href')) out.link = safeHref(el.getAttribute('href'))
       break
   }
-  const s = (el as HTMLElement).style
-  if (!s) return out
+}
+
+function applyStyleFormat(s: CSSStyleDeclaration | undefined, out: Fmt): void {
+  if (!s) return
   const w = s.fontWeight
   if (w) {
     const n = Number(w)
@@ -450,6 +482,12 @@ function formatOf(el: Element, fmt: Fmt): Fmt {
   else if (noDeco) out.s = false
   out.color = colour(s.color) ?? out.color
   out.bg = backgroundColour(s.backgroundColor) ?? out.bg
+}
+
+function formatOf(el: Element, fmt: Fmt): Fmt {
+  const out = { ...fmt }
+  applyTagFormat(el, out)
+  applyStyleFormat((el as HTMLElement).style, out)
   return out
 }
 
@@ -458,11 +496,9 @@ function hidden(el: Element): boolean {
   const s = (el as HTMLElement).style
   if (s && (s.display === 'none' || /mso-hide:\s*all/i.test(el.getAttribute('style') ?? '')))
     return true
-  // Word's list markers, drawn by the list instead.
   return el.tagName === 'SPAN' && /mso-list:\s*ignore/i.test(el.getAttribute('style') ?? '')
 }
 
-/** A Word paragraph's list (`mso-list: l0 level2 lfo1`), from its marker's look. */
 function wordList(el: Element): { ordered: boolean; level: number } | undefined {
   const m = /mso-list:\s*([^;"']*)/i.exec(el.getAttribute('style') ?? '')
   if (!m || /^\s*(ignore|none)\b/i.test(m[1] ?? '')) return undefined
@@ -470,11 +506,59 @@ function wordList(el: Element): { ordered: boolean; level: number } | undefined 
   let marker = ''
   for (const s of el.querySelectorAll('span')) {
     if (/mso-list:\s*ignore/i.test(s.getAttribute('style') ?? '')) {
-      marker = (s.textContent ?? '').replace(/[\s ]/g, '')
+      marker = (s.textContent ?? '').replace(/[\s\u00a0]/g, '')
       break
     }
   }
   return { ordered: /^[\p{L}\p{N}]+[.)]$/u.test(marker), level: Math.max(0, level - 1) }
+}
+
+function normalizeText(text: string, prev: Run | undefined, raw: boolean): string {
+  let t = raw ? text : text.replace(/[ \t\r\n\f]+/g, ' ')
+  const before = prev ? prev.text : ''
+  if (!raw && (before === '' || before.endsWith(' ')) && t.startsWith(' ')) t = t.slice(1)
+  return t.replace(/\u00a0/g, ' ')
+}
+
+function sameFormat(prev: Run, fmt: Fmt): boolean {
+  return (
+    prev.b === (fmt.b || undefined) &&
+    prev.i === (fmt.i || undefined) &&
+    prev.u === (fmt.u || undefined) &&
+    prev.s === (fmt.s || undefined) &&
+    prev.color === fmt.color &&
+    prev.bg === fmt.bg &&
+    prev.link === fmt.link
+  )
+}
+
+function makeRun(text: string, fmt: Fmt, heading: number | undefined): Run {
+  const run: Run = { text }
+  if (fmt.b) run.b = true
+  if (fmt.i) run.i = true
+  if (fmt.u) run.u = true
+  if (fmt.s) run.s = true
+  if (fmt.bg) run.bg = fmt.bg
+  if (fmt.link) run.link = fmt.link
+  if (fmt.color && !heading) run.color = fmt.color
+  return run
+}
+
+function childBlockCtx(tag: string, el: Element, ctx: Ctx): Ctx {
+  const next: Ctx = { ...ctx }
+  if (/^H[1-6]$/.test(tag)) next.heading = Number(tag[1])
+  if (tag === 'PRE') next.pre = true
+  if (tag === 'UL' || tag === 'OL') {
+    next.lists = [...ctx.lists, tag === 'OL']
+    delete next.list
+  } else if (tag === 'LI') {
+    const ordered = ctx.lists[ctx.lists.length - 1] ?? false
+    next.list = { ordered, level: Math.max(0, ctx.lists.length - 1) }
+  } else if (tag === 'P') {
+    const w = wordList(el)
+    if (w) next.list = w
+  }
+  return next
 }
 
 class Importer {
@@ -495,19 +579,16 @@ class Importer {
     const runs = b.runs ?? []
     const last = runs[runs.length - 1]
     if (last) last.text = last.text.replace(/ +$/, '')
-    // A paragraph of nothing but spaces is an empty one.
     if (runs.every((r) => r.text.trim() === '')) b.runs = []
     this.blocks.push(b)
   }
 
-  /** An empty paragraph (a line break on its own, or a blank line). */
   private blank(ctx: Ctx): void {
     this.flush()
     this.blocks.push({ runs: [], ...props(ctx) })
   }
 
   private append(text: string, fmt: Fmt, ctx: Ctx, tabs = false, raw = false): void {
-    // Where white space is kept, a tab stays one (the core makes it a `text:tab`).
     if (tabs && !raw && text.includes('\t')) {
       text.split('\t').forEach((piece, i) => {
         if (i > 0) this.append('\t', fmt, ctx, false, true)
@@ -522,59 +603,34 @@ class Importer {
     const runs = this.cur.runs ?? []
     this.cur.runs = runs
     const prev = runs[runs.length - 1]
-    let t = raw ? text : text.replace(/[ \t\r\n\f]+/g, ' ')
-    // Collapse a space after a space, and drop one that starts a paragraph.
-    const before = prev ? prev.text : ''
-    if (!raw && (before === '' || before.endsWith(' ')) && t.startsWith(' ')) t = t.slice(1)
-    t = t.replace(/ /g, ' ')
+    const t = normalizeText(text, prev, raw)
     if (!t) return
-    if (
-      prev &&
-      prev.b === (fmt.b || undefined) &&
-      prev.i === (fmt.i || undefined) &&
-      prev.u === (fmt.u || undefined) &&
-      prev.s === (fmt.s || undefined) &&
-      prev.color === fmt.color &&
-      prev.bg === fmt.bg &&
-      prev.link === fmt.link
-    ) {
+    if (prev && sameFormat(prev, fmt)) {
       prev.text += t
       return
     }
-    const run: Run = { text: t }
-    if (fmt.b) run.b = true
-    if (fmt.i) run.i = true
-    if (fmt.u) run.u = true
-    if (fmt.s) run.s = true
-    if (fmt.bg) run.bg = fmt.bg
-    if (fmt.link) run.link = fmt.link
-    // A heading's colour is its style's.
-    if (fmt.color && !ctx.heading) run.color = fmt.color
-    runs.push(run)
+    runs.push(makeRun(t, fmt, ctx.heading))
   }
 
-  private walk(node: Node, fmt: Fmt, ctx: Ctx, depth: number): void {
-    if (depth > MAX_DEPTH || ++this.nodes > MAX_NODES) return
-    if (node.nodeType === 3) {
-      const data = node.nodeValue ?? ''
-      if (!ctx.pre) {
-        this.append(data, fmt, ctx, keepsWhite(node))
-        return
-      }
-      const lines = data.replace(/\r\n?/g, '\n').split('\n')
-      lines.forEach((line, i) => {
-        if (i > 0) {
-          if (this.cur) this.flush()
-          else this.blank(ctx)
-        }
-        if (line) this.append(line.replace(/ /g, ' '), fmt, ctx, true)
-      })
+  private walkText(node: Node, fmt: Fmt, ctx: Ctx): void {
+    const data = node.nodeValue ?? ''
+    if (!ctx.pre) {
+      this.append(data, fmt, ctx, keepsWhite(node))
       return
     }
-    if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return
-    const el = node as Element
+    const lines = data.replace(/\r\n?/g, '\n').split('\n')
+    lines.forEach((line, i) => {
+      if (i > 0) {
+        if (this.cur) this.flush()
+        else this.blank(ctx)
+      }
+      if (line) this.append(line.replace(/ /g, '\u00a0'), fmt, ctx, true)
+    })
+  }
+
+  private walkElement(el: Element, nodeType: number, fmt: Fmt, ctx: Ctx, depth: number): void {
     const tag = el.tagName ?? ''
-    if (DROP.has(tag) || (node.nodeType === 1 && hidden(el))) return
+    if (DROP.has(tag) || (nodeType === 1 && hidden(el))) return
     if (tag === 'BR') {
       if (this.cur) this.flush()
       else this.blank(ctx)
@@ -585,39 +641,35 @@ class Importer {
       this.blocks.push(...table(el))
       return
     }
-    const f = node.nodeType === 1 ? formatOf(el, fmt) : fmt
+    const f = nodeType === 1 ? formatOf(el, fmt) : fmt
     if (!BLOCK.has(tag) && tag !== 'UL' && tag !== 'OL' && tag !== 'TR') {
       for (const c of el.childNodes) this.walk(c, f, ctx, depth + 1)
       return
     }
     this.flush()
-    const next: Ctx = { ...ctx }
-    if (/^H[1-6]$/.test(tag)) next.heading = Number(tag[1])
-    if (tag === 'PRE') next.pre = true
-    if (tag === 'UL' || tag === 'OL') {
-      next.lists = [...ctx.lists, tag === 'OL']
-      delete next.list
-    } else if (tag === 'LI') {
-      const ordered = ctx.lists[ctx.lists.length - 1] ?? false
-      next.list = { ordered, level: Math.max(0, ctx.lists.length - 1) }
-    } else if (tag === 'P') {
-      const w = wordList(el)
-      if (w) next.list = w
-    }
+    const next = childBlockCtx(tag, el, ctx)
     const before = this.blocks.length
     for (const c of el.childNodes) this.walk(c, f, next, depth + 1)
     this.flush()
-    // An empty paragraph Word wrote as `&nbsp;`.
     if (
       this.blocks.length === before &&
       (tag === 'P' || /^H[1-6]$/.test(tag)) &&
-      / /.test(el.textContent ?? '')
+      /\u00a0/.test(el.textContent ?? '')
     )
       this.blank(next)
   }
+
+  private walk(node: Node, fmt: Fmt, ctx: Ctx, depth: number): void {
+    if (depth > MAX_DEPTH || ++this.nodes > MAX_NODES) return
+    if (node.nodeType === 3) {
+      this.walkText(node, fmt, ctx)
+      return
+    }
+    if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return
+    this.walkElement(node as Element, node.nodeType, fmt, ctx, depth)
+  }
 }
 
-/** Whether an ancestor of `node` says `white-space: pre` (or `pre-wrap`): tabs stay tabs. */
 function keepsWhite(node: Node): boolean {
   let el = node.parentElement
   for (let i = 0; el && i < 8; i++, el = el.parentElement) {
@@ -634,7 +686,6 @@ function props(ctx: Ctx): Pick<Block, 'heading' | 'list'> {
   return p
 }
 
-/** A table as a block (its cells' content imported alike); a one-cell layout table is just its content. */
 function table(el: Element): Block[] {
   const rows: Block[][][] = []
   for (const tr of el.querySelectorAll(
@@ -654,7 +705,6 @@ function table(el: Element): Block[] {
   return only ? only : [{ table: rows }]
 }
 
-/** Nested tables become paragraphs, a row each (cells apart by a space). */
 function flattenTables(blocks: Block[]): Block[] {
   const out: Block[] = []
   for (const b of blocks) {
@@ -675,7 +725,6 @@ function flattenTables(blocks: Block[]): Block[] {
   return out
 }
 
-/** Empty paragraphs at either end go. */
 function tidy(blocks: Block[]): Block[] {
   const empty = (b: Block) =>
     !b.table && !b.list && !b.heading && (b.runs ?? []).every((r) => r.text === '')
@@ -699,6 +748,11 @@ export function htmlToBlocks(html: string): Block[] {
 
 /** The pictures of the last copy made here, by the plain text it put out (same copy: bytes known). */
 let lastCopy: { text: string; pics: Map<string, ClipPicture> } | null = null
+
+/** Drop any remembered picture bytes (called on editor destroy). */
+export function clearLastCopy(): void {
+  lastCopy = null
+}
 
 /** Remember the pictures of a copy, so its plain text can bring them back. */
 export function rememberCopy(blocks: Block[], text: string): void {

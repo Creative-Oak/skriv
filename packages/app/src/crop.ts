@@ -8,8 +8,8 @@
 // Enter or a click outside applies, Escape cancels. The window starts where
 // the picture is cropped now. Nothing here is built from document strings.
 
-import type { Crop, PageImage } from './core'
-import { PX, pageTop } from './geometry'
+import type { Crop, PageImage } from './core-types'
+import type { Geometry } from './geometry'
 import type { Scope } from './scope'
 
 type Edge = 'top' | 'right' | 'bottom' | 'left'
@@ -25,10 +25,10 @@ const LABEL: Record<Edge, string> = {
 const MAX = 0.9
 
 export class CropMode {
-  readonly el = document.createElement('div')
-  private readonly clipper = document.createElement('div')
-  private readonly ghost = document.createElement('img')
-  private readonly win = document.createElement('div')
+  readonly el: HTMLDivElement
+  private readonly clipper: HTMLDivElement
+  private readonly ghost: HTMLImageElement
+  private readonly win: HTMLDivElement
   private readonly handles = new Map<Edge, HTMLElement>()
   private state: {
     im: PageImage
@@ -48,11 +48,17 @@ export class CropMode {
   constructor(
     scope: Scope,
     parent: HTMLElement,
+    private readonly geo: Geometry,
     private readonly apply: (im: PageImage, crop: Crop) => void,
     private readonly done: () => void,
     private readonly say: (text: string) => void,
   ) {
-    const el = this.el
+    const ownerDoc = scope.document
+    const el = ownerDoc.createElement('div')
+    this.el = el
+    this.clipper = ownerDoc.createElement('div')
+    this.ghost = ownerDoc.createElement('img')
+    this.win = ownerDoc.createElement('div')
     el.className = 'crop-ui'
     el.hidden = true
     el.setAttribute('role', 'group')
@@ -65,7 +71,7 @@ export class CropMode {
     this.clipper.append(this.ghost, this.win)
     el.append(this.clipper)
     for (const edge of EDGES) {
-      const h = document.createElement('div')
+      const h = ownerDoc.createElement('div')
       h.className = `crop-handle ${edge}`
       h.tabIndex = 0
       h.setAttribute('role', 'slider')
@@ -135,16 +141,17 @@ export class CropMode {
     const s = this.state
     if (!s) return
     const { box, crop } = s
+    const px = this.geo.px
     Object.assign(this.el.style, {
-      left: `${box.x * PX}px`,
-      top: `${pageTop(s.page) + box.y * PX}px`,
-      width: `${box.w * PX}px`,
-      height: `${box.h * PX}px`,
+      left: `${box.x * px}px`,
+      top: `${this.geo.pageTop(s.page) + box.y * px}px`,
+      width: `${box.w * px}px`,
+      height: `${box.h * px}px`,
     })
-    const l = crop[3] * box.w * PX
-    const t = crop[0] * box.h * PX
-    const r = (1 - crop[1]) * box.w * PX
-    const b = (1 - crop[2]) * box.h * PX
+    const l = crop[3] * box.w * px
+    const t = crop[0] * box.h * px
+    const r = (1 - crop[1]) * box.w * px
+    const b = (1 - crop[2]) * box.h * px
     Object.assign(this.win.style, {
       left: `${l}px`,
       top: `${t}px`,
@@ -198,7 +205,7 @@ export class CropMode {
     const s = this.state
     if (!d || !s || e.pointerId !== d.pointer) return
     const horizontal = d.edge === 'left' || d.edge === 'right'
-    const pt = ((horizontal ? e.clientX : e.clientY) - d.at) / PX
+    const pt = ((horizontal ? e.clientX : e.clientY) - d.at) / this.geo.px
     const whole = horizontal ? s.box.w : s.box.h
     // Left and top trim by moving inward (positive); right and bottom by moving back.
     const sign = d.edge === 'left' || d.edge === 'top' ? 1 : -1

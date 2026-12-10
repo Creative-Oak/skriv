@@ -6,7 +6,7 @@
 // small interface so a host (Birk) can keep a person's words with their
 // account; the default keeps them in this browser's localStorage.
 
-import { prefKey } from '../prefs'
+import { type PrefScope, prefKey } from '../prefs'
 
 export interface PersonalDictionary {
   /** Every word, in the order to show them. */
@@ -39,6 +39,10 @@ export class LocalDictionary implements PersonalDictionary {
 
   constructor(private readonly key = prefKey('dictionary')) {
     this.words = this.read()
+  }
+
+  static forScope(scope: PrefScope): LocalDictionary {
+    return new LocalDictionary(prefKey('dictionary', scope))
   }
 
   private read(): string[] {

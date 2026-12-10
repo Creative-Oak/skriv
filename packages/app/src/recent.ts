@@ -17,7 +17,7 @@ const dateYear = new Intl.DateTimeFormat('da-DK', {
 })
 
 /** "for 5 minutter siden", "i går", "12. marts": Danish, relative for the first week. */
-export function when(t: number, now = Date.now()): string {
+function when(t: number, now = Date.now()): string {
   const s = Math.round((now - t) / 1000)
   if (s < 45) return 'lige nu'
   const m = Math.round(s / 60)

@@ -22,7 +22,11 @@ export class Replica {
   }
 
   stop(): void {
-    this.ctx.session.sync_stop()
+    try {
+      this.ctx.session.sync_stop()
+    } catch {
+      // Core may already be dead or disposed during teardown.
+    }
   }
 
   /** What this copy has: an encoded version vector. */

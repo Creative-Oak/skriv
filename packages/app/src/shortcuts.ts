@@ -61,15 +61,18 @@ export const SHORTCUTS = {
   save: { key: 's', mod: true },
   print: { key: 'p', mod: true },
   undo: { key: 'z', mod: true },
-  redo: { key: 'y', mod: true },
+  redo: { key: 'y', mod: true, also: 'redoShift' },
+  redoShift: { key: 'z', mod: true, shift: true },
   find: { key: 'f', mod: true },
   replace: { key: 'h', mod: true },
   selectAll: { key: 'a', mod: true },
   bold: { key: 'b', mod: true },
   italic: { key: 'i', mod: true },
   underline: { key: 'u', mod: true },
-  superscript: { key: '=', mod: true, shift: true },
-  subscript: { key: '=', mod: true },
+  superscript: { key: '=', mod: true, shift: true, code: 'Equal', also: 'superscriptPlus' },
+  superscriptPlus: { key: '+', mod: true, shift: false, also: 'superscriptShiftPlus' },
+  superscriptShiftPlus: { key: '+', mod: true, shift: true },
+  subscript: { key: '=', mod: true, code: 'Equal' },
   alignLeft: { key: 'l', mod: true },
   alignCenter: { key: 'e', mod: true },
   alignRight: { key: 'r', mod: true },
@@ -193,9 +196,16 @@ export function fillShortcuts(root: ParentNode = document): void {
     el.textContent = formatKeys(parseKeys(el.dataset.keys ?? ''))
 }
 
+/** Ctrl/Cmd+Alt+1..6 heading level (by code, since Alt changes the character on macOS), or null. */
+export function headingLevel(e: KeyboardEvent): number | null {
+  if (!(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey) return null
+  const m = /^Digit([1-6])$/.exec(e.code)
+  return m ? Number(m[1]) : null
+}
+
 /** How far the arrow keys move a selected floating picture: points, and with Shift. */
-export const NUDGE = 1
-export const NUDGE_FAR = 10
+const NUDGE = 1
+const NUDGE_FAR = 10
 
 /** The move (dx, dy in points) an arrow key asks of a selected picture, or null if `e` is not one. */
 export function pictureNudge(e: KeyboardEvent): [number, number] | null {
