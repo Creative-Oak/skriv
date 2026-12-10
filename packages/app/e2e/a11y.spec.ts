@@ -476,11 +476,15 @@ test.describe('announcements', () => {
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' kommunne ')
     await expect(page.locator('#doc .squig').last()).toBeVisible({ timeout: 8000 })
-    // Wait for the browser-copy announcement to finish, then arrow into the word.
+    // Wait for the browser-copy announcement and the 1.5 s post-edit quiet window,
+    // then move into the misspelled word.
     await app.kept()
     await expect(live(page)).toHaveText('Kopi i browseren')
-    await app.select([SIGN, 'Byggesagsafdelingen '.length + 3])
-    await expect(live(page)).toHaveText('Stavefejl')
+    await expect(async () => {
+      await app.select([SIGN, 0])
+      await app.select([SIGN, 'Byggesagsafdelingen '.length + 3])
+      await expect(live(page)).toHaveText('Stavefejl', { timeout: 250 })
+    }).toPass({ timeout: 5000 })
   })
 })
 

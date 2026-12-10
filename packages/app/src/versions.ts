@@ -142,19 +142,12 @@ export class Versions {
     this.dialog?.replaceChildren(this.frame(...body))
   }
 
-  private closeRow(): HTMLElement {
-    const b = this.el('button', { type: 'button', textContent: 'Luk' })
-    b.addEventListener('click', () => this.close())
-    return this.el('div', { className: 'row-buttons' }, b)
-  }
-
   private async list(): Promise<void> {
     const seq = ++this.reqSeq
     this.show(
       this.el('p', { className: 'keys-note', role: 'status', textContent: 'Henter versioner…' }),
-      this.closeRow(),
     )
-    this.dialog?.querySelector<HTMLElement>('.row-buttons button')?.focus()
+    this.dialog?.querySelector<HTMLElement>('.dialog-x')?.focus()
     let versions: VersionInfo[]
     try {
       versions = await this.api.list()
@@ -168,9 +161,8 @@ export class Versions {
             ? 'Versionerne kunne ikke hentes.'
             : 'Versionerne kan kun ses, mens du er forbundet.',
         }),
-        this.closeRow(),
       )
-      this.dialog?.querySelector<HTMLElement>('.row-buttons button')?.focus()
+      this.dialog?.querySelector<HTMLElement>('.dialog-x')?.focus()
       return
     }
     if (seq !== this.reqSeq || !this.dialog?.open) return
@@ -229,12 +221,9 @@ export class Versions {
               textContent: 'Der er ikke gemt nogen versioner endnu.',
             }),
           ]),
-      this.closeRow(),
     )
     ;(
-      this.dialog?.querySelector(
-        'ul button:not(:disabled), .row-buttons button',
-      ) as HTMLElement | null
+      this.dialog?.querySelector('ul button:not(:disabled), .dialog-x') as HTMLElement | null
     )?.focus()
   }
 
@@ -267,9 +256,8 @@ export class Versions {
           role: 'status',
           textContent: 'Versionen kunne ikke gendannes.',
         }),
-        this.closeRow(),
       )
-      this.dialog?.querySelector<HTMLElement>('.row-buttons button')?.focus()
+      this.dialog?.querySelector<HTMLElement>('.dialog-x')?.focus()
       return
     }
     if (seq !== this.reqSeq || !this.dialog?.open) return
