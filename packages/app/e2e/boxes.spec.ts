@@ -7,7 +7,6 @@
 // their fill and outline, the caption of a caption frame shows, print draws
 // the same, and axe passes in light and dark.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
@@ -72,8 +71,7 @@ test.describe('text boxes and shapes', () => {
     test(`passes axe in ${scheme}`, async ({ app, page }) => {
       await page.emulateMedia({ colorScheme: scheme })
       await app.open(FILE)
-      const r = await new AxeBuilder({ page }).include('#doc').analyze()
-      expect(r.violations).toEqual([])
+      await app.audit(`boxes in ${scheme}`, { include: ['#doc'] })
     })
   }
 })

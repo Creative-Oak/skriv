@@ -8,7 +8,6 @@
 // target goes, Ctrl+click jumps to it, "Find brudte henvisninger" lists the
 // broken ones, and axe passes in light and dark.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { type App, expect, MOD, test } from './fixtures'
 import { insertFile } from './pics'
@@ -19,18 +18,14 @@ const frames = (page: Page) => page.locator('#doc .flow .shape-box[role="group"]
 
 /** The caption lines of the frames, in the order they are drawn. */
 async function captionTexts(page: Page): Promise<string[]> {
-  const n = await frames(page).count()
-  const out: string[] = []
-  for (let i = 0; i < n; i++) out.push(((await frames(page).nth(i).textContent()) ?? '').trim())
-  return out
+  return (await frames(page).allTextContents()).map((t) => t.trim())
 }
 
 /** A picture at (flat, 5), captioned `text` with the dialog. */
 async function figure(app: App, page: Page, flat: number, text: string): Promise<void> {
   await app.select([flat, 5])
   await insertFile(page)
-  await page.locator('#insert-btn').click()
-  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billedtekst…' }).click()
+  await app.menu('insert', 'Billedtekst…')
   await expect(page.locator('#cap-dialog')).toBeVisible()
   await page.locator('#cap-text').fill(text)
   await page.locator('#cap-ok').click()
@@ -39,10 +34,7 @@ async function figure(app: App, page: Page, flat: number, text: string): Promise
 
 /** Where picture number `n` of paragraph `flat` has its anchor character. */
 async function chipAt(page: Page, flat: number): Promise<number> {
-  return page.evaluate((f) => {
-    const doc = window.skriv.doc as unknown as { picturesOf(f: number): [{ t: number }, number][] }
-    return doc.picturesOf(f)[0]?.[0].t ?? -1
-  }, flat)
+  return page.evaluate((f) => window.skriv.doc.picturesOf(f)[0]?.[0].t ?? -1, flat)
 }
 
 /** Cut the picture (and its caption) of paragraph `flat` and paste it at the start of paragraph `to`. */
@@ -209,35 +201,22 @@ for (const scheme of ['light', 'dark'] as const)
   test.describe(`axe, ${scheme} theme`, () => {
     test.use({ colorScheme: scheme })
 
-    async function audit(page: Page, what: string): Promise<void> {
-      const r = await new AxeBuilder({ page })
-        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-        .analyze()
-      const lines = r.violations.map(
-        (v) =>
-          `${v.id} (${v.impact}): ${v.help}\n${v.nodes.map((n) => `    ${n.target.join(' ')}`).join('\n')}`,
-      )
-      expect(lines, `axe on ${what}`).toEqual([])
-    }
-
     test('a captioned figure, the caption dialog and the reference picker', async ({
       app,
       page,
     }) => {
       await twoFigures(app, page)
-      await audit(page, 'captioned figures')
+      await app.audit('captioned figures')
       await app.select([9, 0])
-      await page.locator('#insert-btn').click()
-      await page.locator('#insert-menu').getByRole('menuitem', { name: 'Henvisning…' }).click()
+      await app.menu('insert', 'Henvisning…')
       await expect(page.locator('#ref-dialog')).toBeVisible()
-      await audit(page, 'the reference picker')
+      await app.audit('the reference picker')
       await page.keyboard.press('Escape')
       await app.select([3, 5])
       await insertFile(page)
-      await page.locator('#insert-btn').click()
-      await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billedtekst…' }).click()
+      await app.menu('insert', 'Billedtekst…')
       await expect(page.locator('#cap-dialog')).toBeVisible()
-      await audit(page, 'the caption dialog')
+      await app.audit('the caption dialog')
       await page.keyboard.press('Escape')
     })
   })

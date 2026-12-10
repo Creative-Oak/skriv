@@ -87,7 +87,7 @@ test.describe('fonts on demand', () => {
     await page.keyboard.press(`${MOD}+b`)
     // Nothing was laid out with the wrong face: still not bold, and the core
     // never lacked a face it needed.
-    await page.waitForTimeout(300)
+    await expect.poll(() => h.requests).toContain(BOLD)
     expect((await app.charState([p, 0], [p, 5])).bold).toBe(false)
     h.release()
     await expect.poll(async () => (await app.charState([p, 0], [p, 5])).bold).toBe(true)

@@ -8,7 +8,6 @@
 // off catches up; two tabs of one browser merge without a server; undo
 // survives a reload; the carets and the version panel pass axe.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Browser, Page } from '@playwright/test'
 import { App, expect, test } from './fixtures'
 import { type Relay, startRelay } from './fixtures/relay.mjs'
@@ -313,11 +312,7 @@ test.describe('co-editing', () => {
     await open(anna)
     const d = anna.page.getByRole('dialog', { name: 'Versionshistorik' })
     await expect(d.getByRole('listitem')).toHaveCount(1)
-    const axe = await new AxeBuilder({ page: anna.page })
-      .include('dialog.versions')
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(axe.violations.map((v) => v.id)).toEqual([])
+    await anna.app.audit('versions dialog', { include: ['dialog.versions'] })
     await d.getByRole('button', { name: /Gendan/ }).click()
     await expect(d).toContainText('Gendan versionen')
     await d.getByRole('button', { name: 'Annuller' }).click()
@@ -342,25 +337,13 @@ test.describe('co-editing', () => {
     await anna.app.caretAtEnd(SIGN)
     await anna.page.keyboard.type(' x')
     await fetch(`http://127.0.0.1:${relay.port}/versions/${r}`, { method: 'POST' })
-    await ben.page.locator('#file-btn').click()
-    await ben.page.getByRole('menuitem', { name: 'Versionshistorik…' }).click()
+    await ben.app.menu('file', 'Versionshistorik…')
     const d = ben.page.getByRole('dialog', { name: 'Versionshistorik' })
     await expect(d.getByRole('listitem')).toHaveCount(1)
-    for (const page of [ben.page]) {
-      const axe = await new AxeBuilder({ page })
-        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-        .analyze()
-      expect(
-        axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`),
-      ).toEqual([])
-    }
+    await ben.app.audit('dark versions and carets')
     await d.getByRole('button', { name: /Gendan/ }).click()
     await expect(d).toContainText('Gendan versionen')
-    const confirm = await new AxeBuilder({ page: ben.page })
-      .include('dialog.versions')
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(confirm.violations.map((v) => v.id)).toEqual([])
+    await ben.app.audit('dark versions confirmation', { include: ['dialog.versions'] })
   })
 
   test('the carets pass axe', async ({ browser, input }) => {
@@ -369,12 +352,7 @@ test.describe('co-editing', () => {
     const ben = await join(browser, input, LETTER, r, 'Ben')
     await anna.app.select([SIGN, 2], [SIGN, 8])
     await expect(ben.page.locator('#doc .remote-caret')).toBeVisible()
-    const axe = await new AxeBuilder({ page: ben.page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(
-      axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`),
-    ).toEqual([])
+    await ben.app.audit('remote carets')
   })
 })
 
@@ -405,8 +383,14 @@ test.describe('co-editing a long document', { tag: '@timing' }, () => {
     await ben.app.select([target, 3])
     await anna.page.evaluate(() => performance.clearMeasures())
     for (const ch of 'abcdefgh') {
+      const n = await anna.page.evaluate(
+        () => performance.getEntriesByName('skriv:remote:core').length,
+      )
       await ben.page.keyboard.type(ch)
-      await ben.page.waitForTimeout(80)
+      await anna.page.waitForFunction(
+        (prev) => performance.getEntriesByName('skriv:remote:core').length > prev,
+        n,
+      )
     }
     await expect
       .poll(async () => (await anna.app.texts())[target], { timeout: 15_000 })
@@ -456,27 +440,24 @@ test.describe('two tabs, no server', () => {
     await a.kept()
     await b.kept()
     const merged = await a.texts()
-    await a.page.goto('/')
-    await a.page.locator('#resume-btn').click()
-    await a.ready()
+    await a.resume()
     expect(await a.texts()).toEqual(merged)
   })
 })
 
 test.describe('undo survives a reload', () => {
   test('typing, Enter and formatting come back undoable, in order', async ({ app, page }) => {
+    await page.clock.install()
     await app.open(LETTER)
     const start = await app.texts()
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' ét')
-    await page.waitForTimeout(1100)
+    await page.clock.fastForward(1100)
     await page.keyboard.press('Enter')
     await page.keyboard.type('to')
     await app.kept()
     const typed = await app.texts()
-    await app.start()
-    await page.locator('#resume-btn').click()
-    await app.ready()
+    await app.resume()
     expect(await app.texts()).toEqual(typed)
     await expect(app.undo).toBeEnabled()
     await app.page.locator('#undo').click()

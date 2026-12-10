@@ -7,7 +7,7 @@
 // ankre" only where there is something anchored, "Indhold" only where it helps,
 // and a style menu that offers the everyday styles first. See docs/design.md.
 
-import { App, expect, MOD, test } from './fixtures'
+import { type App, expect, MOD, test } from './fixtures'
 import { insertFile } from './pics'
 
 const LETTER = 'danish-municipal-letter.odt'
@@ -93,20 +93,12 @@ test.describe('the start screen', () => {
     await page.keyboard.press('Enter')
     await page.keyboard.type('Anden linje')
 
-    const downloading = page.waitForEvent('download')
-    await page.locator('#save').click()
-    const download = await downloading
-    expect(download.suggestedFilename()).toBe('Nyt dokument.odt')
+    const file = await app.saveDownload(testInfo, 'nyt.odt', undefined, 'Nyt dokument.odt')
     await expect(app.state).toHaveText('Gemt som download')
-    const file = testInfo.outputPath('nyt.odt')
-    await download.saveAs(file)
 
     // It is a real ODT: a fresh page opens it with the text.
-    const again = await page.context().newPage()
-    await new App(again, app.input).start()
-    await again.setInputFiles('#file', file)
-    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
-    expect(await new App(again, app.input).texts()).toEqual(['Hej verden æøå', 'Anden linje'])
+    const other = await app.reopenFile(file)
+    expect(await other.texts()).toEqual(['Hej verden æøå', 'Anden linje'])
   })
 
   test('a new document takes headings like any other', async ({ app, page }) => {
@@ -135,11 +127,7 @@ test.describe('the start screen', () => {
 
     // From a document that is open, and unedited: at once, in place of it.
     await app.open(LETTER)
-    await page.locator('#file-btn').click()
-    await page
-      .locator('#file-menu')
-      .getByRole('menuitem', { name: /^Nyt dokument/ })
-      .click()
+    await app.menu('file', /^Nyt dokument/)
     await expect(page.locator('#title')).toHaveText('Nyt dokument')
     expect(await app.texts()).toEqual([''])
   })

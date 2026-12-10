@@ -10,7 +10,7 @@ export interface Relay {
   url(room: string, name: string, user: string, mode?: 'rw' | 'ro'): string
   /** Close every connection (a network drop). */
   drop(): void
-  rooms: Map<string, unknown>
+  rooms: Map<string, { members: Set<unknown> }>
   close(): Promise<void>
 }
 

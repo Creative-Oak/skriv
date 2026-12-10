@@ -5,7 +5,6 @@
 // Page setup, and headers and footers: the Sideopsætning dialog, editing a
 // header (it is drawn on every page), and the page number field.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { type App, expect, test } from './fixtures'
 
@@ -15,9 +14,7 @@ const LETTER = 'danish-municipal-letter.odt'
 function furniture(page: Page, i: number): Promise<string> {
   return page.evaluate(
     (n) =>
-      (
-        window.skriv.doc as unknown as { furniture: { lines: { runs: unknown[][] }[] }[] }
-      ).furniture[n]?.lines
+      window.skriv.doc.furniture[n]?.lines
         .map((l) => l.runs.map((r) => r[2]).join(''))
         .join('\n') ?? '',
     i,
@@ -56,21 +53,21 @@ function pageCount(page: Page): Promise<number> {
 }
 
 async function openDialog(app: App): Promise<void> {
-  await app.page.locator('#format-btn').click()
-  await app.page.locator('#format-menu').getByRole('menuitem', { name: 'Sideopsætning…' }).click()
+  await app.menu('format', 'Sideopsætning…')
   await expect(app.page.locator('#page-dialog')).toBeVisible()
 }
 
-/** A body paragraph that is plain text, not in a table. */
-function plainPara(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const { doc } = window.skriv
-    const d = doc as unknown as { inTable(f: number): boolean }
-    return doc.paras.findIndex(
-      (p, i) => !d.inTable(i) && !p.locked && !p.h && !p.label && [...doc.text(i)].length >= 20,
-    )
-  })
-}
+const plainPara = (page: Page) =>
+  page.evaluate(() =>
+    window.skriv.doc.paras.findIndex(
+      (p, i) =>
+        !window.skriv.doc.inTable(i) &&
+        !p.locked &&
+        !p.h &&
+        !p.label &&
+        [...window.skriv.doc.text(i)].length >= 20,
+    ),
+  )
 
 /** Make the letter two pages long: a page break after the first paragraph. */
 async function twoPages(app: App): Promise<void> {
@@ -132,10 +129,7 @@ test.describe('Sideopsætning', () => {
         true,
       )
     }
-    const r = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(r.violations.map((v) => v.id)).toEqual([])
+    await app.audit('the Sideopsætning dialog')
   })
 })
 

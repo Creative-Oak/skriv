@@ -5,7 +5,7 @@
 // What users depend on in the editor, driven with real keyboard and mouse
 // input in Chromium (EditContext and `?input=textarea`) and WebKit.
 
-import { App, expect, MOD, test } from './fixtures'
+import { expect, MOD, test } from './fixtures'
 
 const LETTER = 'danish-municipal-letter.odt'
 const LISTS = 'lists-multilevel-numbering.odt'
@@ -724,9 +724,7 @@ test.describe('footnotes and endnotes', () => {
     await app.open(LETTER)
     const flat = await app.findPara(60)
     await app.select([flat, 10])
-    await page.locator('#insert-btn').click()
-    await expect(page.locator('#insert-menu')).toBeVisible()
-    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Fodnote' }).click()
+    await app.menu('insert', 'Fodnote')
     // The citation comes before the letter's own note: it is 1, and that one 2.
     await expect.poll(() => app.text(flat)).toContain('1')
     const own = await noteFlat(page, '1')
@@ -839,11 +837,7 @@ test.describe('footnotes and endnotes', () => {
 })
 
 test.describe('saving', () => {
-  test('Gem downloads an ODT that opens again with the edits', async ({
-    app,
-    page,
-    context,
-  }, testInfo) => {
+  test('Gem downloads an ODT that opens again with the edits', async ({ app, page }, testInfo) => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' – gemt med æøå')
@@ -855,65 +849,41 @@ test.describe('saving', () => {
     await expect(app.state).toHaveText('Ikke gemt')
     const edited = await app.texts()
 
-    const downloading = page.waitForEvent('download')
-    await page.locator('#save').click()
-    const download = await downloading
-    expect(download.suggestedFilename()).toBe(LETTER)
+    const file = await app.saveDownload(testInfo, 'saved.odt', undefined, LETTER)
     await expect(app.state).toHaveText('Gemt som download')
-    const file = testInfo.outputPath('saved.odt')
-    await download.saveAs(file)
 
     // A fresh page, the file through the (hidden) file input.
-    const again = await context.newPage()
-    await new App(again, app.input).start()
-    await again.setInputFiles('#file', file)
-    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
-    const reopened = await again.evaluate(() =>
-      window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i)),
-    )
+    const other = await app.reopenFile(file)
+    const reopened = await other.texts()
     expect(reopened).toEqual(edited)
     expect(reopened[SIGN]).toBe('Byggesagsafdelingen – gemt med æøå')
     expect(reopened[SIGN + 1]).toBe('Ny linje')
-    const bold = await again.evaluate(
-      (i) => window.skriv.doc.charValues([i, 0], [i, 3]).bold,
-      SIGN - 1,
-    )
-    expect(bold).toBe(true)
-    await expect(again.locator('#state-text')).toHaveText('Gemt')
-    await expect(again.locator('#title')).not.toHaveText('skriv')
+    expect((await other.charState([SIGN - 1, 0], [SIGN - 1, 3])).bold).toBe(true)
+    await expect(other.state).toHaveText('Gemt')
+    await expect(other.page.locator('#title')).not.toHaveText('skriv')
   })
 
-  test('Ctrl/Cmd+S saves too', async ({ app, page }) => {
+  test('Ctrl/Cmd+S saves too', async ({ app, page }, testInfo) => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('s')
-    const downloading = page.waitForEvent('download')
-    await page.keyboard.press(`${MOD}+s`)
-    const download = await downloading
-    expect(download.suggestedFilename()).toBe(LETTER)
+    await app.saveDownload(
+      testInfo,
+      'shortcut-saved.odt',
+      () => page.keyboard.press(`${MOD}+s`),
+      LETTER,
+    )
     await expect(app.state).toHaveText('Gemt som download')
   })
 
-  test('an untouched document saves and reopens unchanged', async ({
-    app,
-    page,
-    context,
-  }, testInfo) => {
+  test('an untouched document saves and reopens unchanged', async ({ app, page }, testInfo) => {
     await app.open(LISTS)
     const before = await app.texts()
-    const downloading = page.waitForEvent('download')
-    await page.locator('#save').click()
-    const file = testInfo.outputPath('same.odt')
-    await (await downloading).saveAs(file)
-    const again = await context.newPage()
-    await new App(again, app.input).start()
-    await again.setInputFiles('#file', file)
-    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
+    const file = await app.saveDownload(testInfo, 'same.odt')
+    const other = await app.reopenFile(file)
+    expect(await other.texts()).toEqual(before)
     expect(
-      await again.evaluate(() => window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i))),
-    ).toEqual(before)
-    expect(
-      await again.evaluate(() => window.skriv.doc.paras.map((p) => `${p.label}|${p.indent}`)),
+      await other.page.evaluate(() => window.skriv.doc.paras.map((p) => `${p.label}|${p.indent}`)),
     ).toEqual(
       await page.evaluate(() => window.skriv.doc.paras.map((p) => `${p.label}|${p.indent}`)),
     )

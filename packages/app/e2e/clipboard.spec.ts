@@ -440,7 +440,7 @@ test.describe('plain text still works', () => {
   })
 })
 
-test.describe('paste performance', () => {
+test.describe('paste performance', { tag: '@timing' }, () => {
   test('50 formatted paragraphs into the 100-page letter stay incremental', async ({
     app,
     page,

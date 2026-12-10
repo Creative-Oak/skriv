@@ -6,7 +6,6 @@
 // Formatér menu, the status bar), grammar issues with their own underline
 // and menu, and the personal dictionary ("Personlig ordbog").
 
-import AxeBuilder from '@axe-core/playwright'
 import { type App, expect, MOD, test } from './fixtures'
 
 const LETTER = 'danish-municipal-letter.odt'
@@ -17,13 +16,8 @@ const AT = 'Byggesagsafdelingen '.length
 
 /** Open the letter, wait for the checker and its first full pass. Returns the lines the letter itself has. */
 async function ready(app: App): Promise<number> {
-  const { page } = app
   await app.open(LETTER)
-  await page.waitForFunction(
-    () => window.skriv.proofing.state === 'ready' && window.skriv.proofing.stats.bulkMs !== null,
-  )
-  await page.waitForTimeout(500)
-  return page.locator('#doc .squig').count()
+  return app.proofingReady()
 }
 
 async function sprog(app: App, name: string): Promise<void> {
@@ -39,10 +33,11 @@ test.describe('the language of text', () => {
     page,
   }) => {
     const before = await ready(app)
+    const since = await app.proofingCount()
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' municipality ')
     // Unmarked: either language is enough.
-    await page.waitForTimeout(1500)
+    await app.proofingSettled(since)
     await expect(page.locator('#doc .squig')).toHaveCount(before)
     await expect(page.locator('#st-lang')).toHaveText('Automatisk')
 
@@ -96,9 +91,7 @@ test.describe('the language of text', () => {
     await app.caretAtEnd(SIGN)
     await sprog(app, 'Engelsk')
     await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
-    await app.start()
-    await page.locator('#resume-btn').click()
-    await app.ready()
+    await app.resume()
     const n = [...(await app.text(SIGN))].length
     expect(await runs(app, SIGN)).toEqual([0, n, 2])
     await app.select([SIGN, 4])
@@ -217,12 +210,11 @@ test.describe('the personal dictionary', () => {
 
     // After a reload: still accepted.
     await app.open(LETTER)
-    await page.waitForFunction(
-      () => window.skriv.proofing.state === 'ready' && window.skriv.proofing.stats.bulkMs !== null,
-    )
+    await app.proofingReady()
+    const since = await app.proofingCount()
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' kommunne ')
-    await page.waitForTimeout(1500)
+    await app.proofingSettled(since)
     expect(await page.locator('#doc .squig').count()).toBe(before)
     const d2 = await dialog(app)
     await expect(d2.getByRole('list', { name: 'Ord i ordbogen' })).toContainText('kommunne')
@@ -253,22 +245,12 @@ test.describe('the personal dictionary', () => {
   test('the dialog and the Formatér menu pass axe', async ({ app, page }) => {
     await ready(app)
     await page.locator('#format-btn').click()
-    const menu = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(
-      menu.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`),
-    ).toEqual([])
+    await app.audit('the Formatér menu')
     await page.keyboard.press('Escape')
     await app.caretAtEnd(SIGN)
     const d = await dialog(app)
     await d.getByLabel('Nyt ord').fill('birkord')
     await d.getByRole('button', { name: 'Tilføj' }).click()
-    const r = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual(
-      [],
-    )
+    await app.audit('the personal dictionary dialog')
   })
 })

@@ -43,7 +43,7 @@ const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
 test.describe('print', () => {
   test.beforeEach(({ browserName }, info) => {
     test.skip(
-      info.project.name !== 'chromium' || browserName !== 'chromium',
+      !/^chromium(-timing)?$/.test(info.project.name) || browserName !== 'chromium',
       'page.pdf needs Chromium',
     )
   })
@@ -189,21 +189,25 @@ test.describe('print', () => {
     await expect(page.locator('#file-btn')).toBeFocused()
   })
 
-  test('a 100-page letter prepares quickly and prints every page', async ({ app, page }, info) => {
-    test.setTimeout(180_000)
-    await app.open('large/letter-100.odt')
-    const pages = await page.evaluate(() => window.skriv.doc.pages.length)
-    expect(pages).toBeGreaterThan(50)
-    const t0 = Date.now()
-    const file = info.outputPath('letter-100.pdf')
-    writeFileSync(file, await page.pdf({ preferCSSPageSize: true, printBackground: true }))
-    const total = Date.now() - t0
-    const prep = await page.evaluate(() => window.skriv.print.ms)
-    info.annotations.push({
-      type: 'timing',
-      description: `${pages} pages: prepare ${Math.round(prep)} ms, whole page.pdf ${total} ms`,
-    })
-    expect(pdfPages(file)).toBe(pages)
-    expect(prep).toBeLessThan(3000)
-  })
+  test(
+    'a 100-page letter prepares quickly and prints every page',
+    { tag: '@timing' },
+    async ({ app, page }, info) => {
+      test.setTimeout(180_000)
+      await app.open('large/letter-100.odt')
+      const pages = await page.evaluate(() => window.skriv.doc.pages.length)
+      expect(pages).toBeGreaterThan(50)
+      const t0 = Date.now()
+      const file = info.outputPath('letter-100.pdf')
+      writeFileSync(file, await page.pdf({ preferCSSPageSize: true, printBackground: true }))
+      const total = Date.now() - t0
+      const prep = await page.evaluate(() => window.skriv.print.ms)
+      info.annotations.push({
+        type: 'timing',
+        description: `${pages} pages: prepare ${Math.round(prep)} ms, whole page.pdf ${total} ms`,
+      })
+      expect(pdfPages(file)).toBe(pages)
+      expect(prep).toBeLessThan(3000)
+    },
+  )
 })

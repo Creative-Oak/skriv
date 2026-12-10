@@ -7,79 +7,18 @@
 // and mouse input where there is one; files through Playwright's file
 // chooser, and drops and pastes as the events the browser makes.
 
-import { execFileSync } from 'node:child_process'
-import { crc32, deflateSync } from 'node:zlib'
-import AxeBuilder from '@axe-core/playwright'
-import type { Locator, Page } from '@playwright/test'
-import { App, expect, MOD, test } from './fixtures'
+import type { Page } from '@playwright/test'
+import { expect, test, zipEntry, zipNames } from './fixtures'
+import { FILE, insertFile, png, pointsPerPx, sizeOf, withPicture } from './pics'
 
 const LETTER = 'danish-municipal-letter.odt'
 /** In the letter: a long body paragraph. */
 const BODY = 3
 const NO_ALT = 'Billede uden alternativ tekst'
 
-/** A PNG of `w` by `h` pixels (96 dpi: `w * 0.75` points wide). */
-function png(w: number, h: number, rgb = [200, 60, 60]): Buffer {
-  const row = Buffer.alloc(1 + w * 3)
-  for (let x = 0; x < w; x++) Buffer.from(x % 32 < 16 ? rgb : [240, 240, 240]).copy(row, 1 + x * 3)
-  const raw = Buffer.concat(Array.from({ length: h }, () => row))
-  const chunk = (type: string, data: Buffer) => {
-    const len = Buffer.alloc(4)
-    len.writeUInt32BE(data.length)
-    const crc = Buffer.alloc(4)
-    crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type), data])))
-    return Buffer.concat([len, Buffer.from(type), data, crc])
-  }
-  const ihdr = Buffer.alloc(13)
-  ihdr.writeUInt32BE(w, 0)
-  ihdr.writeUInt32BE(h, 4)
-  ihdr[8] = 8
-  ihdr[9] = 2
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ])
-}
-
-const FILE = { name: 'billede.png', mimeType: 'image/png', buffer: png(192, 96) }
-
 /** The pictures of the body, as the view draws them. */
 const pictures = (page: Page) => page.locator('#doc .flow img')
-
-/** Indsæt › Billede… with a file through the file chooser. */
-async function insertFile(
-  page: Page,
-  file: { name: string; mimeType: string; buffer: Buffer } = FILE,
-): Promise<void> {
-  await page.locator('#insert-btn').click()
-  const chooser = page.waitForEvent('filechooser')
-  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billede…' }).click()
-  await (await chooser).setFiles(file)
-}
-
-/** Write an alternative text in the panel that opens after an insertion. */
-async function typeAlt(page: Page, text: string): Promise<void> {
-  await expect(page.locator('#alt-editor')).toBeVisible()
-  await expect(page.locator('#alt-text')).toBeFocused()
-  await page.keyboard.type(text)
-  await page.keyboard.press(`${MOD}+Enter`)
-  await expect(page.locator('#alt-editor')).toBeHidden()
-}
-
-/** A page's width in points: its pictures are measured against it. */
-async function pointsPerPx(page: Page): Promise<number> {
-  const box = await page.locator('#doc .pages .page').first().boundingBox()
-  const w = await page.evaluate(() => window.skriv.doc.sizes[0]?.[0] ?? 595.28)
-  return w / (box?.width ?? 1)
-}
-
-async function sizeOf(el: Locator): Promise<{ w: number; h: number; x: number; y: number }> {
-  const b = await el.boundingBox()
-  if (!b) throw new Error('not drawn')
-  return { w: b.width, h: b.height, x: b.x, y: b.y }
-}
+const chooseFile = (page: Page, file = FILE) => insertFile(page, file, null)
 
 /** Drag a handle of the selected picture by (dx, dy) screen pixels. */
 async function drag(page: Page, corner: string, dx: number, dy: number, shift = false) {
@@ -96,18 +35,6 @@ async function drag(page: Page, corner: string, dx: number, dy: number, shift = 
   if (shift) await page.keyboard.up('Shift')
 }
 
-/** The document, with one picture put in (and described) in the long paragraph. */
-async function withPicture(app: App, alt = 'Kort over Aarhus'): Promise<Locator> {
-  await app.open(LETTER)
-  await app.select([BODY, 10])
-  await insertFile(app.page)
-  await typeAlt(app.page, alt)
-  const img = app.page.locator(`#doc .flow img[alt="${alt}"]`)
-  await expect(img).toHaveCount(1)
-  await expect.poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBeGreaterThan(0)
-  return img
-}
-
 test.describe('inserting', () => {
   test('Indsæt › Billede… puts the picture in the line at the caret, at its own size', async ({
     app,
@@ -117,7 +44,7 @@ test.describe('inserting', () => {
     const before = await pictures(page).count()
     const len = (await app.text(BODY)).length
     await app.select([BODY, 10])
-    await insertFile(page)
+    await chooseFile(page)
     // The picture is one character; the caret is after it, and the picture is selected.
     await expect(pictures(page)).toHaveCount(before + 1)
     expect((await app.text(BODY)).length).toBe(len + 1)
@@ -144,7 +71,7 @@ test.describe('inserting', () => {
   test('a picture wider than the text is scaled down to fit it', async ({ app, page }) => {
     await app.open(LETTER)
     await app.select([BODY, 0])
-    await insertFile(page, { ...FILE, buffer: png(1600, 400) })
+    await chooseFile(page, { ...FILE, buffer: png(1600, 400) })
     await page.keyboard.press('Escape')
     const mine = page.locator(`#doc .flow img[alt="${NO_ALT}"]`)
     await expect(mine).toHaveCount(1)
@@ -210,16 +137,20 @@ test.describe('inserting', () => {
     await app.open(LETTER)
     await app.select([BODY, 5])
     const before = await pictures(page).count()
-    await insertFile(page, {
+    await chooseFile(page, {
       name: 'noter.txt',
       mimeType: 'text/plain',
       buffer: Buffer.from('hej'),
     })
     await expect(app.note).toContainText('«noter.txt» er ikke et billede')
     // A name and type that say picture over bytes that are not one: the core says no.
-    await insertFile(page, { name: 'falsk.png', mimeType: 'image/png', buffer: Buffer.from('hej') })
+    await chooseFile(page, {
+      name: 'falsk.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from('hej'),
+    })
     await expect(app.note).toContainText('Filen er ikke et billede')
-    await insertFile(page, {
+    await chooseFile(page, {
       name: 'stort.png',
       mimeType: 'image/png',
       buffer: Buffer.alloc(21 * 1024 * 1024),
@@ -236,7 +167,6 @@ test.describe('inserting', () => {
     const text = await app.text(BODY)
     await app.select([BODY, 10])
     await insertFile(page)
-    await page.locator('#alt-cancel').click()
     await expect(pictures(page)).toHaveCount(before + 1)
     await app.undo.click()
     await expect(pictures(page)).toHaveCount(before)
@@ -362,7 +292,6 @@ test.describe('alternative text', () => {
     await app.open(LETTER)
     await app.select([BODY, 3])
     await insertFile(page)
-    await page.locator('#alt-cancel').click()
     await expect(page.getByRole('img', { name: NO_ALT })).toHaveCount(1)
   })
 
@@ -445,7 +374,6 @@ test.describe('keeping it', () => {
   test('Gem writes an ODT that opens again with the picture, its size and its alt text', async ({
     app,
     page,
-    context,
   }, testInfo) => {
     const img = await withPicture(app)
     const b = await sizeOf(img)
@@ -453,46 +381,38 @@ test.describe('keeping it', () => {
     await drag(page, 'se', 40, 0)
     await expect.poll(async () => (await sizeOf(img)).w).toBeGreaterThan(b.w + 30)
     const size = await sizeOf(img)
-    const downloading = page.waitForEvent('download')
-    await page.locator('#save').click()
-    const file = testInfo.outputPath('with-picture.odt')
-    await (await downloading).saveAs(file)
+    const file = await app.saveDownload(testInfo, 'with-picture.odt')
     await expect(app.state).toHaveText('Gemt som download')
 
     // The package: the picture's part and its manifest entry.
-    const names = execFileSync('unzip', ['-Z1', file]).toString().split('\n')
-    const part = names.find((n) => /^Pictures\/[0-9a-f]{32}\.png$/.test(n))
+    const part = zipNames(file).find((n) => /^Pictures\/[0-9a-f]{32}\.png$/.test(n))
     expect(part).toBeTruthy()
-    const manifest = execFileSync('unzip', ['-p', file, 'META-INF/manifest.xml']).toString()
-    expect(manifest).toContain(`manifest:full-path="${part}" manifest:media-type="image/png"`)
-    const content = execFileSync('unzip', ['-p', file, 'content.xml']).toString()
-    expect(content).toContain('<svg:desc>Kort over Aarhus</svg:desc>')
+    expect(zipEntry(file, 'META-INF/manifest.xml')).toContain(
+      `manifest:full-path="${part}" manifest:media-type="image/png"`,
+    )
+    expect(zipEntry(file, 'content.xml')).toContain('<svg:desc>Kort over Aarhus</svg:desc>')
 
-    const again = await context.newPage()
-    await new App(again, app.input).start()
-    await again.setInputFiles('#file', file)
-    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
-    const back = again.locator('#doc .flow img[alt="Kort over Aarhus"]')
+    const other = await app.reopenFile(file)
+    const back = other.page.locator('#doc .flow img[alt="Kort over Aarhus"]')
     await expect(back).toHaveCount(1)
     await expect.poll(() => back.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(192)
     const s = await sizeOf(back)
     expect(Math.abs(s.w - size.w)).toBeLessThan(1.5)
   })
 
-  test('a reload brings the picture back from the browser copy', async ({ app, page }) => {
+  test('a reload brings the picture back from the browser copy', async ({
+    app,
+    page,
+  }, testInfo) => {
     await withPicture(app)
     await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
-    await app.start()
-    await page.locator('#resume-btn').click()
-    await app.ready()
+    await app.resume()
     const back = page.locator('#doc .flow img[alt="Kort over Aarhus"]')
     await expect(back).toHaveCount(1)
     // Its bytes came back too: the browser draws it.
     await expect.poll(() => back.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(192)
     // And it saves from there.
-    const downloading = page.waitForEvent('download')
-    await page.locator('#save').click()
-    await downloading
+    await app.saveDownload(testInfo, 'resumed-picture.odt')
     await expect(app.state).toHaveText('Gemt som download')
   })
 })
@@ -504,23 +424,14 @@ test.describe('accessibility', () => {
   }) => {
     await app.open(LETTER)
     await app.select([BODY, 3])
-    await insertFile(page)
+    await chooseFile(page)
     await expect(page.locator('#alt-editor')).toBeVisible()
-    const audit = async (what: string) => {
-      const r = await new AxeBuilder({ page })
-        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-        .analyze()
-      expect(
-        r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`),
-        `axe on ${what}`,
-      ).toEqual([])
-    }
-    await audit('the alt panel')
+    await app.audit('the alt panel')
     await page.locator('#alt-cancel').click()
     await expect(page.locator('#doc .pic-frame')).toBeVisible()
-    await audit('a selected picture without alternative text')
+    await app.audit('a selected picture without alternative text')
     await page.locator('#insert-btn').click()
     await expect(page.locator('#insert-menu')).toBeVisible()
-    await audit('the Indsæt menu')
+    await app.audit('the Indsæt menu')
   })
 })

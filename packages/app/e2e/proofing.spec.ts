@@ -15,16 +15,10 @@ const AT = 'Byggesagsafdelingen '.length
 
 /** Open the letter, wait for the dictionaries and the first check, and type a word after the signature. */
 async function typed(app: App, word: string): Promise<number> {
-  const { page } = app
   await app.open(LETTER)
-  await page.waitForFunction(
-    () => window.skriv.proofing.state === 'ready' && window.skriv.proofing.stats.bulkMs !== null,
-  )
-  // Let the first drawing settle, then count what the letter itself has.
-  await page.waitForTimeout(500)
-  const before = await page.locator('#doc .squig').count()
+  const before = await app.proofingReady()
   await app.caretAtEnd(SIGN)
-  await page.keyboard.type(` ${word} `)
+  await app.page.keyboard.type(` ${word} `)
   return before
 }
 
@@ -35,8 +29,7 @@ test.describe('spell checking', () => {
     await expect(page.locator('#doc .squig')).toHaveCount(before + 1, { timeout: 5000 })
     // Under the word, not elsewhere.
     const word = await app.pointAt(SIGN, AT + 4)
-    const line = page.locator('#doc .squig').last()
-    const box = await line.boundingBox()
+    const box = await page.locator('#doc .squig').last().boundingBox()
     expect(box).not.toBeNull()
     if (box) {
       expect(word.x).toBeGreaterThan(box.x)
@@ -46,21 +39,29 @@ test.describe('spell checking', () => {
   })
 
   test('Danish and English words are both accepted', async ({ app, page }) => {
-    const before = await typed(app, 'deadline sagsbehandlingstid municipality blåbærgrød')
-    await page.waitForTimeout(1500)
+    await app.open(LETTER)
+    const before = await app.proofingReady()
+    const since = await app.proofingCount()
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' deadline sagsbehandlingstid municipality blåbærgrød ')
+    await app.proofingSettled(since)
     await expect(page.locator('#doc .squig')).toHaveCount(before)
   })
 
   test('the word being typed is left alone until typing stops', async ({ app, page }) => {
+    await page.clock.install()
     await typed(app, 'xx')
     await page.keyboard.press('Backspace')
     await page.keyboard.press('Backspace')
+    const since = await app.proofingCount()
     await page.keyboard.type('kommunne')
-    // Caret at the end of the word: no line yet.
+    // Caret at the end of the word: even after the worker checks the paragraph, no line yet.
     const n = await page.locator('#doc .squig').count()
-    await page.waitForTimeout(150)
+    await page.clock.fastForward(350)
+    await app.proofingSettled(since)
     expect(await page.locator('#doc .squig').count()).toBe(n)
-    // After a pause it is flagged.
+    // After the typing pause expires, it is flagged.
+    await page.clock.fastForward(1000)
     await expect.poll(() => page.locator('#doc .squig').count(), { timeout: 5000 }).toBe(n + 1)
   })
 
@@ -123,10 +124,11 @@ test.describe('spell checking', () => {
     expect(JSON.parse(stored ?? '[]')).toContain('kommunne')
     // Still accepted after a reload.
     await app.open(LETTER)
-    await page.waitForFunction(() => window.skriv.proofing.state === 'ready')
+    await app.proofingReady()
+    const since = await app.proofingCount()
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' kommunne ')
-    await page.waitForTimeout(1500)
+    await app.proofingSettled(since)
     expect(await page.locator('#doc .squig').count()).toBe(before)
   })
 
@@ -150,8 +152,10 @@ test.describe('spell checking', () => {
     await expect(toggle).toHaveAttribute('aria-pressed', 'false')
     await expect(page.locator('#doc .squig')).toHaveCount(0)
     // Off: nothing is drawn while typing, and no menu.
-    await page.keyboard.type('hej ')
-    await page.waitForTimeout(800)
+    const since = await app.proofingCount()
+    await page.keyboard.type('kommunne ')
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    expect(await app.proofingCount()).toBe(since)
     await expect(page.locator('#doc .squig')).toHaveCount(0)
     // Remembered.
     await app.open(LETTER)

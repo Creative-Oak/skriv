@@ -6,7 +6,9 @@
 // development hook (`window.skriv`), and place the caret. Edits themselves
 // are driven with real keyboard and mouse input in the tests.
 
-import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import AxeBuilder from '@axe-core/playwright'
+import { test as base, expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 
 export interface Options {
   /** `textarea` opens documents with `?input=textarea`. */
@@ -33,8 +35,47 @@ interface Hook {
     sizes: [number, number][]
     flatOf: Map<string, number>
     text(flat: number): string
+    inTable(flat: number): boolean
+    tocAt(flat: number): boolean
+    insertToc(at: [number, number], now: number): { ok: boolean }
+    updateToc(now: number): { ok: boolean }
+    readOnly: boolean
     listKind(flat: number): 'none' | 'bullet' | 'number'
-    charValues(a: [number, number], b: [number, number]): { bold: boolean; italic: boolean }
+    listLevel(flat: number): number
+    charValues(
+      a: [number, number],
+      b: [number, number],
+    ): {
+      bold: boolean
+      italic: boolean
+      strike: boolean
+      size: number
+      background: string | null
+      direct_background: boolean
+      font: string | null
+      direct_font: boolean
+    }
+    paraValues(flat: number): {
+      line_kind: string
+      line_value: number
+      left: number
+      right: number
+      first: number
+      before: number
+      after: number
+      tabs: { pos: number; kind: string }[]
+      page_break: boolean
+    }
+    linkAt(
+      at: [number, number],
+    ): { href: string; text: string; from: number; to: number; safe: boolean } | null
+    picturePlacement(flat: number, ord: number): { mode: string; anchor: string } | null
+    pictureLook(
+      flat: number,
+      ord: number,
+    ): { rotation: number; crop: [number, number, number, number] }
+    picturesOf(flat: number): [{ t: number }, number][]
+    furniture: { lines: { runs: unknown[][] }[] }[]
     paraStyle(flat: number): { name: string | null; display: string } | null
     pages: { id: string; runs: [number, number, string, number, string, number, boolean][] }[][]
     structure: { t: string; rows?: { paras: { flat: number }[] }[][] }[]
@@ -130,6 +171,14 @@ export class App {
     await expect(this.page.locator('#samples a').first()).toBeVisible()
   }
 
+  /** Return to the start screen and click `#resume-btn`, waiting for layout and fonts. */
+  async resume(): Promise<void> {
+    await this.start()
+    await expect(this.page.locator('#resume-btn')).toBeVisible()
+    await this.page.locator('#resume-btn').click()
+    await this.ready()
+  }
+
   /**
    * Wait until the document is laid out and, unless `faces` is false, every
    * font face is in. The page is drawn with only the faces its text uses;
@@ -194,6 +243,16 @@ export class App {
       const { doc } = window.skriv
       return doc.paras.findIndex(
         (p, i) => !p.locked && !p.h && !p.label && [...doc.text(i)].length >= m,
+      )
+    }, min)
+  }
+
+  /** The first plain body paragraph outside tables of at least `min` characters. */
+  async plainPara(min = 20): Promise<number> {
+    return this.page.evaluate((m) => {
+      const { doc } = window.skriv
+      return doc.paras.findIndex(
+        (p, i) => !doc.inTable(i) && !p.locked && !p.h && !p.label && [...doc.text(i)].length >= m,
       )
     }, min)
   }
@@ -266,11 +325,16 @@ export class App {
     }, from)
   }
 
+  /** Open one of the top-bar menus (`file`, `format`, `insert`, `table`) and choose `label`. */
+  async menu(which: 'file' | 'format' | 'insert' | 'table', label: string | RegExp): Promise<void> {
+    await this.page.locator(`#${which}-btn`).click()
+    await expect(this.page.locator(`#${which}-menu`)).toBeVisible()
+    await this.page.locator(`#${which}-menu`).getByRole('menuitem', { name: label }).click()
+  }
+
   /** Open the Tabel menu and choose `label`. */
   async tableMenu(label: string): Promise<void> {
-    await this.page.locator('#table-btn').click()
-    await expect(this.page.locator('#table-menu')).toBeVisible()
-    await this.page.locator('#table-menu').getByRole('menuitem', { name: label }).click()
+    await this.menu('table', label)
   }
 
   /**
@@ -312,6 +376,107 @@ export class App {
     if (!box) throw new Error('no caret to measure')
     return { x: box.x, y: box.y + box.height / 2 }
   }
+
+  /** Bounding box of `sel`, throwing if not rendered on screen. */
+  async box(sel: string): Promise<{ x: number; y: number; width: number; height: number }> {
+    const b = await this.page.locator(sel).boundingBox()
+    if (!b) throw new Error(`${sel} is not on screen`)
+    return b
+  }
+
+  /** Run axe (WCAG 2.1 A and AA) and fail with a readable violation summary if non-empty. */
+  async audit(
+    what: string,
+    opts: { include?: string[]; waitTransitions?: boolean } = {},
+  ): Promise<void> {
+    if (opts.waitTransitions) {
+      await this.page.evaluate(async () => {
+        for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r))
+        await Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => a instanceof CSSTransition)
+            .map((a) => a.finished.catch(() => undefined)),
+        )
+      })
+    }
+    let builder = new AxeBuilder({ page: this.page }).withTags([
+      'wcag2a',
+      'wcag2aa',
+      'wcag21a',
+      'wcag21aa',
+    ])
+    for (const sel of opts.include ?? []) builder = builder.include(sel)
+    const r = await builder.analyze()
+    const lines = r.violations.map(
+      (v) =>
+        `${v.id} (${v.impact}): ${v.help}\n${v.nodes
+          .map((n) => `    ${n.target.join(' ')}  ${n.failureSummary?.split('\n')[1] ?? ''}`)
+          .join('\n')}`,
+    )
+    expect(lines, `axe on ${what}`).toEqual([])
+  }
+
+  /** Trigger a download (default: `#save` click), save it under `testInfo.outputPath(filename)`, and return its path. */
+  async saveDownload(
+    testInfo: TestInfo,
+    filename: string,
+    trigger?: () => Promise<unknown>,
+    expectedSuggested?: string,
+  ): Promise<string> {
+    const downloading = this.page.waitForEvent('download')
+    await (trigger ? trigger() : this.page.locator('#save').click())
+    const download = await downloading
+    if (expectedSuggested !== undefined)
+      expect(download.suggestedFilename()).toBe(expectedSuggested)
+    const file = testInfo.outputPath(filename)
+    await download.saveAs(file)
+    return file
+  }
+
+  /** Open a saved file in a fresh page of the same browser context and wait until laid out. */
+  async reopenFile(file: string): Promise<App> {
+    const again = await this.page.context().newPage()
+    const other = new App(again, this.input)
+    await other.start()
+    await again.setInputFiles('#file', file)
+    await other.ready()
+    return other
+  }
+
+  /** Wait for the spell/grammar checker and its initial pass to draw; returns initial squiggle count. */
+  async proofingReady(): Promise<number> {
+    await this.page.waitForFunction(
+      () =>
+        window.skriv.proofing.state === 'ready' &&
+        window.skriv.proofing.stats.bulkMs !== null &&
+        (window.skriv.proofing.stats.checked > 0 ||
+          window.skriv.doc.paras.every((_, i) => window.skriv.doc.text(i).length <= 1)),
+    )
+    await this.page.evaluate(() => new Promise(requestAnimationFrame))
+    return this.page.locator('#doc .squig').count()
+  }
+
+  /** Number of paragraphs checked so far by the proofing worker. */
+  proofingCount(): Promise<number> {
+    return this.page.evaluate(() => window.skriv.proofing.stats.checked)
+  }
+
+  /** Wait until the proofing worker has checked at least one new batch beyond `since` and drawn it. */
+  async proofingSettled(since: number): Promise<void> {
+    await this.page.waitForFunction((c) => window.skriv.proofing.stats.checked > c, since)
+    await this.page.evaluate(() => new Promise(requestAnimationFrame))
+  }
+}
+
+/** Unpack `entry` from `file` (an ODT or DOCX zip archive) as UTF-8 text. */
+export function zipEntry(file: string, entry: string): string {
+  return execFileSync('unzip', ['-p', file, entry], { maxBuffer: 64 * 1024 * 1024 }).toString()
+}
+
+/** List every entry path in `file` (an ODT or DOCX zip archive). */
+export function zipNames(file: string): string[] {
+  return execFileSync('unzip', ['-Z1', file], { encoding: 'utf8' }).split('\n').filter(Boolean)
 }
 
 export const test = base.extend<Options & { app: App }>({
