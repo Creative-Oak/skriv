@@ -13,7 +13,6 @@
 
 import type { Doc, Pos } from '../core'
 import type { Editing } from '../editing'
-import { GAP, PX, pageTop } from '../geometry'
 import { pref, setPref } from '../prefs'
 import type { Scope } from '../scope'
 import './proofing.css'
@@ -23,14 +22,12 @@ import { SpellMenu } from './menu'
 import { LocalDictionary, type PersonalDictionary } from './personal'
 import type { GrammarIssue } from './protocol'
 
-export type { PersonalDictionary } from './personal'
-export { LocalDictionary } from './personal'
-
 const KEY_ENABLED = 'proofing'
 /** After an edit, the word at the caret is left alone this long (ms). */
 const TYPING_MS = 1200
 const DEBOUNCE_MS = 300
-const CACHE_MAX = 50_000
+/** Maximum total cached key characters across paragraphs (~2M chars LRU budget). */
+const CACHE_CHAR_BUDGET = 2_000_000
 const BULK_CHUNK = 40
 
 export type ProofingState = 'off' | 'loading' | 'ready' | 'failed'
@@ -88,9 +85,39 @@ function store<T>(read: () => T, fallback: T): T {
   }
 }
 
-const idle = (f: () => void): void => {
-  if ('requestIdleCallback' in window) requestIdleCallback(f, { timeout: 500 })
-  else setTimeout(f, 30)
+/**
+ * Cancelable idle callback: `requestIdleCallback` where supported, else a
+ * post-paint `requestAnimationFrame` -> `MessageChannel` turn (Safari).
+ */
+function scheduleIdle(f: () => void): () => void {
+  if ('requestIdleCallback' in window) {
+    const id = requestIdleCallback(f, { timeout: 500 })
+    return () => cancelIdleCallback(id)
+  }
+  let cancelled = false
+  let ch: MessageChannel | null = null
+  const raf = requestAnimationFrame(() => {
+    if (cancelled) return
+    if (typeof MessageChannel !== 'undefined') {
+      ch = new MessageChannel()
+      ch.port1.onmessage = () => {
+        if (!cancelled) f()
+      }
+      ch.port2.postMessage(null)
+    } else {
+      f()
+    }
+  })
+  return () => {
+    cancelled = true
+    cancelAnimationFrame(raf)
+    if (ch) {
+      ch.port1.onmessage = null
+      ch.port1.close()
+      ch.port2.close()
+      ch = null
+    }
+  }
 }
 
 export class Proofing {
@@ -108,18 +135,23 @@ export class Proofing {
   private doc: Doc | null = null
   private ed: Editing | null = null
   private cache = new Map<string, Checked>()
+  private cacheChars = 0
   private inflight = new Set<string>()
-  private layer = document.createElement('div')
+  private readonly layer: HTMLDivElement
   private drawn = new Map<string, Drawn>()
   private ignored = new Set<string>()
   /** The personal dictionary's words, as the dialog lists them. */
   private words: string[] = []
+  private wordsSeq = 0
   /** Counts up when the personal dictionary changes: results of an older check are void. */
   private version = 0
   private readonly store: PersonalDictionary
   private readonly dialog: DictionaryDialog
   private typingUntil = 0
   private timer = 0
+  private renderQueued = false
+  private bulkGen = 0
+  private cancelBulkIdle: (() => void) | null = null
   private bulk: { running: boolean; done: boolean; cursor: number; start: number } = {
     running: false,
     done: false,
@@ -132,8 +164,8 @@ export class Proofing {
 
   constructor(private readonly h: ProofingHost) {
     this.worker = new ProofingWorker(h.source)
-    this.pref = store(() => pref(KEY_ENABLED) !== 'off', true)
-    this.store = h.dictionary ?? new LocalDictionary()
+    this.pref = store(() => pref(KEY_ENABLED, h.scope) !== 'off', true)
+    this.store = h.dictionary ?? LocalDictionary.forScope(h.scope)
     this.dialog = new DictionaryDialog(h.scope, {
       list: () => this.words,
       add: (w) => this.addWord(w),
@@ -146,6 +178,7 @@ export class Proofing {
       if (!this.disposed) this.setState('failed')
     }
     this.state = this.enabled ? 'loading' : 'off'
+    this.layer = h.scope.document.createElement('div')
     this.layer.className = 'squiggles'
     this.layer.setAttribute('aria-hidden', 'true')
     this.menu = new SpellMenu(h.scope)
@@ -157,6 +190,7 @@ export class Proofing {
   /** Stop: the timers, the worker and its dictionaries. The squiggles go with the page's DOM. */
   dispose(): void {
     this.disposed = true
+    this.stopBulk()
     clearTimeout(this.timer)
     this.worker.terminate()
   }
@@ -165,10 +199,19 @@ export class Proofing {
     return this.enabled
   }
 
+  private stopBulk(): void {
+    this.bulkGen++
+    this.cancelBulkIdle?.()
+    this.cancelBulkIdle = null
+    this.bulk.running = false
+  }
+
   /** A document is open (or re-opened). */
   open(doc: Doc, ed: Editing): void {
+    this.stopBulk()
     this.doc = doc
     this.ed = ed
+    this.ignored.clear()
     this.menu.close(false)
     this.clear()
     this.h.overlay.prepend(this.layer)
@@ -182,6 +225,7 @@ export class Proofing {
     this.menu.close(false)
     if (this.enabled) this.begin()
     else {
+      this.stopBulk()
       clearTimeout(this.timer)
       this.clear()
       this.setState('off')
@@ -191,10 +235,11 @@ export class Proofing {
   setEnabled(on: boolean): void {
     if (this.h.disabled) return
     this.pref = on
-    store(() => setPref(KEY_ENABLED, on ? 'on' : 'off'), undefined)
+    store(() => setPref(KEY_ENABLED, on ? 'on' : 'off', this.h.scope), undefined)
     this.menu.close(false)
     if (on) this.begin()
     else {
+      this.stopBulk()
       clearTimeout(this.timer)
       this.clear()
       this.setState('off')
@@ -209,41 +254,51 @@ export class Proofing {
   private begin(): void {
     this.setState(this.worker.loaded ? 'ready' : 'loading')
     void this.h.after
-      .then(() => this.worker.start())
+      .then(() => (this.disposed || !this.enabled ? false : this.worker.start()))
       .then((ok) => {
         if (!this.enabled || this.disposed) return
         this.setState(ok ? 'ready' : 'failed')
-        if (ok) this.schedule(0)
+        if (ok) this.scheduleSoon()
       })
   }
 
   // ------------------------------------------------------------- scheduling
 
-  /**
-   * The worker was replaced (it crashed or was stuck): what was asked of the
-   * old one never came back, so nothing is in flight, the paragraphs it
-   * missed are asked for again and the rest of the document is gone over
-   * again (what is in the cache is skipped).
-   */
   private restarted(): void {
     this.inflight.clear()
-    this.bulk.cursor = 0
-    this.bulk.done = false
+    this.stopBulk()
+    this.bulk = { running: false, done: false, cursor: 0, start: 0 }
     if (this.disposed || !this.enabled) return
     this.setState('ready')
-    this.schedule(0)
+    this.scheduleSoon()
+  }
+
+  /** Coalesced microtask render trigger (replaces zero-delay setTimeout yields). */
+  private scheduleSoon(): void {
+    if (this.renderQueued || this.disposed) return
+    this.renderQueued = true
+    queueMicrotask(() => {
+      this.renderQueued = false
+      if (!this.disposed) this.render()
+    })
   }
 
   /** Look at what is on screen again, after `ms` (later calls replace earlier ones). */
   schedule(ms = DEBOUNCE_MS): void {
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.render(), ms) as unknown as number
+    if (ms <= 0) {
+      this.scheduleSoon()
+      return
+    }
+    this.timer = setTimeout(() => {
+      if (!this.disposed) this.render()
+    }, ms) as unknown as number
   }
 
   /** The zoom changed: every rectangle is wrong. */
   refresh(): void {
     this.clear()
-    this.schedule(0)
+    this.scheduleSoon()
   }
 
   /**
@@ -264,23 +319,55 @@ export class Proofing {
       this.drop(id)
       const text = doc.text(flat)
       const key = keyOf(text, doc.languageRuns(flat))
-      const checked = this.cache.get(key)
+      const checked = this.cacheGet(key)
       if (checked) this.draw(id, flat, text, key, checked)
     }
     this.schedule()
   }
 
+  // ------------------------------------------------------------- LRU cache
+
+  private cacheGet(key: string): Checked | undefined {
+    const v = this.cache.get(key)
+    if (v === undefined) return undefined
+    // Promote to most-recently-used.
+    this.cache.delete(key)
+    this.cache.set(key, v)
+    return v
+  }
+
+  private cacheSet(key: string, val: Checked): void {
+    if (this.cache.has(key)) {
+      this.cache.delete(key)
+    } else {
+      this.cacheChars += key.length
+    }
+    this.cache.set(key, val)
+    while (this.cacheChars > CACHE_CHAR_BUDGET && this.cache.size > 1) {
+      const oldest = this.cache.keys().next().value
+      if (oldest === undefined) break
+      this.cache.delete(oldest)
+      this.cacheChars -= oldest.length
+    }
+  }
+
+  private cacheClear(): void {
+    this.cache.clear()
+    this.cacheChars = 0
+  }
+
   // ------------------------------------------------------------- checking
 
-  /** Paragraphs on screen and a screen either side: ID and flat index. */
+  /** Paragraphs on screen and a half-screen either side: ID and flat index. */
   private visible(): [string, number][] {
     const doc = this.doc
     if (!doc) return []
-    const sc = this.h.scroller
-    const top = sc.scrollTop - this.h.docEl.offsetTop
-    const ph = doc.spec.height * PX + GAP
-    const first = Math.max(0, Math.floor((top - sc.clientHeight * 0.5) / ph))
-    const last = Math.min(doc.pages.length - 1, Math.floor((top + sc.clientHeight * 1.5) / ph))
+    const { first, last } = doc.geo.visiblePageRange(
+      this.h.scroller,
+      this.h.docEl,
+      doc.pages.length,
+      0.5,
+    )
     const out: [string, number][] = []
     const seen = new Set<string>()
     for (let p = first; p <= last; p++)
@@ -303,19 +390,19 @@ export class Proofing {
       const text = doc.text(flat)
       const runs = doc.languageRuns(flat)
       const key = keyOf(text, runs)
-      const checked = this.cache.get(key)
+      const checked = this.cacheGet(key)
       if (checked) this.draw(id, flat, text, key, checked)
       else if (text.length > 1 && !this.inflight.has(key)) want.set(key, { text, runs })
     }
     for (const id of [...this.drawn.keys()]) if (!seen.has(id)) this.drop(id)
-    if (want.size) void this.request(want)
+    if (want.size) void this.request(want, true)
     this.startBulk()
     const wait = this.typingUntil - performance.now()
-    if (wait > 0) this.schedule(wait + 20)
+    if (wait > 0) this.schedule(wait)
   }
 
-  /** Send paragraphs to the worker; keep what comes back and draw again. */
-  private async request(items: Map<string, Item>): Promise<void> {
+  /** Send paragraphs to the worker; keep what comes back and redraw visible paragraphs when `redraw`. */
+  private async request(items: Map<string, Item>, redraw: boolean): Promise<void> {
     const keys = [...items.keys()]
     const version = this.version
     for (const k of keys) this.inflight.add(k)
@@ -325,25 +412,26 @@ export class Proofing {
     } finally {
       for (const k of keys) this.inflight.delete(k)
     }
-    if (!res || version !== this.version) return
-    if (this.cache.size > CACHE_MAX) this.cache.clear()
+    if (!res || version !== this.version || this.disposed) return
     keys.forEach((k, i) => {
       const r = res[i]
-      if (r) this.cache.set(k, r)
+      if (r) this.cacheSet(k, r)
     })
     this.stats.checked += keys.length
-    if (this.enabled) this.schedule(0)
+    if (redraw && this.enabled) this.scheduleSoon()
   }
 
   /** The rest of the document, a few paragraphs at a time while the page is idle. */
   private startBulk(): void {
     const b = this.bulk
-    if (b.running || b.done) return
+    if (b.running || b.done || this.disposed) return
     b.running = true
+    const gen = ++this.bulkGen
     if (b.cursor === 0) b.start = performance.now()
     const step = () => {
+      this.cancelBulkIdle = null
       const doc = this.doc
-      if (this.disposed || !doc || !this.enabled) {
+      if (this.disposed || gen !== this.bulkGen || !doc || !this.enabled) {
         b.running = false
         return
       }
@@ -358,15 +446,24 @@ export class Proofing {
         if (!this.cache.has(key) && !this.inflight.has(key)) items.set(key, { text: t, runs })
       }
       if (items.size === 0) {
-        if (b.cursor < doc.paras.length) return idle(step)
+        if (b.cursor < doc.paras.length) {
+          this.cancelBulkIdle = scheduleIdle(step)
+          return
+        }
         b.running = false
         b.done = true
         this.stats.bulkMs = performance.now() - b.start
         return
       }
-      void this.request(items).then(() => idle(step))
+      void this.request(items, false).then(() => {
+        if (this.disposed || gen !== this.bulkGen || !this.enabled) {
+          b.running = false
+          return
+        }
+        this.cancelBulkIdle = scheduleIdle(step)
+      })
     }
-    idle(step)
+    this.cancelBulkIdle = scheduleIdle(step)
   }
 
   // ------------------------------------------------------------- drawing
@@ -404,17 +501,18 @@ export class Proofing {
   private rects(flat: number, a: number, b: number, cls: string): HTMLElement[] {
     const doc = this.doc
     if (!doc) return []
+    const geo = doc.geo
     const out: HTMLElement[] = []
     const rs = doc.s.selection_rects(flat, a, flat, b)
     for (let k = 0; k + 4 < rs.length; k += 5) {
-      const el = document.createElement('div')
+      const el = this.h.scope.document.createElement('div')
       el.className = cls
       const page = rs[k] as number
-      const y = pageTop(page) + ((rs[k + 2] as number) + (rs[k + 4] as number)) * PX
+      const y = geo.pageTop(page) + ((rs[k + 2] as number) + (rs[k + 4] as number)) * geo.px
       Object.assign(el.style, {
-        left: `${(rs[k + 1] as number) * PX}px`,
+        left: `${(rs[k + 1] as number) * geo.px}px`,
         top: `${y - (cls === 'squig' ? 3 : 2)}px`,
-        width: `${(rs[k + 3] as number) * PX}px`,
+        width: `${(rs[k + 3] as number) * geo.px}px`,
       })
       out.push(el)
     }
@@ -466,7 +564,7 @@ export class Proofing {
     const doc = this.doc
     if (!doc) return null
     const text = doc.text(flat)
-    const checked = this.cache.get(keyOf(text, doc.languageRuns(flat)))
+    const checked = this.cacheGet(keyOf(text, doc.languageRuns(flat)))
     return checked ? { checked, chars: [...text] } : null
   }
 
@@ -536,10 +634,12 @@ export class Proofing {
     const doc = this.doc
     const rs = doc?.s.selection_rects(flag.flat, flag.a, flag.flat, flag.b)
     if (!doc || !rs || rs.length < 5) return
+    const geo = doc.geo
     // Under the word's first line.
     const r = this.h.docEl.getBoundingClientRect()
-    const x = r.left + (rs[1] as number) * PX
-    const y = r.top + pageTop(rs[0] as number) + ((rs[2] as number) + (rs[4] as number)) * PX
+    const x = r.left + (rs[1] as number) * geo.px
+    const y =
+      r.top + geo.pageTop(rs[0] as number) + ((rs[2] as number) + (rs[4] as number)) * geo.px
     this.open_(flag, x, y)
   }
 
@@ -608,11 +708,6 @@ export class Proofing {
 
   // ------------------------------------------------------------- the personal dictionary
 
-  /** The words in the personal dictionary, in the order the dialog lists them. */
-  personalWords(): readonly string[] {
-    return this.words
-  }
-
   /** Show the "Personlig ordbog" dialog; `onClose` runs when it closes. */
   openDictionary(onClose?: () => void): void {
     this.menu.close(false)
@@ -634,7 +729,9 @@ export class Proofing {
    * a word added or removed shows at once, in every paragraph.
    */
   private async loadWords(): Promise<void> {
+    const seq = ++this.wordsSeq
     const words = await this.store.list()
+    if (this.disposed || seq !== this.wordsSeq) return
     const same = words.length === this.words.length && words.every((w, i) => w === this.words[i])
     this.words = words
     this.dialog.render()
@@ -642,8 +739,9 @@ export class Proofing {
     this.version++
     this.worker.setPersonal(words)
     // What was checked used the old list.
-    this.cache.clear()
+    this.cacheClear()
     this.inflight.clear()
+    this.stopBulk()
     this.bulk = { running: false, done: false, cursor: 0, start: 0 }
     if (this.doc && this.enabled && this.worker.loaded) this.redrawAll()
   }

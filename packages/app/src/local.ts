@@ -84,8 +84,10 @@ export class Local {
   stats = { snapshotMs: 0, snapshotBytes: 0, writeMs: 0, writes: 0 }
   private rec: Rec | null = null
   private timer = 0
-  private idle = 0
+  private cancelIdle: (() => void) | null = null
   private dirty = false
+  /** Keyed mode: a save has been handed to the host and not yet confirmed delivered. */
+  private awaitingDelivery = false
   /** When the oldest edit that is not in a snapshot was made (ms). */
   private dirtySince = 0
   /** Counts every edit: a save is of the count it started at, and edits made while it ran stay unsaved. */
@@ -146,6 +148,7 @@ export class Local {
   halt(): void {
     this.halted = true
     this.dirty = false
+    this.awaitingDelivery = false
     this.cancel()
   }
 
@@ -263,6 +266,7 @@ export class Local {
   begin(o: Opened): void {
     this.cancel()
     this.dirty = false
+    this.awaitingDelivery = false
     this.noted = false
     this.sharing = false
     this.opening = Promise.resolve()
@@ -341,7 +345,7 @@ export class Local {
 
   /** The session's document was edited: keep it a second after the last edit. */
   edited(): void {
-    if (this.halted) return
+    if (this.halted || this.closed) return
     this.gen++
     if (!this.rec) return
     if (!this.dirty) this.dirtySince = performance.now()
@@ -361,7 +365,7 @@ export class Local {
 
   /** Write what is pending now (the tab is hidden, the page is going away, another document opens). */
   flush(): void {
-    if (!this.dirty || this.halted) return
+    if ((!this.dirty && !this.awaitingDelivery) || this.halted) return
     this.flushing = true
     try {
       this.snapshotNow()
@@ -418,7 +422,9 @@ export class Local {
    */
   rebase(odt: Uint8Array, rebased: boolean): void {
     const rec = this.rec
-    if (!rec || !rebased) return
+    if (!rec) return
+    this.awaitingDelivery = true
+    if (!rebased) return
     rec.base = odt
     rec.storedIsBase = false
   }
@@ -428,6 +434,8 @@ export class Local {
    * is left to recover, so the record goes; a later edit writes a new one.
    */
   delivered(origin: string, gen = this.gen): void {
+    this.awaitingDelivery = false
+    if (this.closed) return
     const rec = this.rec
     const store = this.store
     const id = this.key
@@ -454,6 +462,8 @@ export class Local {
    * crash now does not lose what the person has but the host does not.
    */
   undelivered(): void {
+    this.awaitingDelivery = false
+    if (this.closed) return
     const rec = this.rec
     const store = this.store
     if (!rec || !store) return
@@ -466,7 +476,7 @@ export class Local {
     const meta = rec.meta
     const base = rec.base
     void this.run(() => store.put({ meta, odt: base, snapshot })).then((ok) => {
-      if (ok) this.set('stored')
+      if (ok && !this.closed) this.set('stored')
     })
   }
 
@@ -477,22 +487,51 @@ export class Local {
     if (this.halted || this.closed) return
     this.dirty = true
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.whenIdle(), 0) as unknown as number
+    this.whenIdle()
   }
 
   private cancel(): void {
     clearTimeout(this.timer)
-    if (this.idle && 'cancelIdleCallback' in window) cancelIdleCallback(this.idle)
-    this.idle = 0
+    this.cancelIdle?.()
+    this.cancelIdle = null
   }
 
   /** Snapshotting is one synchronous call into the core: do it when the browser has nothing else to do. */
   private whenIdle(): void {
-    if (this.idle) return
+    if (this.cancelIdle || this.halted || this.closed) return
     if ('requestIdleCallback' in window) {
-      this.idle = requestIdleCallback(() => this.snapshotNow(), { timeout: 2000 })
+      const id = requestIdleCallback(
+        () => {
+          this.cancelIdle = null
+          this.snapshotNow()
+        },
+        { timeout: 2000 },
+      )
+      this.cancelIdle = () => cancelIdleCallback(id)
+    } else if (typeof MessageChannel !== 'undefined') {
+      const ch = new MessageChannel()
+      let alive = true
+      ch.port1.onmessage = () => {
+        if (!alive) return
+        alive = false
+        this.cancelIdle = null
+        ch.port1.close()
+        ch.port2.close()
+        this.snapshotNow()
+      }
+      ch.port2.postMessage(null)
+      this.cancelIdle = () => {
+        alive = false
+        ch.port1.onmessage = null
+        ch.port1.close()
+        ch.port2.close()
+      }
     } else {
-      this.snapshotNow()
+      const raf = requestAnimationFrame(() => {
+        this.cancelIdle = null
+        this.snapshotNow()
+      })
+      this.cancelIdle = () => cancelAnimationFrame(raf)
     }
   }
 
@@ -502,23 +541,30 @@ export class Local {
     const store = this.store
     if (this.closed && !this.flushing) return
     if (this.halted) return
-    if (!rec || !store || !this.dirty || !this.session.edited()) {
+    if (!rec || !store || (!this.dirty && !this.awaitingDelivery)) {
+      this.dirty = false
+      return
+    }
+    const edited = this.session.edited()
+    if (!edited && !this.awaitingDelivery) {
       this.dirty = false
       return
     }
     this.dirty = false
     const t0 = performance.now()
-    let snapshot: Uint8Array
-    try {
-      snapshot = this.session.snapshot()
-    } catch (e) {
-      this.fail(e)
-      return
+    let snapshot: Uint8Array | null = null
+    if (edited) {
+      try {
+        snapshot = this.session.snapshot()
+      } catch (e) {
+        this.fail(e)
+        return
+      }
+      this.stats.snapshotMs = performance.now() - t0
+      this.stats.snapshotBytes = snapshot.length
     }
-    this.stats.snapshotMs = performance.now() - t0
-    this.stats.snapshotBytes = snapshot.length
     const now = Date.now()
-    const odt = rec.storedIsBase && !this.sharing ? undefined : rec.base
+    const odt = rec.storedIsBase && !this.sharing && !this.awaitingDelivery ? undefined : rec.base
     rec.storedIsBase = true
     void this.run(async () => {
       const t1 = performance.now()
@@ -526,14 +572,14 @@ export class Local {
         ...rec.meta,
         editedAt: now,
         unsaved: true,
-        size: rec.base.length + snapshot.length,
+        size: rec.base.length + (snapshot?.length ?? 0),
       }
       await store.put({ meta: rec.meta, odt, snapshot })
       this.stats.writeMs = performance.now() - t1
       this.stats.writes++
     }).then((ok) => {
       if (ok) {
-        this.set('stored')
+        if (!this.closed) this.set('stored')
         this.persist()
       } else if (odt) rec.storedIsBase = false
     })
@@ -553,6 +599,7 @@ export class Local {
   }
 
   private fail(e: unknown): void {
+    if (this.closed) return
     const full = e instanceof DOMException && e.name === 'QuotaExceededError'
     this.set('failed')
     this.hooks.note(
@@ -564,11 +611,12 @@ export class Local {
 
   private note(): void {
     this.noted = true
-    if (this.opts.disabled) return
+    if (this.opts.disabled || this.closed) return
     this.hooks.note('Browseren kan ikke gemme her. Gem filen, så ændringerne ikke går tabt.')
   }
 
   private set(s: LocalState): void {
+    if (this.closed) return
     this.state = s
     this.hooks.status(s)
   }

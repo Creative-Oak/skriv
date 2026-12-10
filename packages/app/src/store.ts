@@ -57,7 +57,7 @@ export interface Write {
 }
 
 /** Clean documents kept in the list; documents with unsaved edits are never dropped. */
-export const KEEP = 12
+const KEEP = 12
 
 const done = <T>(r: IDBRequest<T>): Promise<T> =>
   new Promise((ok, fail) => {

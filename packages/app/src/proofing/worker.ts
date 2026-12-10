@@ -34,9 +34,14 @@ async function load(base: string, wasm?: string): Promise<void> {
   ])
   const t1 = performance.now()
   const p = new Proofer()
-  p.load('da', daAff as Uint8Array, daDic as Uint8Array)
-  p.load('en', enAff as Uint8Array, enDic as Uint8Array)
-  p.set_personal(personal)
+  try {
+    p.load('da', daAff as Uint8Array, daDic as Uint8Array)
+    p.load('en', enAff as Uint8Array, enDic as Uint8Array)
+    p.set_personal(personal)
+  } catch (err) {
+    p.free()
+    throw err
+  }
   proofer = p
   const t2 = performance.now()
   scope.postMessage({ t: 'ready', ms: t2 - t0, fetchMs: t1 - t0, parseMs: t2 - t1 })

@@ -7,6 +7,7 @@
 // the "Tastaturgenveje" dialog (opened from Filer and from the command
 // palette; Ctrl+/ is the palette's key now, see `palette.ts`).
 
+import { bindModal } from './dialog'
 import type { Scope } from './scope'
 
 /** Say something to a screen reader. */
@@ -20,23 +21,23 @@ export type Announce = (msg: string) => void
  */
 export function announcer(scope: Scope): Announce {
   const live = scope.find('announce')
-  let announceTimer = 0
-  let clearTimer = 0
-  scope.onDispose(() => {
-    clearTimeout(announceTimer)
-    clearTimeout(clearTimer)
-  })
+  let cancelFrame: (() => void) | null = null
+  let cancelClear: (() => void) | null = null
   return (msg) => {
-    if (!live) return
-    clearTimeout(announceTimer)
-    clearTimeout(clearTimer)
+    if (!live || scope.isDisposed) return
+    cancelFrame?.()
+    cancelFrame = null
+    cancelClear?.()
+    cancelClear = null
     live.textContent = ''
-    announceTimer = setTimeout(() => {
+    cancelFrame = scope.frame(() => {
+      cancelFrame = null
       live.textContent = msg
-      clearTimer = setTimeout(() => {
+      cancelClear = scope.timeout(() => {
+        cancelClear = null
         live.textContent = ''
-      }, 10_000) as unknown as number
-    }, 60) as unknown as number
+      }, 10_000)
+    })
   }
 }
 
@@ -140,44 +141,22 @@ const FOCUSABLE = 'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"
 /**
  * The "Tastaturgenveje" dialog: a modal `<dialog>` (the rest of the page is
  * inert while it is open), Tab kept inside it, Escape closes it, and focus
- * goes back to where it was; `fallback` when that place is gone (the menu
- * item that opened it).
+ * goes back to where it was; `fallback` when that place is gone.
  */
 export function keysDialog(scope: Scope, fallback: () => void): { open(): void } {
   const dlg = scope.$<HTMLDialogElement>('keys-dialog')
-  let opener: HTMLElement | null = null
-  dlg.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return
-    const items = [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-      (x) => !x.closest('[hidden]'),
-    )
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (!first || !last) return
-    const at = scope.document.activeElement
-    if (e.shiftKey && (at === first || !dlg.contains(at))) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && (at === last || !dlg.contains(at))) {
-      e.preventDefault()
-      first.focus()
-    }
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: FOCUSABLE,
+    restoreFocus: (opener) => {
+      if (opener) opener.focus()
+      else fallback()
+    },
   })
-  dlg.addEventListener('close', () => {
-    if (opener?.isConnected && shown(opener)) opener.focus()
-    else fallback()
-    opener = null
-  })
-  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
-  // A click on the backdrop (the dialog element itself) closes it too.
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
-  })
-  const open = () => {
-    if (dlg.open) return
-    opener = scope.document.activeElement as HTMLElement | null
-    dlg.showModal()
-    dlg.querySelector<HTMLElement>('[data-close]')?.focus()
+  return {
+    open() {
+      modal.open(() => dlg.querySelector<HTMLElement>('[data-close]'))
+    },
   }
-  return { open }
 }

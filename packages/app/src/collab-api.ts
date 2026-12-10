@@ -33,8 +33,6 @@ export interface CollabHandle {
   sessionId?(): string | undefined
   /** Open the version history panel (Filer › Versionshistorik…); absent when the connection has none. */
   openVersions?(): void
-  /** Whether the person may edit: false for a read-only connection. */
-  canEdit?(): boolean
 }
 
 /** Where the connection to the sync service stands. */
@@ -81,4 +79,6 @@ export interface EditorContext {
   setConnectionState?(state: ConnectionState, text: string): void
   /** Where dialogs go (the editor's own root); the page body when absent. */
   readonly root?: HTMLElement
+  /** The editor's Scope (for IDs, listeners, and window access). */
+  readonly scope?: import('./scope').Scope
 }

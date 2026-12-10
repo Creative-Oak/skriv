@@ -64,7 +64,7 @@ export function tokenAt(before: string): Token | null {
 export const waitingPercent = (before: string): boolean => tokenAt(before)?.name === ''
 
 /** What `%` alone shows first: the commands people reach for in the text; the rest follow in the registry's order. */
-export const COMMON = [
+const COMMON = [
   'heading-1',
   'heading-2',
   'heading-3',
@@ -152,7 +152,6 @@ export interface PercentMenu {
   /** A key before the editor's own; true when it was taken. */
   key(e: KeyboardEvent): boolean
   close(): void
-  readonly isOpen: boolean
 }
 
 export function percentMenu(h: PercentHost): PercentMenu {
@@ -434,8 +433,5 @@ export function percentMenu(h: PercentHost): PercentMenu {
     sync,
     key,
     close,
-    get isOpen() {
-      return isOpen()
-    },
   }
 }

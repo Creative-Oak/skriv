@@ -8,6 +8,7 @@
 // replacements, "Ignorer". The same pattern as the style menu:
 // role="menu", arrow keys, Escape, focus back in the document.
 
+import { menuKeys } from '../menus'
 import type { Scope } from '../scope'
 
 const SUGGESTIONS = 5
@@ -32,13 +33,13 @@ export interface SpellMenuOptions {
 
 export class SpellMenu {
   private readonly scope: Scope
-
-  readonly el = document.createElement('div')
+  readonly el: HTMLDivElement
   private onClose: (() => void) | null = null
 
   constructor(scope: Scope) {
     this.scope = scope
-    const el = this.el
+    const el = scope.document.createElement('div')
+    this.el = el
     el.className = 'spell-menu'
     el.id = scope.id('spell-menu')
     el.setAttribute('role', 'menu')
@@ -46,7 +47,10 @@ export class SpellMenu {
     el.hidden = true
     scope.root.append(el)
     scope.onDispose(() => el.remove())
-    el.addEventListener('keydown', (e) => this.onKey(e))
+    el.addEventListener(
+      'keydown',
+      menuKeys(el, scope, (byEsc) => this.close(byEsc), { stopEscape: true, horizontal: false }),
+    )
     scope.on(scope.window, 'pointerdown', (e) => {
       if (!el.hidden && !el.contains(e.target as Node)) this.close(false)
     })
@@ -55,16 +59,12 @@ export class SpellMenu {
     scope.on(scope.window, 'resize', () => this.close(false))
   }
 
-  get isOpen(): boolean {
-    return !this.el.hidden
-  }
-
   private buttons(): HTMLButtonElement[] {
     return [...this.el.querySelectorAll<HTMLButtonElement>('button:not([disabled])')]
   }
 
   private item(label: string, click: () => void, cls = ''): HTMLButtonElement {
-    const b = document.createElement('button')
+    const b = this.scope.document.createElement('button')
     b.type = 'button'
     b.setAttribute('role', 'menuitem')
     if (cls) b.className = cls
@@ -77,20 +77,21 @@ export class SpellMenu {
   }
 
   open(o: SpellMenuOptions): void {
+    const doc = this.scope.document
     this.onClose = o.close
     this.el.setAttribute('aria-label', o.label ?? 'Stavekontrol')
-    const note = document.createElement('div')
+    const note = doc.createElement('div')
     note.className = 'menu-note'
     note.setAttribute('role', 'none')
     note.textContent = 'Finder forslag…'
-    const list = document.createElement('div')
+    const list = doc.createElement('div')
     list.setAttribute('role', 'none')
     list.append(note)
-    const hr = document.createElement('hr')
+    const hr = doc.createElement('hr')
     hr.setAttribute('role', 'separator')
     const head: HTMLElement[] = []
     if (o.message) {
-      const m = document.createElement('div')
+      const m = doc.createElement('div')
       m.className = 'menu-heading'
       m.setAttribute('role', 'none')
       m.textContent = o.message
@@ -106,7 +107,7 @@ export class SpellMenu {
     )
     this.el.hidden = false
     // Beside the word, kept inside the window.
-    const { innerWidth: w, innerHeight: h } = window
+    const { innerWidth: w, innerHeight: h } = this.scope.window
     const r = this.el.getBoundingClientRect()
     this.el.style.left = `${Math.max(8, Math.min(o.x, w - r.width - 8))}px`
     this.el.style.top = `${Math.max(8, Math.min(o.y + 4, h - r.height - 8))}px`
@@ -134,24 +135,5 @@ export class SpellMenu {
     const f = this.onClose
     this.onClose = null
     if (refocus) f?.()
-  }
-
-  private onKey(e: KeyboardEvent): void {
-    const bs = this.buttons()
-    const i = bs.indexOf(this.scope.document.activeElement as HTMLButtonElement)
-    const n = bs.length
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      bs[(i + (e.key === 'ArrowDown' ? 1 : n - 1) + n) % n]?.focus()
-    } else if (e.key === 'Home' || e.key === 'End') {
-      e.preventDefault()
-      bs[e.key === 'Home' ? 0 : n - 1]?.focus()
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      this.close(true)
-    } else if (e.key === 'Tab') {
-      this.close(false)
-    }
   }
 }

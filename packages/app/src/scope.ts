@@ -19,13 +19,19 @@ export class Scope {
   private readonly undo: (() => void)[] = []
   private disposed = false
 
+  /** Prefix for localStorage preference keys owned by this editor instance. */
+  prefPrefix: string
   /** The editor owns the whole page (the standalone app): key presses anywhere are its. */
   readonly page: boolean
 
-  constructor(root: HTMLElement, opts: { prefix?: string; page?: boolean } = {}) {
+  constructor(
+    root: HTMLElement,
+    opts: { prefix?: string; page?: boolean; prefPrefix?: string } = {},
+  ) {
     this.root = root
     this.prefix = opts.prefix ?? `sk${++serial}-`
     this.page = opts.page ?? false
+    this.prefPrefix = opts.prefPrefix ?? 'skriv.'
   }
 
   /**
@@ -109,7 +115,10 @@ export class Scope {
   ): () => void {
     const l = fn as unknown as EventListener
     target.addEventListener(type, l, opts)
-    const off = () => target.removeEventListener(type, l, opts)
+    const off = () => {
+      target.removeEventListener(type, l, opts)
+      this.forget(off)
+    }
     this.undo.push(off)
     return off
   }
@@ -119,26 +128,44 @@ export class Scope {
     this.undo.push(fn)
   }
 
-  /** A timer that does not fire after `dispose()`. */
-  timeout(fn: () => void, ms: number): number {
-    const stop = () => clearTimeout(t)
+  /** A timer that does not fire after `dispose()`. Returns a cancel function. */
+  timeout(fn: () => void, ms: number): () => void {
+    if (this.disposed) return () => {}
+    let active = true
+    const stop = () => {
+      if (!active) return
+      active = false
+      clearTimeout(t)
+      this.forget(stop)
+    }
     const t = this.window.setTimeout(() => {
+      if (!active) return
+      active = false
       this.forget(stop)
       if (!this.disposed) fn()
     }, ms)
     this.undo.push(stop)
-    return t
+    return stop
   }
 
-  /** An animation frame that does not run after `dispose()`. */
-  frame(fn: () => void): number {
-    const stop = () => cancelAnimationFrame(f)
+  /** An animation frame that does not run after `dispose()`. Returns a cancel function. */
+  frame(fn: () => void): () => void {
+    if (this.disposed) return () => {}
+    let active = true
+    const stop = () => {
+      if (!active) return
+      active = false
+      cancelAnimationFrame(f)
+      this.forget(stop)
+    }
     const f = this.window.requestAnimationFrame(() => {
+      if (!active) return
+      active = false
       this.forget(stop)
       if (!this.disposed) fn()
     })
     this.undo.push(stop)
-    return f
+    return stop
   }
 
   private forget(fn: () => void): void {

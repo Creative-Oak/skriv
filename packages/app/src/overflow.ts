@@ -22,10 +22,6 @@ import type { Scope } from './scope'
 const MAX = 7
 
 export interface Overflow {
-  /** Measure again (a control came, went or changed width). */
-  refit(): void
-  /** Close "Mere" (and give the focus back to its button). */
-  close(refocus?: boolean): void
   stop(): void
 }
 
@@ -56,7 +52,48 @@ export function trayOverflow(d: OverflowDeps): Overflow {
     wrap.hidden = n === 0
   }
 
-  /** Whether the row's last control ends inside the row. */
+  let cachedWrapWidth = 0
+
+  /** Single-pass calculation of minimal overflow level `n` (avoids up to 8 write-read reflow cycles). */
+  const computeLevel = (): number => {
+    const cs = scope.window.getComputedStyle(tray)
+    const padL = Number.parseFloat(cs.paddingLeft) || 0
+    const padR = Number.parseFloat(cs.paddingRight) || 0
+    const gap = Number.parseFloat(cs.columnGap) || 0
+    const box = tray.getBoundingClientRect()
+    const limit = box.right - padR
+    let right = 0
+    const items: { ov: number; w: number }[] = []
+    for (const c of tray.children) {
+      if (c === wrap || c.classList.contains('grow')) continue
+      const r = c.getBoundingClientRect()
+      if (r.width <= 0) continue
+      right = Math.max(right, r.right)
+      const ovAttr = (c as HTMLElement).dataset.ov
+      items.push({ ov: ovAttr ? Number(ovAttr) : MAX + 1, w: r.width })
+    }
+    if (right <= limit + 0.5) return 0
+    if (!cachedWrapWidth) {
+      wrap.hidden = false
+      cachedWrapWidth = wrap.getBoundingClientRect().width
+      wrap.hidden = true
+    }
+    const avail = box.width - padL - padR
+    for (let n = 1; n <= MAX; n++) {
+      let used = cachedWrapWidth
+      let count = 1
+      for (const it of items) {
+        if (it.ov > n) {
+          used += it.w
+          count++
+        }
+      }
+      if (used + Math.max(0, count - 1) * gap <= avail + 0.5) return n
+    }
+    return MAX
+  }
+
+  /** Whether the row's last control ends inside the row (fallback verification). */
   const fits = (): boolean => {
     const box = tray.getBoundingClientRect()
     const limit = box.right - Number.parseFloat(scope.window.getComputedStyle(tray).paddingRight)
@@ -74,10 +111,13 @@ export function trayOverflow(d: OverflowDeps): Overflow {
     if (tray.getBoundingClientRect().width === 0) return
     const was = level
     const active = scope.document.activeElement
-    // From the full row each time: what fits does not depend on how it got here.
-    let n = 0
+    // From the full row once, compute `n` arithmetically, then apply once.
     apply(0)
-    while (n < MAX && !fits()) apply(++n)
+    let n = computeLevel()
+    if (n > 0) {
+      apply(n)
+      while (n < MAX && !fits()) apply(++n)
+    }
     // A menu whose button has left the row has nothing to hang from.
     for (const p of parts) {
       const b = p.matches('.menu-wrap') ? p.querySelector('button') : null
@@ -263,12 +303,12 @@ export function trayOverflow(d: OverflowDeps): Overflow {
   mo.observe(tray, { subtree: true, attributes: true, attributeFilter: ['hidden'] })
   mo.observe(scope.root, { attributes: true, attributeFilter: ['data-start'] })
   // Labels are wider once the interface font is there.
-  void scope.document.fonts?.ready.then(soon)
+  void scope.document.fonts?.ready.then(() => {
+    if (!scope.isDisposed) soon()
+  })
   refit()
 
   return {
-    refit,
-    close,
     stop() {
       ro.disconnect()
       mo.disconnect()

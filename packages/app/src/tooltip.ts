@@ -25,12 +25,12 @@ import {
 } from './shortcuts'
 
 /** How long the pointer rests on a button before its tip shows (ms). */
-export const TIP_DELAY = 500
+const TIP_DELAY = 500
 /** The gap between the button and its tip (px). */
 const GAP = 8
 
 /** The shortcuts a button's tip shows, as written for this system; [] for none. */
-export function tipKeys(el: HTMLElement): string[] {
+function tipKeys(el: HTMLElement): string[] {
   const id = el.dataset.tipKey
   if (id && id in SHORTCUTS) return [label(id as ShortcutId)]
   return (el.dataset.tipKeys ?? '')
@@ -87,8 +87,10 @@ export function tooltips(scope: Scope): void {
     (el.getAttribute('aria-disabled') === 'true' && el.dataset.tipLocked === undefined) ||
     !el.checkVisibility()
 
+  const docEl = scope.find('doc')
   const watch = new MutationObserver((records) => {
     for (const r of records) {
+      if (docEl?.contains(r.target)) continue
       if (r.type === 'childList') {
         for (const n of r.addedNodes) {
           if (!(n instanceof HTMLElement)) continue

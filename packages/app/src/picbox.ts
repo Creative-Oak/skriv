@@ -6,13 +6,9 @@
 // they match: the box the core placed (`x, y, w, h`), the picture's own size
 // inside it when it is turned (`pw`, `ph`, `r` degrees clockwise) and what is
 // cut off its edges (`cl`: top, right, bottom, left, fractions of the picture).
-//
-// A cropped picture is drawn whole, scaled up so the part that stays fills
-// the frame, and clipped to the frame (`clip-path`); it is turned about the
-// frame's centre. One element either way: the alternative text stays on it.
 
-import type { PageImage } from './core'
-import { font, runLook, runPos } from './geometry'
+import type { PageImage } from './core-types'
+import { createRunSpan } from './geometry'
 
 /**
  * The inline style that puts `im` at `(x0, y0)` plus its place (CSS pixels,
@@ -58,9 +54,7 @@ const colour = (c: string | null | undefined): string | null => (c && HEX.test(c
  * A text box or a shape (`im.bx`): one element at the box the core placed,
  * holding the drawing (SVG: fill and outline, or a light dashed box for what
  * is not drawn) and the lines of its text, placed by the core like any
- * other text. The text is real text in this element, so Find reaches it and a
- * screen reader reads it where the box is in the paragraph. `px` is the CSS
- * pixels per point (the geometry's scale must be the same).
+ * other text. `px` is the CSS pixels per point.
  */
 export function boxEl(
   im: PageImage,
@@ -68,16 +62,17 @@ export function boxEl(
   x0 = 0,
   y0 = 0,
   src: string | null = null,
+  ownerDoc: Document = document,
 ): HTMLElement | null {
   const b = im.bx
   if (!b) return null
-  const el = document.createElement('span')
+  const el = ownerDoc.createElement('span')
   el.className = `shape-box shape-${b.k}`
   el.style.cssText = `left:${(x0 + im.x * px).toFixed(2)}px;top:${(y0 + im.y * px).toFixed(2)}px;width:${(im.w * px).toFixed(2)}px;height:${(im.h * px).toFixed(2)}px`
   if (im.f) el.classList.add('front')
   const w = im.w * px
   const h = im.h * px
-  const svg = document.createElementNS(NS, 'svg')
+  const svg = ownerDoc.createElementNS(NS, 'svg')
   svg.setAttribute('width', `${w}`)
   svg.setAttribute('height', `${h}`)
   svg.setAttribute('aria-hidden', 'true')
@@ -98,7 +93,7 @@ export function boxEl(
   switch (b.k) {
     case 'ellipse':
       svg.append(
-        set(document.createElementNS(NS, 'ellipse'), {
+        set(ownerDoc.createElementNS(NS, 'ellipse'), {
           cx: `${w / 2}`,
           cy: `${h / 2}`,
           rx: `${Math.max(w / 2 - g, 0)}`,
@@ -110,7 +105,7 @@ export function boxEl(
     case 'line':
     case 'line-up':
       svg.append(
-        set(document.createElementNS(NS, 'line'), {
+        set(ownerDoc.createElementNS(NS, 'line'), {
           x1: '0',
           y1: b.k === 'line' ? '0' : `${h}`,
           x2: `${w}`,
@@ -123,7 +118,7 @@ export function boxEl(
       break
     case 'ph':
       svg.append(
-        set(document.createElementNS(NS, 'rect'), {
+        set(ownerDoc.createElementNS(NS, 'rect'), {
           x: '0.5',
           y: '0.5',
           width: `${Math.max(w - 1, 0)}`,
@@ -137,7 +132,7 @@ export function boxEl(
       break
     default:
       svg.append(
-        set(document.createElementNS(NS, 'rect'), {
+        set(ownerDoc.createElementNS(NS, 'rect'), {
           x: `${g}`,
           y: `${g}`,
           width: `${Math.max(w - sw, 0)}`,
@@ -150,7 +145,7 @@ export function boxEl(
   el.append(svg)
   // A captioned picture: the picture is the top of the frame (the foot when the caption is above).
   if (b.pic && src) {
-    const img = document.createElement('img')
+    const img = ownerDoc.createElement('img')
     img.src = src
     img.alt = im.alt || ''
     img.draggable = false
@@ -161,13 +156,7 @@ export function boxEl(
   }
   for (const l of im.in ?? []) {
     for (const r of l.runs) {
-      const t = document.createElement('span')
-      t.className = 'br'
-      t.textContent = r[2]
-      const { x, y } = runPos(l, r)
-      const ws = r[8] ? `;word-spacing:${r[8] * px}px` : ''
-      t.style.cssText = `left:${x}px;top:${y}px;font:${font(r)}${ws}${runLook(r)}`
-      el.append(t)
+      el.append(createRunSpan(ownerDoc, 'br', l, r, r[2], px, 0))
     }
   }
   return el

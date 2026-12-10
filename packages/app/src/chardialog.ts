@@ -4,13 +4,11 @@
 
 // The "Specialtegn" dialog (Indsæt › Specialtegn…): a search box over a grid
 // of characters. The search matches Danish and English names; recently used
-// characters come first (kept in localStorage). The grid is one tab stop
-// (arrows, Home, End, Page Up/Down move in it), each button is named for
-// screen readers ("hårdt mellemrum, U+00A0"), Enter or a click inserts the
-// character as typed text (one undo step) and closes the dialog.
+// characters come first (kept in localStorage).
 
-import { type Announce, trapTab } from './a11y'
+import type { Announce } from './a11y'
 import { CHARS, type Char, codePoint, glyph, recents, remember, search } from './chars'
+import { bindModal } from './dialog'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
 
@@ -28,8 +26,20 @@ export function charDialog(
   const grid = $('char-grid')
   const status = $('char-status')
   const name = $('char-name')
-  let opener: HTMLElement | null = null
   let cells: HTMLButtonElement[] = []
+
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: 'input, button:not([tabindex="-1"]):not(:disabled)',
+    cancelId: 'char-cancel',
+    restoreFocus: (opener) => {
+      const ed = getEditing()
+      if (ed) ed.focus()
+      else if (opener) opener.focus()
+      else fallback()
+    },
+  })
 
   const label = (ch: Char) => `${ch.da}, ${codePoint(ch.c)}`
 
@@ -45,13 +55,14 @@ export function charDialog(
     return b
   }
 
+  let sectionSerial = 0
   const section = (title: string, list: Char[]): HTMLElement => {
     const s = scope.document.createElement('div')
     s.setAttribute('role', 'group')
     s.className = 'ch-set'
     const h = scope.document.createElement('h3')
     h.textContent = title
-    h.id = `ch-h-${Math.random().toString(36).slice(2, 8)}`
+    h.id = scope.id(`ch-h-${++sectionSerial}`)
     s.setAttribute('aria-labelledby', h.id)
     const g = scope.document.createElement('div')
     g.className = 'ch-cells'
@@ -62,7 +73,7 @@ export function charDialog(
 
   const render = () => {
     const q = query.value.trim()
-    const recent = recents()
+    const recent = recents(undefined, scope)
     const parts: HTMLElement[] = []
     if (q) {
       const found = search(q)
@@ -87,7 +98,6 @@ export function charDialog(
     }
     grid.replaceChildren(...parts)
     cells = [...grid.querySelectorAll<HTMLButtonElement>('button.ch')]
-    // One tab stop: the first character.
     if (cells[0]) cells[0].tabIndex = 0
     name.textContent = ''
   }
@@ -108,8 +118,8 @@ export function charDialog(
 
   const pick = (c: string) => {
     const ed = getEditing()
-    remember(c)
-    dlg.close()
+    remember(c, undefined, scope)
+    modal.close()
     if (!ed) return
     ed.typeText(c, performance.now())
     announce(`${CHARS.find((x) => x.c === c)?.da ?? 'Tegn'} indsat`)
@@ -143,7 +153,7 @@ export function charDialog(
       case 'ArrowUp':
         return at - COLS >= 0 ? from - COLS : start - 1 >= 0 ? start - 1 : null
       case 'Home':
-        return e0(start)
+        return start
       case 'End':
         return start + inSec.length - 1
       case 'PageDown':
@@ -154,7 +164,6 @@ export function charDialog(
         return null
     }
   }
-  const e0 = (n: number) => n
 
   grid.addEventListener('keydown', (e) => {
     const i = cells.indexOf(scope.document.activeElement as HTMLButtonElement)
@@ -181,39 +190,17 @@ export function charDialog(
     }
   })
 
-  dlg.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return
-    const items = [
-      ...dlg.querySelectorAll<HTMLElement>('input, button:not([tabindex="-1"]):not(:disabled)'),
-    ]
-    trapTab(e, dlg, items)
-  })
-  $('char-cancel').addEventListener('click', () => dlg.close())
-  dlg.querySelector('[data-close]')?.addEventListener('click', () => dlg.close())
-  dlg.addEventListener('close', () => {
-    const ed = getEditing()
-    if (ed) ed.focus()
-    else if (opener?.isConnected) opener.focus()
-    else fallback()
-    opener = null
-  })
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
-  })
-
   return {
     open() {
       const ed = getEditing()
-      if (!ed || dlg.open) return
+      if (!ed || modal.isOpen) return
       if (!ed.canEditHere()) {
         announce('Her kan der ikke indsættes tegn')
         return
       }
-      opener = scope.document.activeElement as HTMLElement | null
       query.value = ''
       render()
-      dlg.showModal()
-      query.focus()
+      modal.open(() => query)
     },
   }
 }

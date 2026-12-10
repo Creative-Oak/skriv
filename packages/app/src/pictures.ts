@@ -9,8 +9,8 @@
 // after a click on one that is not in the line). Nothing here builds markup
 // from document strings.
 
-import type { PageImage } from './core'
-import { PX, pageTop } from './geometry'
+import type { PageImage } from './core-types'
+import type { Geometry } from './geometry'
 
 /** The picture types the core draws and LibreOffice opens in an ODT. */
 export const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml']
@@ -27,7 +27,7 @@ type Corner = 'nw' | 'ne' | 'sw' | 'se'
 const CORNERS: Corner[] = ['nw', 'ne', 'sw', 'se']
 
 export class PictureFrame {
-  readonly el = document.createElement('div')
+  readonly el: HTMLDivElement
   private current: { im: PageImage; page: number } | null = null
   private drag: {
     corner: Corner
@@ -45,14 +45,17 @@ export class PictureFrame {
    */
   constructor(
     private overlay: HTMLElement,
+    private readonly geo: Geometry,
     private resize: (im: PageImage, w: number, h: number) => void,
     handles = true,
   ) {
+    const ownerDoc = overlay.ownerDocument
+    this.el = ownerDoc.createElement('div')
     this.el.className = 'pic-frame'
     this.el.hidden = true
     this.setHandles(handles)
     for (const c of CORNERS) {
-      const h = document.createElement('div')
+      const h = ownerDoc.createElement('div')
       h.className = `pic-handle ${c}`
       h.dataset.corner = c
       h.addEventListener('pointerdown', (e) => this.down(e, c))
@@ -66,11 +69,6 @@ export class PictureFrame {
   /** Handles to resize with, or only the frame (a read-only document). */
   setHandles(on: boolean): void {
     this.el.classList.toggle('fixed', !on)
-  }
-
-  /** Whether a handle is being dragged. */
-  get dragging(): boolean {
-    return this.drag !== null
   }
 
   /** Show the frame round `im` (on `page`), or hide it. */
@@ -87,11 +85,12 @@ export class PictureFrame {
   }
 
   private place(x: number, y: number, w: number, h: number, page: number): void {
+    const px = this.geo.px
     Object.assign(this.el.style, {
-      left: `${x * PX}px`,
-      top: `${pageTop(page) + y * PX}px`,
-      width: `${w * PX}px`,
-      height: `${h * PX}px`,
+      left: `${x * px}px`,
+      top: `${this.geo.pageTop(page) + y * px}px`,
+      width: `${w * px}px`,
+      height: `${h * px}px`,
     })
   }
 
@@ -117,8 +116,9 @@ export class PictureFrame {
     const d = this.drag as NonNullable<typeof this.drag>
     const east = d.corner.endsWith('e') ? 1 : -1
     const south = d.corner.startsWith('s') ? 1 : -1
-    const dx = ((e.clientX - d.x) / PX) * east
-    const dy = ((e.clientY - d.y) / PX) * south
+    const px = this.geo.px
+    const dx = ((e.clientX - d.x) / px) * east
+    const dy = ((e.clientY - d.y) / px) * south
     const min = 8
     if (e.shiftKey) return [Math.max(min, d.w + dx), Math.max(min, d.h + dy)]
     const sx = (d.w + dx) / d.w

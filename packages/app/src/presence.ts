@@ -6,21 +6,18 @@
 // person's colour with their name, and listed for screen readers (the
 // overlay is hidden from them). Where a person is, is two Loro cursors
 // (base64); they are resolved again whenever the text changes, so the caret
-// follows the text.
+// follows the text. Resolved coordinates and SR list signatures are cached so
+// local keystrokes don't rebuild unchanged remote DOM nodes.
 
 import './collab.css'
 import type { EditorContext } from './collab-api'
-import type { Pos } from './core'
-import { PX, pageTop } from './geometry'
+import type { Pos } from './core-types'
 import { fromBase64 } from './replica'
-
 import { TONES, toneOf } from './tone'
 
 /**
  * How many colour indices the sync service hands out (`COLOURS` in
- * `@birk/sheets-client`). They are a room's own numbering (the lowest nobody
- * has), not the person's: a caret is drawn in the tone of the person's name
- * (`tone.ts`, as Birk's avatar), see `collab.css`.
+ * `@birk/sheets-client`).
  */
 export const COLOURS = 12
 
@@ -42,6 +39,7 @@ interface Shown {
   caret: HTMLElement
   flag: HTMLElement
   rects: HTMLElement[]
+  sig: string
 }
 
 export class Presence {
@@ -49,9 +47,11 @@ export class Presence {
   private shown = new Map<string, Shown>()
   private frame = 0
   private list: HTMLElement
+  private namesSig = ''
 
   constructor(private readonly ctx: EditorContext) {
-    this.list = document.createElement('div')
+    const ownerDoc = ctx.overlay.ownerDocument
+    this.list = ownerDoc.createElement('div')
     this.list.className = 'collab-people'
     this.list.setAttribute('role', 'group')
     this.list.setAttribute('aria-label', 'Andre i dokumentet')
@@ -89,9 +89,11 @@ export class Presence {
 
   private draw(): void {
     const doc = this.ctx.doc()
+    const ownerDoc = this.ctx.overlay.ownerDocument
     const gone = new Set(this.shown.keys())
     const names: string[] = []
     if (doc) {
+      const geo = doc.geo
       for (const p of this.people.values()) {
         gone.delete(p.id)
         const a = p.at ? this.resolve(p.at.anchor) : null
@@ -100,38 +102,47 @@ export class Presence {
         const c = where ? doc.locate(where[0], where[1]) : []
         const s = this.element(p)
         if (!where || c.length < 5) {
-          s.group.hidden = true
+          if (!s.group.hidden) s.group.hidden = true
+          s.sig = 'hidden'
           names.push(`${p.name}: ingen markør`)
           continue
         }
-        s.group.hidden = false
         const [page, , x, y, hgt] = c as unknown as number[]
+        const hasSel = !!(a && h && (a[0] !== h[0] || a[1] !== h[1]))
+        let rs: Float32Array | null = null
+        let selSig = ''
+        if (hasSel && a && h) {
+          const [from, to] = a[0] < h[0] || (a[0] === h[0] && a[1] < h[1]) ? [a, h] : [h, a]
+          rs = doc.selectionRects(from, to)
+          selSig = Array.from(rs).join(',')
+        }
+        const sig = `${geo.px}|${page}|${x}|${y}|${hgt}|${where[0]}|${selSig}`
+        const para = (where[0] + 1).toLocaleString('da-DK')
+        names.push(`${p.name}: afsnit ${para}${hasSel ? ', har markeret tekst' : ''}`)
+        if (s.sig === sig && !s.group.hidden) continue
+        s.sig = sig
+        s.group.hidden = false
         Object.assign(s.caret.style, {
-          left: `${(x as number) * PX}px`,
-          top: `${pageTop(page as number) + (y as number) * PX}px`,
-          height: `${(hgt as number) * PX}px`,
+          left: `${(x as number) * geo.px}px`,
+          top: `${geo.pageTop(page as number) + (y as number) * geo.px}px`,
+          height: `${(hgt as number) * geo.px}px`,
         })
         for (const r of s.rects) r.remove()
         s.rects = []
-        if (a && h && (a[0] !== h[0] || a[1] !== h[1])) {
-          const [from, to] = a[0] < h[0] || (a[0] === h[0] && a[1] < h[1]) ? [a, h] : [h, a]
-          const rs = doc.selectionRects(from, to)
+        if (rs) {
           for (let i = 0; i + 4 < rs.length; i += 5) {
-            const el = document.createElement('div')
+            const el = ownerDoc.createElement('div')
             el.className = 'remote-sel'
             Object.assign(el.style, {
-              left: `${(rs[i + 1] as number) * PX}px`,
-              top: `${pageTop(rs[i] as number) + (rs[i + 2] as number) * PX}px`,
-              width: `${(rs[i + 3] as number) * PX}px`,
-              height: `${(rs[i + 4] as number) * PX}px`,
+              left: `${(rs[i + 1] as number) * geo.px}px`,
+              top: `${geo.pageTop(rs[i] as number) + (rs[i + 2] as number) * geo.px}px`,
+              width: `${(rs[i + 3] as number) * geo.px}px`,
+              height: `${(rs[i + 4] as number) * geo.px}px`,
             })
             s.group.prepend(el)
             s.rects.push(el)
           }
         }
-        const para = (where[0] + 1).toLocaleString('da-DK')
-        const sel = a && h && (a[0] !== h[0] || a[1] !== h[1]) ? ', har markeret tekst' : ''
-        names.push(`${p.name}: afsnit ${para}${sel}`)
         s.caret.setAttribute('aria-label', `${p.name}s markør i afsnit ${para}`)
       }
     }
@@ -139,29 +150,34 @@ export class Presence {
       this.shown.get(id)?.group.remove()
       this.shown.delete(id)
     }
-    this.list.replaceChildren(
-      ...names.map((n) => {
-        const d = document.createElement('div')
-        d.textContent = n
-        return d
-      }),
-    )
+    const nextNamesSig = names.join('\n')
+    if (nextNamesSig !== this.namesSig) {
+      this.namesSig = nextNamesSig
+      this.list.replaceChildren(
+        ...names.map((n) => {
+          const d = ownerDoc.createElement('div')
+          d.textContent = n
+          return d
+        }),
+      )
+    }
   }
 
   private element(p: Person): Shown {
     let s = this.shown.get(p.id)
     if (!s) {
-      const group = document.createElement('div')
+      const ownerDoc = this.ctx.overlay.ownerDocument
+      const group = ownerDoc.createElement('div')
       group.className = 'remote'
-      const caret = document.createElement('div')
+      const caret = ownerDoc.createElement('div')
       caret.className = 'remote-caret'
       caret.setAttribute('role', 'img')
-      const flag = document.createElement('span')
+      const flag = ownerDoc.createElement('span')
       flag.className = 'remote-flag'
       caret.append(flag)
       group.append(caret)
       this.ctx.overlay.append(group)
-      s = { group, caret, flag, rects: [] }
+      s = { group, caret, flag, rects: [], sig: '' }
       this.shown.set(p.id, s)
     }
     const tone = p.tone === undefined ? toneOf(p.name) : ((p.tone % TONES) + TONES) % TONES

@@ -3,13 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The "Sideopsætning" dialog: paper size, orientation, margins, and whether
-// there is a header, a footer and a different first page. It changes the
-// page style the caret's page uses (the whole document when it has just one).
-// A modal <dialog>: the rest of the page is inert while it is open, Tab stays
-// inside it, Escape closes it, and focus goes back to the document.
+// there is a header, a footer and a different first page.
 
-import { type Announce, trapTab } from './a11y'
-import type { PageSetup } from './core'
+import type { Announce } from './a11y'
+import type { PageSetup } from './core-types'
+import { bindModal, formatCm } from './dialog'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
 
@@ -25,9 +23,6 @@ const PAPER: Record<string, [number, number]> = {
 }
 
 const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.06
-
-/** Centimetres as Danes write them: "1,25". */
-const cm = (v: number): string => `${Math.round(v * 1000) / 1000}`.replace('.', ',')
 
 export function pageSetupDialog(
   scope: Scope,
@@ -53,7 +48,22 @@ export function pageSetupDialog(
     first: $<HTMLInputElement>('ps-first'),
   }
   let start: PageSetup | null = null
-  let opener: HTMLElement | null = null
+
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: FOCUSABLE,
+    cancelId: 'ps-cancel',
+    onClose: () => {
+      start = null
+    },
+    restoreFocus: (opener) => {
+      const ed = getEditing()
+      if (ed) ed.focus()
+      else if (opener) opener.focus()
+      else fallback()
+    },
+  })
 
   const fail = (msg: string, field?: HTMLElement) => {
     error.textContent = msg
@@ -62,7 +72,6 @@ export function pageSetupDialog(
     field?.focus()
   }
 
-  /** The paper's own (standing) size is shown in the fields; they are editable for "Tilpasset". */
   const paperMode = () => {
     const custom = f.paper.value === 'custom'
     f.width.disabled = !custom
@@ -94,7 +103,6 @@ export function pageSetupDialog(
     f.header.checked = v.header
     f.footer.checked = v.footer
     f.first.checked = v.first_different
-    // A header or footer in a form this editor can't change stays as it is.
     for (const el of [f.header, f.footer]) el.disabled = v.locked
     $('ps-scope').textContent = v.whole
       ? 'Ændringerne gælder hele dokumentet.'
@@ -107,10 +115,9 @@ export function pageSetupDialog(
     const n = el.valueAsNumber
     const [lo, hi] = [Number(el.min), Number(el.max)]
     if (Number.isFinite(n) && n >= lo && n <= hi) return n
-    throw new Error(`${what}: skriv et tal mellem ${cm(lo)} og ${cm(hi)} cm.`)
+    throw new Error(`${what}: skriv et tal mellem ${formatCm(lo)} og ${formatCm(hi)} cm.`)
   }
 
-  /** The setup the fields say, or a message saying why not. */
   const collect = (v: PageSetup): PageSetup | string => {
     try {
       const w = number(f.width, 'Bredde')
@@ -120,7 +127,6 @@ export function pageSetupDialog(
       const bottom = number(f.bottom, 'Bund')
       const left = number(f.left, 'Venstre')
       const right = number(f.right, 'Højre')
-      // The fields hold the paper standing; the page follows the orientation.
       const [width, height] = landscape ? [h, w] : [w, h]
       if (left + right >= width - 1)
         throw new Error('Venstre og højre margen er for store til papirets bredde.')
@@ -147,45 +153,25 @@ export function pageSetupDialog(
   form.addEventListener('submit', (e) => {
     e.preventDefault()
     const ed = getEditing()
-    if (!ed || !start) return dlg.close()
+    if (!ed || !start) return modal.close()
     const next = collect(start)
     if (typeof next === 'string') return fail(next)
     const same = JSON.stringify(next) === JSON.stringify(start)
-    if (same) return dlg.close()
+    if (same) return modal.close()
     if (!ed.setPageSetup(next, performance.now())) return fail('Sideopsætningen kunne ikke ændres.')
-    dlg.close()
+    modal.close()
     announce('Sideopsætning ændret')
-  })
-  $('ps-cancel').addEventListener('click', () => dlg.close())
-  dlg.querySelector('.dialog-x')?.addEventListener('click', () => dlg.close())
-
-  dlg.addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab') return
-    trapTab(e, dlg, [...dlg.querySelectorAll<HTMLElement>(FOCUSABLE)])
-  })
-  dlg.addEventListener('close', () => {
-    const ed = getEditing()
-    if (ed) ed.focus()
-    else if (opener?.isConnected) opener.focus()
-    else fallback()
-    opener = null
-    start = null
-  })
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
   })
 
   return {
     open() {
       const ed = getEditing()
-      if (!ed || dlg.open) return
+      if (!ed || modal.isOpen) return
       const v = ed.pageSetup()
       if (!v) return
-      opener = scope.document.activeElement as HTMLElement | null
       start = v
       fill(v)
-      dlg.showModal()
-      f.paper.focus()
+      modal.open(() => f.paper)
     },
   }
 }

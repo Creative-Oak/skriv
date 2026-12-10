@@ -42,16 +42,26 @@ export type CrashListener = (reason: string) => void
 export class Guard {
   private listeners = new Set<CrashListener>()
   private why: string | null = null
+  private freed = false
 
   /** `panic`: the module's own record of its last panic message, if it keeps one. */
   constructor(private readonly panic?: () => string | undefined) {}
 
   get dead(): boolean {
-    return this.why !== null
+    return this.why !== null || this.freed
+  }
+
+  get disposed(): boolean {
+    return this.freed
   }
 
   get reason(): string | null {
     return this.why
+  }
+
+  /** Mark the session freed during normal teardown so late calls do not trigger crash traps. */
+  dispose(): void {
+    this.freed = true
   }
 
   /** Called once, when the module first traps. Returns a function that stops listening. */
@@ -81,9 +91,10 @@ export class Guard {
     }
   }
 
-  /** Throws if a trap was seen; for code that calls into a module without `guarded`. */
+  /** Throws if a trap was seen or the core was disposed. */
   check(): void {
     if (this.why !== null) throw new CoreCrashed(this.why)
+    if (this.freed) throw new CoreCrashed('disposed')
   }
 
   /** Run `fn`; a trap in it kills the guard and is rethrown as `CoreCrashed`. */

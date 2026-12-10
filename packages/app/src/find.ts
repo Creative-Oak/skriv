@@ -4,31 +4,16 @@
 
 // Find and replace ("Søg og erstat"): a bar docked at the top of the
 // document area (Ctrl/Cmd+F, Ctrl+H for the replace row), every match drawn
-// in the paper layer of the overlay (aria-hidden, like the spelling lines),
-// the current match selected in the document and scrolled into view.
-//
-// Searching is in the page (search.ts): the core hands over every
-// paragraph's text in one call (the body's, then the footnotes' and
-// endnotes'), and 1,600 paragraphs take a few milliseconds, so results are
-// simply made again after each edit (debounced) rather than patched.
-// Replacing is the core's: "Erstat alle" is one call, one undo step, one
-// derivation (`Editor::replace_all`, or `replace_each` when each match has
-// a replacement of its own, as with regular-expression groups).
-//
-// Reading order: the body's paragraphs in order, each footnote right after
-// the paragraph that cites it (where the citation is met; not where the
-// page happens to put it, which an edit can change), and the endnotes after
-// the body, in citation order, where they are printed. Headers and footers
-// are searched too, counted once however many pages show them, and
-// highlighted where they are drawn, but they are not a stop for next and
-// previous (they can't be selected) and are not replaced.
+// in the paper layer of the overlay, the current match selected and scrolled
+// into view. Texts, furniture texts, and reading-order rank are cached per
+// document revision, and scroll redraws coalesce via `scope.frame()`.
 
 import type { Announce } from './a11y'
-import type { Doc, Pos } from './core'
+import type { Doc, FurnitureText, Pos } from './core'
 import type { Editing } from './editing'
-import { GAP, PX, pageTop } from './geometry'
 import type { Scope } from './scope'
 import { expand, type Found, find as findIn, type Match, type Template, template } from './search'
+import { matches as matchesShortcut } from './shortcuts'
 
 const DEBOUNCE_MS = 90
 const EDIT_DEBOUNCE_MS = 150
@@ -54,6 +39,8 @@ export interface FindHost {
   overlay: HTMLElement
   scroller: HTMLElement
   docEl: HTMLElement
+  /** Whether the core has trapped/disposed. */
+  isDead?(): boolean
   /** Something to say to the person: the status row and the live region. */
   note(msg: string): void
   /** The bar appeared or went away: the scroller moved. */
@@ -78,8 +65,14 @@ export class Find {
   private isOpen = false
   /** Searching starts here (the caret when the bar opened, then the last match). */
   private origin: Pos = [0, 0]
-  /** Flat index → place in reading order (see the top). */
+  /** Flat index → place in reading order. */
   private rank: number[] = []
+  private cachedRev = -1
+  private cachedTexts: string[] | null = null
+  private cachedFurniture: FurnitureText[] | null = null
+  private matchesByFlat = new Map<number, [Match, number][]>()
+  private matchesVersion = 0
+  private lastDrawKey = ''
   private found: Found | null = null
   private tpl: Template | null = null
   private lastError = ''
@@ -95,9 +88,9 @@ export class Find {
   private readonly rError: HTMLElement
   private readonly toggle: HTMLButtonElement
   private readonly row: HTMLElement
-  private readonly layer = document.createElement('div')
-  private searchTimer = 0
-  private drawTimer = 0
+  private readonly layer: HTMLDivElement
+  private cancelSearch: (() => void) | null = null
+  private cancelDraw: (() => void) | null = null
 
   constructor(private readonly h: FindHost) {
     const sc = h.scope
@@ -114,13 +107,12 @@ export class Find {
     this.toggle = this.$('find-toggle')
     this.row = this.$('find-replace-row')
     this.syncReadOnly(!!h.readOnly)
+    this.layer = sc.document.createElement('div')
     this.layer.className = 'finds'
     this.layer.setAttribute('aria-hidden', 'true')
     this.q.addEventListener('input', () => this.later(DEBOUNCE_MS, true, true))
     for (const box of [this.caseBox, this.wordBox, this.regexBox])
       box.addEventListener('change', () => {
-        // Safari does not focus a checkbox on click, so focus would fall to the page
-        // and Escape would no longer reach the bar. Keep it in the search field.
         if (!this.bar.contains(this.bar.ownerDocument.activeElement)) this.q.focus()
         this.run({ select: true, say: true })
       })
@@ -131,29 +123,35 @@ export class Find {
     this.$('find-replace-one').addEventListener('click', () => this.replaceOne())
     this.$('find-replace-all').addEventListener('click', () => this.replaceAll())
     this.toggle.addEventListener('click', () => this.showReplace(this.row.hasAttribute('hidden')))
-    // Buttons act without taking focus away from the field being typed in.
     for (const b of this.bar.querySelectorAll('button'))
       b.addEventListener('mousedown', (e) => e.preventDefault())
     this.bar.addEventListener('keydown', (e) => this.onBarKey(e))
     sc.on(sc.window, 'keydown', (e) => this.onKey(e), true)
   }
 
-  get open(): boolean {
-    return this.isOpen
-  }
-
   /** The editor is destroyed: no search or drawing is still waiting. */
   dispose(): void {
-    clearTimeout(this.searchTimer)
-    clearTimeout(this.drawTimer)
+    this.cancelSearch?.()
+    this.cancelSearch = null
+    this.cancelDraw?.()
+    this.cancelDraw = null
+  }
+
+  private invalidateCache(): void {
+    this.cachedRev = -1
+    this.cachedTexts = null
+    this.cachedFurniture = null
+    this.lastDrawKey = ''
   }
 
   /** A document is open (or opened again): no search carries over. */
   attach(doc: Doc, ed: Editing): void {
     this.doc = doc
     this.ed = ed
+    this.invalidateCache()
     if (this.isOpen) this.close(false)
     this.matches = []
+    this.matchesByFlat.clear()
     this.hfMatches = []
     this.hf = []
     this.current = -1
@@ -172,7 +170,6 @@ export class Find {
       this.origin = ed.ordered()[0]
     }
     if (replace && !this.h.readOnly) this.showReplace(true)
-    // A short selection in one paragraph is what to look for.
     const [a, b] = ed.ordered()
     if (a[0] === b[0] && b[1] > a[1] && b[1] - a[1] <= PREFILL_MAX) {
       const text = [...this.doc.text(a[0])].slice(a[1], b[1]).join('')
@@ -183,18 +180,14 @@ export class Find {
     this.run({ select: this.q.value !== '', say: true })
   }
 
-  /**
-   * The document became read-only or editable again (the person's toggle or a
-   * host's lock): the replace toggle and row follow, whether the bar is open or not.
-   */
   syncReadOnly(readOnly: boolean): void {
     this.toggle.hidden = readOnly
     if (!readOnly || this.row.hidden) return
     this.row.hidden = true
     this.toggle.setAttribute('aria-expanded', 'false')
     this.toggle.setAttribute('aria-label', 'Vis erstat')
-    // Focus inside the row that just went away would be lost.
-    if (this.bar.contains(document.activeElement) && !this.q.matches(':focus')) this.q.focus()
+    if (this.bar.contains(this.h.scope.document.activeElement) && !this.q.matches(':focus'))
+      this.q.focus()
     if (this.isOpen) this.h.layout()
   }
 
@@ -210,14 +203,15 @@ export class Find {
   close(focusDoc: boolean): void {
     if (!this.isOpen) return
     this.isOpen = false
-    clearTimeout(this.searchTimer)
-    clearTimeout(this.drawTimer)
+    this.dispose()
     this.bar.hidden = true
     this.layer.replaceChildren()
     this.matches = []
+    this.matchesByFlat.clear()
     this.hfMatches = []
     this.hf = []
     this.current = -1
+    this.lastDrawKey = ''
     this.h.layout()
     if (focusDoc) this.ed?.focus()
   }
@@ -243,57 +237,67 @@ export class Find {
 
   /** The shortcuts that work anywhere in the page while a document is open. */
   private onKey(e: KeyboardEvent): void {
-    if (e.isComposing || !this.doc || !this.ed || e.altKey) return
+    if (e.isComposing || !this.doc || !this.ed) return
     if (!this.h.scope.owns(e)) return
     if (this.h.scope.query('dialog[open]')) return
-    const mod = e.ctrlKey || e.metaKey
-    const k = e.key.toLowerCase()
-    if (mod && !e.shiftKey && k === 'f') {
+    if (matchesShortcut(e, 'find')) {
       e.preventDefault()
       e.stopPropagation()
       this.show(false)
-    } else if (mod && !e.shiftKey && k === 'h') {
+    } else if (matchesShortcut(e, 'replace')) {
       e.preventDefault()
       e.stopPropagation()
       this.show(true)
-    } else if ((mod && k === 'g') || (e.key === 'F3' && !mod)) {
-      e.preventDefault()
-      e.stopPropagation()
-      if (!this.isOpen) this.show(false)
-      this.flush()
-      this.step(e.shiftKey ? -1 : 1)
+    } else if (!e.altKey) {
+      const mod = e.ctrlKey || e.metaKey
+      if ((mod && e.key.toLowerCase() === 'g') || (e.key === 'F3' && !mod)) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!this.isOpen) this.show(false)
+        this.flush()
+        this.step(e.shiftKey ? -1 : 1)
+      }
     }
   }
 
   // ------------------------------------------------------------- searching
 
-  /** Search after `ms` of quiet (later calls replace earlier ones). */
   private later(ms: number, select: boolean, say: boolean): void {
-    clearTimeout(this.searchTimer)
-    this.searchTimer = setTimeout(() => this.run({ select, say }), ms) as unknown as number
+    this.cancelSearch?.()
+    this.cancelSearch = this.h.scope.timeout(() => {
+      this.cancelSearch = null
+      if (!this.h.scope.isDisposed && !this.h.isDead?.()) this.run({ select, say })
+    }, ms)
   }
 
-  /** A search that was waiting happens now. */
   private flush(): void {
-    if (!this.searchTimer) return
-    clearTimeout(this.searchTimer)
-    this.searchTimer = 0
+    if (!this.cancelSearch) return
+    this.cancelSearch()
+    this.cancelSearch = null
     this.run({ select: true, say: false })
   }
 
-  /**
-   * Search the whole document. With `select`, the first match from the
-   * origin on becomes the current one; otherwise the current one is only
-   * the match the selection is on (an edit must not move the selection).
-   */
+  private ensureDocCache(doc: Doc): { texts: string[]; furniture: FurnitureText[] } {
+    if (this.cachedRev === doc.rev && this.cachedTexts && this.cachedFurniture) {
+      return { texts: this.cachedTexts, furniture: this.cachedFurniture }
+    }
+    const texts = doc.allTexts()
+    const furniture = doc.furnitureTexts()
+    this.rank = this.readingOrder(doc.paras.length, doc.noteParas, texts.length)
+    this.cachedRev = doc.rev
+    this.cachedTexts = texts
+    this.cachedFurniture = furniture
+    return { texts, furniture }
+  }
+
   private run(o: { select: boolean; say: boolean }): void {
-    clearTimeout(this.searchTimer)
-    this.searchTimer = 0
+    this.cancelSearch?.()
+    this.cancelSearch = null
     const doc = this.doc
     const ed = this.ed
-    if (!doc || !ed || !this.isOpen) return
+    if (!doc || !ed || !this.isOpen || this.h.scope.isDisposed || this.h.isDead?.()) return
     const t0 = performance.now()
-    const texts = doc.allTexts()
+    const { texts, furniture } = this.ensureDocCache(doc)
     const query = {
       text: this.q.value.normalize('NFC'),
       matchCase: this.caseBox.checked,
@@ -302,18 +306,25 @@ export class Find {
     }
     const found = findIn(texts, query, (flat) => doc.paras[flat]?.hidden === true)
     this.found = found
-    this.rank = this.readingOrder(doc.paras.length, doc.noteParas, texts.length)
-    // Headers and footers come last in the flat numbering: they are edited
-    // (replaced) like the text, but stepped to and counted as their own.
     const base = doc.hfBase
     this.hfMatches = found.matches.filter((m) => m.flat >= base)
-    // Paragraphs come by flat index; the notes among them by reading order.
     this.matches = found.matches
       .filter((m) => m.flat < base)
       .map((m, i) => [m, i] as const)
       .sort((x, y) => (this.rank[x[0].flat] ?? 0) - (this.rank[y[0].flat] ?? 0) || x[1] - y[1])
       .map(([m]) => m)
-    this.searchFurniture(doc, query, found)
+    this.matchesByFlat.clear()
+    this.matches.forEach((m, i) => {
+      let arr = this.matchesByFlat.get(m.flat)
+      if (!arr) {
+        arr = []
+        this.matchesByFlat.set(m.flat, arr)
+      }
+      arr.push([m, i])
+    })
+    this.matchesVersion++
+    this.lastDrawKey = ''
+    this.searchFurniture(furniture, query, found)
     this.stats.searchMs = performance.now() - t0
     this.stats.searches++
     this.stats.texts = texts.length
@@ -335,22 +346,24 @@ export class Find {
     this.draw()
   }
 
-  /** Where position `a` is against `b` in reading order. */
   private cmp(a: Pos, b: Pos): number {
     return (this.rank[a[0]] ?? a[0]) - (this.rank[b[0]] ?? b[0]) || a[1] - b[1]
   }
 
-  /**
-   * Place of each paragraph in reading order: the body's in order, each
-   * footnote's right after the paragraph citing it, the endnotes last.
-   */
   private readingOrder(body: number, notes: Doc['noteParas'], total: number): number[] {
     const rank = new Array<number>(total)
     const after = new Map<number, number[]>()
     const ends: number[] = []
     for (const n of notes) {
       if (n.endnote) ends.push(n.flat)
-      else after.set(n.note[0], [...(after.get(n.note[0]) ?? []), n.flat])
+      else {
+        let list = after.get(n.note[0])
+        if (!list) {
+          list = []
+          after.set(n.note[0], list)
+        }
+        list.push(n.flat)
+      }
     }
     let r = 0
     for (let i = 0; i < body; i++) {
@@ -358,22 +371,18 @@ export class Find {
       for (const f of after.get(i) ?? []) rank[f] = r++
     }
     for (const f of ends) rank[f] = r++
-    // Anything not placed above (a note whose citation isn't in the body).
     for (let f = 0; f < total; f++) if (rank[f] === undefined) rank[f] = r++
     return rank
   }
 
-  /**
-   * Headers and footers, as drawn on each page: every hit is kept for
-   * drawing, and counted once per paragraph and variant (a page number
-   * differs from page to page, so digits are not told apart).
-   */
-  private searchFurniture(doc: Doc, query: Parameters<typeof findIn>[1], found: Found): void {
+  private searchFurniture(
+    paras: FurnitureText[],
+    query: Parameters<typeof findIn>[1],
+    found: Found,
+  ): void {
     this.hf = []
     this.hfCount = { header: 0, footer: 0, box: 0 }
-    if (found.error || !query.text) return
-    const paras = doc.furnitureTexts()
-    if (paras.length === 0) return
+    if (found.error || !query.text || paras.length === 0) return
     const hits = findIn(
       paras.map((p) => p[2]),
       query,
@@ -393,14 +402,12 @@ export class Find {
     }
   }
 
-  /** The search pattern is wrong: say so, in words, on the field. */
   private showError(msg: string, say: boolean): void {
     this.mark(this.q, this.qError, msg)
     if (msg && say && msg !== this.lastError) this.h.announce(msg)
     this.lastError = msg
   }
 
-  /** A message under a field, which is marked invalid and described by it. */
   private mark(input: HTMLInputElement, el: HTMLElement, msg: string): void {
     el.textContent = msg
     el.hidden = msg === ''
@@ -413,7 +420,6 @@ export class Find {
     }
   }
 
-  /** With regular expressions, the replacement's `$1` and `${navn}` must name groups the pattern has. */
   private checkReplacement(): void {
     const c = this.found?.compiled
     this.tpl = null
@@ -426,30 +432,29 @@ export class Find {
     this.mark(this.r, this.rError, msg)
   }
 
-  /** Whether paragraph `flat` can't be edited (held as opaque, in the body or a note). */
   private locked(flat: number): boolean {
     const d = this.doc
     return (d?.paras[flat] ?? d?.noteOf(flat))?.locked === true
   }
 
-  /** The match the selection is exactly on, or -1. */
   private onSelection(): number {
     const ed = this.ed
     if (!ed || ed.collapsed()) return -1
     const [a, b] = ed.ordered()
     if (a[0] !== b[0]) return -1
-    return this.matches.findIndex((m) => m.flat === a[0] && m.a === a[1] && m.b === b[1])
+    const list = this.matchesByFlat.get(a[0])
+    if (!list) return -1
+    const hit = list.find(([m]) => m.a === a[1] && m.b === b[1])
+    return hit ? hit[1] : -1
   }
 
-  /** After an edit: the matches are made again, without moving anything. */
   onEdit(): void {
+    this.invalidateCache()
     if (!this.isOpen) return
-    // The lines moved: what is drawn is wrong until the search is made again.
     this.layer.replaceChildren()
     this.later(EDIT_DEBOUNCE_MS, false, false)
   }
 
-  /** Make the current match the one at `i` (wrapping): select it, show it. */
   private go(i: number, say = true): void {
     const ed = this.ed
     const n = this.matches.length
@@ -460,7 +465,6 @@ export class Find {
     this.origin = [m.flat, m.a]
     const had = this.h.scope.document.activeElement
     ed.select([m.flat, m.a], [m.flat, m.b])
-    // Selecting must not take the cursor out of the field being typed in.
     if (
       had instanceof HTMLElement &&
       had !== this.h.scope.document.activeElement &&
@@ -471,7 +475,6 @@ export class Find {
     this.draw()
   }
 
-  /** Next (1) or previous (-1) match from the selection. */
   step(dir: 1 | -1): void {
     const ed = this.ed
     if (!ed) return
@@ -505,7 +508,6 @@ export class Find {
       else if (this.current >= 0) text = `${num.format(this.current + 1)} af ${num.format(n)}`
       else text = plural(n, 'resultat', 'resultater')
     } else {
-      // "12 i teksten, 1 i sidehoved": the text, then what no search can step to.
       const parts: string[] = []
       if (n === 0) parts.push('Ingen i teksten')
       else if (this.current >= 0)
@@ -526,11 +528,6 @@ export class Find {
     return this.r.value.normalize('NFC')
   }
 
-  /**
-   * What `m` is replaced with: the text in the field, or with regular
-   * expressions that text with the match's groups put in. Null when it
-   * can't be made (a message says why).
-   */
   private replacementFor(m: Match): string | null {
     let text: string
     if (this.regexBox.checked) {
@@ -540,7 +537,6 @@ export class Find {
       }
       text = expand(this.tpl as Template & { ok: true }, m)
     } else text = this.replacement()
-    // Nothing in a replacement may be a line break or another control character.
     if (/\p{Cc}/u.test(text)) {
       this.h.note('Erstatningen må ikke have linjeskift eller andre styretegn.')
       return null
@@ -548,7 +544,6 @@ export class Find {
     return text
   }
 
-  /** "Erstat": the current match, then on to the next. */
   private replaceOne(): void {
     const ed = this.ed
     const doc = this.doc
@@ -556,7 +551,6 @@ export class Find {
     this.flush()
     const on = this.onSelection()
     if (on < 0) {
-      // Nothing is selected yet: the first press finds, as in other word processors.
       this.step(1)
       return
     }
@@ -573,7 +567,6 @@ export class Find {
     this.stats.replaceMs = performance.now() - t0
     if (!out?.ok) return
     this.origin = [m.flat, m.a + [...text].length]
-    // The text changed under the selection: search again from after it.
     this.run({ select: false, say: false })
     if (this.matches.length === 0) {
       this.showCount(true)
@@ -583,7 +576,6 @@ export class Find {
     this.go(Math.max(0, next))
   }
 
-  /** "Erstat alle": every match that can be edited, as one undo step. */
   private replaceAll(): void {
     const ed = this.ed
     const doc = this.doc
@@ -608,8 +600,6 @@ export class Find {
       texts.push(t)
     }
     const t0 = performance.now()
-    // The same text for all (the usual case, and a plain replacement) is the
-    // one-call path; a text of its own for each match is `replace_each`.
     const same = texts.every((t) => t === texts[0])
     const out = same
       ? ed.replaceAll(ranges, texts[0] as string, performance.now())
@@ -630,76 +620,81 @@ export class Find {
 
   /** The zoom changed: every rectangle is wrong. */
   refresh(): void {
+    this.lastDrawKey = ''
     this.layer.replaceChildren()
     this.draw()
   }
 
-  /** The page scrolled: draw what is on screen now. */
-  schedule(ms = 60): void {
-    if (!this.isOpen) return
-    clearTimeout(this.drawTimer)
-    this.drawTimer = setTimeout(() => this.draw(), ms) as unknown as number
+  /** The page scrolled: coalesce highlight redraw onto the next animation frame. */
+  schedule(): void {
+    if (!this.isOpen || this.cancelDraw) return
+    this.cancelDraw = this.h.scope.frame(() => {
+      this.cancelDraw = null
+      if (!this.h.isDead?.()) this.draw()
+    })
   }
 
-  /** The pages near the screen, and the paragraphs (body and notes) on them. */
   private visible(): { paras: Set<number>; first: number; last: number } {
     const doc = this.doc
     const paras = new Set<number>()
     if (!doc) return { paras, first: 0, last: -1 }
-    const sc = this.h.scroller
-    const top = sc.scrollTop - this.h.docEl.offsetTop
-    const ph = doc.spec.height * PX + GAP
-    const first = Math.max(0, Math.floor((top - sc.clientHeight * 0.5) / ph))
-    const last = Math.min(doc.pages.length - 1, Math.floor((top + sc.clientHeight * 1.5) / ph))
+    const { first, last } = doc.geo.visiblePageRange(
+      this.h.scroller,
+      this.h.docEl,
+      doc.pages.length,
+      0.5,
+    )
     for (let p = first; p <= last; p++) {
       for (const l of doc.pages[p] ?? []) {
         const flat = doc.flatOf.get(l.id)
         if (flat !== undefined) paras.add(flat)
       }
-      // Footnotes and endnotes are drawn on their pages with the flat index of their paragraph.
       for (const l of doc.notes[p]?.lines ?? []) if (l.p >= 0) paras.add(l.p)
-      // So are the paragraphs of text boxes.
       for (const l of doc.boxes[p]?.lines ?? []) if (l.p >= 0) paras.add(l.p)
     }
     return { paras, first, last }
   }
 
-  /** A tinted box at `rect` (`x, y, w, h` in page points) on `page`. */
   private box(page: number, x: number, y: number, w: number, h: number, cls: string): HTMLElement {
-    const el = document.createElement('div')
+    const geo = (this.doc as Doc).geo
+    const el = this.h.scope.document.createElement('div')
     el.className = cls
     Object.assign(el.style, {
-      left: `${x * PX}px`,
-      top: `${pageTop(page) + y * PX}px`,
-      width: `${w * PX}px`,
-      height: `${h * PX}px`,
+      left: `${x * geo.px}px`,
+      top: `${geo.pageTop(page) + y * geo.px}px`,
+      width: `${w * geo.px}px`,
+      height: `${h * geo.px}px`,
     })
     return el
   }
 
-  /** Highlight the matches on and near the screen; the current one stronger. */
   private draw(): void {
     const doc = this.doc
     if (!doc || !this.isOpen) return
     if (!this.layer.isConnected) this.h.overlay.prepend(this.layer)
     const { paras: seen, first, last } = this.visible()
+    const key = `${first}|${last}|${this.current}|${this.matchesVersion}|${doc.geo.px}`
+    if (key === this.lastDrawKey) return
+    this.lastDrawKey = key
     const els: HTMLElement[] = []
-    this.matches.forEach((m, i) => {
-      if (!seen.has(m.flat)) return
-      const rs = doc.s.selection_rects(m.flat, m.a, m.flat, m.b)
-      for (let k = 0; k + 4 < rs.length; k += 5)
-        els.push(
-          this.box(
-            rs[k] as number,
-            rs[k + 1] as number,
-            rs[k + 2] as number,
-            rs[k + 3] as number,
-            rs[k + 4] as number,
-            i === this.current ? 'find-hit cur' : 'find-hit',
-          ),
-        )
-    })
-    // Headers and footers, on every page that draws them.
+    for (const flat of seen) {
+      const list = this.matchesByFlat.get(flat)
+      if (!list) continue
+      for (const [m, i] of list) {
+        const rs = doc.s.selection_rects(m.flat, m.a, m.flat, m.b)
+        for (let k = 0; k + 4 < rs.length; k += 5)
+          els.push(
+            this.box(
+              rs[k] as number,
+              rs[k + 1] as number,
+              rs[k + 2] as number,
+              rs[k + 3] as number,
+              rs[k + 4] as number,
+              i === this.current ? 'find-hit cur' : 'find-hit',
+            ),
+          )
+      }
+    }
     for (const h of this.hf) {
       if (h.page < first || h.page > last) continue
       const rs = doc.furnitureRects(h.page, h.id, h.a, h.b)

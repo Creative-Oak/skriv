@@ -38,7 +38,7 @@ const STABLE_MS = 10_000
 const MAX_RESYNCS = 3
 
 /** The status bar's words. */
-export const STATE_TEXT: Record<ConnectionState, string> = {
+const STATE_TEXT: Record<ConnectionState, string> = {
   connected: 'Forbundet',
   reconnecting: 'Forbinder igen…',
   offline: 'Offline – ændringer gemmes lokalt',
@@ -62,18 +62,18 @@ type Notice =
   | { type: 'restored'; id: string }
 
 /** Tries to reconnect after 1 s, 2 s, 4 s … up to 30 s (a little random so a restart doesn't meet everyone at once). */
-export function backoff(attempt: number, random = Math.random()): number {
+function backoff(attempt: number, random = Math.random()): number {
   return Math.min(30_000, 1000 * 2 ** attempt) * (0.75 + random * 0.5)
 }
 
 class Collab implements CollabHandle {
   private ws: WebSocket | null = null
+  private connectSeq = 0
   private state: ConnectionState = 'reconnecting'
   /** What the status bar was last told. */
   private shown: ConnectionState | null = null
   private attempts = 0
   private retry = 0
-  private stableTimer = 0
   private stopped = false
   private stopRetrying = false
   private canWrite = false
@@ -115,11 +115,12 @@ class Collab implements CollabHandle {
     const offline = () => {
       if (this.state !== 'connected') this.setState('offline')
     }
-    addEventListener('online', online)
-    addEventListener('offline', offline)
+    const win = ctx.scope?.window ?? ctx.root?.ownerDocument.defaultView ?? window
+    win.addEventListener('online', online)
+    win.addEventListener('offline', offline)
     this.undo.push(() => {
-      removeEventListener('online', online)
-      removeEventListener('offline', offline)
+      win.removeEventListener('online', online)
+      win.removeEventListener('offline', offline)
     })
     ctx.onDispose(() => this.stop())
     this.setState('reconnecting')
@@ -138,10 +139,6 @@ class Collab implements CollabHandle {
     return this.session
   }
 
-  canEdit(): boolean {
-    return this.canWrite
-  }
-
   openVersions(): void {
     this.versionsPanel ??= new Versions(this.ctx, {
       list: () => this.ask<VersionInfo[]>('versions', { type: 'versions' }),
@@ -155,8 +152,8 @@ class Collab implements CollabHandle {
   stop(): void {
     if (this.stopped) return
     this.stopped = true
+    this.connectSeq++
     clearTimeout(this.retry)
-    clearTimeout(this.stableTimer)
     clearTimeout(this.atTimer)
     cancelAnimationFrame(this.sendFrame)
     cancelAnimationFrame(this.incomingFrame)
@@ -180,24 +177,32 @@ class Collab implements CollabHandle {
   }
 
   private async connect(): Promise<void> {
-    if (this.stopped) return
+    if (this.stopped || this.stopRetrying) return
+    const seq = ++this.connectSeq
     let target: { url: string; readOnly: boolean }
     try {
       target = await this.config.connect()
     } catch {
+      if (seq !== this.connectSeq || this.stopped) return
       return this.failed()
     }
-    if (this.stopped) return
+    if (seq !== this.connectSeq || this.stopped || this.stopRetrying) return
     let ws: WebSocket
     try {
       ws = new WebSocket(target.url)
     } catch {
       return this.failed()
     }
-    ws.binaryType = 'arraybuffer'
+    const prev = this.ws
     this.ws = ws
+    prev?.close(1000)
+    ws.binaryType = 'arraybuffer'
     let opened = false
     ws.addEventListener('open', () => {
+      if (this.ws !== ws || this.stopped) {
+        ws.close(1000)
+        return
+      }
       opened = true
       this.compatible = null
       // A read-only ticket: the editor stops taking edits at once (the
@@ -211,7 +216,8 @@ class Collab implements CollabHandle {
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return
       this.ws = null
-      clearTimeout(this.stableTimer)
+      if (this.readyAt > 0 && performance.now() - this.readyAt >= STABLE_MS) this.attempts = 0
+      this.readyAt = 0
       if (opened) this.people.clear()
       this.presence.set([])
       for (const w of this.waiting.splice(0)) w.reject(new Error('closed'))
@@ -234,7 +240,8 @@ class Collab implements CollabHandle {
   }
 
   private reconnectNow(): void {
-    if (this.stopped || this.ws) return
+    if (this.stopped || this.stopRetrying || this.ws) return
+    this.connectSeq++
     clearTimeout(this.retry)
     this.attempts = 0
     this.setState('reconnecting')
@@ -345,12 +352,6 @@ class Collab implements CollabHandle {
       if (!n.canWrite) this.ctx.setReadOnly(true)
       this.session = n.session
       this.readyAt = performance.now()
-      // A service that accepts the socket and then drops it must not reset the backoff: it only
-      // counts as a good connection once it has held for a while.
-      clearTimeout(this.stableTimer)
-      this.stableTimer = setTimeout(() => {
-        this.attempts = 0
-      }, STABLE_MS) as unknown as number
       this.setState('connected')
       this.lastAt = ''
       this.sayWhere()

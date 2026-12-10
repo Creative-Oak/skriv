@@ -3,14 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The picture bar and the picture menu. With a picture selected a small
-// toolbar stands over its frame with one button, "Placering", which opens
-// the menu of the eight ways a picture can sit; a right click on a picture
-// (or Shift+F10 / the menu key with one selected) opens the same menu.
-// Same pattern as the other menus: role="menu", arrow keys, Escape, focus
-// back in the document. Nothing here is built from document strings.
+// toolbar stands over its frame with "Placering" and "Beskær"; a right click
+// on a picture (or Shift+F10 / the menu key) opens the same menu.
 
-import type { PageImage, PictureAnchor, PictureMode, PicturePlacement } from './core'
-import { PX, pageTop } from './geometry'
+import type { PageImage, PictureAnchor, PictureMode, PicturePlacement } from './core-types'
+import type { Geometry } from './geometry'
+import { menuKeys } from './menus'
 import type { Scope } from './scope'
 
 export interface PictureChoice {
@@ -28,7 +26,7 @@ export type PictureAction =
   | 'rotation'
   | 'caption'
 
-export const ACTIONS: { label: string; action: PictureAction }[] = [
+const ACTIONS: { label: string; action: PictureAction }[] = [
   { label: 'Beskær', action: 'crop' },
   { label: 'Nulstil beskæring', action: 'reset-crop' },
   { label: 'Rotér 90° til venstre', action: 'rotate-left' },
@@ -69,7 +67,6 @@ export const WRAP_MODES: PictureMode[] = ['square', 'topbottom', 'behind', 'fron
 export function choiceOf(p: PicturePlacement | null): number {
   if (!p) return -1
   if (p.anchor === 'page' && WRAP_MODES.includes(p.mode)) {
-    // Behind or in front, fixed to the page, are still those; any other is "Fast på siden".
     return p.mode === 'behind' || p.mode === 'front'
       ? PLACEMENTS.findIndex((c) => c.mode === p.mode)
       : PLACEMENTS.length - 1
@@ -78,25 +75,27 @@ export function choiceOf(p: PicturePlacement | null): number {
 }
 
 export class PictureBar {
-  readonly el = document.createElement('div')
-  private readonly button = document.createElement('button')
-  private readonly menu = document.createElement('div')
+  readonly el: HTMLDivElement
+  private readonly button: HTMLButtonElement
+  private readonly menu: HTMLDivElement
+  private readonly cropButton: HTMLButtonElement
   private onClose: (() => void) | null = null
-  private readonly cropButton = document.createElement('button')
   private current: PictureState = { placement: null, cropped: false, turned: false }
 
-  /**
-   * `pick` gets the placement chosen, `act` the other thing done (crop, turn);
-   * `closed` is called when the menu closes with Escape or after a choice, to
-   * put focus back in the document.
-   */
   constructor(
     private readonly scope: Scope,
     overlay: HTMLElement,
+    private readonly geo: Geometry,
     private readonly pick: (c: PictureChoice) => void,
     private readonly closed: () => void,
     private readonly act: (a: PictureAction) => void = () => undefined,
   ) {
+    const doc = scope.document
+    this.el = doc.createElement('div')
+    this.button = doc.createElement('button')
+    this.menu = doc.createElement('div')
+    this.cropButton = doc.createElement('button')
+
     const el = this.el
     el.className = 'pic-bar'
     el.hidden = true
@@ -131,17 +130,16 @@ export class PictureBar {
     m.hidden = true
     scope.root.append(m)
     scope.onDispose(() => m.remove())
-    m.addEventListener('keydown', (e) => this.onKey(e))
+    m.addEventListener(
+      'keydown',
+      menuKeys(m, scope, (byEsc) => this.closeMenu(byEsc), { stopEscape: true, horizontal: false }),
+    )
     scope.on(scope.window, 'pointerdown', (e) => {
       const t = e.target as Node
       if (!m.hidden && !m.contains(t) && !el.contains(t)) this.closeMenu(false)
     })
     scope.on(scope.window, 'blur', () => this.closeMenu(false))
     scope.on(scope.window, 'resize', () => this.closeMenu(false))
-  }
-
-  get isOpen(): boolean {
-    return !this.menu.hidden
   }
 
   /** Stand over `sel`'s frame, or go away. */
@@ -156,10 +154,10 @@ export class PictureBar {
       if (!this.menu.hidden) this.closeMenu(false)
       return
     }
-    const top = pageTop(sel.page) + sel.im.y * PX
-    // Over the frame, or under it at the top of a page.
-    const y = top > 40 ? top - 36 : top + sel.im.h * PX + 6
-    Object.assign(this.el.style, { left: `${sel.im.x * PX}px`, top: `${y}px` })
+    const px = this.geo.px
+    const top = this.geo.pageTop(sel.page) + sel.im.y * px
+    const y = top > 40 ? top - 36 : top + sel.im.h * px + 6
+    Object.assign(this.el.style, { left: `${sel.im.x * px}px`, top: `${y}px` })
     this.el.hidden = false
   }
 
@@ -169,11 +167,12 @@ export class PictureBar {
 
   /** Open the menu at a point of the window; `current` is checked. */
   openMenu(x: number, y: number, current: PictureState): void {
+    const doc = this.scope.document
     this.current = current
     const at = choiceOf(current.placement)
     const actions = (current.box ? ACTIONS.filter((a) => a.action === 'caption') : ACTIONS).map(
       (a) => {
-        const b = document.createElement('button')
+        const b = doc.createElement('button')
         b.type = 'button'
         b.setAttribute('role', 'menuitem')
         b.textContent = a.label
@@ -192,11 +191,11 @@ export class PictureBar {
         return b
       },
     )
-    const rule = document.createElement('div')
+    const rule = doc.createElement('div')
     rule.setAttribute('role', 'separator')
     this.menu.replaceChildren(
       ...PLACEMENTS.map((c, i) => {
-        const b = document.createElement('button')
+        const b = doc.createElement('button')
         b.type = 'button'
         b.setAttribute('role', 'menuitemradio')
         b.setAttribute('aria-checked', String(i === at))
@@ -228,24 +227,5 @@ export class PictureBar {
     const f = this.onClose
     this.onClose = null
     if (refocus) f?.()
-  }
-
-  private onKey(e: KeyboardEvent): void {
-    const bs = this.buttons()
-    const i = bs.indexOf(this.scope.document.activeElement as HTMLButtonElement)
-    const n = bs.length
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      bs[(i + (e.key === 'ArrowDown' ? 1 : n - 1) + n) % n]?.focus()
-    } else if (e.key === 'Home' || e.key === 'End') {
-      e.preventDefault()
-      bs[e.key === 'Home' ? 0 : n - 1]?.focus()
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      this.closeMenu(true)
-    } else if (e.key === 'Tab') {
-      this.closeMenu(false)
-    }
   }
 }

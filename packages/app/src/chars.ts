@@ -329,14 +329,14 @@ export function search(query: string, chars: Char[] = CHARS): Char[] {
   })
 }
 
-import { prefKey } from './prefs'
+import { type PrefScope, prefKey } from './prefs'
 
 const KEY = 'recentChars'
 const MAX_RECENT = 16
 
-export function recents(store: Storage | null = safeStorage()): Char[] {
+export function recents(store: Storage | null = safeStorage(), scope?: PrefScope): Char[] {
   try {
-    const raw: unknown = JSON.parse(store?.getItem(prefKey(KEY)) ?? '[]')
+    const raw: unknown = JSON.parse(store?.getItem(prefKey(KEY, scope)) ?? '[]')
     if (!Array.isArray(raw)) return []
     const out: Char[] = []
     for (const c of raw) {
@@ -350,16 +350,20 @@ export function recents(store: Storage | null = safeStorage()): Char[] {
 }
 
 /** Remember `c` as the most recent. */
-export function remember(c: string, store: Storage | null = safeStorage()): void {
+export function remember(
+  c: string,
+  store: Storage | null = safeStorage(),
+  scope?: PrefScope,
+): void {
   if (!store) return
   const next = [
     c,
-    ...recents(store)
+    ...recents(store, scope)
       .map((x) => x.c)
       .filter((x) => x !== c),
   ].slice(0, MAX_RECENT)
   try {
-    store.setItem(prefKey(KEY), JSON.stringify(next))
+    store.setItem(prefKey(KEY, scope), JSON.stringify(next))
   } catch {
     // Storage full or blocked: recents are a convenience.
   }
