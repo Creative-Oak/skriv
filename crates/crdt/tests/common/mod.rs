@@ -14,32 +14,6 @@ use skriv_crdt::logical::LDoc;
 use skriv_fidelity::structural::{ModeResult, compare_edited};
 use skriv_model::PartKind;
 
-/// Run a generic test body against every enabled backend.
-#[macro_export]
-macro_rules! each_backend {
-    ($($name:ident),* $(,)?) => {
-        $(
-            mod $name {
-                #[cfg(feature = "loro")]
-                #[test]
-                fn loro() {
-                    super::$name::<skriv_crdt::loro_backend::LoroDocument>()
-                }
-                #[cfg(feature = "loro")]
-                #[test]
-                fn loro_flow() {
-                    super::$name::<skriv_crdt::loro_flow_backend::LoroFlowDocument>()
-                }
-                #[cfg(feature = "automerge")]
-                #[test]
-                fn automerge() {
-                    super::$name::<skriv_crdt::automerge_backend::AutomergeDocument>()
-                }
-            }
-        )*
-    };
-}
-
 pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

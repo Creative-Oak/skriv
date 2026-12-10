@@ -20,17 +20,7 @@ struct Look {
 
 /// An attribute of a start tag as written (entities undone).
 fn raw_attr(tag: &str, name: &str) -> Option<String> {
-    let key = format!(" {name}=\"");
-    let i = tag.find(&key)? + key.len();
-    let v = &tag[i..];
-    let v = &v[..v.find('"')?];
-    Some(
-        v.replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&"),
-    )
+    skriv_model::parse::tag_attr(tag, name)
 }
 
 /// The character formatting in force while writing a run.

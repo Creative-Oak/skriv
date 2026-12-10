@@ -10,8 +10,8 @@
 mod common;
 
 use common::*;
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::logical::{LDoc, LNode};
+use skriv_crdt::loro_flow_backend::LoroFlowDocument as D;
 use skriv_crdt::workload::{Rng, sections, strip_tokens};
 
 #[derive(Default, Debug)]
@@ -44,7 +44,8 @@ fn section_text(l: &LDoc, id: &str) -> Vec<String> {
     out
 }
 
-fn section_moves<D: CrdtDoc>() {
+#[test]
+fn section_moves() {
     let bytes = scaled_letter(10);
     let (l, base) = import(&bytes);
     let secs: Vec<String> = sections(&l).into_iter().map(|s| s.0).collect();
@@ -135,21 +136,10 @@ fn section_moves<D: CrdtDoc>() {
         let _ = &mut origin;
     }
     println!("{}: {o:?}", D::NAME);
-    // Both libraries: nothing typed is lost or duplicated.
     assert_eq!(o.lost + o.duplicated, 0, "{}: {o:?}", D::NAME);
-    match D::NAME {
-        // A tree move: the edits travel with the section.
-        "loro" | "loro-flow" => {
-            assert_eq!(o.moved_to_target, o.runs, "{o:?}");
-            assert_eq!(o.section_split, 0, "{o:?}");
-            assert_eq!(o.in_moved_section, o.tokens, "{o:?}");
-            assert_eq!(o.split_survived, o.runs, "{o:?}");
-        }
-        // Copy + delete: typing and Enter racing the move stay behind at
-        // the old place, splitting the section in two (measured, see
-        // docs/spikes/03-results.md).
-        _ => assert!(o.elsewhere + o.section_split > 0, "{o:?}"),
-    }
+    // A tree move: the edits travel with the section.
+    assert_eq!(o.moved_to_target, o.runs, "{o:?}");
+    assert_eq!(o.section_split, 0, "{o:?}");
+    assert_eq!(o.in_moved_section, o.tokens, "{o:?}");
+    assert_eq!(o.split_survived, o.runs, "{o:?}");
 }
-
-each_backend!(section_moves);

@@ -17,7 +17,6 @@
 //!   Shift+Tab moves it out after the item it was nested in.
 
 use serde::Serialize;
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LNode, Para, Props};
 use skriv_model::{

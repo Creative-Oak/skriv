@@ -21,7 +21,6 @@
 use std::sync::{Arc, Mutex};
 
 use loro::Subscription;
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::loro_flow_backend::LocalLog;
 
 use super::{Editor, Outcome, Pos, Snap};

@@ -12,7 +12,6 @@
 //! text (see `skriv_crdt::codec::TAB_STOPS`).
 
 use serde::{Deserialize, Deserializer, Serialize};
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::OBJ;
 use skriv_layout::input::{LineHeight, Snap, TabKind, TabStop};

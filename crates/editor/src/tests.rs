@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use skriv_layout::Engine;
 use skriv_model::PartKind;
 
 use super::*;
@@ -2000,8 +2001,14 @@ fn random_structural_edits_match_a_fresh_derivation_on_the_corpus() {
             .unwrap_or(default)
     };
     let (seeds, steps) = (
-        knob("SKRIV_RANDOM_SEEDS", 3),
-        knob("SKRIV_RANDOM_STEPS", 60),
+        knob(
+            "SKRIV_RANDOM_SEEDS",
+            if cfg!(debug_assertions) { 1 } else { 3 },
+        ),
+        knob(
+            "SKRIV_RANDOM_STEPS",
+            if cfg!(debug_assertions) { 40 } else { 60 },
+        ),
     );
     let (mut done, mut pieces, mut whole) = (0, 0, 0);
     for (i, (name, bytes)) in corpus().iter().enumerate() {
@@ -2023,11 +2030,23 @@ fn random_structural_edits_match_a_fresh_derivation_on_the_corpus() {
 
 #[test]
 fn random_structural_edits_match_a_fresh_derivation_on_a_long_document() {
+    let knob = |name: &str, default: usize| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
     // The 100-page letter is generated (`longdoc`, as `examples/gen_letter.rs`
-    // makes the app's sample), not committed.
-    let bytes = longdoc::letter(&letter(), 100, longdoc::Shape::default());
-    let (done, (pieces, whole)) = random_edits("letter-100", &bytes, 0x5eed, 40);
-    eprintln!("letter-100: {done} edits; {pieces} in pieces, {whole} whole");
+    // makes the app's sample), not committed. Debug runs default to 25 copies;
+    // override with SKRIV_LONG_COPIES / SKRIV_LONG_STEPS.
+    let copies = knob(
+        "SKRIV_LONG_COPIES",
+        if cfg!(debug_assertions) { 25 } else { 100 },
+    );
+    let steps = knob("SKRIV_LONG_STEPS", 40);
+    let bytes = longdoc::letter(&letter(), copies, longdoc::Shape::default());
+    let (done, (pieces, whole)) = random_edits("letter-long", &bytes, 0x5eed, steps);
+    eprintln!("letter-{copies}: {done} edits; {pieces} in pieces, {whole} whole");
     assert!(pieces > 10);
 }
 

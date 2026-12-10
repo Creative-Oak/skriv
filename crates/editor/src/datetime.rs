@@ -12,7 +12,6 @@
 //! the caret). One undo step each.
 
 use serde::Serialize;
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_layout::input::Snap;
 use skriv_model::datefmt::{self, Clock, DataStyle, Kind as DKind, Part};

@@ -30,21 +30,7 @@ pub fn tw_to_len(tw: i64) -> String {
 
 /// An ODF length in points.
 pub fn len_to_pt(v: &str) -> Option<f64> {
-    let v = v.trim();
-    let split = v
-        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
-        .unwrap_or(v.len());
-    let (num, unit) = v.split_at(split);
-    let n: f64 = num.trim().parse().ok()?;
-    Some(match unit {
-        "pt" | "" => n,
-        "cm" => n * 72.0 / 2.54,
-        "mm" => n * 72.0 / 25.4,
-        "in" | "inch" => n * 72.0,
-        "pc" => n * 12.0,
-        "px" => n * 0.75,
-        _ => return None,
-    })
+    skriv_model::parse::length_pt(v)
 }
 
 /// An ODF length in twips.
@@ -114,8 +100,7 @@ const UNDERLINES: &[(&str, &str, &str)] = &[
 ];
 
 fn hex6(v: &str) -> Option<String> {
-    let v = v.trim().trim_start_matches('#');
-    (v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit())).then(|| v.to_ascii_uppercase())
+    skriv_model::parse::hex_digits(v).map(str::to_ascii_uppercase)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

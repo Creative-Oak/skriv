@@ -18,7 +18,6 @@
 //! addresses that pass [`openable`].
 
 use serde::Serialize;
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::logical::{OBJ, Para};
 use skriv_layout::input::Snap;
 use skriv_model::{Attrs, Inline, StyleChild, StyleEntry};

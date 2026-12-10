@@ -8,9 +8,10 @@
 mod common;
 
 use common::*;
-use skriv_crdt::CrdtDoc;
+use skriv_crdt::loro_flow_backend::LoroFlowDocument as D;
 
-fn roundtrip<D: CrdtDoc>() {
+#[test]
+fn roundtrip() {
     for name in corpus_names() {
         let bytes = corpus(&name);
         let (l, base) = import(&bytes);
@@ -31,12 +32,11 @@ fn roundtrip<D: CrdtDoc>() {
     }
 }
 
-each_backend!(roundtrip);
-
 /// With no baseline, every node is regenerated from the CRDT. The output
 /// must still mean the same: every body element survives canonically
 /// (automatic styles may be renamed, direct formatting re-derived).
-fn regenerate_everything<D: CrdtDoc>() {
+#[test]
+fn regenerate_everything() {
     for name in corpus_names() {
         let bytes = corpus(&name);
         let (l, _) = import(&bytes);
@@ -54,5 +54,3 @@ fn regenerate_everything<D: CrdtDoc>() {
         assert_eq!(ok, total, "{} {name}: lost {lost:#?}", D::NAME);
     }
 }
-
-each_backend!(regenerate_everything);

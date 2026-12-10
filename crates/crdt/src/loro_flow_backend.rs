@@ -4,13 +4,8 @@
 
 //! Loro, hybrid: a movable tree for structure, rich text for flow.
 //!
-//! Added during Spike 3 after the tree-per-paragraph encoding
-//! ([`crate::loro_backend`]) turned out to cost most of its size in
-//! per-container overhead, which confounded "Loro or Automerge" with "tree
-//! or text".
-//!
-//! - Sections, lists, list items, tables and cells are `LoroTree` nodes, as
-//!   in the tree backend, so moving a section is one tree move.
+//! - Sections, lists, list items, tables and cells are `LoroTree` nodes, so
+//!   moving a section is one tree move.
 //! - Each run of consecutive paragraphs under one parent is a single
 //!   `flow` node holding one `LoroText`. A paragraph starts with a `\n`
 //!   marker character carrying a `pid` mark (its ID) and one
@@ -18,7 +13,7 @@
 //!   key, as Peritext marks with no expansion. Embeds are markers with an
 //!   `embed` mark.
 //! - Splitting a paragraph inserts a marker; the tail doesn't move, so
-//!   concurrent typing in it follows the split, as with Automerge.
+//!   concurrent typing in it follows the split.
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
@@ -28,16 +23,84 @@ use std::sync::{Arc, Mutex};
 use loro::cursor::{Cursor, Side};
 use loro::event::{Diff, DiffEvent};
 use loro::{
-    ContainerID, ExpandType, ExportMode, Index, LoroDoc, LoroMap, LoroMovableList, LoroText,
-    LoroTree, LoroValue, StyleConfig, StyleConfigMap, Subscription, TextDelta, TreeExternalDiff,
-    TreeID, TreeParentId,
+    Container, ContainerID, ExpandType, ExportMode, Index, LoroDoc, LoroMap, LoroMovableList,
+    LoroText, LoroTree, LoroValue, StyleConfig, StyleConfigMap, Subscription, TextDelta,
+    TreeExternalDiff, TreeID, TreeParentId, ValueOrContainer,
 };
 
 use crate::logical::*;
-use crate::loro_backend::{
-    esc, get_map, get_mlist, get_str, get_text, list_strings, read_props, unesc, write_props,
-};
-use crate::{CrdtDoc, Peer};
+use crate::{Peer, new_cell};
+
+/// Loro reads `a:b` in a mark key as "style `a`, instance `b`" when looking up
+/// expand behaviour. ODF names are full of colons, so mark keys are escaped.
+pub(crate) fn esc(k: &str) -> String {
+    k.replace(':', "~")
+}
+
+pub(crate) fn unesc(k: &str) -> String {
+    k.replace('~', ":")
+}
+
+fn s(v: &ValueOrContainer) -> Option<String> {
+    match v {
+        ValueOrContainer::Value(LoroValue::String(s)) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+fn get_str(m: &LoroMap, k: &str) -> Option<String> {
+    m.get(k).as_ref().and_then(s)
+}
+
+fn get_map(m: &LoroMap, k: &str) -> Option<LoroMap> {
+    match m.get(k)? {
+        ValueOrContainer::Container(Container::Map(m)) => Some(m),
+        _ => None,
+    }
+}
+
+fn get_text(m: &LoroMap, k: &str) -> Option<LoroText> {
+    match m.get(k)? {
+        ValueOrContainer::Container(Container::Text(t)) => Some(t),
+        _ => None,
+    }
+}
+
+fn get_mlist(m: &LoroMap, k: &str) -> Option<LoroMovableList> {
+    match m.get(k)? {
+        ValueOrContainer::Container(Container::MovableList(l)) => Some(l),
+        _ => None,
+    }
+}
+
+fn read_props(m: &LoroMap) -> Props {
+    let mut p = Props::new();
+    m.for_each(|k, v| {
+        if let Some(v) = s(&v) {
+            p.insert(k.to_string(), v);
+        }
+    });
+    p
+}
+
+fn write_props(m: &LoroMap, p: &Props) {
+    for (k, v) in p {
+        m.insert(k, v.as_str()).expect("map insert");
+    }
+}
+
+fn list_strings(l: &LoroMovableList) -> Vec<String> {
+    match l.get_value() {
+        LoroValue::List(v) => v
+            .iter()
+            .filter_map(|x| match x {
+                LoroValue::String(s) => Some(s.to_string()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
 
 pub struct LoroFlowDocument {
     pub doc: LoroDoc,
@@ -822,7 +885,7 @@ impl LoroFlowDocument {
     pub fn read_head(&self) -> LDoc {
         let mut styles = BTreeMap::new();
         self.doc.get_map("styles").for_each(|k, v| {
-            if let Some(v) = crate::loro_backend::s(&v) {
+            if let Some(v) = s(&v) {
                 styles.insert(k.to_string(), v);
             }
         });
@@ -975,7 +1038,7 @@ impl LoroFlowDocument {
         let mut out = Vec::new();
         self.doc.get_map("styles").for_each(|k, v| {
             if let Some(rest) = k.strip_prefix(prefix)
-                && let Some(v) = crate::loro_backend::s(&v)
+                && let Some(v) = s(&v)
             {
                 out.push((rest.to_owned(), v));
             }
@@ -985,11 +1048,7 @@ impl LoroFlowDocument {
 
     /// The style-map entry `key`, if there is one.
     pub fn style(&self, key: &str) -> Option<String> {
-        self.doc
-            .get_map("styles")
-            .get(key)
-            .as_ref()
-            .and_then(crate::loro_backend::s)
+        self.doc.get_map("styles").get(key).as_ref().and_then(s)
     }
 
     fn tree(&self) -> LoroTree {
@@ -1493,52 +1552,13 @@ impl LoroFlowDocument {
     }
 }
 
-/// Operations Spike 4's file-mode import needs beyond [`CrdtDoc`]: joining
-/// paragraphs, inserting any block anywhere, and Loro versions.
+/// Document-level editing operations beyond basic block/text primitives.
 impl LoroFlowDocument {
     /// Wrap a Loro document that already holds a skriv document.
     pub fn from_loro(doc: LoroDoc, peer: Peer) -> Self {
         configure(&doc);
         doc.set_peer_id(peer).expect("peer id");
         Self::wrap(doc)
-    }
-
-    /// The current version (Loro frontiers), encoded.
-    pub fn version(&mut self) -> Vec<u8> {
-        self.doc.commit();
-        self.doc.oplog_frontiers().encode()
-    }
-
-    /// A branch starting from an earlier `version` of this document.
-    pub fn fork_at(&mut self, version: &[u8], peer: Peer) -> Option<Self> {
-        self.doc.commit();
-        let f = loro::Frontiers::decode(version).ok()?;
-        let doc = self.doc.fork_at(&f).ok()?;
-        Some(Self::from_loro(doc, peer))
-    }
-
-    /// The current state without history before it (a Loro shallow snapshot).
-    pub fn save_shallow(&mut self) -> Vec<u8> {
-        self.doc.commit();
-        let f = self.doc.oplog_frontiers();
-        self.doc
-            .export(ExportMode::shallow_snapshot(&f))
-            .expect("shallow snapshot")
-    }
-
-    /// Everything this document has that a peer at `version` lacks.
-    pub fn updates_since(&mut self, version: &[u8]) -> Option<Vec<u8>> {
-        self.doc.commit();
-        let f = loro::Frontiers::decode(version).ok()?;
-        let vv = self.doc.frontiers_to_vv(&f)?;
-        self.doc.export(ExportMode::updates(&vv)).ok()
-    }
-
-    pub fn import_updates(&mut self, bytes: &[u8]) -> bool {
-        self.doc.commit();
-        let ok = self.doc.import(bytes).is_ok();
-        self.reindex();
-        ok
     }
 
     /// Add or replace a style in the document's style map (`key` as the
@@ -1720,7 +1740,7 @@ impl LoroFlowDocument {
     }
 
     /// Move block `id` to be the first child of `parent` (`None`: the body).
-    /// Paragraphs move by copy and delete, as in [`CrdtDoc::move_block_after`].
+    /// Paragraphs move by copy and delete, as in [`Self::move_block_after`].
     pub fn move_first(&mut self, parent: Option<&str>, id: &str) -> bool {
         let p = match parent {
             None => TreeParentId::Root,
@@ -1787,10 +1807,11 @@ impl LoroFlowDocument {
     }
 }
 
-impl CrdtDoc for LoroFlowDocument {
-    const NAME: &'static str = "loro-flow";
+impl LoroFlowDocument {
+    pub const NAME: &'static str = "loro-flow";
 
-    fn create(l: &LDoc, peer: Peer) -> Self {
+    /// A new document holding `l`, created by `peer`.
+    pub fn create(l: &LDoc, peer: Peer) -> Self {
         let doc = LoroDoc::new();
         configure(&doc);
         doc.set_peer_id(peer).expect("peer id");
@@ -1810,13 +1831,15 @@ impl CrdtDoc for LoroFlowDocument {
         me
     }
 
-    fn read(&self) -> LDoc {
+    /// The whole current state.
+    pub fn read(&self) -> LDoc {
         let mut d = self.read_head();
         d.body = self.read_children(TreeParentId::Root);
         d
     }
 
-    fn fork(&mut self, peer: Peer) -> Self {
+    /// A branch: a copy with its own peer that can diverge and merge back.
+    pub fn fork(&mut self, peer: Peer) -> Self {
         self.doc.commit();
         let doc = self.doc.fork();
         configure(&doc);
@@ -1824,7 +1847,8 @@ impl CrdtDoc for LoroFlowDocument {
         Self::wrap(doc)
     }
 
-    fn merge(&mut self, other: &mut Self) {
+    /// Bring in everything `other` has that we don't.
+    pub fn merge(&mut self, other: &mut Self) {
         self.doc.commit();
         other.doc.commit();
         let bytes = other
@@ -1834,12 +1858,15 @@ impl CrdtDoc for LoroFlowDocument {
         self.doc.import(&bytes).expect("import");
     }
 
-    fn save(&mut self) -> Vec<u8> {
+    /// Everything, history included.
+    pub fn save(&mut self) -> Vec<u8> {
         self.doc.commit();
         self.doc.export(ExportMode::Snapshot).expect("snapshot")
     }
 
-    fn load(bytes: &[u8], peer: Peer) -> Result<Self, String> {
+    /// Open saved bytes. Damaged or foreign bytes are an error, not a panic:
+    /// a stored snapshot is the one input that can be cut off half way.
+    pub fn load(bytes: &[u8], peer: Peer) -> Result<Self, String> {
         let doc = LoroDoc::new();
         configure(&doc);
         doc.import(bytes).map_err(|e| format!("snapshot: {e}"))?;
@@ -1855,26 +1882,30 @@ impl CrdtDoc for LoroFlowDocument {
         Ok(Self::wrap(doc))
     }
 
-    fn commit(&mut self) {
+    /// End the current transaction.
+    pub fn commit(&mut self) {
         self.doc.commit();
     }
 
-    fn set_author(&mut self, name: &str) {
+    /// Record who this peer is, so attribution can name them.
+    pub fn set_author(&mut self, name: &str) {
         let peer = self.doc.peer_id().to_string();
         self.doc.get_map("authors").insert(&peer, name).unwrap();
     }
 
-    fn author_at(&self, pid: &str, pos: usize) -> Option<String> {
+    /// Who inserted the character at `pos` in paragraph `pid`.
+    pub fn author_at(&self, pid: &str, pos: usize) -> Option<String> {
         let (_, t, m, _) = self.extent(pid)?;
         let peer = t.get_editor_at_unicode_pos(m + 1 + pos)?;
         get_str(&self.doc.get_map("authors"), &peer.to_string())
     }
 
-    fn para_len(&self, pid: &str) -> Option<usize> {
+    pub fn para_len(&self, pid: &str) -> Option<usize> {
         Some(self.extent(pid)?.3)
     }
 
-    fn para(&self, pid: &str) -> Option<Para> {
+    /// The current text of a paragraph, as runs.
+    pub fn para(&self, pid: &str) -> Option<Para> {
         // Only the paragraph's own stretch of the text is read.
         let (_, t, m, len) = self.extent(pid)?;
         let delta = t
@@ -1886,14 +1917,14 @@ impl CrdtDoc for LoroFlowDocument {
         })
     }
 
-    fn insert_text(&mut self, pid: &str, pos: usize, text: &str) -> bool {
+    pub fn insert_text(&mut self, pid: &str, pos: usize, text: &str) -> bool {
         let Some((_, t, m, len)) = self.extent(pid) else {
             return false;
         };
         t.insert(m + 1 + pos.min(len), text).is_ok()
     }
 
-    fn delete_text(&mut self, pid: &str, pos: usize, len: usize) -> bool {
+    pub fn delete_text(&mut self, pid: &str, pos: usize, len: usize) -> bool {
         let Some((_, t, m, n)) = self.extent(pid) else {
             return false;
         };
@@ -1901,8 +1932,10 @@ impl CrdtDoc for LoroFlowDocument {
         t.delete(m + 1 + pos, len.min(n - pos)).is_ok()
     }
 
-    /// As the trait's, with the paragraph found once, not once per edit.
-    fn replace_ranges(&mut self, pid: &str, ranges: &[(usize, usize)], text: &str) -> bool {
+    /// Replace each of `ranges` (`start..end` in the paragraph: ascending,
+    /// not overlapping) with `text`; each replacement takes the formatting
+    /// of the first character it replaces.
+    pub fn replace_ranges(&mut self, pid: &str, ranges: &[(usize, usize)], text: &str) -> bool {
         let Some((_, t, m, n)) = self.extent(pid) else {
             return false;
         };
@@ -1942,7 +1975,8 @@ impl CrdtDoc for LoroFlowDocument {
         true
     }
 
-    fn mark(
+    /// Set (or with `None` remove) a mark on `start..end`.
+    pub fn mark(
         &mut self,
         pid: &str,
         start: usize,
@@ -1963,7 +1997,7 @@ impl CrdtDoc for LoroFlowDocument {
         }
     }
 
-    fn set_para_prop(&mut self, pid: &str, key: &str, value: Option<&str>) -> bool {
+    pub fn set_para_prop(&mut self, pid: &str, key: &str, value: Option<&str>) -> bool {
         let Some((_, t, m, _)) = self.extent(pid) else {
             return false;
         };
@@ -1974,7 +2008,8 @@ impl CrdtDoc for LoroFlowDocument {
         }
     }
 
-    fn set_container_prop(&mut self, id: &str, key: &str, value: Option<&str>) -> bool {
+    /// A container's own properties (`text:name` of a section, say).
+    pub fn set_container_prop(&mut self, id: &str, key: &str, value: Option<&str>) -> bool {
         if let Some(n) = self.node(id) {
             let Some(p) = get_map(&self.meta(n), "p") else {
                 return false;
@@ -1987,7 +2022,8 @@ impl CrdtDoc for LoroFlowDocument {
         self.set_para_prop(id, key, value)
     }
 
-    fn split_para(&mut self, pid: &str, pos: usize, new_id: &str) -> bool {
+    /// Press Enter at `pos`: the text after it becomes paragraph `new_id`.
+    pub fn split_para(&mut self, pid: &str, pos: usize, new_id: &str) -> bool {
         let Some((flow, t, m, n)) = self.extent(pid) else {
             return false;
         };
@@ -2014,7 +2050,8 @@ impl CrdtDoc for LoroFlowDocument {
         true
     }
 
-    fn insert_para_after(&mut self, after: &str, para: &Para) -> bool {
+    /// Insert a new paragraph after block `after` (a sibling at any level).
+    pub fn insert_para_after(&mut self, after: &str, para: &Para) -> bool {
         let node = LNode::Para(para.clone());
         if let Some((flow, t, m, n)) = self.extent(after) {
             write_items(&t, m + 1 + n, &[&node]);
@@ -2049,7 +2086,8 @@ impl CrdtDoc for LoroFlowDocument {
         true
     }
 
-    fn delete_block(&mut self, id: &str) -> bool {
+    /// Delete a paragraph, section or table.
+    pub fn delete_block(&mut self, id: &str) -> bool {
         if let Some(n) = self.node(id) {
             return self.tree().delete(n).is_ok();
         }
@@ -2073,8 +2111,9 @@ impl CrdtDoc for LoroFlowDocument {
         ok
     }
 
-    fn move_block_after(&mut self, id: &str, after: &str) -> bool {
-        // Paragraphs move by copy and delete, as in Automerge.
+    /// Move a block (typically a section) to just after block `after`.
+    pub fn move_block_after(&mut self, id: &str, after: &str) -> bool {
+        // Paragraphs move by copy and delete.
         if self.node(id).is_none() {
             let Some(p) = self.para(id) else { return false };
             if !self.delete_block(id) {
@@ -2094,14 +2133,15 @@ impl CrdtDoc for LoroFlowDocument {
         self.tree().mov_after(n, flow).is_ok()
     }
 
-    fn table(&self, tid: &str) -> Option<LTable> {
+    pub fn table(&self, tid: &str) -> Option<LTable> {
         let n = self.node(tid)?;
         let m = self.meta(n);
         let props = get_map(&m, "p").map(|p| read_props(&p)).unwrap_or_default();
         Some(self.read_table(n, tid.to_owned(), props))
     }
 
-    fn insert_row_raw(
+    /// Insert a row with its cells (one per current column, keyed by column ID).
+    pub fn insert_row_raw(
         &mut self,
         tid: &str,
         index: usize,
@@ -2123,11 +2163,35 @@ impl CrdtDoc for LoroFlowDocument {
         true
     }
 
-    fn delete_row(&mut self, tid: &str, row_id: &str) -> bool {
+    /// A row whose cells copy their neighbours' styles.
+    pub fn insert_row(&mut self, tid: &str, index: usize, row_id: &str) -> bool {
+        let Some(t) = self.table(tid) else {
+            return false;
+        };
+        let like = index
+            .min(t.rows.len())
+            .saturating_sub(1)
+            .min(t.rows.len().saturating_sub(1));
+        let mut props = t.rows.get(like).map(|r| r.1.clone()).unwrap_or_default();
+        props.remove("@group");
+        let cells = t
+            .cols
+            .iter()
+            .enumerate()
+            .map(|(ci, (cid, _))| {
+                let n = t.cells.get(like).and_then(|r| r.get(ci));
+                (cid.clone(), new_cell(&format!("{row_id}|{cid}"), n))
+            })
+            .collect::<Vec<_>>();
+        self.insert_row_raw(tid, index, (row_id, &props), &cells)
+    }
+
+    pub fn delete_row(&mut self, tid: &str, row_id: &str) -> bool {
         self.delete_line(tid, row_id, "rows", "r")
     }
 
-    fn insert_col_raw(
+    /// Insert a column with its cells (one per current row, keyed by row ID).
+    pub fn insert_col_raw(
         &mut self,
         tid: &str,
         index: usize,
@@ -2149,11 +2213,38 @@ impl CrdtDoc for LoroFlowDocument {
         true
     }
 
-    fn delete_col(&mut self, tid: &str, col_id: &str) -> bool {
+    /// A column of the given width whose cells copy their neighbours' styles.
+    pub fn insert_col(&mut self, tid: &str, index: usize, col_id: &str, width: &str) -> bool {
+        let Some(t) = self.table(tid) else {
+            return false;
+        };
+        let like = index.min(t.cols.len()).saturating_sub(1);
+        let mut props = Props::new();
+        props.insert("@width".into(), width.into());
+        if let Some((_, p)) = t.cols.get(like)
+            && let Some(g) = p.get("@group")
+        {
+            props.insert("@group".into(), g.clone());
+        }
+        let cells = t
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(ri, (rid, _))| {
+                let n = t.cells.get(ri).and_then(|r| r.get(like));
+                (rid.clone(), new_cell(&format!("{rid}|{col_id}"), n))
+            })
+            .collect::<Vec<_>>();
+        self.insert_col_raw(tid, index, (col_id, &props), &cells)
+    }
+
+    pub fn delete_col(&mut self, tid: &str, col_id: &str) -> bool {
         self.delete_line(tid, col_id, "cols", "c")
     }
 
-    fn cell_insert_text(
+    /// Type into a cell's first paragraph, creating the cell if a concurrent
+    /// row and column insert left it without one.
+    pub fn cell_insert_text(
         &mut self,
         tid: &str,
         row_id: &str,

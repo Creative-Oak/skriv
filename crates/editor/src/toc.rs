@@ -23,7 +23,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LNode, OBJ, Para, Props, Run};
 use skriv_layout::EditHint;

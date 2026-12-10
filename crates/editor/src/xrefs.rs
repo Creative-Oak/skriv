@@ -69,12 +69,34 @@ impl Editor {
         })
     }
 
+    fn any_page_refs(&self) -> bool {
+        let has = |q: &input::Para| {
+            q.xf.iter()
+                .any(|f| matches!(&f.kind, XKind::Ref { format, .. } if format == "page"))
+        };
+        self.input.all_paras().iter().any(|p| {
+            has(p)
+                || p.images.iter().any(|i| {
+                    i.look
+                        .boxed
+                        .as_ref()
+                        .is_some_and(|b| b.paras.iter().any(has))
+                })
+                || p.notes.iter().any(|n| n.paras.iter().any(has))
+        })
+    }
+
     /// Give every caption number and reference the text the document says it
     /// shows now, deriving the paragraphs that show something else. True if
     /// any did.
     pub(crate) fn renumber_refs(&mut self) -> bool {
+        if !self.refs_dirty {
+            return false;
+        }
+        self.refs_dirty = false;
         if self.refs.texts.is_empty() && !self.has_derived() {
             self.xan = Analysis::default();
+            self.has_page_refs = false;
             return false;
         }
         let a = xref::analyse(&self.input.blocks);
@@ -92,6 +114,8 @@ impl Editor {
         for f in &stale {
             self.rederive_raw(*f);
         }
+        self.refs_dirty = false;
+        self.has_page_refs = self.any_page_refs();
         !stale.is_empty() || changed
     }
 
@@ -112,6 +136,9 @@ impl Editor {
     /// on. Returns true if a paragraph changed (the layout is then done
     /// again, up to a few times, by the caller).
     pub(crate) fn settle_pages(&mut self) -> bool {
+        if !self.has_page_refs && self.refs.pages.is_empty() {
+            return false;
+        }
         // Only the targets some reference asks the page of.
         let mut keys: Vec<String> = Vec::new();
         for p in self.input.all_paras() {
@@ -171,6 +198,7 @@ impl Editor {
         for f in &stale {
             self.rederive_raw(*f);
         }
+        self.refs_dirty = false;
         true
     }
 

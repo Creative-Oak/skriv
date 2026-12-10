@@ -398,11 +398,7 @@ fn esc(s: &str) -> String {
 }
 
 fn unesc(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    crate::parse::unescape_xml(s)
 }
 
 #[cfg(test)]

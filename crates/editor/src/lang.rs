@@ -19,7 +19,6 @@
 //! Only the Western attributes are read; Asian and complex scripts have
 //! no proofing here.
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::logical::Para;
 use skriv_layout::input::ParaMap;
 use skriv_model::Styles;

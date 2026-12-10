@@ -10,6 +10,7 @@ rust-version.workspace = true
 default = ["model"]
 # Building layout input from a skriv model document.
 model = ["dep:skriv-model"]
+test-support = []
 
 [dependencies]
 serde.workspace = true
@@ -19,6 +20,7 @@ parley_engine = { version = "0.13", default-features = false, features = ["std"]
 hypher = { version = "0.1.8", default-features = false, features = ["alloc", "danish", "english"] }
 
 [dev-dependencies]
+skriv-layout = { path = ".", features = ["test-support"] }
 skriv-odf.workspace = true
 serde_json.workspace = true
 

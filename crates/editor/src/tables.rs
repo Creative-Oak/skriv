@@ -6,14 +6,13 @@
 //! between cells.
 //!
 //! The CRDT keeps a table as a grid of cells with stable row and column IDs
-//! (`skriv_crdt::CrdtDoc::insert_row` and friends); these edits address
+//! (`skriv_crdt::loro_flow_backend::LoroFlowDocument::insert_row` and friends); these edits address
 //! the cell holding the caret. They are structural: the layout input is
 //! rebuilt, and an undo step restores the grid exactly.
 //!
 //! Merged cells are not split or grown: an edit that would cut across one
 //! is refused, with a message, before anything changes.
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LCell, LDoc, LNode, LTable, Para, Props};
 use skriv_layout::from_model::length;

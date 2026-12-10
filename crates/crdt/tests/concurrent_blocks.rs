@@ -7,7 +7,6 @@
 //! with the same document, every paragraph ID once, the paragraphs in
 //! their original order and no typed text lost.
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::logical::{LCell, LDoc, LNode, LTable, Para, Props, Run};
 use skriv_crdt::loro_flow_backend::LoroFlowDocument as D;
 

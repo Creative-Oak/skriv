@@ -50,20 +50,77 @@ pub enum Format {
 }
 
 pub fn sniff(bytes: &[u8]) -> Option<Format> {
+    use std::io::{Cursor, Read};
     if bytes.len() < 4 || &bytes[..2] != b"PK" {
         return None;
     }
-    let pkg = pkg::Package::open(bytes).ok()?;
-    if let Some(m) = pkg.get("mimetype")
-        && m.starts_with(b"application/vnd.oasis.opendocument")
-    {
-        return Some(Format::Odt);
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    if z.len() > pkg::MAX_PARTS {
+        return None;
     }
-    if pkg.has("[Content_Types].xml") && (pkg.has("word/document.xml") || main_part(&pkg).is_some())
-    {
-        return Some(Format::Docx);
+    let mut mimetype_idx = None;
+    let mut rels_idx = None;
+    let mut has_content_types = false;
+    let mut has_word_doc = false;
+    let mut has_content_xml = false;
+    for i in 0..z.len() {
+        let Some(Ok(name)) = z.name_for_index(i) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("mimetype") && mimetype_idx.is_none() {
+            mimetype_idx = Some(i);
+        } else if name.eq_ignore_ascii_case("[content_types].xml") {
+            has_content_types = true;
+        } else if name.eq_ignore_ascii_case("word/document.xml") {
+            has_word_doc = true;
+        } else if name.eq_ignore_ascii_case("content.xml") {
+            has_content_xml = true;
+        } else if name.eq_ignore_ascii_case("_rels/.rels") && rels_idx.is_none() {
+            rels_idx = Some(i);
+        }
     }
-    if pkg.has("content.xml") {
+    if let Some(i) = mimetype_idx
+        && let Ok(mut f) = z.by_index(i)
+    {
+        let mut buf = Vec::new();
+        let _ = (&mut f).take(128).read_to_end(&mut buf);
+        if buf.starts_with(b"application/vnd.oasis.opendocument") {
+            return Some(Format::Odt);
+        }
+    }
+    if has_content_types {
+        if has_word_doc {
+            return Some(Format::Docx);
+        }
+        if let Some(i) = rels_idx {
+            let buf = z.by_index(i).ok().and_then(|mut f| {
+                let mut buf = Vec::new();
+                (&mut f).take(1 << 20).read_to_end(&mut buf).ok()?;
+                Some(buf)
+            });
+            if let Some(buf) = buf
+                && let Ok(root) = dom::parse(&String::from_utf8_lossy(&buf))
+            {
+                for c in &root.children {
+                    if (c.name == "rel:Relationship" || c.name == "Relationship")
+                        && c.attr("Type").and_then(|t| t.rsplit('/').next())
+                            == Some("officeDocument")
+                        && let Some(target) = c.attr("Target")
+                    {
+                        let resolved = pkg::resolve("", target);
+                        for j in 0..z.len() {
+                            if z.name_for_index(j)
+                                .is_some_and(|r| r.is_ok_and(|n| n.eq_ignore_ascii_case(&resolved)))
+                            {
+                                return Some(Format::Docx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if has_content_xml {
         return Some(Format::Odt);
     }
     None

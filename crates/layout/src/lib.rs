@@ -26,6 +26,7 @@ pub mod fonts;
 #[cfg(feature = "model")]
 pub mod from_model;
 pub mod input;
+#[cfg(any(test, feature = "test-support"))]
 pub mod testdoc;
 pub mod xref;
 

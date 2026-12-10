@@ -14,7 +14,6 @@
 //! [`skriv_layout::from_model::BOX_ORD`] plus its place among the paragraph's
 //! text boxes.
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LNode, OBJ, Para as LPara, Props};
 use skriv_layout::EditHint;
@@ -115,7 +114,7 @@ impl Editor {
             return self.refuse(LOCKED);
         };
         self.ensure_box_style();
-        let (mw, _) = self.picture_room_pub(at.0);
+        let (mw, _) = self.picture_room(at.0);
         let w = if opts.width > 0.0 {
             opts.width
         } else {
@@ -166,12 +165,12 @@ impl Editor {
                 blocks: Vec::new(),
             })],
         };
-        let placement = if self.floats_allowed_pub(at.0) {
+        let placement = if self.floats_allowed(at.0) {
             opts.placement
         } else {
             Placement::Inline
         };
-        self.place_frame_sized(&mut frame, placement, (mw, w));
+        self.place_frame(&mut frame, placement, (mw, w));
         let json = codec::object_json(&Inline::Frame(frame));
         let body = LNode::Container {
             id: tb_id.0.clone(),

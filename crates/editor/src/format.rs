@@ -327,3 +327,507 @@ pub fn outline_level(styles: &Styles, name: &str) -> Option<u8> {
         .and_then(|v| v.parse().ok())
         .filter(|l| *l > 0)
 }
+
+/// A paragraph's style, for the view: "Brødtekst +2".
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct ParaStyle {
+    /// The named style (`Text_20_body`), if any.
+    pub name: Option<String>,
+    /// What people see (`Brødtekst`).
+    pub display: String,
+    /// Direct formatting on top of the style, by property (`font-weight`).
+    pub direct: Vec<String>,
+}
+
+/// The character formatting at a caret or over a selection, for the UI.
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct CharValues {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    /// Size in points; none where the selection has several.
+    pub size: Option<f32>,
+    pub mixed_size: bool,
+    /// Whether a size is set directly (not just by the style).
+    pub direct_size: bool,
+    /// `#rrggbb`; none is automatic (or several: see `mixed_color`).
+    pub color: Option<String>,
+    pub mixed_color: bool,
+    pub direct_color: bool,
+    pub strike: bool,
+    pub superscript: bool,
+    pub subscript: bool,
+    /// Background (highlight) `#rrggbb`; none is no background (or several).
+    pub background: Option<String>,
+    pub mixed_background: bool,
+    pub direct_background: bool,
+    /// The family drawn (`Liberation Sans`); none where there are several.
+    pub font: Option<String>,
+    pub mixed_font: bool,
+    /// Whether a font is set directly (not just by the style).
+    pub direct_font: bool,
+    /// The first paragraph's alignment: start, center, end or justify.
+    pub align: Option<&'static str>,
+}
+
+impl crate::Editor {
+    /// Switch `prop` on or off from `a` to `b`. Switching off removes the
+    /// direct formatting; where the style itself sets the property, it is
+    /// overridden ("normal").
+    pub fn format(
+        &mut self,
+        a: crate::Pos,
+        b: crate::Pos,
+        prop: CharProp,
+        on: bool,
+        now: f64,
+    ) -> crate::Outcome {
+        let (a, b) = self.span(a, b);
+        if a == b {
+            return self.refuse("nothing selected");
+        }
+        let ranges = self.ranges(a, b);
+        if ranges.is_empty() {
+            return self.refuse(crate::LOCKED);
+        }
+        self.begin(crate::Kind::Format, b, now);
+        for (_, pid, s, e) in &ranges {
+            if on {
+                for (k, v) in prop.marks(true) {
+                    self.crdt.mark(pid, *s, *e, &k, Some(v));
+                }
+            } else {
+                for k in prop.keys() {
+                    self.crdt.mark(pid, *s, *e, &k, None);
+                }
+            }
+        }
+        self.crdt.commit();
+        self.rederive_all(ranges.iter().map(|r| r.0));
+        if !on && self.has(a, b, prop) {
+            // The style sets it: override.
+            for (_, pid, s, e) in &ranges {
+                for (k, v) in prop.marks(false) {
+                    self.crdt.mark(pid, *s, *e, &k, Some(v));
+                }
+            }
+            self.crdt.commit();
+            self.rederive_all(ranges.iter().map(|r| r.0));
+        }
+        let hint = if a.0 == b.0 {
+            self.hint(a.0)
+        } else {
+            skriv_layout::EditHint::Full
+        };
+        self.finish(hint, false, b)
+    }
+
+    /// Type `text` at `at` with `prop` set as given: formatting chosen at a
+    /// caret applies to what is typed next.
+    pub fn insert_formatted(
+        &mut self,
+        at: crate::Pos,
+        text: &str,
+        props: &[CharSet],
+        now: f64,
+    ) -> crate::Outcome {
+        if props.is_empty() || text.contains('\n') {
+            return self.insert(at, text, now);
+        }
+        let clean: String = text
+            .chars()
+            .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+            .collect::<String>()
+            .replace("\r\n", "\n");
+        if clean.is_empty() {
+            return self.refuse("nothing to insert");
+        }
+        if clean.contains('\n') {
+            return self.paste(at, &clean, now);
+        }
+        let Some((pid, map)) = self.para_at(at.0) else {
+            return self.refuse(crate::LOCKED);
+        };
+        self.begin(crate::Kind::Type, at, now);
+        let pos = map.to_pos(
+            at.1.min(self.para_len(at.0)),
+            true,
+            skriv_layout::input::Snap::After,
+        );
+        let took = self.put_text(&pid, pos, &clean);
+        if took == 0 {
+            return self.refuse_begun("the document refused the insertion");
+        }
+        self.textify(&pid);
+        let (s, e) = (pos, pos + took);
+        for set in props {
+            match set {
+                CharSet::Flag(prop, on) => {
+                    let marks = prop.marks(*on);
+                    for (k, v) in &marks {
+                        self.crdt.mark(&pid, s, e, k, Some(v));
+                    }
+                    // What the text around passed on and these don't set.
+                    for k in prop.keys() {
+                        if !marks.iter().any(|(m, _)| *m == k) {
+                            self.crdt.mark(&pid, s, e, &k, None);
+                        }
+                    }
+                }
+                CharSet::Value(prop, v) => {
+                    let v = v.as_deref().and_then(|v| prop.parse(v));
+                    for k in prop.keys() {
+                        self.crdt.mark(&pid, s, e, &k, v.as_deref());
+                    }
+                }
+            }
+        }
+        self.crdt.commit();
+        self.rederive(at.0);
+        let caret = (at.0, self.map(at.0).to_offset(e));
+        self.finish(self.hint(at.0), false, caret)
+    }
+
+    /// Whether every character from `a` to `b` has `prop` (with `a == b`,
+    /// the character before the caret, or after it at a paragraph's start).
+    pub fn has(&self, a: crate::Pos, b: crate::Pos, prop: CharProp) -> bool {
+        let (a, b) = self.span(a, b);
+        let paras = self.input.all_paras();
+        let test = |s: &skriv_layout::input::Span| match prop {
+            CharProp::Bold => s.bold,
+            CharProp::Italic => s.italic,
+            CharProp::Underline => s.underline,
+            CharProp::Strike => s.strike,
+            CharProp::Superscript => {
+                matches!(s.script, skriv_layout::input::Script::Shift { raise, .. } if raise > 0.0)
+            }
+            CharProp::Subscript => {
+                matches!(s.script, skriv_layout::input::Script::Shift { raise, .. } if raise < 0.0)
+            }
+        };
+        if a == b {
+            let Some(p) = paras.get(a.0) else {
+                return false;
+            };
+            let at = if a.1 > 0 { a.1 - 1 } else { 0 };
+            return p
+                .spans
+                .iter()
+                .find(|s| s.range.contains(&at))
+                .or(p.spans.last())
+                .is_some_and(test);
+        }
+        let mut any = false;
+        for f in a.0..=b.0 {
+            let Some(p) = paras.get(f) else { continue };
+            let lo = if f == a.0 { a.1 } else { 0 };
+            let hi = if f == b.0 { b.1 } else { usize::MAX };
+            for s in &p.spans {
+                if s.range.end > lo && s.range.start < hi && !s.range.is_empty() {
+                    any = true;
+                    if !test(s) {
+                        return false;
+                    }
+                }
+            }
+        }
+        any
+    }
+
+    /// Set a font size ("14pt" from `value` 14) or colour from `a` to `b`;
+    /// `None` removes the direct formatting (the style's value shows).
+    pub fn format_value(
+        &mut self,
+        a: crate::Pos,
+        b: crate::Pos,
+        prop: ValueProp,
+        value: Option<&str>,
+        now: f64,
+    ) -> crate::Outcome {
+        let (a, b) = self.span(a, b);
+        if a == b {
+            return self.refuse("nothing selected");
+        }
+        let v = match value {
+            Some(v) => match prop.parse(v) {
+                Some(v) => Some(v),
+                None => return self.refuse("not a valid value"),
+            },
+            None => None,
+        };
+        let ranges = self.ranges(a, b);
+        if ranges.is_empty() {
+            return self.refuse(crate::LOCKED);
+        }
+        self.begin(crate::Kind::Format, b, now);
+        for (_, pid, s, e) in &ranges {
+            for k in prop.keys() {
+                self.crdt.mark(pid, *s, *e, &k, v.as_deref());
+            }
+        }
+        self.crdt.commit();
+        self.rederive_all(ranges.iter().map(|r| r.0));
+        let hint = if a.0 == b.0 {
+            self.hint(a.0)
+        } else {
+            skriv_layout::EditHint::Full
+        };
+        self.finish(hint, false, b)
+    }
+
+    /// Align paragraphs `a` to `b`: `start`, `center`, `end` or `justify`.
+    pub fn set_align(&mut self, a: usize, b: usize, align: &str, now: f64) -> crate::Outcome {
+        let (a, b) = self.rows(a, b);
+        if !ALIGNS.contains(&align) {
+            return self.refuse("no such alignment");
+        }
+        let region = self.region(a);
+        let ids: Vec<(usize, String)> = (a..=b)
+            .filter(|f| self.region(*f) == region)
+            .filter_map(|f| self.para_at(f).map(|(id, _)| (f, id)))
+            .collect();
+        if ids.is_empty() {
+            return self.refuse(crate::LOCKED);
+        }
+        self.begin(crate::Kind::Format, (a, 0), now);
+        for (_, id) in &ids {
+            self.crdt.set_para_prop(id, ALIGN_KEY, Some(align));
+        }
+        self.crdt.commit();
+        self.rederive_all(ids.iter().map(|r| r.0));
+        let hint = if a == b {
+            self.hint(a)
+        } else {
+            skriv_layout::EditHint::Full
+        };
+        let caret = self.caret;
+        self.finish(hint, false, caret)
+    }
+
+    /// The formatting from `a` to `b` (at a caret: before it), for the UI.
+    pub fn char_values(&self, a: crate::Pos, b: crate::Pos) -> CharValues {
+        let (a, b) = self.span(a, b);
+        let mut v = CharValues::default();
+        // Single-paragraph caret or selection avoids allocating `all_paras()`.
+        let mut spans: Vec<&skriv_layout::input::Span> = Vec::new();
+        let first_align: Option<skriv_layout::input::Align>;
+        if a.0 == b.0 {
+            let p = self.input.para_at_flat(a.0);
+            first_align = p.map(|p| p.style.align);
+            if let Some(p) = p {
+                if a == b {
+                    let at = a.1.saturating_sub(1);
+                    spans.extend(
+                        p.spans
+                            .iter()
+                            .find(|s| s.range.contains(&at))
+                            .or(p.spans.last()),
+                    );
+                } else {
+                    spans.extend(p.spans.iter().filter(|s| {
+                        s.range.end > a.1 && s.range.start < b.1 && !s.range.is_empty()
+                    }));
+                }
+            }
+        } else {
+            let paras = self.input.all_paras();
+            first_align = paras.get(a.0).map(|p| p.style.align);
+            for f in a.0..=b.0 {
+                let Some(p) = paras.get(f) else { continue };
+                let lo = if f == a.0 { a.1 } else { 0 };
+                let hi = if f == b.0 { b.1 } else { usize::MAX };
+                spans.extend(
+                    p.spans
+                        .iter()
+                        .filter(|s| s.range.end > lo && s.range.start < hi && !s.range.is_empty()),
+                );
+            }
+        }
+        if let Some(first) = spans.first() {
+            v.bold = true;
+            v.italic = true;
+            v.underline = true;
+            v.strike = true;
+            v.superscript = true;
+            v.subscript = true;
+            v.size = Some(first.size);
+            v.color = first.color.clone();
+            v.background = first.background.clone();
+            v.font = Some(first.font.clone());
+            for s in &spans {
+                v.bold &= s.bold;
+                v.italic &= s.italic;
+                v.underline &= s.underline;
+                v.strike &= s.strike;
+                v.superscript &= matches!(
+                    s.script,
+                    skriv_layout::input::Script::Shift { raise, .. } if raise > 0.0
+                );
+                v.subscript &= matches!(
+                    s.script,
+                    skriv_layout::input::Script::Shift { raise, .. } if raise < 0.0
+                );
+                v.mixed_size |= s.size != first.size;
+                v.mixed_color |= s.color != first.color;
+                v.mixed_background |= s.background != first.background;
+                v.mixed_font |= s.font != first.font;
+            }
+            if v.mixed_size {
+                v.size = None;
+            }
+            if v.mixed_color {
+                v.color = None;
+            }
+            if v.mixed_background {
+                v.background = None;
+            }
+            if v.mixed_font {
+                v.font = None;
+            }
+        }
+        let direct = self.has_direct(
+            a,
+            b,
+            [
+                &ValueProp::Size.keys()[0],
+                &ValueProp::Color.keys()[0],
+                &ValueProp::Background.keys()[0],
+                &ValueProp::Font.keys()[0],
+            ],
+        );
+        [
+            v.direct_size,
+            v.direct_color,
+            v.direct_background,
+            v.direct_font,
+        ] = direct;
+        v.align = first_align.map(|al| match al {
+            skriv_layout::input::Align::Start => "start",
+            skriv_layout::input::Align::Center => "center",
+            skriv_layout::input::Align::End => "end",
+            skriv_layout::input::Align::Justify => "justify",
+        });
+        v
+    }
+
+    /// Whether any character from `a` to `b` (at a caret: the one before
+    /// it) has the direct mark `key`.
+    fn has_direct<const N: usize>(
+        &self,
+        a: crate::Pos,
+        b: crate::Pos,
+        keys: [&str; N],
+    ) -> [bool; N] {
+        let (a, b) = if a == b {
+            let lo = a.1.saturating_sub(1);
+            ((a.0, lo), (a.0, (lo + 1).min(self.para_len(a.0))))
+        } else {
+            (a, b)
+        };
+        // Each paragraph is read once for all the keys, and no more once
+        // they all have been found.
+        let mut found = [false; N];
+        for (_, pid, s, e) in self.ranges(a, b) {
+            if found.iter().all(|f| *f) {
+                break;
+            }
+            let Some(p) = self.crdt.para(&pid) else {
+                continue;
+            };
+            let mut at = 0;
+            for r in &p.runs {
+                let (rs, re) = (at, at + r.text.chars().count());
+                at = re;
+                if rs < e && re > s {
+                    for (f, key) in found.iter_mut().zip(keys) {
+                        *f |= r.marks.contains_key(key);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The style of paragraph `flat`, and its direct formatting.
+    pub fn para_style(&self, flat: usize) -> ParaStyle {
+        let Some(p) = self.para_at(flat).and_then(|(id, _)| self.crdt.para(&id)) else {
+            return ParaStyle::default();
+        };
+        let name = style_of(&p.props).map(str::to_owned);
+        ParaStyle {
+            display: name
+                .as_deref()
+                .map(|n| display(&self.styles, n))
+                .unwrap_or_default(),
+            name,
+            direct: direct(&p),
+        }
+    }
+
+    /// Every named paragraph style, for the style menu.
+    pub fn styles(&self) -> Vec<StyleInfo> {
+        styles(&self.styles)
+    }
+
+    /// Give paragraphs `a` to `b` the named style `name`. Their direct
+    /// formatting stays; headings follow the style's outline level.
+    pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> crate::Outcome {
+        let (a, b) = self.rows(a, b);
+        if !self.is_known_style(name) {
+            return self.refuse("no such style");
+        }
+        let region = self.region(a);
+        let ids: Vec<String> = (a..=b)
+            .filter(|f| self.region(*f) == region)
+            .filter_map(|f| self.para_at(f).map(|(id, _)| id))
+            .collect();
+        if ids.is_empty() {
+            return self.refuse(crate::LOCKED);
+        }
+        self.ensure_standard_style(name);
+        self.begin(crate::Kind::Format, (a, 0), now);
+        for id in &ids {
+            self.apply_style(id, name);
+        }
+        let hint = self.sync();
+        let caret = self.caret;
+        self.finish(hint, true, caret)
+    }
+
+    pub(crate) fn apply_style(&mut self, id: &str, name: &str) {
+        self.crdt.set_para_prop(id, "@style", Some(name));
+        match outline_level(&self.styles, name) {
+            Some(level) => {
+                self.crdt.set_para_prop(id, "@h", Some("1"));
+                self.crdt
+                    .set_para_prop(id, "text:outline-level", Some(&level.to_string()));
+            }
+            None => {
+                self.crdt.set_para_prop(id, "@h", None);
+                self.crdt.set_para_prop(id, "text:outline-level", None);
+            }
+        }
+    }
+
+    /// For a range: each editable paragraph's flat index, ID and CRDT range.
+    pub(crate) fn ranges(
+        &self,
+        a: crate::Pos,
+        b: crate::Pos,
+    ) -> Vec<(usize, String, usize, usize)> {
+        let region = self.region(a.0);
+        (a.0..=b.0)
+            .filter_map(|f| {
+                if self.region(f) != region {
+                    return None;
+                }
+                let (id, map) = self.para_at(f)?;
+                let lo = if f == a.0 { a.1 } else { 0 };
+                let hi = if f == b.0 { b.1 } else { self.para_len(f) };
+                let s = map.to_pos(lo, true, skriv_layout::input::Snap::Before);
+                let e = map.to_pos(hi, false, skriv_layout::input::Snap::After);
+                (e > s).then_some((f, id, s, e))
+            })
+            .collect()
+    }
+}

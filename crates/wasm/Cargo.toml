@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 # writes). The browser bundle builds without it and does the conversion in
 # its own, lazily loaded wasm (crates/docx-wasm): `begin_with_origin`,
 # `origin_docx`.
-default = ["docx"]
+default = []
 docx = ["dep:skriv-docx"]
 
 [dependencies]
