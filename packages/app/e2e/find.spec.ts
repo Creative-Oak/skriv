@@ -610,8 +610,10 @@ test.describe('speed', { tag: '@timing' }, () => {
       const q = document.getElementById('find-q') as HTMLInputElement
       const runs: number[] = []
       for (let i = 0; i < 20; i++) {
+        const prev = window.skriv.find.stats.searches
         q.dispatchEvent(new Event('input', { bubbles: true }))
-        await new Promise((r) => setTimeout(r, 160))
+        while (window.skriv.find.stats.searches === prev)
+          await new Promise((r) => requestAnimationFrame(r))
         runs.push(window.skriv.find.stats.searchMs)
       }
       runs.sort((a, b) => a - b)

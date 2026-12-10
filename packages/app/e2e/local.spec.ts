@@ -7,7 +7,7 @@
 // the file". Every test runs in a fresh browser context, so the IndexedDB
 // database starts empty.
 
-import { App, expect, test } from './fixtures'
+import { type App, expect, test } from './fixtures'
 
 const LETTER = 'danish-municipal-letter.odt'
 /** In the letter: the signature, a plain paragraph near the end. */
@@ -61,9 +61,7 @@ test.describe('local-first', () => {
     await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
     const edited = await app.texts()
 
-    await app.start()
-    await page.locator('#resume-btn').click()
-    await app.ready()
+    await app.resume()
     expect(await app.texts()).toEqual(edited)
     expect(await app.charState([SIGN - 1, 0], [SIGN - 1, 3])).toMatchObject({ bold: true })
   })
@@ -146,15 +144,9 @@ test.describe('local-first', () => {
     await expect(page.locator('#resume')).toBeHidden()
   })
 
-  test('saving to the file resets "Ikke gemt i filen"', async ({
-    app,
-    page,
-    context,
-  }, testInfo) => {
+  test('saving to the file resets "Ikke gemt i filen"', async ({ app, page }, testInfo) => {
     const edited = await edit(app)
-    const downloading = page.waitForEvent('download')
-    await page.locator('#save').click()
-    const download = await downloading
+    const file = await app.saveDownload(testInfo, 'saved.odt')
     await expect(app.state).toHaveText('Gemt som download')
     // The browser copy no longer claims unsaved edits.
     await expect(page.locator('#st-local')).toHaveText('')
@@ -176,33 +168,20 @@ test.describe('local-first', () => {
     await page.keyboard.type('!')
     await expect(app.state).toHaveText('Ikke gemt')
     await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
-    await app.start()
-    await expect(page.locator('#resume-btn')).toBeVisible()
-    await page.locator('#resume-btn').click()
-    await app.ready()
+    await app.resume()
     expect((await app.texts())[SIGN]).toBe('Byggesagsafdelingen – og videre!')
 
     // And the file that was saved reads back with the edit.
-    const file = testInfo.outputPath('saved.odt')
-    await download.saveAs(file)
-    const again = await context.newPage()
-    await new App(again, app.input).start()
-    await again.setInputFiles('#file', file)
-    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
-    expect(await again.evaluate(() => window.skriv.doc.text(15))).toBe(
-      'Byggesagsafdelingen – og videre',
-    )
+    const other = await app.reopenFile(file)
+    expect(await other.text(SIGN)).toBe('Byggesagsafdelingen – og videre')
   })
 
   test('editing on after a save in the same session: the saved file is the baseline, and a reload restores it', async ({
     app,
     page,
-    context,
   }, testInfo) => {
     await edit(app)
-    const first = page.waitForEvent('download')
-    await page.locator('#save').click()
-    await first
+    await app.saveDownload(testInfo, 'first.odt')
     await expect(app.state).toHaveText('Gemt som download')
     await app.kept()
 
@@ -218,50 +197,23 @@ test.describe('local-first', () => {
     expect(edited[SIGN + 1]).toBe('Ny linje')
 
     // Reload: the stored ODT is the saved file, the snapshot belongs to it.
-    await app.start()
-    await expect(page.locator('#resume-btn')).toBeVisible()
-    await page.locator('#resume-btn').click()
-    await app.ready()
+    await app.resume()
     expect(await app.texts()).toEqual(edited)
 
     // A second save, and it reads back with everything.
-    const second = page.waitForEvent('download')
-    await page.locator('#save').click()
-    const download = await second
-    const file = testInfo.outputPath('second.odt')
-    await download.saveAs(file)
-    const again = await context.newPage()
-    await new App(again, app.input).start()
-    await again.setInputFiles('#file', file)
-    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
-    const texts = await again.evaluate(() =>
-      window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i)),
-    )
-    expect(texts).toEqual(edited)
+    const file = await app.saveDownload(testInfo, 'second.odt')
+    const other = await app.reopenFile(file)
+    expect(await other.texts()).toEqual(edited)
   })
 
   test('saving after a reload keeps the untouched parts and the restored edits', async ({
     app,
-    page,
-    context,
   }, testInfo) => {
     const edited = await edit(app)
-    await app.start()
-    await page.locator('#resume-btn').click()
-    await app.ready()
-    const downloading = page.waitForEvent('download')
-    await page.locator('#save').click()
-    const download = await downloading
-    const file = testInfo.outputPath('restored.odt')
-    await download.saveAs(file)
-    const again = await context.newPage()
-    await new App(again, app.input).start()
-    await again.setInputFiles('#file', file)
-    await again.waitForFunction(() => !!window.skriv && window.skriv.doc.pages.length > 0)
-    const texts = await again.evaluate(() =>
-      window.skriv.doc.paras.map((_, i) => window.skriv.doc.text(i)),
-    )
-    expect(texts).toEqual(edited)
+    await app.resume()
+    const file = await app.saveDownload(testInfo, 'restored.odt')
+    const other = await app.reopenFile(file)
+    expect(await other.texts()).toEqual(edited)
   })
 
   test('a storage failure leaves editing alone and says so quietly', async ({ app, page }) => {

@@ -7,7 +7,6 @@
 // announcements and what the document exposes in the accessibility tree.
 // A screen reader itself can't be automated: see docs/phase1/m7-accessibility.md.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { expect, MOD, test } from './fixtures'
 
@@ -18,28 +17,14 @@ const FIGURES = 'figures-captions-fields.odt'
 /** In the letter: the signature, a plain paragraph near the end. */
 const SIGN = 15
 
-/** Run axe (WCAG 2.1 A and AA) on the page and fail with a readable list. */
-async function audit(page: Page, what: string): Promise<void> {
-  const r = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze()
-  const lines = r.violations.map(
-    (v) =>
-      `${v.id} (${v.impact}): ${v.help}\n${v.nodes
-        .map((n) => `    ${n.target.join(' ')}  ${n.failureSummary?.split('\n')[1] ?? ''}`)
-        .join('\n')}`,
-  )
-  expect(lines, `axe on ${what}`).toEqual([])
-}
-
 // In the light and the dark theme (the chrome follows the system's choice).
 for (const scheme of ['light', 'dark'] as const)
   test.describe(`axe (WCAG 2.1 A and AA), ${scheme} theme`, () => {
     test.use({ colorScheme: scheme })
 
-    test('the start screen', async ({ app, page }) => {
+    test('the start screen', async ({ app }) => {
       await app.start()
-      await audit(page, 'the start screen')
+      await app.audit('the start screen')
     })
 
     test('the recent-documents list', async ({ app, page }) => {
@@ -47,19 +32,19 @@ for (const scheme of ['light', 'dark'] as const)
       await app.kept()
       await app.start()
       await expect(page.locator('#recent-list li')).toHaveCount(1)
-      await audit(page, 'the recent-documents list')
+      await app.audit('the recent-documents list')
     })
 
-    test('an open document', async ({ app, page }) => {
+    test('an open document', async ({ app }) => {
       await app.open(LETTER)
-      await audit(page, 'the municipal letter')
+      await app.audit('the municipal letter')
     })
 
     test('the Filer menu', async ({ app, page }) => {
       await app.open(LETTER)
       await page.locator('#file-btn').click()
       await expect(page.locator('#file-menu')).toBeVisible()
-      await audit(page, 'the Filer menu')
+      await app.audit('the Filer menu')
     })
 
     test('the Formatér menu', async ({ app, page }) => {
@@ -67,7 +52,7 @@ for (const scheme of ['light', 'dark'] as const)
       await app.caretAtEnd(SIGN)
       await page.locator('#format-btn').click()
       await expect(page.locator('#format-menu')).toBeVisible()
-      await audit(page, 'the Formatér menu')
+      await app.audit('the Formatér menu')
     })
 
     test('the Tabel menu', async ({ app, page }) => {
@@ -76,7 +61,7 @@ for (const scheme of ['light', 'dark'] as const)
       await app.select([cell, 0])
       await page.locator('#table-btn').click()
       await expect(page.locator('#table-menu')).toBeVisible()
-      await audit(page, 'the Tabel menu')
+      await app.audit('the Tabel menu')
     })
 
     test('the style menu', async ({ app, page }) => {
@@ -84,15 +69,12 @@ for (const scheme of ['light', 'dark'] as const)
       await app.caretAtEnd(SIGN)
       await page.locator('#style-btn').click()
       await expect(page.locator('#style-menu')).toBeVisible()
-      await audit(page, 'the style menu')
+      await app.audit('the style menu')
     })
 
     test('the spelling suggestions menu', async ({ app, page }) => {
       await app.open(LETTER)
-      await page.waitForFunction(
-        () =>
-          window.skriv.proofing.state === 'ready' && window.skriv.proofing.stats.bulkMs !== null,
-      )
+      await app.proofingReady()
       await app.caretAtEnd(SIGN)
       await page.keyboard.type(' kommunne ')
       await expect(page.locator('#doc .squig').last()).toBeVisible({ timeout: 8000 })
@@ -100,7 +82,7 @@ for (const scheme of ['light', 'dark'] as const)
       await page.mouse.click(p.x, p.y, { button: 'right' })
       await expect(page.locator('#spell-menu')).toBeVisible()
       await expect(page.locator('#spell-menu .sug').first()).toBeVisible({ timeout: 8000 })
-      await audit(page, 'the spelling menu')
+      await app.audit('the spelling menu')
     })
 
     test('the "Ikke vist" panel', async ({ app, page }) => {
@@ -109,18 +91,14 @@ for (const scheme of ['light', 'dark'] as const)
       await expect(b).toBeVisible()
       await b.click()
       await expect(page.locator('#omitted-panel')).toBeVisible()
-      await audit(page, 'the "Ikke vist" panel')
+      await app.audit('the "Ikke vist" panel')
     })
 
     test('the keyboard shortcuts dialog', async ({ app, page }) => {
       await app.open(LETTER)
-      await page.locator('#file-btn').click()
-      await page
-        .locator('#file-menu')
-        .getByRole('menuitem', { name: /Tastaturgenveje/ })
-        .click()
+      await app.menu('file', /Tastaturgenveje/)
       await expect(page.locator('#keys-dialog')).toBeVisible()
-      await audit(page, 'the shortcuts dialog')
+      await app.audit('the shortcuts dialog')
     })
 
     test('the find bar, with matches and with the replace row', async ({ app, page }) => {
@@ -128,24 +106,24 @@ for (const scheme of ['light', 'dark'] as const)
       await page.keyboard.press(`${MOD}+f`)
       await page.locator('#find-q').fill('kommune')
       await expect(page.locator('#find-count')).toHaveText(/^1 af \d+$/)
-      await audit(page, 'the find bar')
+      await app.audit('the find bar')
       await page.keyboard.press(`${MOD}+h`)
       await expect(page.locator('#find-replace-row')).toBeVisible()
       await page.locator('#find-r').fill('kommunen')
-      await audit(page, 'the find bar with the replace row')
+      await app.audit('the find bar with the replace row')
       // Nothing found says so in the bar as well.
       await page.locator('#find-q').fill('zzzqqq')
       await expect(page.locator('#find-count')).toHaveText('Ingen resultater')
-      await audit(page, 'the find bar with no results')
+      await app.audit('the find bar with no results')
       // Regular expressions: an invalid pattern and an invalid replacement, marked and described.
       await page.locator('#find-regex').check()
       await page.locator('#find-q').fill('(')
       await expect(page.locator('#find-q')).toHaveAttribute('aria-invalid', 'true')
-      await audit(page, 'the find bar with an invalid pattern')
+      await app.audit('the find bar with an invalid pattern')
       await page.locator('#find-q').fill('(kommune)')
       await page.locator('#find-r').fill('$2')
       await expect(page.locator('#find-r-error')).toBeVisible()
-      await audit(page, 'the find bar with an invalid replacement')
+      await app.audit('the find bar with an invalid replacement')
     })
   })
 
@@ -179,7 +157,7 @@ test.describe('zoom', () => {
     // One row (a row is 44 px with its padding): what does not fit is in "Mere".
     expect(fit.trayHeight).toBeLessThan(50)
     await page.screenshot({ path: 'test-results/zoom-200.png' })
-    await audit(page, 'the letter at 200 %')
+    await app.audit('the letter at 200 %')
   })
 })
 
@@ -339,11 +317,7 @@ test.describe('keyboard', () => {
 
   test('the Filer menu has "Tastaturgenveje", which opens the dialog', async ({ app, page }) => {
     await app.open(LETTER)
-    await page.locator('#file-btn').click()
-    await page
-      .locator('#file-menu')
-      .getByRole('menuitem', { name: /Tastaturgenveje/ })
-      .click()
+    await app.menu('file', /Tastaturgenveje/)
     await expect(page.locator('#keys-dialog')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.locator('#keys-dialog')).toBeHidden()
@@ -458,7 +432,8 @@ test.describe('announcements', () => {
       })
     })
     await page.keyboard.type('hej, dette er en lang sætning uden stop. Og en til.')
-    await page.waitForTimeout(1500)
+    await app.kept()
+    await page.evaluate(() => new Promise(requestAnimationFrame))
     const heard = await page.evaluate(() => (window as unknown as { heard: string[] }).heard)
     // The autosave may be said (once); the typing, the page and the words are not.
     expect(heard.filter((t) => t !== 'Kopi i browseren')).toEqual([])
@@ -472,13 +447,11 @@ test.describe('announcements', () => {
     await expect(live(page)).toHaveText('Kopi i browseren', { timeout: 10_000 })
   })
 
-  test('saving the file is announced', async ({ app, page }) => {
+  test('saving the file is announced', async ({ app, page }, testInfo) => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('a')
-    const download = page.waitForEvent('download')
-    await page.keyboard.press(`${MOD}+s`)
-    await download
+    await app.saveDownload(testInfo, 'announced.odt', () => page.keyboard.press(`${MOD}+s`))
     await expect(live(page)).toHaveText(/^Gemt/)
   })
 
@@ -499,14 +472,13 @@ test.describe('announcements', () => {
 
   test('a misspelled word is announced when the caret enters it', async ({ app, page }) => {
     await app.open(LETTER)
-    await page.waitForFunction(
-      () => window.skriv.proofing.state === 'ready' && window.skriv.proofing.stats.bulkMs !== null,
-    )
+    await app.proofingReady()
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' kommunne ')
     await expect(page.locator('#doc .squig').last()).toBeVisible({ timeout: 8000 })
-    // Clear the announcement, then arrow into the word.
-    await page.waitForTimeout(1600)
+    // Wait for the browser-copy announcement to finish, then arrow into the word.
+    await app.kept()
+    await expect(live(page)).toHaveText('Kopi i browseren')
     await app.select([SIGN, 'Byggesagsafdelingen '.length + 3])
     await expect(live(page)).toHaveText('Stavefejl')
   })

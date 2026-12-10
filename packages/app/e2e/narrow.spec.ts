@@ -7,7 +7,6 @@
 // docks to the bottom edge on a phone, and nothing leaves the window. See
 // docs/design.md, "Narrow windows".
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { type App, expect, test } from './fixtures'
 
@@ -22,17 +21,6 @@ const box = async (page: Page, sel: string) => {
 
 const noSideScroll = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
-
-async function audit(page: Page, what: string): Promise<void> {
-  const r = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze()
-  const lines = r.violations.map(
-    (v) =>
-      `${v.id} (${v.impact}): ${v.help}\n${v.nodes.map((n) => `    ${n.target.join(' ')}`).join('\n')}`,
-  )
-  expect(lines, `axe on ${what}`).toEqual([])
-}
 
 /** The names of the toolbar's controls that are on screen, left to right. */
 const inRow = (page: Page) =>
@@ -549,11 +537,7 @@ test.describe('dialogs and menus at 390 px', () => {
       await app.open(LETTER)
       await app.caretAtEnd(await app.findPara())
       if (label === 'the shortcuts') await app.command(name)
-      else {
-        // Formatér is the last control to leave the row.
-        await page.locator('#format-btn').click()
-        await page.locator('#format-menu').getByRole('menuitem', { name }).click()
-      }
+      else await app.menu('format', name)
       const d = page.locator('dialog[open]')
       await expect(d).toBeVisible()
       await within(page, 'dialog[open]')
@@ -628,16 +612,16 @@ for (const scheme of ['light', 'dark'] as const)
   test.describe(`axe at 390 px, ${scheme} theme`, () => {
     test.use({ viewport: { width: 390, height: 800 }, colorScheme: scheme })
 
-    test('the start screen', async ({ app, page }) => {
+    test('the start screen', async ({ app }) => {
       await app.start()
-      await audit(page, 'the start screen at 390 px')
+      await app.audit('the start screen at 390 px')
     })
 
     test('a document, and the overflow menu', async ({ app, page }) => {
       await app.open(LETTER)
-      await audit(page, 'the letter at 390 px')
+      await app.audit('the letter at 390 px')
       await page.locator('#more-btn').click()
       await expect(page.locator('#more-menu')).toBeVisible()
-      await audit(page, 'the overflow menu at 390 px')
+      await app.audit('the overflow menu at 390 px')
     })
   })

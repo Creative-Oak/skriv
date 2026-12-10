@@ -12,21 +12,10 @@ const LETTER = 'danish-municipal-letter.odt'
 /** In the letter: the signature, "Byggesagsafdelingen". */
 const SIGN = 15
 
-interface Values {
-  strike: boolean
-  background: string | null
-  direct_background: boolean
-  font: string | null
-  direct_font: boolean
-}
-
-function values(app: App, a: [number, number], b: [number, number]): Promise<Values> {
+function values(app: App, a: [number, number], b: [number, number]) {
   return app.page.evaluate(
     ([x, y]) => {
-      const doc = window.skriv.doc as unknown as {
-        charValues(a: [number, number], b: [number, number]): Values
-      }
-      const v = doc.charValues(x, y)
+      const v = window.skriv.doc.charValues(x, y)
       return {
         strike: v.strike,
         background: v.background,

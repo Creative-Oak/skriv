@@ -6,29 +6,12 @@
 // the shortcuts (page break, raised and lowered text, Tab), driven with real
 // input and read back from the core and from what is drawn.
 
-import AxeBuilder from '@axe-core/playwright'
 import { type App, expect, MOD, test } from './fixtures'
 
 const LETTER = 'danish-municipal-letter.odt'
 
-interface Values {
-  line_kind: string
-  line_value: number
-  left: number
-  right: number
-  first: number
-  before: number
-  after: number
-  tabs: { pos: number; kind: string }[]
-  page_break: boolean
-}
-
-function values(app: App, flat: number): Promise<Values> {
-  return app.page.evaluate(
-    (i) => (window.skriv.doc as unknown as { paraValues(f: number): Values }).paraValues(i),
-    flat,
-  )
-}
+const values = (app: App, flat: number) =>
+  app.page.evaluate((i) => window.skriv.doc.paraValues(i), flat)
 
 /** The raise (points) of the highest and lowest run drawn. */
 function raises(app: App): Promise<{ max: number; min: number }> {
@@ -42,19 +25,10 @@ function raises(app: App): Promise<{ max: number; min: number }> {
 }
 
 /** A plain body paragraph: not in a table or a note, not a heading. */
-async function plain(app: App): Promise<number> {
-  return app.page.evaluate(() => {
-    const { doc } = window.skriv
-    const d = doc as unknown as { inTable(f: number): boolean }
-    return doc.paras.findIndex(
-      (p, i) => !d.inTable(i) && !p.locked && !p.h && !p.label && [...doc.text(i)].length >= 20,
-    )
-  })
-}
+const plain = (app: App) => app.plainPara()
 
 async function openDialog(app: App): Promise<void> {
-  await app.page.locator('#format-btn').click()
-  await app.page.locator('#format-menu').getByRole('menuitem', { name: 'Afsnit…' }).click()
+  await app.menu('format', 'Afsnit…')
   await expect(app.page.locator('#para-dialog')).toBeVisible()
 }
 
@@ -143,15 +117,12 @@ test.describe('Afsnit dialog', () => {
         true,
       )
     }
-    const r = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(r.violations.map((v) => v.id)).toEqual([])
+    await app.audit('the Afsnit dialog')
   })
 })
 
 test.describe('Formatér menu', () => {
-  test('line spacing, space before and indent change the paragraph', async ({ app, page }) => {
+  test('line spacing, space before and indent change the paragraph', async ({ app }) => {
     await app.open(LETTER)
     const flat = await plain(app)
     await app.caretAtEnd(flat)
@@ -167,10 +138,7 @@ test.describe('Formatér menu', () => {
 
     const remove = await app.paletteHit('afstand før afsnit')
     await expect(remove).toContainText('Fjern afstand før afsnit')
-    const r = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze()
-    expect(r.violations.map((v) => v.id)).toEqual([])
+    await app.audit('the palette with paragraph spacing')
   })
 })
 

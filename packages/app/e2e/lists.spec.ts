@@ -24,10 +24,9 @@ const LETTER = 'danish-municipal-letter.odt'
 function run(app: App, n = 3): Promise<number> {
   return app.page.evaluate((count) => {
     const { doc } = window.skriv
-    const d = doc as unknown as { inTable(f: number): boolean }
     const ok = (i: number) => {
       const p = doc.paras[i]
-      return !!p && !d.inTable(i) && !p.locked && !p.h && !p.label && doc.length(i) > 8
+      return !!p && !doc.inTable(i) && !p.locked && !p.h && !p.label && doc.length(i) > 8
     }
     for (let i = 0; i + count <= doc.paras.length; i++)
       if (Array.from({ length: count }, (_, k) => ok(i + k)).every(Boolean)) return i
@@ -36,10 +35,7 @@ function run(app: App, n = 3): Promise<number> {
 }
 
 const level = (app: App, flat: number): Promise<number> =>
-  app.page.evaluate(
-    (i) => (window.skriv.doc as unknown as { listLevel(f: number): number }).listLevel(i),
-    flat,
-  )
+  app.page.evaluate((i) => window.skriv.doc.listLevel(i), flat)
 
 test.describe('lists keep the caret', () => {
   test('toggling a list, Tab and Shift+Tab keep the offset and the selection', async ({

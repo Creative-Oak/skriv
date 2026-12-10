@@ -56,13 +56,14 @@ test.describe('tooltips', () => {
   })
 
   test('a press takes it away and it does not come back for that hover', async ({ app, page }) => {
+    await page.clock.install()
     await withPill(app)
     await page.locator('#bold').hover()
     await expect(tip(page)).toBeVisible()
     await page.mouse.down()
     await expect(tip(page)).toBeHidden()
     await page.mouse.up()
-    await page.waitForTimeout(700)
+    await page.clock.fastForward(700)
     await expect(tip(page)).toBeHidden()
   })
 

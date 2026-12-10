@@ -6,41 +6,15 @@
 // outside, reset), the quarter turns and the free angle, each one undo step,
 // the same drawing in print as on screen, and axe in light and dark.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { type App, expect, MOD, test } from './fixtures'
-import { FILE, insertFile } from './pics'
+import { pics, withPicture as withPic } from './pics'
 
-const LETTER = 'danish-municipal-letter.odt'
 const BODY = 3
 
-interface Look {
-  rotation: number
-  crop: [number, number, number, number]
-}
+const look = (page: Page) => page.evaluate((f) => window.skriv.doc.pictureLook(f, 0), BODY)
 
-const look = (page: Page): Promise<Look> =>
-  page.evaluate(
-    (f) =>
-      (
-        window.skriv as unknown as { doc: { pictureLook(f: number, o: number): Look } }
-      ).doc.pictureLook(f, 0),
-    BODY,
-  )
-
-const pics = (page: Page) => page.locator('#doc .flow img, #doc .page-images img')
-
-async function withPicture(app: App): Promise<void> {
-  await app.open(LETTER)
-  await app.select([BODY, 10])
-  await insertFile(app.page, FILE, 'Et billede')
-  await expect(pics(app.page).first()).toBeVisible()
-  // Select it with a click on its middle.
-  const b = await pics(app.page).first().boundingBox()
-  if (!b) throw new Error('not drawn')
-  await app.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
-  await expect(app.page.locator('.pic-bar')).toBeVisible()
-}
+const withPicture = (app: App) => withPic(app, 'Et billede', true)
 
 const menu = async (page: Page, label: string) => {
   await page.locator('.pic-bar .pic-place').click()
@@ -241,12 +215,10 @@ test.describe('accessibility', () => {
       await page.locator('.pic-bar .pic-crop').click()
       await page.keyboard.press('ArrowRight')
       await expect(page.locator('.crop-ui')).toBeVisible()
-      const r = await new AxeBuilder({ page }).include('#doc').analyze()
-      expect(r.violations).toEqual([])
+      await app.audit(`crop mode in ${scheme}`, { include: ['#doc'] })
       await page.keyboard.press('Escape')
       await menu(page, 'Rotation…')
-      const d = await new AxeBuilder({ page }).include('#rot-dialog').analyze()
-      expect(d.violations).toEqual([])
+      await app.audit(`rotation dialog in ${scheme}`, { include: ['#rot-dialog'] })
     })
   }
 })

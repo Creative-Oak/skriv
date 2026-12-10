@@ -6,62 +6,25 @@
 // the special-character picker. Each dialog is driven with the keyboard and
 // mouse, and checked with axe in the light and the dark theme.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { type App, expect, MOD, test } from './fixtures'
 
 const LETTER = 'danish-municipal-letter.odt'
-
-/** A body paragraph that is plain text, not in a table. */
-function plainPara(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const { doc } = window.skriv
-    const d = doc as unknown as { inTable(f: number): boolean }
-    return doc.paras.findIndex(
-      (p, i) => !d.inTable(i) && !p.locked && !p.h && !p.label && [...doc.text(i)].length >= 40,
-    )
-  })
-}
-
-interface Link {
-  href: string
-  text: string
-  from: number
-  to: number
-  safe: boolean
-}
+const plainPara = (page: Page) =>
+  page.evaluate(() =>
+    window.skriv.doc.paras.findIndex(
+      (p, i) =>
+        !window.skriv.doc.inTable(i) &&
+        !p.locked &&
+        !p.h &&
+        !p.label &&
+        [...window.skriv.doc.text(i)].length >= 40,
+    ),
+  )
 
 /** The link at a caret, as the core reports it. */
-function linkAt(page: Page, flat: number, offset: number): Promise<Link | null> {
-  return page.evaluate(
-    ([f, o]) =>
-      (window.skriv.doc as unknown as { linkAt(at: [number, number]): Link | null }).linkAt([
-        f as number,
-        o as number,
-      ]),
-    [flat, offset] as const,
-  )
-}
-
-async function axe(page: Page): Promise<string[]> {
-  // The buttons fade between the light and dark colours: axe reads the colours
-  // it finds, so let the transitions end (a half-way colour fails contrast).
-  // A theme switch (`emulateMedia`) starts its transitions only at the next
-  // style recalc, so wait two frames first or there is nothing yet to wait for.
-  await page.evaluate(async () => {
-    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r))
-    await Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => a instanceof CSSTransition)
-        .map((a) => a.finished.catch(() => undefined)),
-    )
-  })
-  const r = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze()
-  return r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)
-}
+const linkAt = (page: Page, flat: number, offset: number) =>
+  page.evaluate(([f, o]) => window.skriv.doc.linkAt([f, o]), [flat, offset] as const)
 
 test.describe('Link', () => {
   test('Ctrl+K on a selection makes a link; it is drawn as one and undone in one step', async ({
@@ -103,11 +66,7 @@ test.describe('Link', () => {
     const flat = await plainPara(page)
     const before = await app.text(flat)
     await app.select([flat, 3])
-    await page.locator('#insert-btn').click()
-    await page
-      .locator('#insert-menu')
-      .getByRole('menuitem', { name: /^Link…/ })
-      .click()
+    await app.menu('insert', /^Link…/)
     await expect(page.locator('#link-text')).toBeFocused()
     // Nothing typed: the dialog says so and stays.
     await page.locator('#link-href').fill('https://example.org')
@@ -166,7 +125,7 @@ test.describe('Link', () => {
     })
     await page.mouse.click(box.x + 6, box.y + box.height / 2)
     expect((await app.head())[0]).toBe(flat)
-    await page.waitForTimeout(200)
+    await page.evaluate(() => new Promise(requestAnimationFrame))
     expect(opened).toBe(false)
     // Ctrl+click opens it.
     const popup = context.waitForEvent('page')
@@ -253,21 +212,17 @@ test.describe('Link', () => {
       await app.select([flat, 4], [flat, 0])
       await page.keyboard.press(`${MOD}+k`)
       await expect(page.locator('#link-dialog')).toBeVisible()
-      expect(await axe(page), scheme).toEqual([])
+      await app.audit(`link dialog (${scheme})`, { waitTransitions: true })
       await page.keyboard.press('Escape')
     }
   })
 })
 
 test.describe('Specialtegn', () => {
-  const open = async (page: Page) => {
-    await page.locator('#insert-btn').click()
-    await page
-      .locator('#insert-menu')
-      .getByRole('menuitem', { name: /^Specialtegn…/ })
-      .click()
-    await expect(page.locator('#char-dialog')).toBeVisible()
-    await expect(page.locator('#char-search')).toBeFocused()
+  const open = async (app: App) => {
+    await app.menu('insert', /^Specialtegn…/)
+    await expect(app.page.locator('#char-dialog')).toBeVisible()
+    await expect(app.page.locator('#char-search')).toBeFocused()
   }
 
   test('search by Danish and English name, pick with the keyboard, one undo step, recents first', async ({
@@ -275,10 +230,10 @@ test.describe('Specialtegn', () => {
     page,
   }) => {
     await app.open(LETTER)
-    const flat = await plainPara(page)
+    const flat = await app.plainPara(40)
     const before = await app.text(flat)
     await app.select([flat, 0])
-    await open(page)
+    await open(app)
     // Danish name.
     await page.keyboard.type('paragraf')
     const cell = page.locator('#char-grid button.ch')
@@ -301,7 +256,7 @@ test.describe('Specialtegn', () => {
     await page.keyboard.press(`${MOD}+z`)
     expect(await app.text(flat)).toBe(before)
     // Remembered, and shown first the next time.
-    await open(page)
+    await open(app)
     await expect(page.locator('#char-grid h3').first()).toHaveText('Senest brugte')
     await expect(page.locator('#char-grid button.ch').first()).toHaveAttribute(
       'data-char',
@@ -316,7 +271,7 @@ test.describe('Specialtegn', () => {
     page,
   }) => {
     await app.open(LETTER)
-    await open(page)
+    await open(app)
     for (const q of ['nbsp', 'narrow no-break', 'euro', 'alpha', 'tre fjerdedele', 'æ', 'u+00b1']) {
       await page.locator('#char-search').fill(q)
       expect(await page.locator('#char-grid button.ch').count(), q).toBeGreaterThan(0)
@@ -324,20 +279,16 @@ test.describe('Specialtegn', () => {
     await page.locator('#char-search').fill('')
     for (const scheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: scheme })
-      expect(await axe(page), scheme).toEqual([])
+      await app.audit(`char dialog (${scheme})`, { waitTransitions: true })
     }
     await page.keyboard.press('Escape')
   })
 })
 
 test.describe('Dato og klokkeslæt', () => {
-  const open = async (page: Page) => {
-    await page.locator('#insert-btn').click()
-    await page
-      .locator('#insert-menu')
-      .getByRole('menuitem', { name: /^Dato og klokkeslæt…/ })
-      .click()
-    await expect(page.locator('#date-dialog')).toBeVisible()
+  const open = async (app: App) => {
+    await app.menu('insert', /^Dato og klokkeslæt…/)
+    await expect(app.page.locator('#date-dialog')).toBeVisible()
   }
   const DAYS = ['søndag', 'mandag', 'tirsdag', 'onsdag', 'torsdag', 'fredag', 'lørdag']
   const MONTHS = [
@@ -361,10 +312,10 @@ test.describe('Dato og klokkeslæt', () => {
   }) => {
     await page.clock.setFixedTime(new Date(2026, 11, 4, 18, 16, 5))
     await app.open(LETTER)
-    const flat = await plainPara(page)
+    const flat = await app.plainPara(40)
     const before = await app.text(flat)
     await app.select([flat, 0])
-    await open(page)
+    await open(app)
     const labels = await page.locator('#date-formats label').allTextContents()
     expect(labels).toContain('4. december 2026')
     expect(labels).toContain('04-12-2026')
@@ -383,7 +334,7 @@ test.describe('Dato og klokkeslæt', () => {
     expect(await app.text(flat)).toBe(`04-12-2026${before}`)
     // The long format with the weekday.
     await app.select([flat, 0])
-    await open(page)
+    await open(app)
     await page.getByLabel('fredag den 4. december 2026').check()
     await page.locator('#date-ok').click()
     expect(await app.text(flat)).toContain('fredag den 4. december 2026')
@@ -397,16 +348,16 @@ test.describe('Dato og klokkeslæt', () => {
   }) => {
     await page.clock.setFixedTime(new Date(2026, 11, 4, 18, 16, 5))
     await app.open(LETTER)
-    const flat = await plainPara(page)
+    const flat = await app.plainPara(40)
     const before = await app.text(flat)
     await app.select([flat, 0])
     for (const scheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: scheme })
-      await open(page)
-      expect(await axe(page), scheme).toEqual([])
+      await open(app)
+      await app.audit(`date dialog (${scheme})`, { waitTransitions: true })
       await page.keyboard.press('Escape')
     }
-    await open(page)
+    await open(app)
     await page.getByLabel('kl. 18.16').check()
     await page.locator('#date-auto').uncheck()
     await page.locator('#date-ok').click()
@@ -419,18 +370,12 @@ test.describe('Dato og klokkeslæt', () => {
   })
 })
 
-export type { App }
-
 test.describe('Indholdsfortegnelse', () => {
   const item = (page: Page, name: string) =>
     page.locator('#insert-menu').getByRole('menuitem', { name, exact: true })
   const openMenu = (page: Page) => page.locator('#insert-btn').click()
   const inToc = (page: Page) =>
-    page.evaluate(() => {
-      const { doc } = window.skriv
-      const d = doc as unknown as { tocAt(f: number): boolean }
-      return doc.paras.map((_, i) => d.tocAt(i))
-    })
+    page.evaluate(() => window.skriv.doc.paras.map((_, i) => window.skriv.doc.tocAt(i)))
 
   test('Insert makes a table of contents from the headings in one undo step; Opdater is off without one', async ({
     app,
@@ -468,11 +413,9 @@ test.describe('Indholdsfortegnelse', () => {
     page,
   }) => {
     await app.open('table-of-contents.odt')
-    const heading = await page.evaluate(() => {
-      const { doc } = window.skriv
-      const d = doc as unknown as { tocAt(f: number): boolean }
-      return doc.paras.findIndex((p, i) => !!p.h && !d.tocAt(i))
-    })
+    const heading = await page.evaluate(() =>
+      window.skriv.doc.paras.findIndex((p, i) => !!p.h && !window.skriv.doc.tocAt(i)),
+    )
     expect(heading).toBeGreaterThan(-1)
     // Nothing changed: the update is not an edit.
     const same = await app.texts()
@@ -500,13 +443,9 @@ test.describe('Indholdsfortegnelse', () => {
     const flat = await plainPara(page)
     await app.select([flat, 0])
     const out = await page.evaluate(() => {
-      const d = window.skriv.doc as unknown as {
-        readOnly: boolean
-        insertToc(at: [number, number], now: number): { ok: boolean }
-        updateToc(now: number): { ok: boolean }
-      }
-      d.readOnly = true
-      return [d.insertToc([0, 0], 0).ok, d.updateToc(0).ok]
+      const { doc } = window.skriv
+      doc.readOnly = true
+      return [doc.insertToc([0, 0], 0).ok, doc.updateToc(0).ok]
     })
     expect(out).toEqual([false, false])
     // (The menu's own lock is checked with the embed's readOnly, in packages/embed.)

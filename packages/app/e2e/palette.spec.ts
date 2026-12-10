@@ -7,10 +7,9 @@
 // `%` menu's flows (opening, closing, running in one undo step), and axe in
 // the light and the dark theme. See docs/phase1/m12-commands.md.
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { type App, expect, MOD, test } from './fixtures'
-import { FILE, insertFile } from './pics'
+import { withPicture } from './pics'
 
 const LETTER = 'danish-municipal-letter.odt'
 const TABLES = 'tables-widths-merged.odt'
@@ -25,17 +24,6 @@ const rows = (page: Page) => menu(page).locator('[role=option]')
 /** The element that has the focus is in the document. */
 const inDocument = (page: Page) =>
   page.evaluate(() => !!document.activeElement?.closest('#doc, .flow, [data-skriv-input]'))
-
-async function axe(page: Page, what: string): Promise<void> {
-  const r = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze()
-  const lines = r.violations.map(
-    (v) =>
-      `${v.id} (${v.impact}): ${v.help}\n${v.nodes.map((n) => `    ${n.target.join(' ')}`).join('\n')}`,
-  )
-  expect(lines, `axe on ${what}`).toEqual([])
-}
 
 /**
  * Caret at the end of the signature, after a space (a `%` has to start a word);
@@ -199,25 +187,11 @@ test.describe('the palette: commands', () => {
     await expect(options(page).first()).toContainText('14')
     await page.keyboard.press('Enter')
     await expect(palette(page)).toBeHidden()
-    const size = await page.evaluate(
-      () =>
-        (
-          window.skriv.doc as unknown as {
-            charValues(a: [number, number], b: [number, number]): { size: number }
-          }
-        ).charValues([15, 0], [15, 5]).size,
-    )
+    const size = await page.evaluate(() => window.skriv.doc.charValues([15, 0], [15, 5]).size)
     expect(size).toBe(14)
     // One undo takes it back.
     await page.keyboard.press(`${MOD}+z`)
-    const after = await page.evaluate(
-      () =>
-        (
-          window.skriv.doc as unknown as {
-            charValues(a: [number, number], b: [number, number]): { size: number }
-          }
-        ).charValues([15, 0], [15, 5]).size,
-    )
+    const after = await page.evaluate(() => window.skriv.doc.charValues([15, 0], [15, 5]).size)
     expect(after).not.toBe(14)
   })
 
@@ -269,15 +243,7 @@ test.describe('the palette: commands', () => {
 test.describe('the picture commands in the palette', () => {
   const BODY = 3
   const rotation = (page: Page) =>
-    page.evaluate(
-      (f) =>
-        (
-          window.skriv as unknown as {
-            doc: { pictureLook(f: number, o: number): { rotation: number } }
-          }
-        ).doc.pictureLook(f, 0).rotation,
-      BODY,
-    )
+    page.evaluate((f) => window.skriv.doc.pictureLook(f, 0).rotation, BODY)
 
   test('Beskær, Nulstil beskæring and the rotations are off with no picture selected', async ({
     app,
@@ -296,15 +262,7 @@ test.describe('the picture commands in the palette', () => {
     app,
     page,
   }) => {
-    await app.open(LETTER)
-    await app.select([BODY, 10])
-    await insertFile(page, FILE, 'Et billede')
-    const img = page.locator('#doc .flow img, #doc .page-images img').first()
-    await expect(img).toBeVisible()
-    const b = await img.boundingBox()
-    if (!b) throw new Error('not drawn')
-    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
-    await expect(page.locator('.pic-bar')).toBeVisible()
+    await withPicture(app, 'Et billede', true)
     const reset = await app.paletteHit('Nulstil beskæring')
     await expect(reset).toHaveAttribute('aria-disabled', 'true')
     await expect(reset).toContainText('ikke beskåret')
@@ -755,16 +713,16 @@ for (const scheme of ['light', 'dark'] as const)
       await atSign(app)
       await page.keyboard.press(`${MOD}+/`)
       await expect(options(page).first()).toBeVisible()
-      await axe(page, 'the palette')
+      await app.audit('the palette')
       await page.locator('#palette-q').fill('Skriftstørrelse')
       await page.keyboard.press('Enter')
       await expect(page.locator('#palette-prompt')).toBeVisible()
-      await axe(page, 'the palette, choosing a size')
+      await app.audit('the palette, choosing a size')
       await page.keyboard.press('Escape')
       await page.keyboard.press(`${MOD}+/`)
       await page.locator('#palette-q').fill('Slet række')
       await expect(options(page).first()).toHaveAttribute('aria-disabled', 'true')
-      await axe(page, 'the palette with a disabled command')
+      await app.audit('the palette with a disabled command')
       await page.keyboard.press('Escape')
     })
 
@@ -772,10 +730,10 @@ for (const scheme of ['light', 'dark'] as const)
       await atSign(app)
       await page.keyboard.type('%')
       await expect(menu(page)).toBeVisible()
-      await axe(page, 'the bare % menu')
+      await app.audit('the bare % menu')
       await page.keyboard.type('h')
       await expect(menu(page)).toBeVisible()
-      await axe(page, 'the % menu')
+      await app.audit('the % menu')
       await page.keyboard.press('Escape')
     })
 
@@ -783,9 +741,9 @@ for (const scheme of ['light', 'dark'] as const)
       await atSign(app)
       await page.keyboard.press('Enter')
       await expect(page.locator('#doc .caret-hint')).toBeVisible()
-      await axe(page, 'the hint')
+      await app.audit('the hint')
       await page.locator('#palette-btn').hover()
       await expect(page.locator('.tip')).toBeVisible()
-      await axe(page, 'a tooltip')
+      await app.audit('a tooltip')
     })
   })

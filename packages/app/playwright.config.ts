@@ -8,11 +8,33 @@ import type { Options } from './e2e/fixtures'
 // A port of its own, so the tests never meet a dev server running on 5190.
 const PORT = Number(process.env.SKRIV_E2E_PORT ?? 5191)
 
+// Specs that depend on the EditContext vs hidden-textarea input surface (`?input=textarea`).
+// Chrome, dialog, storage, responsive, picture, print, and DOCX specs run on `chromium` + `webkit`
+// without duplicating Chromium DOM/axe/WASM runs under `chromium-textarea`.
+const INPUT_SURFACE_SPECS = [
+  'a11y.spec.ts',
+  'app.spec.ts',
+  'clicks.spec.ts',
+  'clipboard.spec.ts',
+  'collab.spec.ts',
+  'find.spec.ts',
+  'formatting.spec.ts',
+  'language.spec.ts',
+  'lists.spec.ts',
+  'paragraph.spec.ts',
+  'proofing.spec.ts',
+  'textbox.spec.ts',
+]
+
 const BROWSERS: Project<Options>[] = [
   // Chrome and Edge: text comes in through EditContext.
   { name: 'chromium', use: { ...devices['Desktop Chrome'], input: 'default' } },
   // The hidden-textarea input path, in Chromium (`?input=textarea`).
-  { name: 'chromium-textarea', use: { ...devices['Desktop Chrome'], input: 'textarea' } },
+  {
+    name: 'chromium-textarea',
+    testMatch: INPUT_SURFACE_SPECS,
+    use: { ...devices['Desktop Chrome'], input: 'textarea' },
+  },
   // Safari has no EditContext: the hidden textarea.
   { name: 'webkit', use: { ...devices['Desktop Safari'], input: 'default' } },
 ]

@@ -6,53 +6,26 @@
 // nudge, the anchor chip and "Vis ankre", and the clipboard (the chip
 // travels with its picture; text/plain has the %fig{} token).
 
-import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { App, expect, MOD, test } from './fixtures'
-import { FILE, insertFile } from './pics'
+import { pics, sizeOf, withPicture } from './pics'
 
 const LETTER = 'danish-municipal-letter.odt'
 const BODY = 3
 const ALT = 'Kort over Aarhus'
 
-interface Place {
-  mode: string
-  anchor: string
-}
-
 /** The dev hook, as far as these tests read it. */
-const hook = (page: Page) =>
-  page.evaluate(() => {
-    const d = (window.skriv as unknown as { doc: Record<string, (...a: unknown[]) => unknown> }).doc
-    return Object.keys(d).length
-  })
+const hook = (page: Page) => page.evaluate(() => Object.keys(window.skriv.doc).length)
 
-const placement = (page: Page, flat = BODY): Promise<Place | null> =>
-  page.evaluate(
-    (f) =>
-      (
-        window.skriv as unknown as {
-          doc: { picturePlacement(f: number, o: number): Place | null }
-        }
-      ).doc.picturePlacement(f, 0),
-    flat,
-  )
+const placement = (page: Page, flat = BODY) =>
+  page.evaluate((f) => window.skriv.doc.picturePlacement(f, 0), flat)
 
 const chips = (page: Page) => page.locator('#doc .anchor-chip')
-const pics = (page: Page) => page.locator('#doc .flow img, #doc .page-images img')
-
-async function withPicture(app: App, alt = ALT): Promise<void> {
-  await app.open(LETTER)
-  await app.select([BODY, 10])
-  await insertFile(app.page, FILE, alt)
-  await expect(pics(app.page).first()).toBeVisible()
-}
 
 /** A click on the first picture's middle (the flow takes the events, as for text). */
 async function hit(page: Page, button: 'left' | 'right' = 'left'): Promise<void> {
-  const b = await pics(page).first().boundingBox()
-  if (!b) throw new Error('not drawn')
-  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { button })
+  const b = await sizeOf(pics(page).first())
+  await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2, { button })
 }
 
 async function choose(page: Page, label: string): Promise<void> {
@@ -69,7 +42,7 @@ test.describe('placement', () => {
     await expect(chips(page)).toHaveText('Figur 1')
   })
 
-  const entries: [string, Place][] = [
+  const entries: [string, { mode: string; anchor: string }][] = [
     ['Flydende: her, ellers nederst', { mode: 'hb', anchor: '' }],
     ['I tekst', { mode: 'inline', anchor: '' }],
     ['Firkant', { mode: 'square', anchor: 'char' }],
@@ -207,13 +180,8 @@ test.describe('clipboard', () => {
     await expect(pics(page)).toHaveCount(1)
     await expect(chips(page)).toHaveCount(1)
     const mine = await page.evaluate(() => {
-      const d = (
-        window.skriv as unknown as {
-          doc: { paras: unknown[]; picturePlacement(f: number, o: number): Place | null }
-        }
-      ).doc
-      for (let f = 0; f < d.paras.length; f++) {
-        const p = d.picturePlacement(f, 0)
+      for (let f = 0; f < window.skriv.doc.paras.length; f++) {
+        const p = window.skriv.doc.picturePlacement(f, 0)
         if (p) return p
       }
       return null
@@ -262,8 +230,7 @@ test.describe('accessibility', () => {
       await withPicture(app)
       await page.locator('.pic-bar .pic-place').click()
       await expect(page.locator('.pic-menu')).toBeVisible()
-      const r = await new AxeBuilder({ page }).include('#doc').include('.pic-menu').analyze()
-      expect(r.violations).toEqual([])
+      await app.audit(`floats in ${scheme}`, { include: ['#doc', '.pic-menu'] })
     })
   }
 })
