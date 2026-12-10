@@ -177,13 +177,12 @@ export class Scope {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const f of this.undo.reverse()) {
+    for (const f of this.undo.splice(0).reverse()) {
       try {
         f()
       } catch {
         // Whatever it undid is gone with the page.
       }
     }
-    this.undo.length = 0
   }
 }

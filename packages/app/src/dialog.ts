@@ -6,15 +6,30 @@
 // backdrop click close, `[data-close]` and cancel wiring, and focus restoration
 // on close. Also holds shared cm-field formatting used by paragraph/page setup.
 
-import { trapTab } from './a11y'
 import type { Scope } from './scope'
 
 const DEFAULT_FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
 
 /** Visible in the page (not inside `[hidden]`, and has layout boxes). */
-const isShown = (el: Element | null): el is HTMLElement =>
+export const isShown = (el: Element | null): el is HTMLElement =>
   !!el && !el.closest('[hidden]') && el.getClientRects().length > 0
+
+/**
+ * Tab inside a modal dialog: step through `items` ourselves and wrap at both
+ * ends. The browser's own order cannot be trusted to stay inside: Safari skips
+ * buttons unless the user has turned on "Press Tab to highlight each item", so
+ * from the last field it leaves the dialog even though a button follows.
+ */
+export function trapTab(e: KeyboardEvent, dlg: HTMLElement, items: HTMLElement[]): void {
+  const list = items.filter(isShown)
+  if (list.length === 0) return
+  e.preventDefault()
+  const at = list.indexOf(dlg.ownerDocument.activeElement as HTMLElement)
+  const step = e.shiftKey ? -1 : 1
+  const next = at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + step + list.length) % list.length
+  list[next]?.focus()
+}
 
 /**
  * Filter a dialog's focusable elements so each radio group contributes only

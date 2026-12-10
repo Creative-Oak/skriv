@@ -8,9 +8,8 @@
 // and a request sequence guard against stale `list()`/`restore()` responses.
 
 import './collab.css'
-import { trapTab } from './a11y'
 import type { EditorContext } from './collab-api'
-import { bindModal, type Modal } from './dialog'
+import { bindModal, type Modal, trapTab } from './dialog'
 
 export interface VersionInfo {
   id: string

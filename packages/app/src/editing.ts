@@ -278,6 +278,7 @@ export class Editing {
   }
 
   measure(): void {
+    if (this.disposed) return
     const s = this.host.scroller
     const r = s.getBoundingClientRect()
     this.scrollerView.top = r.top
@@ -332,6 +333,7 @@ export class Editing {
 
   /** Caret and selection; scrolls the caret into view unless told not to. */
   draw(scroll = true): void {
+    if (this.disposed) return
     const { overlay } = this.host
     for (const r of this.rects) r.remove()
     this.rects.length = 0
@@ -379,6 +381,7 @@ export class Editing {
   }
 
   private refreshHint(): void {
+    if (this.disposed) return
     const at = this.hintAt
     const p = this.head[0]
     const para = this.doc.paras[p]

@@ -7,7 +7,7 @@
 // the "Tastaturgenveje" dialog (opened from Filer and from the command
 // palette; Ctrl+/ is the palette's key now, see `palette.ts`).
 
-import { bindModal } from './dialog'
+import { bindModal, isShown as shown } from './dialog'
 import type { Scope } from './scope'
 
 /** Say something to a screen reader. */
@@ -46,26 +46,6 @@ export function announcer(scope: Scope): Announce {
 /** The page's regions in the order F6 visits them (`data-region` in the HTML). */
 const REGIONS = ['toolbar', 'outline', 'find', 'document', 'status'] as const
 type Region = (typeof REGIONS)[number]
-
-/** In the page: not `hidden`, and not taken out by CSS (the outline on a narrow window). */
-const shown = (el: Element | null): el is HTMLElement =>
-  !!el && !el.closest('[hidden]') && el.getClientRects().length > 0
-
-/**
- * Tab inside a modal dialog: step through `items` ourselves and wrap at both
- * ends. The browser's own order cannot be trusted to stay inside: Safari skips
- * buttons unless the user has turned on "Press Tab to highlight each item", so
- * from the last field it leaves the dialog even though a button follows.
- */
-export function trapTab(e: KeyboardEvent, dlg: HTMLElement, items: HTMLElement[]): void {
-  const list = items.filter(shown)
-  if (list.length === 0) return
-  e.preventDefault()
-  const at = list.indexOf(dlg.ownerDocument.activeElement as HTMLElement)
-  const step = e.shiftKey ? -1 : 1
-  const next = at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + step + list.length) % list.length
-  list[next]?.focus()
-}
 
 export interface RegionHost {
   /** Focus the document (its caret), or false when none is open. */
