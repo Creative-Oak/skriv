@@ -1180,6 +1180,13 @@ impl Block {
                 .collect(),
         }
     }
+
+    pub fn para_count(&self) -> usize {
+        match self {
+            Block::Para(_) => 1,
+            Block::Table(t) => t.rows.iter().flatten().map(|c| c.paras.len()).sum(),
+        }
+    }
 }
 
 impl Doc {
@@ -1219,7 +1226,7 @@ impl Doc {
     /// Every paragraph in document order, tables row by row; the index in
     /// this list is the paragraph's flat index ([`crate::Line::para`]).
     pub fn paras(&self) -> Vec<&Para> {
-        let mut out = Vec::with_capacity(self.body_len());
+        let mut out = Vec::with_capacity(self.blocks.len());
         self.each_para(|_, p| out.push(p));
         out
     }
@@ -1258,7 +1265,7 @@ impl Doc {
         let hf: usize = self
             .hf_contents()
             .iter()
-            .map(|c| c.3.iter().map(|b| b.paras().len()).sum::<usize>())
+            .map(|c| c.3.iter().map(Block::para_count).sum::<usize>())
             .sum();
         self.body_len() + self.note_para_count() + self.box_para_count() + hf
     }

@@ -27,7 +27,6 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LNode, Para, Props};
 use skriv_layout::from_model;
@@ -145,6 +144,9 @@ impl Editor {
         self.shell_omitted = omitted;
         self.sum_omitted();
         self.lock_hf();
+        self.images_dirty = true;
+        self.refs_dirty = true;
+        self.boxes_dirty = true;
     }
 
     /// Header and footer paragraphs the CRDT doesn't hold (a slot with a

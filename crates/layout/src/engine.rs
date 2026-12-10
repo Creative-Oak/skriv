@@ -33,8 +33,10 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::input::PageSpec;
-use crate::input::{Align, Block, Doc, Img, ImgAnchor, LineHeight, Para, XPos, YPos};
+use crate::input::{
+    Align, Block, Boxed, CapPic, Clip, Doc, Img, ImgAnchor, LineHeight, Look, PageSpec, Para,
+    ParaStyle, Script, ShapeKind, TabStop, XPos, YPos,
+};
 use crate::{
     CellBox, EditHint, Engine, FloatEdge, Furniture, Line, Page, Pages, PlacedFloat, PlacedImage,
     Run,
@@ -52,19 +54,256 @@ pub enum Breaker {
     Greedy,
 }
 
-/// Hash what `v` prints with `{:?}` without making the string: a type with
-/// floats can't derive `Hash`, and its debug form shows every field, so a
-/// field added later is part of the key without anyone remembering to.
-fn debug_hash(v: &impl std::fmt::Debug, h: &mut impl std::hash::Hasher) {
-    use std::fmt::Write;
-    struct W<'a, H>(&'a mut H);
-    impl<H: std::hash::Hasher> Write for W<'_, H> {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            self.0.write(s.as_bytes());
-            Ok(())
+/// Structural hashing helpers using `f32::to_bits()`, replacing `{:?}`
+/// formatting so `core::fmt::Debug` impls aren't pinned in WASM and cache
+/// lookups don't format floats. Destructuring ensures new fields are caught
+/// at compile time.
+fn hash_f32(v: f32, h: &mut impl Hasher) {
+    v.to_bits().hash(h);
+}
+
+fn hash_script(s: Script, h: &mut impl Hasher) {
+    match s {
+        Script::Normal => 0u8.hash(h),
+        Script::Shift { raise, scale } => {
+            1u8.hash(h);
+            hash_f32(raise, h);
+            hash_f32(scale, h);
         }
     }
-    let _ = write!(W(h), "{v:?}");
+}
+
+fn hash_para_style(s: &ParaStyle, h: &mut impl Hasher) {
+    let ParaStyle {
+        align,
+        space_before,
+        space_after,
+        indent_left,
+        indent_right,
+        first_line,
+        line_height,
+        keep_with_next,
+        page_break_before,
+        tab_stops,
+        tab_interval,
+        widows,
+        orphans,
+        hyphenate,
+        heading,
+        label,
+        font,
+        size,
+        lang,
+    } = s;
+    (*align as u8).hash(h);
+    hash_f32(*space_before, h);
+    hash_f32(*space_after, h);
+    hash_f32(*indent_left, h);
+    hash_f32(*indent_right, h);
+    hash_f32(*first_line, h);
+    match *line_height {
+        LineHeight::Proportional(v) => {
+            0u8.hash(h);
+            hash_f32(v, h);
+        }
+        LineHeight::Exact(v) => {
+            1u8.hash(h);
+            hash_f32(v, h);
+        }
+        LineHeight::AtLeast(v) => {
+            2u8.hash(h);
+            hash_f32(v, h);
+        }
+    }
+    (keep_with_next, page_break_before).hash(h);
+    tab_stops.len().hash(h);
+    for ts in tab_stops {
+        let TabStop {
+            pos,
+            kind,
+            decimal,
+            leader,
+        } = *ts;
+        hash_f32(pos, h);
+        (kind as u8, decimal, leader).hash(h);
+    }
+    hash_f32(*tab_interval, h);
+    (widows, orphans, hyphenate, heading, label, font).hash(h);
+    hash_f32(*size, h);
+    (*lang as u8).hash(h);
+}
+
+fn hash_xpos(x: XPos, h: &mut impl Hasher) {
+    match x {
+        XPos::From(v) => {
+            0u8.hash(h);
+            hash_f32(v, h);
+        }
+        XPos::Center => 1u8.hash(h),
+        XPos::End => 2u8.hash(h),
+    }
+}
+
+fn hash_ypos(y: YPos, h: &mut impl Hasher) {
+    match y {
+        YPos::From(v) => {
+            0u8.hash(h);
+            hash_f32(v, h);
+        }
+        YPos::Middle => 1u8.hash(h),
+        YPos::End => 2u8.hash(h),
+    }
+}
+
+fn hash_clip(c: Option<Clip>, h: &mut impl Hasher) {
+    match c {
+        None => 0u8.hash(h),
+        Some(Clip::Frac(a)) => {
+            1u8.hash(h);
+            for v in a {
+                hash_f32(v, h);
+            }
+        }
+        Some(Clip::Len(a)) => {
+            2u8.hash(h);
+            for v in a {
+                hash_f32(v, h);
+            }
+        }
+    }
+}
+
+fn hash_img(img: &Img, h: &mut impl Hasher) {
+    let Img {
+        anchor,
+        at,
+        w,
+        h: ih,
+        x,
+        x_page,
+        y,
+        y_page,
+        reserve,
+        wrap,
+        margin,
+        page,
+        href,
+        alt,
+        ord,
+        float,
+        chip,
+        front,
+        key,
+        hidden,
+        look,
+    } = img;
+    (*anchor as u8, at).hash(h);
+    hash_f32(*w, h);
+    hash_f32(*ih, h);
+    hash_xpos(*x, h);
+    x_page.hash(h);
+    hash_ypos(*y, h);
+    (y_page, reserve, *wrap as u8).hash(h);
+    for m in *margin {
+        hash_f32(m, h);
+    }
+    (
+        page,
+        href,
+        alt,
+        ord,
+        float.map(|f| f as u8),
+        chip,
+        front,
+        key,
+        hidden,
+    )
+        .hash(h);
+    let Look {
+        rot,
+        pw,
+        ph,
+        clip,
+        boxed,
+        inner,
+    } = look;
+    hash_f32(*rot, h);
+    hash_f32(*pw, h);
+    hash_f32(*ph, h);
+    hash_clip(*clip, h);
+    match boxed {
+        None => 0u8.hash(h),
+        Some(b) => {
+            1u8.hash(h);
+            let Boxed {
+                kind,
+                fill,
+                stroke,
+                stroke_w,
+                pad,
+                paras,
+                live,
+                pic,
+            } = b.as_ref();
+            match *kind {
+                ShapeKind::Rect => 0u8.hash(h),
+                ShapeKind::RoundRect => 1u8.hash(h),
+                ShapeKind::Ellipse => 2u8.hash(h),
+                ShapeKind::Line(up) => {
+                    3u8.hash(h);
+                    up.hash(h);
+                }
+                ShapeKind::Placeholder => 4u8.hash(h),
+            }
+            (fill, stroke).hash(h);
+            hash_f32(*stroke_w, h);
+            for v in *pad {
+                hash_f32(v, h);
+            }
+            paras.len().hash(h);
+            for p in paras {
+                hash_para_content(p, h);
+            }
+            live.hash(h);
+            match *pic {
+                None => 0u8.hash(h),
+                Some(CapPic { h: ph, above }) => {
+                    1u8.hash(h);
+                    hash_f32(ph, h);
+                    above.hash(h);
+                }
+            }
+        }
+    }
+    inner.is_some().hash(h);
+}
+
+fn hash_para_content(p: &Para, h: &mut impl Hasher) {
+    p.text.hash(h);
+    p.spans.len().hash(h);
+    for s in &p.spans {
+        (
+            s.range.start,
+            s.range.end,
+            &s.font,
+            s.size.to_bits(),
+            s.bold,
+            s.italic,
+            s.underline,
+            &s.color,
+            s.strike,
+            &s.background,
+        )
+            .hash(h);
+        hash_script(s.script, h);
+    }
+    p.tabs.hash(h);
+    hash_para_style(&p.style, h);
+    p.hidden.hash(h);
+    p.images.len().hash(h);
+    for img in &p.images {
+        hash_img(img, h);
+    }
 }
 
 /// The cache holds at least this many paragraph layouts before a sweep
@@ -307,6 +546,18 @@ struct Cl {
     leader: Option<char>,
 }
 
+struct SharedBytes(Arc<[u8]>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+fn font_blob(data: impl Into<Arc<[u8]>>) -> parley::fontique::Blob<u8> {
+    parley::fontique::Blob::new(Arc::new(SharedBytes(data.into())))
+}
+
 impl Paginator {
     /// A paginator that lays out with exactly these font files (TrueType or
     /// OpenType bytes; see [`crate::fonts`]). System fonts are never used,
@@ -314,7 +565,7 @@ impl Paginator {
     pub fn new<I>(fonts: I) -> Self
     where
         I: IntoIterator,
-        I::Item: Into<Vec<u8>>,
+        I::Item: Into<Arc<[u8]>>,
     {
         let mut fcx = FontContext {
             collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
@@ -324,8 +575,7 @@ impl Paginator {
             source_cache: Default::default(),
         };
         for f in fonts {
-            fcx.collection
-                .register_fonts(parley::fontique::Blob::from(f.into()), None);
+            fcx.collection.register_fonts(font_blob(f), None);
         }
         Paginator {
             fcx,
@@ -356,10 +606,8 @@ impl Paginator {
     /// Register one more font file after construction. Layouts already
     /// cached stay valid unless they asked for this face (see
     /// [`Paginator::forget_layouts`]).
-    pub fn add_font(&mut self, data: Vec<u8>) {
-        self.fcx
-            .collection
-            .register_fonts(parley::fontique::Blob::from(data), None);
+    pub fn add_font(&mut self, data: impl Into<Arc<[u8]>>) {
+        self.fcx.collection.register_fonts(font_blob(data), None);
     }
 
     /// Drop every cached paragraph layout, so the next layout shapes them
@@ -375,27 +623,7 @@ impl Paginator {
 
     fn key(&self, p: &Para, width: f32) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        p.text.hash(&mut h);
-        for s in &p.spans {
-            (
-                s.range.start,
-                s.range.end,
-                &s.font,
-                s.size.to_bits(),
-                s.bold,
-                s.italic,
-                s.underline,
-                &s.color,
-                s.strike,
-                &s.background,
-            )
-                .hash(&mut h);
-            debug_hash(&s.script, &mut h);
-        }
-        p.tabs.hash(&mut h);
-        debug_hash(&p.style, &mut h);
-        p.hidden.hash(&mut h);
-        debug_hash(&p.images, &mut h);
+        hash_para_content(p, &mut h);
         width.to_bits().hash(&mut h);
         (self.breaker == Breaker::Greedy, self.hyphenate, self.shrink).hash(&mut h);
         h.finish()

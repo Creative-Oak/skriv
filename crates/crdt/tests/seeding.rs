@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::logical::{LDoc, LNode, Para, Props, Run};
 use skriv_crdt::loro_flow_backend::LoroFlowDocument as D;
 

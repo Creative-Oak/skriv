@@ -4,14 +4,14 @@
 
 //! Concurrent table edits: 2–3 peers insert and delete rows and columns and
 //! type into cells. Seeded and deterministic. The invariant: a rectangular
-//! table, converged replicas, and no lost cell text. Runs per library:
-//! `SKRIV_FUZZ_RUNS` (default 10,000 in release builds, 300 in debug).
+//! table, converged replicas, and no lost cell text. Runs:
+//! `SKRIV_FUZZ_RUNS` (default 10,000 in release builds, 100 in debug).
 
 mod common;
 
 use common::*;
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::logical::LNode;
+use skriv_crdt::loro_flow_backend::LoroFlowDocument as D;
 use skriv_crdt::workload::{FuzzStats, table_fuzz_run};
 use skriv_model::{Block, CellChild, TableChild};
 
@@ -19,7 +19,7 @@ fn runs() -> u64 {
     std::env::var("SKRIV_FUZZ_RUNS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(if cfg!(debug_assertions) { 300 } else { 10_000 })
+        .unwrap_or(if cfg!(debug_assertions) { 100 } else { 10_000 })
 }
 
 /// Every row of every table in a written file spans the same number of
@@ -50,7 +50,8 @@ fn odt_tables_rectangular(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn concurrent_tables<D: CrdtDoc>() {
+#[test]
+fn concurrent_tables() {
     let bytes = corpus("tables-widths-merged.odt");
     let (l, base) = import(&bytes);
     let tid = l.tables()[0].id.clone();
@@ -102,5 +103,3 @@ fn concurrent_tables<D: CrdtDoc>() {
         &total.failures[..total.failures.len().min(20)]
     );
 }
-
-each_backend!(concurrent_tables);

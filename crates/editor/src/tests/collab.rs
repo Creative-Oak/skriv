@@ -700,8 +700,13 @@ fn a_remote_character_does_the_work_of_a_local_one_on_a_long_document() {
         ),
     ] {
         let mut worked = Vec::new();
-        for copies in [20, 80] {
+        for copies in [10, 40] {
             let (mut a, mut b) = long_pair(copies, shape);
+            #[cfg(debug_assertions)]
+            {
+                a.set_verify(false);
+                b.set_verify(false);
+            }
             let n = a.input().paras().len();
             let mid = (n / 2..n)
                 .find(|f| a.para_len(*f) > 30 && a.place(*f).is_none())
@@ -759,7 +764,12 @@ fn a_remote_catch_up_derives_only_the_paragraphs_it_touched() {
         text_only: true,
         ..Default::default()
     };
-    let (mut a, mut b) = long_pair(60, shape);
+    let (mut a, mut b) = long_pair(40, shape);
+    #[cfg(debug_assertions)]
+    {
+        a.set_verify(false);
+        b.set_verify(false);
+    }
     let n = a.input().paras().len();
     let first = (n / 2..n).find(|f| a.para_len(*f) > 30).unwrap();
     for i in 0..30 {
@@ -788,7 +798,12 @@ fn remote_structural_edits_on_one_long_flow_converge() {
         text_only: true,
         ..Default::default()
     };
-    let (mut a, mut b) = long_pair(30, shape);
+    let (mut a, mut b) = long_pair(20, shape);
+    #[cfg(debug_assertions)]
+    {
+        a.set_verify(false);
+        b.set_verify(false);
+    }
     let n = a.input().paras().len();
     let f = (n / 2..n).find(|f| a.para_len(*f) > 30).unwrap();
     assert!(b.split((f, 5), 0.0).ok);

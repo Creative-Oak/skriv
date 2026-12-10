@@ -17,7 +17,6 @@
 //! Which picture of a paragraph is meant is its `ord`: its place among the
 //! frames holding a `draw:image`, in document order (`skriv_layout::input::Img::ord`).
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::OBJ;
 use skriv_layout::EditHint;
@@ -217,10 +216,118 @@ fn webp(b: &[u8]) -> Option<Sniffed> {
     })
 }
 
+/// Reject SVGs containing active or scriptable constructs (`<script`,
+/// `<foreignObject`, `on[a-z]+=`, `javascript:`), case-insensitively across
+/// the full document.
+fn svg_is_safe(b: &[u8]) -> bool {
+    let Ok(full) = std::str::from_utf8(b) else {
+        return false;
+    };
+    let lower = full.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let n = bytes.len();
+
+    // Check for `javascript:` directly and after decoding basic XML entities
+    // (defends against `&#x6a;avascript:` etc.).
+    if lower.contains("javascript:") {
+        return false;
+    }
+    if lower.contains("&#") {
+        let decoded = decode_xml_char_refs(&lower);
+        if decoded.contains("javascript:") {
+            return false;
+        }
+    }
+
+    let mut i = 0;
+    while i < n {
+        if bytes[i] == b'<' {
+            // Skip `<` and optional `/` and namespace prefix `ns:`.
+            let mut j = i + 1;
+            if j < n && bytes[j] == b'/' {
+                j += 1;
+            }
+            let start = j;
+            while j < n
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_')
+            {
+                j += 1;
+            }
+            let name_start = if j < n && bytes[j] == b':' {
+                j += 1;
+                let s = j;
+                while j < n
+                    && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_')
+                {
+                    j += 1;
+                }
+                s
+            } else {
+                start
+            };
+            let tag_name = &lower[name_start..j];
+            if tag_name == "script" || tag_name == "foreignobject" {
+                return false;
+            }
+        }
+        // Event handler attribute: whitespace or `/` followed by `on[a-z]+\s*=`.
+        if (bytes[i].is_ascii_whitespace() || bytes[i] == b'/')
+            && i + 4 < n
+            && bytes[i + 1] == b'o'
+            && bytes[i + 2] == b'n'
+            && bytes[i + 3].is_ascii_lowercase()
+        {
+            let mut j = i + 4;
+            while j < n && bytes[j].is_ascii_lowercase() {
+                j += 1;
+            }
+            while j < n && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < n && bytes[j] == b'=' {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn decode_xml_char_refs(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("&#") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        if let Some(semi) = after.find(';')
+            && semi <= 8
+        {
+            let body = &after[..semi];
+            let code = if let Some(hex) = body.strip_prefix('x') {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                body.parse::<u32>().ok()
+            };
+            if let Some(ch) = code.and_then(char::from_u32) {
+                out.push(ch.to_ascii_lowercase());
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push_str("&#");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// SVG: a document whose root element is `svg`, sized by its `width` and
-/// `height` (or, lacking those, its `viewBox`). It is drawn by the browser
-/// through an `<img>` (see `packages/app`), where a script never runs.
+/// `height` (or, lacking those, its `viewBox`). Dangerous active content
+/// (`<script`, `<foreignObject`, `on*=`, `javascript:`) is rejected on ingest.
 fn svg(b: &[u8]) -> Option<Sniffed> {
+    if !svg_is_safe(b) {
+        return None;
+    }
     let text = std::str::from_utf8(b.get(..b.len().min(4096))?)
         .or_else(|_| std::str::from_utf8(b))
         .ok()
@@ -352,7 +459,7 @@ impl Editor {
     /// The width and height (points) the largest a picture can be at
     /// paragraph `flat`: the text width of its page (or table cell),
     /// less the paragraph's indents, and the page's body height.
-    fn picture_room(&self, flat: usize) -> (f32, f32) {
+    pub(crate) fn picture_room(&self, flat: usize) -> (f32, f32) {
         let pages = self.pages();
         let page = skriv_layout::locate(pages, flat, 0).map(|c| c.page);
         let width = page.map(|p| pages.pages[p].width);
@@ -389,7 +496,7 @@ impl Editor {
     /// one of the pictures put into the document. The same bytes are
     /// the same part; different bytes that happen to hash alike get a
     /// suffix.
-    fn add_picture(&mut self, bytes: Vec<u8>, s: &Sniffed) -> String {
+    pub(crate) fn add_picture(&mut self, bytes: Vec<u8>, s: &Sniffed) -> String {
         let mut name = part_name(&bytes, s.ext);
         let mut n = 0;
         loop {
@@ -786,35 +893,10 @@ impl Editor {
         (f[0] + f[2] < 0.98 && f[1] + f[3] < 0.98).then_some(f)
     }
 
-    pub(crate) fn picture_room_pub(&self, flat: usize) -> (f32, f32) {
-        self.picture_room(flat)
-    }
-
-    pub(crate) fn floats_allowed_pub(&self, flat: usize) -> bool {
-        self.floats_allowed(flat)
-    }
-
-    pub(crate) fn place_frame_sized(&self, f: &mut Frame, placement: Placement, room: (f32, f32)) {
-        self.place_frame(f, placement, room);
-    }
-
-    pub(crate) fn picture_object_pub(&self, pid: &str, ord: usize) -> Option<(usize, Frame)> {
-        self.picture_object(pid, ord)
-    }
-
-    pub(crate) fn add_picture_pub(&mut self, bytes: Vec<u8>, s: &Sniffed) -> String {
-        self.add_picture(bytes, s)
-    }
-
-    /// Put `placement` on a frame that is not in the document yet.
-    pub(crate) fn place_frame_pub(&self, f: &mut Frame, placement: Placement) {
-        self.place_frame(f, placement, (0.0, 0.0));
-    }
-
     /// Floats and wrapped pictures have their anchor in a paragraph of the
     /// body (the layout places them there), not in a table cell, which has
     /// no room for them.
-    fn floats_allowed(&self, flat: usize) -> bool {
+    pub(crate) fn floats_allowed(&self, flat: usize) -> bool {
         matches!(self.block_of(flat), Some((_, None)))
     }
 
@@ -822,7 +904,12 @@ impl Editor {
     /// layout reads and the offsets. The saved file gets the standard ODF
     /// form of it (see `resolve_frames`). `(room, width)` is the room a
     /// picture of this size has across and its width, for a first offset.
-    fn place_frame(&self, frame: &mut Frame, placement: Placement, (room, width): (f32, f32)) {
+    pub(crate) fn place_frame(
+        &self,
+        frame: &mut Frame,
+        placement: Placement,
+        (room, width): (f32, f32),
+    ) {
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
         // A text box keeps its own style (outline, padding, fill).
         let boxed = frame.stripped_box().is_some() || frame.live_box().is_some();

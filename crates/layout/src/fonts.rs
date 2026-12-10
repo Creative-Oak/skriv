@@ -73,10 +73,16 @@ pub fn load(dir: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> {
 }
 
 /// The fonts from [`dir`], for tests and tools. Panics with what to do
-/// when they are missing.
+/// when they are missing. Cached in a [`std::sync::OnceLock`] so repeated
+/// calls in tests do not re-read the files from disk.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn test_fonts() -> Vec<Vec<u8>> {
-    load(&dir()).unwrap_or_else(|e| {
-        panic!("fonts missing ({e}); run crates/layout/fetch-fonts.sh or set SKRIV_FONTS")
-    })
+    static CACHE: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            load(&dir()).unwrap_or_else(|e| {
+                panic!("fonts missing ({e}); run crates/layout/fetch-fonts.sh or set SKRIV_FONTS")
+            })
+        })
+        .clone()
 }

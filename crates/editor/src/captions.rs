@@ -20,7 +20,6 @@
 //! `text:note-ref`) that names its target; a heading is named by a bookmark
 //! round its text, put there when the first reference to it is made.
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LNode, OBJ, Para as LPara, Props, Run};
 use skriv_layout::EditHint;

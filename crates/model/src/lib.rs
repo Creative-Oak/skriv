@@ -20,6 +20,7 @@ pub mod datefmt;
 pub mod document;
 pub mod master;
 pub mod node;
+pub mod parse;
 pub mod style;
 
 pub use content::*;

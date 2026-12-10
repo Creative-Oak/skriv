@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use skriv_model::{Block, Document, NodeId};
 
+use crate::Peer;
 use crate::logical::{LDoc, LNode, LTable, Props};
-use crate::{CrdtDoc, Peer};
+use crate::loro_flow_backend::LoroFlowDocument;
 
 /// SplitMix64: small, fast, and the same everywhere.
 #[derive(Clone, Debug)]
@@ -151,7 +152,7 @@ impl FuzzStats {
 /// Checks convergence, a rectangular grid, and that every piece of text
 /// typed into a cell whose row and column survive is still in that cell.
 /// Returns the merged state for further checks (writing ODT).
-pub fn table_fuzz_run<D: CrdtDoc>(seed: u64, base: &mut D, tid: &str) -> (LDoc, FuzzStats) {
+pub fn table_fuzz_run(seed: u64, base: &mut LoroFlowDocument, tid: &str) -> (LDoc, FuzzStats) {
     let mut rng = Rng::new(seed);
     let mut st = FuzzStats {
         runs: 1,
@@ -159,7 +160,7 @@ pub fn table_fuzz_run<D: CrdtDoc>(seed: u64, base: &mut D, tid: &str) -> (LDoc, 
     };
     let start = base.table(tid).expect("table");
     let n = rng.range(2, 3);
-    let mut peers: Vec<D> = (0..n).map(|p| base.fork(10 + p as Peer)).collect();
+    let mut peers: Vec<LoroFlowDocument> = (0..n).map(|p| base.fork(10 + p as Peer)).collect();
     // Every token typed, with the cell it went into.
     let mut typed: Vec<(String, String, String)> = Vec::new();
     let mut counter = 0usize;
@@ -448,7 +449,7 @@ impl Editor {
     /// One user-level edit: type a few words, delete a few characters,
     /// format a range, press Enter, change a paragraph property, or type
     /// into a table cell.
-    pub fn step<D: CrdtDoc>(&mut self, d: &mut D) {
+    pub fn step(&mut self, d: &mut LoroFlowDocument) {
         let roll = self.rng.below(100);
         if roll < 4 && !self.tables.is_empty() {
             let tid = self.tables[self.rng.below(self.tables.len())].clone();

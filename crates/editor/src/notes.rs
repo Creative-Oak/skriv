@@ -12,7 +12,6 @@
 //! the note's source element is regenerated on save; a note nobody edited
 //! is written from its source bytes (see `skriv_crdt::codec`).
 
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LNode, OBJ, Para, Props};
 use skriv_layout::EditHint;

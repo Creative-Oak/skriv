@@ -451,3 +451,42 @@ fn paragraph_layout_travels_with_whole_paragraphs() {
     ed.undo();
     assert!(ed.input().paras().len() < paras);
 }
+
+#[test]
+fn paste_rejects_malformed_odf_attribute_names() {
+    let mut ed = open(&letter());
+    let f = long_para(&ed, 20);
+    let mut r = run("safe");
+    r.marks
+        .insert("Δstyle:text-properties|fo:color".into(), "#112233".into());
+    r.marks.insert(
+        "Δstyle:text-properties|fo:color=\"red\" evil:x".into(),
+        "1".into(),
+    );
+    r.marks
+        .insert("Δstyle:text-properties|nocolon".into(), "1".into());
+    r.marks
+        .insert("Δstyle:text-properties|a:b:c".into(), "1".into());
+    r.marks
+        .insert("Δstyle:text-properties|><bad/>".into(), "1".into());
+
+    let mut b = para(vec![r]);
+    b.props.insert(
+        "Δstyle:paragraph-properties|fo:margin-left".into(),
+        "1cm".into(),
+    );
+    b.props.insert(
+        "Δstyle:paragraph-properties|fo:x\" y=\"z".into(),
+        "1cm".into(),
+    );
+    b.props
+        .insert("Δstyle:paragraph-properties|bad attr".into(), "1cm".into());
+    let blocks = vec![para(vec![run("head")]), b];
+    assert!(ed.paste_blocks((f, 0), (f, 0), &blocks, 0.0).ok);
+    let saved = ed.save().unwrap();
+    assert!(!saved.content_xml.contains("evil:x"));
+    assert!(!saved.content_xml.contains("nocolon"));
+    assert!(!saved.content_xml.contains("bad attr"));
+    assert!(!saved.content_xml.contains("<bad/>"));
+    assert!(saved.content_xml.contains("#112233"));
+}

@@ -550,3 +550,34 @@ fn a_picture_in_a_bare_file_declares_what_it_needs() {
         assert_eq!(pics(&back, 0)[0].w, 144.0);
     }
 }
+
+#[test]
+fn dangerous_svg_is_rejected_on_ingest() {
+    let safe = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#123456"/><text direction="ltr">version=1</text></svg>"##;
+    assert_eq!(
+        crate::pictures::sniff(safe).map(|s| s.mime),
+        Some("image/svg+xml")
+    );
+
+    let dangerous: &[&[u8]] = &[
+        br#"<svg width="100" height="50"><script>alert(1)</script></svg>"#,
+        br#"<svg width="100" height="50"><SCRIPT>alert(1)</SCRIPT></svg>"#,
+        br#"<svg width="100" height="50"><svg:script>alert(1)</svg:script></svg>"#,
+        br#"<svg width="100" height="50"><foreignObject><body>hi</body></foreignObject></svg>"#,
+        br#"<svg width="100" height="50" onload="alert(1)"><rect width="10" height="10"/></svg>"#,
+        br#"<svg width="100" height="50"><rect onclick = "alert(1)" width="10" height="10"/></svg>"#,
+        br#"<svg width="100" height="50"><a href="javascript:alert(1)"><rect width="10" height="10"/></a></svg>"#,
+        br#"<svg width="100" height="50"><a href="&#x6a;avascript:alert(1)"><rect width="10" height="10"/></a></svg>"#,
+    ];
+    for svg in dangerous {
+        assert!(
+            crate::pictures::sniff(svg).is_none(),
+            "should reject {}",
+            String::from_utf8_lossy(svg)
+        );
+    }
+    let mut ed = open(&minimal_odt(true));
+    let out = ed.insert_picture((0, 0), dangerous[0].to_vec(), 0.0);
+    assert!(!out.ok);
+    assert_eq!(out.error.as_deref(), Some(crate::pictures::UNSUPPORTED));
+}

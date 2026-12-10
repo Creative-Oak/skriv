@@ -15,7 +15,6 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use skriv_crdt::CrdtDoc;
 use skriv_crdt::logical::{LNode, Para, Props, Run};
 use skriv_layout::input::Snap;
 use skriv_model::NodeId;
@@ -34,6 +33,21 @@ const PARA_PROPS: &str = "Δstyle:paragraph-properties|";
 /// Most cells a pasted table may have (the same limits as `insert_table`).
 const MAX_ROWS: usize = 200;
 const MAX_COLS: usize = 26;
+
+/// Whether `name` is a safe XML QName (`prefix:local`) for an ODF property
+/// attribute: ASCII letters/digits/`-`/`_`, starting with a letter on each
+/// side of a single colon.
+fn valid_odf_attr(name: &str) -> bool {
+    let Some((prefix, local)) = name.split_once(':') else {
+        return false;
+    };
+    let part = |s: &str| {
+        let mut bytes = s.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    part(prefix) && part(local)
+}
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -184,7 +198,11 @@ fn run_marks(r: &PasteRun) -> BTreeMap<String, String> {
         m.insert("link".to_owned(), crate::links::link_json(None, href));
     }
     for (k, v) in &r.marks {
-        if k.starts_with(TEXT_PROPS) && !k.contains("font-name") && !k.contains("rsid") {
+        if let Some(attr) = k.strip_prefix(TEXT_PROPS)
+            && valid_odf_attr(attr)
+            && !k.contains("font-name")
+            && !k.contains("rsid")
+        {
             m.insert(k.clone(), v.clone());
         }
     }
@@ -951,7 +969,10 @@ impl Editor {
         };
         let mut props = props;
         for (k, v) in &b.props {
-            if k.starts_with(PARA_PROPS) && !k.ends_with("fo:break-before") {
+            if let Some(attr) = k.strip_prefix(PARA_PROPS)
+                && valid_odf_attr(attr)
+                && !k.ends_with("fo:break-before")
+            {
                 props.insert(k.clone(), v.clone());
             }
         }
@@ -1176,7 +1197,7 @@ impl Editor {
                 let Some((pid, _)) = self.body_at(flat) else {
                     continue;
                 };
-                let Some((_, f)) = self.picture_object_pub(&pid, ord) else {
+                let Some((_, f)) = self.picture_object(&pid, ord) else {
                     continue;
                 };
                 if crate::pictures::picture_label(&f) != label {
@@ -1266,7 +1287,7 @@ impl Editor {
             return None;
         }
         let s = crate::pictures::sniff(&bytes)?;
-        let name = self.add_picture_pub(bytes, &s);
+        let name = self.add_picture(bytes, &s);
         for c in &mut f.children {
             if let FrameChild::Image(i) = c {
                 i.attrs.set("xlink:href", name.clone());
@@ -1278,7 +1299,7 @@ impl Editor {
             taken.insert(crate::pictures::frame_key(&f)?);
         }
         if no_floats && crate::pictures::placement_of(&f) != Some(crate::Placement::Inline) {
-            self.place_frame_pub(&mut f, crate::Placement::Inline);
+            self.place_frame(&mut f, crate::Placement::Inline, (0.0, 0.0));
         }
         f.meta.dirty = true;
         Some(skriv_crdt::codec::object_json(&Inline::Frame(f)))
@@ -1361,7 +1382,7 @@ impl Editor {
             });
         }
         if no_floats && crate::pictures::placement_of(&f) != Some(crate::Placement::Inline) {
-            self.place_frame_pub(&mut f, crate::Placement::Inline);
+            self.place_frame(&mut f, crate::Placement::Inline, (0.0, 0.0));
         }
         f.meta.dirty = true;
         Some(skriv_crdt::codec::object_json(&Inline::Frame(f)))
@@ -1396,7 +1417,7 @@ impl Editor {
                     continue;
                 }
                 let (pid, _) = self.body_at(flat)?;
-                let Some((_, f)) = self.picture_object_pub(&pid, im.ord) else {
+                let Some((_, f)) = self.picture_object(&pid, im.ord) else {
                     continue;
                 };
                 let id = f.stripped_box()?.meta.id.0.clone();

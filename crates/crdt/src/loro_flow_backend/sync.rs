@@ -12,7 +12,6 @@ use loro::cursor::{Cursor, Side};
 use loro::{ExportMode, Frontiers, Subscription, VersionVector};
 
 use super::LoroFlowDocument;
-use crate::CrdtDoc;
 
 /// What importing a remote update did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -21,28 +21,12 @@ use crate::input::{self, Align, LineHeight, PageSpec, ParaStyle, Script, TabKind
 
 /// An ODF length in points. Percentages return None.
 pub fn length(v: &str) -> Option<f32> {
-    let v = v.trim();
-    let (num, unit) = v.split_at(
-        v.find(|c: char| c.is_ascii_alphabetic() || c == '%')
-            .unwrap_or(v.len()),
-    );
-    let n: f32 = num.trim().parse().ok()?;
-    Some(match unit {
-        "pt" | "" => n,
-        "cm" => n * 72.0 / 2.54,
-        "mm" => n * 72.0 / 25.4,
-        "in" | "inch" => n * 72.0,
-        "pc" => n * 12.0,
-        "px" => n * 0.75,
-        _ => return None,
-    })
+    skriv_model::parse::length_pt(v).map(|n| n as f32)
 }
 
 /// `#rrggbb` from an ODF colour; none for `transparent` and the rest.
 fn color(v: &str) -> Option<String> {
-    let v = v.trim();
-    (v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit()))
-        .then(|| v.to_ascii_lowercase())
+    skriv_model::parse::hex_color(v)
 }
 
 /// An ODF border, "0.5pt solid #000000"; none for "none" and "hidden", and
@@ -81,23 +65,83 @@ fn percent(v: &str) -> Option<f32> {
         .map(|p| p / 100.0)
 }
 
+/// Temporary style index for O(1) lookups during full-document conversion.
+/// Respects ODF shadowing order: `content_automatic` > `styles_automatic` > `named`.
+struct StyleIndex<'a> {
+    by_key: HashMap<(&'a str, &'a str), &'a Style>,
+    defaults: HashMap<&'a str, &'a Style>,
+}
+
+impl<'a> StyleIndex<'a> {
+    fn new(styles: &'a Styles) -> Self {
+        let cap =
+            styles.content_automatic.len() + styles.styles_automatic.len() + styles.named.len();
+        let mut by_key = HashMap::with_capacity(cap);
+        for list in [
+            &styles.content_automatic,
+            &styles.styles_automatic,
+            &styles.named,
+        ] {
+            for e in list {
+                if let StyleEntry::Style(s) = e
+                    && !s.default
+                    && let (Some(fam), Some(name)) = (s.family(), s.name())
+                {
+                    by_key.entry((fam, name)).or_insert(s);
+                }
+            }
+        }
+        let mut defaults = HashMap::new();
+        for e in &styles.named {
+            if let StyleEntry::Style(s) = e
+                && s.default
+                && let Some(fam) = s.family()
+            {
+                defaults.entry(fam).or_insert(s);
+            }
+        }
+        Self { by_key, defaults }
+    }
+
+    fn find(&self, family: &str, name: &str) -> Option<&'a Style> {
+        self.by_key.get(&(family, name)).copied()
+    }
+
+    fn default_style(&self, family: &str) -> Option<&'a Style> {
+        self.defaults.get(family).copied()
+    }
+}
+
 /// A style and its ancestors, nearest first, then the family default.
-fn chain<'a>(styles: &'a Styles, family: &str, name: Option<&str>) -> Vec<&'a Style> {
+fn chain<'a>(
+    styles: &'a Styles,
+    index: Option<&StyleIndex<'a>>,
+    family: &str,
+    name: Option<&str>,
+) -> Vec<&'a Style> {
     let mut out = Vec::new();
-    let mut cur = name.map(str::to_owned);
+    let mut cur = name;
     while let Some(n) = cur {
         if out.len() > 32 {
             break;
         }
-        match styles.find(family, &n) {
-            Some((s, _)) => {
+        let found = match index {
+            Some(ix) => ix.find(family, n),
+            None => styles.find(family, n).map(|(s, _)| s),
+        };
+        match found {
+            Some(s) => {
                 out.push(s);
-                cur = s.parent().map(str::to_owned);
+                cur = s.parent();
             }
             None => break,
         }
     }
-    if let Some(d) = styles.default_style(family) {
+    let default = match index {
+        Some(ix) => ix.default_style(family),
+        None => styles.default_style(family),
+    };
+    if let Some(d) = default {
         out.push(d);
     }
     out
@@ -166,31 +210,7 @@ pub fn text_position(v: &str) -> Script {
 /// The tab stops in the source of a `style:tab-stops` element, in the order
 /// they stand (positions in points; stops with no position are dropped).
 pub fn parse_tab_stops(raw: &str) -> Vec<TabStop> {
-    fn attr(tag: &str, name: &str) -> Option<String> {
-        let mut from = 0;
-        while let Some(i) = tag[from..].find(name) {
-            let at = from + i;
-            let before = tag[..at].chars().next_back();
-            let rest = &tag[at + name.len()..];
-            from = at + name.len();
-            if !before.is_some_and(char::is_whitespace) {
-                continue;
-            }
-            let rest = rest.trim_start().strip_prefix('=')?.trim_start();
-            let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-            let body = &rest[1..];
-            let end = body.find(q)?;
-            return Some(
-                body[..end]
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&quot;", "\"")
-                    .replace("&apos;", "'")
-                    .replace("&amp;", "&"),
-            );
-        }
-        None
-    }
+    use skriv_model::parse::tag_attr as attr;
     let mut out = Vec::new();
     let mut rest = raw;
     while let Some(i) = rest.find("<style:tab-stop") {
@@ -253,14 +273,6 @@ fn chain_tab_stops(chain: &[&Style]) -> Vec<TabStop> {
     Vec::new()
 }
 
-/// `fo:color` as `#rrggbb` (lower case); "transparent" and anything
-/// else is the automatic colour.
-fn colour(v: &str) -> Option<String> {
-    let h = v.strip_prefix('#')?;
-    (h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()))
-        .then(|| format!("#{}", h.to_ascii_lowercase()))
-}
-
 /// A link looks like one even where its character style says nothing
 /// about it (a file without the "Internet link" style, a link made by
 /// another program): the link colour and an underline, unless the style
@@ -291,7 +303,7 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
     let underline = get(chain, "style:text-properties", "style:text-underline-style")
         .map_or(parent.underline, |u| u != "none");
     let color = match get(chain, "style:text-properties", "fo:color") {
-        Some(c) => colour(c),
+        Some(c) => color(c),
         None => parent.color.clone(),
     };
     let strike = get(
@@ -302,7 +314,7 @@ fn char_style(chain: &[&Style], parent: &CharStyle) -> CharStyle {
     .map_or(parent.strike, |s| s != "none");
     // "transparent" (or anything but a colour) is no background.
     let background = match get(chain, "style:text-properties", "fo:background-color") {
-        Some(c) => colour(c),
+        Some(c) => self::color(c),
         None => parent.background.clone(),
     };
     let script = get(chain, "style:text-properties", "style:text-position")
@@ -530,6 +542,7 @@ fn labels_differ(blocks: &[input::Block], labels: &NoteLabels) -> bool {
 
 struct Builder<'a> {
     styles: &'a Styles,
+    index: Option<StyleIndex<'a>>,
     /// The citations notes show, by ID; none: the stored ones.
     labels: Option<&'a NoteLabels>,
     body_width: f32,
@@ -543,6 +556,32 @@ struct Builder<'a> {
     end_section: std::cell::Cell<usize>,
     /// Inside a section with `text:display="none"`: nothing in it is shown.
     hidden_section: std::cell::Cell<usize>,
+}
+
+impl<'a> Builder<'a> {
+    fn style_chain(&self, family: &str, name: Option<&str>) -> Vec<&'a Style> {
+        chain(self.styles, self.index.as_ref(), family, name)
+    }
+
+    fn resolve_attr(&self, family: &str, name: &str, set: &str, attr: &str) -> Option<&'a str> {
+        let mut cur = Some(name);
+        for _ in 0..64 {
+            let Some(n) = cur else { break };
+            let s = match &self.index {
+                Some(ix) => ix.find(family, n)?,
+                None => self.styles.find(family, n)?.0,
+            };
+            if let Some(v) = s.props(set).and_then(|p| p.attrs.get(attr)) {
+                return Some(v);
+            }
+            cur = s.parent();
+        }
+        let d = match &self.index {
+            Some(ix) => ix.default_style(family)?,
+            None => self.styles.default_style(family)?,
+        };
+        d.props(set).and_then(|p| p.attrs.get(attr))
+    }
 }
 
 thread_local! {
@@ -646,6 +685,7 @@ pub fn para(
 ) -> input::Para {
     let b = Builder {
         styles,
+        index: None,
         labels: Some(labels),
         body_width: 0.0,
         omitted: RefCell::default(),
@@ -762,6 +802,7 @@ pub fn blocks(
 ) -> (Vec<input::Block>, Omissions) {
     let b = Builder {
         styles,
+        index: Some(StyleIndex::new(styles)),
         labels: Some(labels),
         body_width,
         omitted: RefCell::default(),
@@ -815,6 +856,7 @@ fn page_format(styles: &Styles, m: &MasterPage, omitted: &RefCell<Omissions>) ->
     }
     let b = Builder {
         styles,
+        index: Some(StyleIndex::new(styles)),
         labels: None,
         body_width: spec.body_width(),
         omitted: RefCell::new(Omissions::default()),
@@ -881,7 +923,7 @@ impl Builder<'_> {
             match b {
                 Block::Paragraph(p) => out.push(input::Block::Para(self.para(p, None, 0.0))),
                 Block::Section(s) => {
-                    let ch = chain(self.styles, "section", s.style_name());
+                    let ch = self.style_chain("section", s.style_name());
                     if ch.iter().any(|st| {
                         st.props("style:section-properties")
                             .is_some_and(|p| p.children.iter().any(|c| multi_column(&c.raw)))
@@ -998,14 +1040,14 @@ impl Builder<'_> {
             .map(|c| {
                 c.style_name()
                     .and_then(|n| {
-                        self.styles.resolve(
+                        self.resolve_attr(
                             "table-column",
                             n,
                             "style:table-column-properties",
                             "style:column-width",
                         )
                     })
-                    .and_then(|r| length(r.value))
+                    .and_then(length)
                     .unwrap_or(0.0)
             })
             .collect();
@@ -1065,7 +1107,7 @@ impl Builder<'_> {
             .attrs
             .get("table:style-name")
             .and_then(|n| {
-                chain(self.styles, "table", Some(n))
+                self.style_chain("table", Some(n))
                     .iter()
                     .find_map(|st| st.attrs.get("style:master-page-name"))
             })
@@ -1093,14 +1135,14 @@ impl Builder<'_> {
             .attrs
             .get("table:style-name")
             .and_then(|n| {
-                self.styles.resolve(
+                self.resolve_attr(
                     "table",
                     n,
                     "style:table-properties",
                     "style:may-break-between-rows",
                 )
             })
-            .is_some_and(|r| r.value == "false");
+            .is_some_and(|v| v == "false");
         let keep_rows: Vec<bool> = t
             .rows()
             .iter()
@@ -1108,14 +1150,14 @@ impl Builder<'_> {
                 r.attrs
                     .get("table:style-name")
                     .and_then(|n| {
-                        self.styles.resolve(
+                        self.resolve_attr(
                             "table-row",
                             n,
                             "style:table-row-properties",
                             "fo:keep-together",
                         )
                     })
-                    .is_some_and(|r| r.value == "always")
+                    .is_some_and(|v| v == "always")
             })
             .collect();
         input::Table {
@@ -1136,9 +1178,7 @@ impl Builder<'_> {
     /// A cell's own or inherited `style:table-cell-properties` attribute.
     fn cell_attr<'a>(&'a self, c: &'a TableCell, attr: &str) -> Option<&'a str> {
         let name = c.attrs.get("table:style-name")?;
-        self.styles
-            .resolve("table-cell", name, "style:table-cell-properties", attr)
-            .map(|r| r.value)
+        self.resolve_attr("table-cell", name, "style:table-cell-properties", attr)
     }
 
     /// Padding: top, right, bottom, left, in points.
@@ -1176,7 +1216,7 @@ impl Builder<'_> {
 
     fn para_content(&self, p: &Paragraph, label: Option<String>, list_indent: f32) -> input::Para {
         let label_for_map = label.clone();
-        let ch = chain(self.styles, "paragraph", p.style_name());
+        let ch = self.style_chain("paragraph", p.style_name());
         // A page style named on a paragraph starts a new page with it (the
         // layout engine decides: on the first paragraph it only names the
         // first page's style).
@@ -1305,7 +1345,7 @@ impl Builder<'_> {
             let r = match i {
                 Inline::Text(t) if t.text.is_empty() => None,
                 Inline::Span(s) | Inline::Link(s) => {
-                    let ch = chain(self.styles, "text", s.style_name());
+                    let ch = self.style_chain("text", s.style_name());
                     let hid = match get(&ch, "style:text-properties", "text:display") {
                         Some("none") => true,
                         Some(_) => false,
@@ -1413,7 +1453,7 @@ impl Builder<'_> {
                     ControlKind::SoftPageBreak => {}
                 },
                 Inline::Span(s) | Inline::Link(s) => {
-                    let ch = chain(self.styles, "text", s.style_name());
+                    let ch = self.style_chain("text", s.style_name());
                     let mut inner = char_style(&ch, cs);
                     // A link with another character style of its own (the
                     // entries of a table of contents) looks as that says.
@@ -1569,10 +1609,7 @@ impl Builder<'_> {
                             _ => {}
                         }
                     }
-                    let text = plain
-                        .replace("&amp;", "&")
-                        .replace("&lt;", "<")
-                        .replace("&gt;", ">");
+                    let text = skriv_model::parse::unescape_xml(&plain);
                     let p = Paragraph {
                         meta: NodeMeta::new(),
                         heading: false,
@@ -1870,9 +1907,8 @@ fn caption_picture(outer: &Frame) -> Option<Frame> {
 impl Builder<'_> {
     /// A graphic property of the style `name`.
     fn gfx(&self, name: Option<&str>, attr: &str) -> Option<String> {
-        self.styles
-            .resolve("graphic", name?, "style:graphic-properties", attr)
-            .map(|r| r.value.to_owned())
+        self.resolve_attr("graphic", name?, "style:graphic-properties", attr)
+            .map(str::to_owned)
     }
 
     /// Fill, outline and padding of a box or shape, from its graphic style.
@@ -2156,11 +2192,7 @@ impl Builder<'_> {
         let gp = |attr: &str| {
             f.attrs
                 .get("draw:style-name")
-                .and_then(|n| {
-                    self.styles
-                        .resolve("graphic", n, "style:graphic-properties", attr)
-                })
-                .map(|r| r.value)
+                .and_then(|n| self.resolve_attr("graphic", n, "style:graphic-properties", attr))
         };
         let (hpos, hrel) = (gp("style:horizontal-pos"), gp("style:horizontal-rel"));
         let (vpos, vrel) = (gp("style:vertical-pos"), gp("style:vertical-rel"));
@@ -2339,15 +2371,5 @@ struct Acc {
 
 /// The value of attribute `name` in the start tag `tag` (text of `<...`).
 fn raw_attr(tag: &str, name: &str) -> Option<String> {
-    let key = format!(" {name}=\"");
-    let i = tag.find(&key)? + key.len();
-    let v = &tag[i..];
-    let v = &v[..v.find('"')?];
-    Some(
-        v.replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&"),
-    )
+    skriv_model::parse::tag_attr(tag, name)
 }

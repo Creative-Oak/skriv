@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use common::*;
-use skriv_crdt::CrdtDoc;
+use skriv_crdt::loro_flow_backend::LoroFlowDocument as D;
 use skriv_crdt::workload::{Editor, Rng, strip_tokens, texts};
 
 /// A suggestion as a reviewer sees it: paragraphs whose text differs from
@@ -39,7 +39,8 @@ fn diff(
     out
 }
 
-fn branch_and_merge<D: CrdtDoc>() {
+#[test]
+fn branch_and_merge() {
     let bytes = scaled_letter(100);
     let (l, base) = import(&bytes);
     let t = Instant::now();
@@ -164,5 +165,3 @@ fn branch_and_merge<D: CrdtDoc>() {
         c.reused
     );
 }
-
-each_backend!(branch_and_merge);
