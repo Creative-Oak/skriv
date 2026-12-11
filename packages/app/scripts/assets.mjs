@@ -6,28 +6,60 @@
 // (crates/layout/fonts, the exact files the engine lays out with) and the
 // generated corpus as samples.
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const app = join(dirname(fileURLToPath(import.meta.url)), '..')
 const root = join(app, '../..')
 
-const fonts = join(root, 'crates/layout/fonts')
-const out = join(app, 'public/fonts')
-mkdirSync(out, { recursive: true })
-const ttf = existsSync(fonts) ? readdirSync(fonts).filter((f) => f.endsWith('.ttf')) : []
-if (ttf.length === 0) {
-  console.error('No fonts in crates/layout/fonts: run crates/layout/fetch-fonts.sh first.')
-  process.exit(1)
+const embed = process.argv.includes('--embed')
+const destination = embed ? join(root, 'packages/embed/dist') : join(app, 'public')
+function verifiedFiles(crate, folder, requested) {
+  const base = join(root, 'crates', crate)
+  const manifest = readFileSync(join(base, `${folder}.sha256`), 'utf8')
+    .trim()
+    .split('\n')
+  const hashes = new Map(
+    manifest.map((entry) => {
+      const [digest, name] = entry.split(/\s+/)
+      return [name, digest]
+    }),
+  )
+  return (requested ?? [...hashes.keys()]).map((name) => {
+    const digest = hashes.get(name)
+    const path = join(base, folder, name)
+    if (
+      !existsSync(path) ||
+      createHash('sha256').update(readFileSync(path)).digest('hex') !== digest
+    ) {
+      const option = folder === 'fonts' ? ' --deb' : ''
+      throw new Error(
+        `Missing or incorrect ${name}: run crates/${crate}/fetch-${folder}.sh${option}`,
+      )
+    }
+    return name
+  })
 }
+const fonts = join(root, 'crates/layout/fonts')
+const out = join(destination, 'fonts')
+mkdirSync(out, { recursive: true })
+const ttf = verifiedFiles('layout', 'fonts')
 for (const f of ttf) copyFileSync(join(fonts, f), join(out, f))
 
 // The spelling dictionaries (Danish and English, Hunspell format) with their
 // READMEs, which carry the licences. Without them the app still runs, with
 // spell checking unavailable. en_GB is not shipped: it is LGPL (ADR 0009).
 const dictSrc = join(root, 'crates/proofing/dicts')
-const dictOut = join(app, 'public/dicts')
+const dictOut = join(destination, 'dicts')
 const DICTS = [
   'da_DK.aff',
   'da_DK.dic',
@@ -37,6 +69,7 @@ const DICTS = [
   'README_en_US.txt',
 ]
 let dicts = 0
+if (embed || process.argv.includes('--release')) verifiedFiles('proofing', 'dicts', DICTS)
 if (DICTS.every((f) => existsSync(join(dictSrc, f)))) {
   mkdirSync(dictOut, { recursive: true })
   for (const f of DICTS) copyFileSync(join(dictSrc, f), join(dictOut, f))
@@ -46,6 +79,8 @@ if (DICTS.every((f) => existsSync(join(dictSrc, f)))) {
     'No dictionaries in crates/proofing/dicts: run crates/proofing/fetch-dicts.sh for spell checking.',
   )
 }
+
+if (embed) process.exit(0)
 
 const corpus = join(root, 'fidelity/corpus/generated')
 const samples = join(app, 'public/samples')

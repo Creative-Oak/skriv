@@ -24,6 +24,36 @@ async function edit(app: App, text = ' – og videre'): Promise<string[]> {
 }
 
 test.describe('local-first', () => {
+  test('exporting a copy before autosave preserves pending edits on reload', async ({
+    app,
+    page,
+  }, testInfo) => {
+    await app.open(LETTER)
+    await app.kept()
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' ny')
+    await app.saveDownload(testInfo, 'copy.odt', () => app.command('Gem som ODT'))
+    await app.kept()
+    await app.resume()
+    expect(await app.text(SIGN)).toBe('Byggesagsafdelingen ny')
+    await expect(app.state).toHaveText('Ikke gemt')
+  })
+
+  test('a second save without reloading includes the latest edits', async ({
+    app,
+    page,
+  }, testInfo) => {
+    await app.open(LETTER)
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' A')
+    await app.saveDownload(testInfo, 'first.odt')
+    await app.caretAtEnd(SIGN)
+    await page.keyboard.type(' B')
+    const second = await app.saveDownload(testInfo, 'second.odt')
+    const reopened = await app.reopenFile(second)
+    expect(await reopened.text(SIGN)).toBe('Byggesagsafdelingen A B')
+  })
+
   test('edits are kept in the browser: reload, "Fortsæt", and they are back', async ({
     app,
     page,

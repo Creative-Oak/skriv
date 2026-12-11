@@ -710,6 +710,12 @@ test.describe('assets and styles', () => {
           '#editor { position: fixed; inset: 0 auto auto 0; width: 1000px; height: 800px; border: 0 !important; } * { transition: none !important; animation: none !important; }',
       })
       await h.mount()
+      await expect(h.root.locator('[id$="st-proofing"]')).toHaveText(
+        'Stavekontrol: dansk og engelsk',
+      )
+      await p.evaluate(async () => {
+        await document.fonts.ready
+      })
       const r = await p.evaluate(() => {
         const root = document.querySelector('#editor .skriv-root') as HTMLElement
         const out: Record<string, string> = {}

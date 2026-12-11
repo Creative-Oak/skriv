@@ -135,6 +135,7 @@ jobs:
         run: pnpm --filter @skriv/app exec playwright install --with-deps chromium webkit
       - if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm --filter @skriv/app exec playwright install-deps chromium webkit
+      - run: pnpm --filter @skriv/app smoke
       - run: pnpm --filter @skriv/app e2e
       - run: pnpm --filter @skriv/embed e2e
       - uses: actions/upload-artifact@v4

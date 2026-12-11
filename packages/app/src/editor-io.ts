@@ -652,11 +652,11 @@ export class EditorIO {
     if (!this.d.getDoc() || this.d.isDestroyed() || core.guard.dead) return
     if (embed) return this.deliver(true).catch(() => undefined)
     if (this.saveInflight) return this.saveInflight
-    const run = this.saveStandalone()
-    this.saveInflight = run.finally(() => {
+    const run = this.saveStandalone().finally(() => {
       if (this.saveInflight === run) this.saveInflight = null
     })
-    return this.saveInflight
+    this.saveInflight = run
+    return run
   }
 
   private async saveStandalone(): Promise<void> {
@@ -674,6 +674,7 @@ export class EditorIO {
       gen = local.generation
       ;({ odt, out: bytes } = bytesIn(core.session, fmt))
       rebased = core.session.rebased()
+      local.rebase(odt, rebased)
     } catch (e) {
       if (!this.d.isDestroyed())
         this.d.note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)

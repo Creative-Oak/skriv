@@ -338,7 +338,7 @@ export class Local {
     this.opening = opening
     void opening.then((ok) => {
       if (!ok) rec.storedIsBase = false
-      else if (this.rec === rec && !this.dirty) this.set('stored')
+      else if (this.rec === rec && !this.dirty && rec.storedIsBase) this.set('stored')
     })
     this.set('idle')
   }
@@ -408,12 +408,12 @@ export class Local {
       await store.put({ meta: rec.meta, odt: bytes, snapshot: null })
     }).then((ok) => {
       if (ok) {
-        this.set(raced ? 'idle' : 'stored')
+        if (this.rec === rec && gen === this.gen) this.set('stored')
         // The store holds the saved bytes: that is the base when rebased.
         rec.storedIsBase = rebased
       } else rec.storedIsBase = !rebased
-      if (raced) this.soon()
     })
+    if (raced) this.soon()
   }
 
   /**
@@ -546,11 +546,8 @@ export class Local {
       this.dirty = false
       return
     }
-    const edited = this.session.edited()
-    if (!edited && !this.awaitingDelivery) {
-      this.dirty = false
-      return
-    }
+    const generation = this.gen
+    const edited = this.dirty || this.session.edited()
     this.dirty = false
     const t0 = performance.now()
     let snapshot: Uint8Array | null = null
@@ -580,7 +577,7 @@ export class Local {
       this.stats.writes++
     }).then((ok) => {
       if (ok) {
-        if (!this.closed) this.set('stored')
+        if (this.rec === rec && generation === this.gen && !this.dirty) this.set('stored')
         this.persist()
       } else if (odt) rec.storedIsBase = false
     })

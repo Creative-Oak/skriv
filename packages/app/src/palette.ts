@@ -25,6 +25,7 @@ import {
   nameOf,
   type Registry,
 } from './commands'
+import { bindModal } from './dialog'
 import { score } from './fuzzy'
 import { type PrefScope, pref, setPref } from './prefs'
 import type { Scope } from './scope'
@@ -367,7 +368,7 @@ export function palette(h: PaletteHost): Palette {
   let ran = false
   function finish(cmd: Command, arg?: string): void {
     ran = true
-    dlg.close()
+    modal.close()
     h.focusDocument()
     h.run(cmd, arg)
   }
@@ -436,31 +437,30 @@ export function palette(h: PaletteHost): Palette {
           render()
         }
         break
-      case 'Tab':
-        // The field is the only thing to reach: stay in it.
-        e.preventDefault()
-        break
     }
   })
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) dlg.close()
-  })
-  dlg.addEventListener('close', () => {
-    cancelCount?.()
-    cancelCount = null
-    cancelSayFrame?.()
-    cancelSayFrame = null
-    asking = null
-    group = undefined
-    options = []
-    list.replaceChildren()
-    input.value = ''
-    input.removeAttribute('aria-activedescendant')
-    status?.remove()
-    status = null
-    // Closed without running anything: back to the document.
-    if (!ran && !scope.root.querySelector('dialog[open]')) h.focusDocument()
-    ran = false
+  const modal = bindModal({
+    scope,
+    dialog: dlg,
+    focusable: 'input',
+    onClose() {
+      cancelCount?.()
+      cancelCount = null
+      cancelSayFrame?.()
+      cancelSayFrame = null
+      asking = null
+      group = undefined
+      options = []
+      list.replaceChildren()
+      input.value = ''
+      input.removeAttribute('aria-activedescendant')
+      status?.remove()
+      status = null
+    },
+    restoreFocus() {
+      if (!ran && !scope.root.querySelector('dialog[open]')) h.focusDocument()
+      ran = false
+    },
   })
 
   return {
@@ -476,12 +476,9 @@ export function palette(h: PaletteHost): Palette {
       dlg.append(status)
       showMode()
       render()
-      dlg.showModal()
-      input.focus()
+      modal.open(() => input)
     },
-    close() {
-      if (dlg.open) dlg.close()
-    },
+    close: modal.close,
     get isOpen() {
       return dlg.open
     },

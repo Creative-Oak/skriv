@@ -15,6 +15,29 @@ const SIGN = 15
 const BODY = 3
 
 test.describe('opening', () => {
+  test('@production edit, download and reopen in a clean browser context', async ({
+    page,
+    browser,
+  }, testInfo) => {
+    await page.goto('/')
+    await page.locator('#samples a', { hasText: 'danish municipal letter' }).click()
+    await page.locator('.flow p span.r').first().click()
+    await page.keyboard.type('SkrivTest')
+    await expect(page.locator('#doc')).toContainText('SkrivTest')
+    const downloading = page.waitForEvent('download')
+    await page.locator('#save').click()
+    const file = testInfo.outputPath('edited.odt')
+    await (await downloading).saveAs(file)
+    const fresh = await browser.newPage()
+    try {
+      await fresh.goto(new URL('/', page.url()).href)
+      await fresh.setInputFiles('#file', file)
+      await expect(fresh.locator('#doc')).toContainText('SkrivTest')
+    } finally {
+      await fresh.close()
+    }
+  })
+
   test('the start screen lists samples and opens one', async ({ app, page }) => {
     await page.goto('/')
     await expect(page.locator('#welcome')).toBeVisible()
@@ -123,6 +146,65 @@ test.describe('typing', () => {
     await expect.poll(() => app.text(SIGN)).toBe('Bygesagsafdelingen')
     await page.keyboard.press('Delete')
     await expect.poll(() => app.text(SIGN)).toBe('Bygsagsafdelingen')
+  })
+})
+
+test.describe('modified Backspace', () => {
+  for (const modifier of ['Meta', 'Alt', 'Control']) {
+    test(`${modifier}+Backspace closes the gap before surviving text`, async ({ app, page }) => {
+      await app.open(LETTER)
+      const original = await app.text(SIGN)
+      const prefix = modifier === 'Meta' ? 'en to' : 'to'
+      const signature = page.locator('.flow p span.r', { hasText: original }).first()
+      const firstGlyph = () =>
+        signature.evaluate((span, text) => {
+          const node = span.firstChild as Text
+          const index = node.data.indexOf(text)
+          const range = document.createRange()
+          range.setStart(node, index)
+          range.setEnd(node, index + 1)
+          return range.getBoundingClientRect().left
+        }, original)
+      await app.select([SIGN, 0])
+      const before = await firstGlyph()
+      await page.keyboard.type(prefix)
+      expect(await firstGlyph()).toBeGreaterThan(before + 1)
+      await page.keyboard.press(`${modifier}+Backspace`)
+      expect(await app.text(SIGN)).toBe(original)
+      expect(await app.head()).toEqual([SIGN, 0])
+      expect(await firstGlyph()).toBeCloseTo(before, 0)
+      await page.keyboard.type('X')
+      expect(await app.text(SIGN)).toBe(`X${original}`)
+    })
+  }
+
+  test('Option+Backspace removes only the preceding word; undo restores it', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    await app.select([SIGN, 0])
+    await page.keyboard.type('en blå ')
+    await app.select([SIGN, 6])
+    await page.keyboard.press('Alt+Backspace')
+    expect(await app.text(SIGN)).toBe('en  Byggesagsafdelingen')
+    expect(await app.head()).toEqual([SIGN, 3])
+    await page.keyboard.press(`${MOD}+z`)
+    expect(await app.text(SIGN)).toBe('en blå Byggesagsafdelingen')
+  })
+
+  test('Cmd+Backspace respects a wrapped line start', async ({ app, page }) => {
+    await app.open(LETTER)
+    const original = [...(await app.text(BODY))]
+    await app.caretAtEnd(BODY)
+    await page.keyboard.press('Home')
+    const [, start] = await app.head()
+    expect(start).toBeGreaterThan(0)
+    await app.select([BODY, start + 2])
+    await page.keyboard.press('Meta+Backspace')
+    original.splice(start, 2)
+    expect(await app.text(BODY)).toBe(original.join(''))
+    expect(await app.head()).toEqual([BODY, start])
   })
 })
 
@@ -923,9 +1005,16 @@ test.describe('table rows over page breaks, and text around pictures', () => {
     await page.keyboard.type('Q')
     await expect.poll(() => app.text(flat)).toContain('Q')
     // The caret is drawn on page 2 too.
-    const caret = await page.locator('.caret').boundingBox()
-    expect((caret?.y ?? 0) > (paper?.y ?? 1e9)).toBe(true)
-    expect((caret?.y ?? 0) < (paper?.y ?? 0) + (paper?.height ?? 0)).toBe(true)
+    const positions = await page.evaluate(() => {
+      const sheet = document.querySelectorAll('.pages .page')[1]?.getBoundingClientRect()
+      const caret = document.querySelector('.caret')?.getBoundingClientRect()
+      const input = document.querySelector('textarea.input')?.getBoundingClientRect()
+      if (!sheet || !caret) throw new Error('Missing second page or caret')
+      return { top: sheet.top, bottom: sheet.bottom, caret: caret.top, input: input?.top }
+    })
+    expect(positions.caret).toBeGreaterThan(positions.top)
+    expect(positions.caret).toBeLessThan(positions.bottom)
+    if (positions.input !== undefined) expect(positions.input).toBeCloseTo(positions.caret, 0)
   })
 
   test('text beside a wrapped picture starts after it (or stops before it)', async ({

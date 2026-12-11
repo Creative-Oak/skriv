@@ -373,7 +373,11 @@ export class Editing {
     }, 500) as unknown as number
     const f = this.frame
     const rect = new DOMRect(f.left + f.docLeft + left, f.top + f.docTop + top, 1, height)
-    if (scroll) this.reveal(rect)
+    if (scroll) {
+      this.reveal(rect)
+      rect.x = f.left + f.docLeft + left
+      rect.y = f.top + f.docTop + top
+    }
     this.caretRect = rect
     this.surface.place(rect)
     this.surface.mirror()
@@ -751,10 +755,21 @@ export class Editing {
   private waitForFaces(again: () => void): boolean {
     if (this.host.fonts.complete) return false
     const targetDoc = this.doc
+    const targetAnchor = this.anchor
+    const targetHead = this.head
+    const targetOutcome = this.lastOutcome
     this.host.announce('Henter skrifttyper …')
     this.host.fonts.rest().then(
       () => {
         if (this.disposed || this.doc !== targetDoc || this.readOnly) return
+        if (
+          this.lastOutcome !== targetOutcome ||
+          cmp(this.anchor, targetAnchor) ||
+          cmp(this.head, targetHead)
+        ) {
+          this.host.announce('Markeringen er ændret. Prøv igen.')
+          return
+        }
         again()
       },
       () => {
@@ -1497,6 +1512,20 @@ export class Editing {
       }
       const back = e.key === 'Backspace'
       const atEdge = back ? this.head[1] === 0 : this.head[1] === this.doc.length(this.head[0])
+      if (back && (mod || e.altKey)) {
+        e.preventDefault()
+        if (!this.collapsed() || atEdge) {
+          this.backspace(now)
+          return true
+        }
+        const [flat, offset] = this.head
+        const start = e.metaKey ? this.lineEnds(this.head)[0] : this.step(this.head, -1, true)[1]
+        if (start < offset) {
+          this.named('Sletning')
+          this.edit(() => this.doc.delete([flat, start], [flat, offset], now))
+        }
+        return true
+      }
       const across = !this.collapsed() && this.anchor[0] !== this.head[0]
       if (across || (this.collapsed() && atEdge) || (this.useEC && !this.collapsed())) {
         e.preventDefault()
@@ -1800,6 +1829,7 @@ export class Editing {
     sc.on(sc.document, 'cut', (e) => {
       if (!inside(e) || this.collapsed()) return
       e.preventDefault()
+      if (!e.clipboardData) return
       put(e)
       if (this.readOnly) return
       this.deleteSelection(e.timeStamp)
@@ -1810,26 +1840,29 @@ export class Editing {
       if (this.readOnly) return
       const dt = e.clipboardData
       if (!dt) return
+      const plain = this.plainUntil > performance.now()
+      this.plainUntil = 0
+      const text = dt.getData('text/plain').replace(/\r\n?/g, '\n')
+      if (plain) {
+        const content = text || blocksToText(blocksFromClipboard(dt) ?? [])
+        if (content) this.pasteText(content, e.timeStamp)
+        return
+      }
       const files = [...dt.files].filter(isPictureFile)
       if (files.length) {
         this.host.pictures(files, null)
         return
       }
-      const plain = this.plainUntil > performance.now()
-      this.plainUntil = 0
-      const text = dt.getData('text/plain').replace(/\r\n?/g, '\n')
-      if (!plain) {
-        const blocks = blocksFromClipboard(dt)
-        if (blocks && !isPlainText(blocks)) {
-          this.pasteBlocks(blocks, e.timeStamp, text)
-          return
-        }
-        if (blocks && !text) {
-          this.pasteText(blocksToText(blocks), e.timeStamp)
-          return
-        }
+      const blocks = blocksFromClipboard(dt)
+      if (blocks && !isPlainText(blocks)) {
+        this.pasteBlocks(blocks, e.timeStamp, text)
+        return
       }
-      if (text && !plain) {
+      if (blocks && !text) {
+        this.pasteText(blocksToText(blocks), e.timeStamp)
+        return
+      }
+      if (text) {
         const figs = figBlocks(text, (label, box) =>
           box ? this.doc.boxForLabel(label) : this.doc.pictureForLabel(label),
         )
@@ -1838,7 +1871,7 @@ export class Editing {
           return
         }
       }
-      const ref = plain ? null : /^%ref\{([^{}\n]+)\}$/.exec(text)
+      const ref = /^%ref\{([^{}\n]+)\}$/.exec(text)
       if (ref?.[1] && this.pasteReference(ref[1], e.timeStamp)) return
       if (text) this.pasteText(text, e.timeStamp)
     })

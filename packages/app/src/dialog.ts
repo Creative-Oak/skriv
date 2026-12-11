@@ -82,6 +82,21 @@ export function bindModal(opts: ModalOptions): Modal {
   const { scope, dialog } = opts
   const selector = opts.focusable ?? DEFAULT_FOCUSABLE
   let opener: HTMLElement | null = null
+  let pendingClose = false
+
+  const finishClose = () => {
+    if (!pendingClose || dialog.open || scope.isDisposed) return
+    pendingClose = false
+    const prev = opener
+    opener = null
+    opts.onClose?.()
+    opts.restoreFocus(prev?.isConnected && isShown(prev) ? prev : null)
+  }
+  const close = () => {
+    if (!dialog.open) return
+    dialog.close()
+    finishClose()
+  }
 
   dialog.addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return
@@ -92,21 +107,21 @@ export function bindModal(opts: ModalOptions): Modal {
   })
 
   dialog.addEventListener('click', (e) => {
-    if (e.target === dialog) dialog.close()
+    if (e.target === dialog) close()
   })
 
   for (const btn of dialog.querySelectorAll('[data-close], .dialog-x')) {
-    btn.addEventListener('click', () => dialog.close())
+    btn.addEventListener('click', close)
   }
   if (opts.cancelId) {
-    scope.find(opts.cancelId)?.addEventListener('click', () => dialog.close())
+    scope.find(opts.cancelId)?.addEventListener('click', close)
   }
 
-  dialog.addEventListener('close', () => {
-    const prev = opener
-    opener = null
-    opts.onClose?.()
-    opts.restoreFocus(prev?.isConnected && isShown(prev) ? prev : null)
+  dialog.addEventListener('close', finishClose)
+  dialog.addEventListener('cancel', (event) => {
+    if (event.defaultPrevented) return
+    event.preventDefault()
+    close()
   })
 
   return {
@@ -114,12 +129,11 @@ export function bindModal(opts: ModalOptions): Modal {
       if (dialog.open) return
       opener = scope.document.activeElement as HTMLElement | null
       dialog.showModal()
+      pendingClose = true
       const target = focusTarget?.() ?? dialog.querySelector<HTMLElement>('[data-close]')
       target?.focus()
     },
-    close() {
-      if (dialog.open) dialog.close()
-    },
+    close,
     get isOpen() {
       return dialog.open
     },

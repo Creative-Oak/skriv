@@ -125,11 +125,7 @@ function walk(dir: string, exts: Set<string>, out: string[] = []): string[] {
 
 // 6. Modals must go through bindModal (dialog.ts) instead of hand-rolled showModal().
 {
-  const ALLOWED_SHOW_MODAL = new Set([
-    'packages/app/src/dialog.ts',
-    'packages/app/src/palette.ts',
-    'packages/app/src/versions.ts',
-  ])
+  const ALLOWED_SHOW_MODAL = new Set(['packages/app/src/dialog.ts', 'packages/app/src/versions.ts'])
   for (const file of walk(join(ROOT, 'packages/app/src'), new Set(['.ts']))) {
     const rel = relative(ROOT, file)
     if (ALLOWED_SHOW_MODAL.has(rel) || rel.endsWith('.test.ts')) continue

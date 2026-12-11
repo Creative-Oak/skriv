@@ -9,7 +9,7 @@ ODT, beautiful by default, versioned, local-first and calm.
 
 **skriv is a working name.** Renaming touches crate and package names only.
 
-## Where we are: Phase 1, milestones 1–10
+## Where we are: Phase 1, milestones 1–13
 
 **Open, edit and save an ODT in the browser.** Text editing (typing, Enter,
 Backspace, selection, a clipboard that keeps formatting, lists and tables, undo) on skriv's own layout,
@@ -71,7 +71,7 @@ writes precompressed `.br` and `.gz` files for the host to serve; see
 [docs/phase1/m8-size.md](docs/phase1/m8-size.md).
 
 ```bash
-crates/layout/fetch-fonts.sh
+crates/layout/fetch-fonts.sh --deb
 crates/proofing/fetch-dicts.sh        # Danish and English spelling dictionaries
 pnpm install && pnpm --filter @skriv/core build && pnpm --filter @skriv/proofing build
 pnpm --filter @skriv/app dev          # http://localhost:5190
@@ -142,7 +142,7 @@ and poppler (`pdftoppm`). The app also needs Node 22, pnpm 10 and
 crates/layout/fetch-fonts.sh
 crates/proofing/fetch-dicts.sh
 pnpm install
-pnpm --filter @skriv/{core,docx,proofing} build
+pnpm --filter @skriv/core --filter @skriv/docx --filter @skriv/proofing build
 pnpm --filter @skriv/app dev          # http://localhost:5190
 ```
 
@@ -172,11 +172,44 @@ python3 fidelity/scripts/generate_corpus.py
 The first re-runs the LibreOffice preservation experiment. The second
 rebuilds the generated corpus through LibreOffice.
 
+## Release checks and deployment
+
+Start from a clean checkout with the prerequisites above. `--deb` uses
+`dpkg-deb` or `ar` and a zstd-capable `tar`. Both release builds verify the
+layout fonts and shipped dictionaries against the repository checksums.
+Rebuild all three WASM packages when the Rust code changes.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --filter @skriv/core --filter @skriv/docx --filter @skriv/proofing build
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+pnpm lint && pnpm typecheck && pnpm check:invariants && pnpm test
+SKRIV_PRECOMPRESS=1 pnpm --filter @skriv/app build
+pnpm --filter @skriv/embed build
+pnpm --filter @skriv/app exec playwright install chromium webkit
+pnpm --filter @skriv/app smoke
+pnpm --filter @skriv/app e2e
+pnpm --filter @skriv/embed e2e
+```
+
+The smoke check serves the built app, edits a sample, downloads it and
+reopens the file in a fresh browser context. The broader app suite uses
+the dev server and needs Poppler (`pdfinfo`, `pdftotext`). Run the manual
+CI fidelity workflow before releasing changes to document handling.
+
+Serve `packages/app/dist/` at the root of a stable HTTPS origin. Browser
+storage belongs to that origin. Serve WASM as `application/wasm`; negotiate
+`.br` and `.gz` with `Accept-Encoding`, the matching `Content-Encoding`
+and `Vary: Accept-Encoding`. Keep uncompressed originals. Revalidate HTML
+and unversioned assets; only cache content-hashed files as immutable.
+Publish the whole build together, keeping prior hashed assets available to
+open tabs. To roll back, restore the previous build at the same origin.
+
 ## Embedding in birk
 
 The core is MPL-2.0, which permits combination with AGPL code (MPL §3.3), so
-birk can depend on it. The plan is to build the Rust core to WASM and publish
-`@skriv/*` packages that birk's pnpm workspace consumes. See
+birk can depend on it. Deploy `packages/embed/dist/` as a unit under the
+host's `assetBase`. See [the embed guide](packages/embed/README.md) and
 [ADR 0005](docs/adr/0005-licensing.md).
 
 ## Licence

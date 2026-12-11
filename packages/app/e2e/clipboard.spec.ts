@@ -212,6 +212,33 @@ function stripLine(l: string): string {
 }
 
 test.describe('copy and paste inside skriv', () => {
+  test('cut without a writable clipboard keeps the selection intact', async ({ app, page }) => {
+    await app.open(LETTER)
+    await app.select([15, 4], [15, 0])
+    await page.evaluate(() => {
+      window.skriv.editing.host.flowEl.dispatchEvent(
+        new ClipboardEvent('cut', { bubbles: true, cancelable: true }),
+      )
+    })
+    expect(await app.text(15)).toBe('Byggesagsafdelingen')
+    expect(await app.head()).toEqual([15, 4])
+    expect(await app.anchor()).toEqual([15, 0])
+  })
+
+  test('deleting the first of two identical letters keeps the second letter’s formatting', async ({
+    app,
+    page,
+  }) => {
+    await app.open(LETTER)
+    const flat = await emptyEnd(app)
+    await app.paste({ html: '<p>a<b>a</b></p>', text: 'aa' })
+    await app.select([flat, 1])
+    await page.keyboard.press('Backspace')
+    expect(await app.text(flat)).toBe('a')
+    expect(lines(await app.blocks(flat))).toEqual(['p [b a]'])
+    expect(await app.head()).toEqual([flat, 0])
+  })
+
   test('a formatted range is copied as text, HTML and skriv blocks', async ({ app }) => {
     await app.open(LETTER)
     const p = await app.findPara(60)
@@ -335,6 +362,10 @@ test.describe('shift paste', () => {
     const blocks = await app.blocks(n)
     expect(blocks.every((b) => !b.heading && !b.list)).toBe(true)
     expect(blocks.every((b) => b.runs?.every((r) => !r.b))).toBe(true)
+    await page.keyboard.press(`${MOD}+Shift+v`)
+    await app.paste({ html: '<p><b> kun HTML</b></p>' })
+    expect(await app.text(n + 2)).toMatch(/kun HTML$/)
+    expect((await app.blocks(n + 2))[0]?.runs?.every((run) => !run.b)).toBe(true)
     // The next paste, without the shortcut, is formatted again.
     const m = await emptyEnd(app)
     await app.paste({ html: '<h1>Stor</h1>', text: 'Stor' })

@@ -46,6 +46,21 @@ function layoutFaces(page: Page): Promise<number> {
 }
 
 test.describe('fonts on demand', () => {
+  test('a delayed formatted paste cannot overwrite a later selection', async ({ app, page }) => {
+    const gate = await hold(page)
+    await app.open(REGULAR_ONLY, { faces: false })
+    const flat = await app.findPara(20)
+    const before = await app.text(flat)
+    await app.select([flat, 2])
+    await app.paste({ html: '<b>forsinket</b>', text: 'forsinket' })
+    await app.select([flat, 12], [flat, 8])
+    gate.release()
+    await app.ready()
+    expect(await app.text(flat)).toBe(before)
+    expect(await app.anchor()).toEqual([flat, 8])
+    expect(await app.head()).toEqual([flat, 12])
+  })
+
   test('a regular-only document draws its first page with one face', async ({ app, page }) => {
     const h = await hold(page)
     await app.open(REGULAR_ONLY, { faces: false })

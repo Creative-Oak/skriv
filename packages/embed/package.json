@@ -5,7 +5,7 @@
   "type": "module",
   "description": "skriv as an ES module a host page mounts into an element: dist/skriv.js and the assets it loads from options.assetBase.",
   "scripts": {
-    "build": "node scripts/deps.mjs && vite build && node scripts/assets.mjs",
+    "build": "node scripts/deps.mjs && vite build && node scripts/assets.mjs && node ../app/scripts/assets.mjs --embed",
     "typecheck": "tsc --noEmit",
     "sizes": "node scripts/sizes.mjs",
     "e2e": "playwright test"

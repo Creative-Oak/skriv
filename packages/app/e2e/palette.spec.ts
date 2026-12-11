@@ -37,6 +37,26 @@ async function atSign(app: App): Promise<string> {
 }
 
 test.describe('the palette: opening and closing', () => {
+  test('reopening immediately keeps the new options and focus', async ({ app, page }) => {
+    await app.open(LETTER)
+    await page.locator('#palette-btn').click()
+    await expect(options(page).first()).toBeVisible()
+    await page.evaluate(async () => {
+      const dialog = document.querySelector<HTMLDialogElement>('#palette-dialog')
+      const button = document.querySelector<HTMLButtonElement>('#palette-btn')
+      if (!dialog || !button) throw new Error('Missing palette controls')
+      const closed = new Promise<void>((resolve) =>
+        dialog.addEventListener('close', () => resolve(), { once: true }),
+      )
+      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.click()
+      await closed
+    })
+    await expect(page.locator('#palette-q')).toBeFocused()
+    await expect(options(page).first()).toBeVisible()
+    await expect(palette(page).locator('[role=status]')).toHaveCount(1)
+  })
+
   test('Ctrl+/ opens it with the search field focused; Escape closes it and focus goes back to the document', async ({
     app,
     page,

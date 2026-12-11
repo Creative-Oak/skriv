@@ -7,6 +7,7 @@ import type { Options } from './e2e/fixtures'
 
 // A port of its own, so the tests never meet a dev server running on 5190.
 const PORT = Number(process.env.SKRIV_E2E_PORT ?? 5191)
+const production = process.env.SKRIV_DIST === '1'
 
 // Specs that depend on the EditContext vs hidden-textarea input surface (`?input=textarea`).
 // Chrome, dialog, storage, responsive, picture, print, and DOCX specs run on `chromium` + `webkit`
@@ -69,9 +70,16 @@ export default defineConfig<Options>({
     acceptDownloads: true,
     trace: 'retain-on-failure',
   },
-  projects: [...BROWSERS.map((p) => ({ ...p, grepInvert: TIMING })), ...timing],
+  projects: production
+    ? BROWSERS.filter((browser) => browser.name !== 'chromium-textarea').map((browser) => ({
+        ...browser,
+        grep: /@production/,
+      }))
+    : [...BROWSERS.map((p) => ({ ...p, grepInvert: TIMING })), ...timing],
   webServer: {
-    command: `node scripts/assets.mjs && vite --port ${PORT} --strictPort`,
+    command: production
+      ? `vite preview --port ${PORT} --strictPort`
+      : `node scripts/assets.mjs && vite --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: false,
     timeout: 120_000,

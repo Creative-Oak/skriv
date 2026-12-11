@@ -3,11 +3,12 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "skriv in the browser. Milestone 1: a read-only viewer that lays ODT out with skriv's own engine.",
+  "description": "The standalone browser editor for ODT documents, powered by skriv's layout engine.",
   "scripts": {
     "assets": "node scripts/assets.mjs",
     "dev": "node scripts/assets.mjs && vite",
-    "build": "node scripts/assets.mjs && vite build",
+    "build": "node scripts/assets.mjs --release && vite build",
+    "smoke": "SKRIV_DIST=1 playwright test",
     "typecheck": "tsc --noEmit",
     "e2e": "playwright test"
   },

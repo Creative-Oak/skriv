@@ -11,17 +11,35 @@ import type { Outcome, Pos } from './core-types'
 import type { Editing } from './editing'
 
 /** UTF-16 offset in `text` → character offset (code points), and back. */
-export const toChars = (text: string, u: number): number => [...text.slice(0, u)].length
-export const toUnits = (text: string, c: number): number => [...text].slice(0, c).join('').length
+export function toChars(text: string, units: number): number {
+  const end = Math.min(units, text.length)
+  let count = 0
+  for (let index = 0; index < end; count++) {
+    index += (text.codePointAt(index) as number) > 0xffff ? 2 : 1
+  }
+  return count
+}
+
+export function toUnits(text: string, chars: number): number {
+  let index = 0
+  for (let count = 0; count < chars && index < text.length; count++) {
+    index += (text.codePointAt(index) as number) > 0xffff ? 2 : 1
+  }
+  return index
+}
 
 /**
  * Common prefix and suffix lengths (in UTF-16 code units) between `old` and
  * `next`, adjusted so neither boundary ever splits a UTF-16 surrogate pair.
  */
-export function diffUtf16(old: string, next: string): { pre: number; suf: number } {
+export function diffUtf16(
+  old: string,
+  next: string,
+  editStart = next.length,
+): { pre: number; suf: number } {
   let pre = 0
   const minLen = Math.min(old.length, next.length)
-  while (pre < minLen && old.charCodeAt(pre) === next.charCodeAt(pre)) pre++
+  while (pre < minLen && pre < editStart && old.charCodeAt(pre) === next.charCodeAt(pre)) pre++
   if (pre > 0) {
     const prev = old.charCodeAt(pre - 1)
     if (prev >= 0xd800 && prev <= 0xdbff) pre--
@@ -361,7 +379,8 @@ export class TextareaSurface implements Surface {
       this.selectFromTextarea()
       return
     }
-    const { pre, suf } = diffUtf16(old, now)
+    const inserted = e.inputType === 'insertText' ? (e.data?.length ?? 0) : 0
+    const { pre, suf } = diffUtf16(old, now, Math.max(0, ta.selectionStart - inserted))
     const a = toChars(old, pre)
     const b = toChars(old, old.length - suf)
     const ins = now.slice(pre, now.length - suf)
