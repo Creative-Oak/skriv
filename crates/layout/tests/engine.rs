@@ -932,7 +932,11 @@ mod images {
         let mut e = Paginator::new(test_fonts());
         e.breaker = Breaker::Greedy;
         let pages = e.layout(&doc, &EditHint::Full);
-        assert_eq!(pages.pages.len(), 2, "page 2 holding an image must not be deleted");
+        assert_eq!(
+            pages.pages.len(),
+            2,
+            "page 2 holding an image must not be deleted"
+        );
         assert!(pages.pages[1].lines.is_empty());
         assert_eq!(pages.pages[1].images.len(), 1);
         assert_eq!(layout_hash(pages), fresh(&doc));
@@ -955,7 +959,11 @@ mod images {
             .enumerate()
             .find_map(|(pi, p)| p.images.first().map(|im| (pi, im.w, im.h)))
             .expect("float placed");
-        assert!(before.0 >= 1, "expected float deferred to page 2+, got page {}", before.0);
+        assert!(
+            before.0 >= 1,
+            "expected float deferred to page 2+, got page {}",
+            before.0
+        );
 
         // Scale the float up via an incremental Para edit on block 8.
         let flat8 = doc.block_starts()[8];
@@ -972,8 +980,16 @@ mod images {
             .flat_map(|p| &p.images)
             .next()
             .expect("resized float placed");
-        assert!((after.w - 240.0).abs() < 0.01, "expected w=240, got {}", after.w);
-        assert!((after.h - 340.0).abs() < 0.01, "expected h=340, got {}", after.h);
+        assert!(
+            (after.w - 240.0).abs() < 0.01,
+            "expected w=240, got {}",
+            after.w
+        );
+        assert!(
+            (after.h - 340.0).abs() < 0.01,
+            "expected h=340, got {}",
+            after.h
+        );
         assert_eq!(layout_hash(e.pages()), fresh(&doc));
     }
 }

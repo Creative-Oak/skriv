@@ -36,10 +36,10 @@ mod format;
 mod lang;
 mod links;
 mod lists;
-mod master;
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub mod longdoc;
+mod master;
 mod notes;
 mod pagesetup;
 mod parafmt;

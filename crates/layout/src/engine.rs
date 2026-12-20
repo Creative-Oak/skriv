@@ -3777,7 +3777,9 @@ fn img_obstacle(im: &Img, spec: &PageSpec, top: f32, page: usize) -> Option<Obst
     let full_width = im.chip
         && im.wrap == crate::input::Wrap::None
         && (im.anchor == ImgAnchor::Page
-            || (im.anchor == ImgAnchor::Para && im.reserve && matches!(im.y, YPos::From(v) if v > 0.0)));
+            || (im.anchor == ImgAnchor::Para
+                && im.reserve
+                && matches!(im.y, YPos::From(v) if v > 0.0)));
     if !im.wrap.beside() && !full_width {
         return None;
     }
@@ -3823,7 +3825,8 @@ fn page_obstacles(doc: &Doc, spec: &PageSpec, page: usize) -> Vec<Obstacle> {
     for b in &doc.blocks {
         let Block::Para(p) = b else { continue };
         for im in &p.images {
-            if im.anchor == ImgAnchor::Page && im.page == Some(page)
+            if im.anchor == ImgAnchor::Page
+                && im.page == Some(page)
                 && let Some(o) = img_obstacle(im, spec, 0.0, page)
             {
                 out.push(o);

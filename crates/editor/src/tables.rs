@@ -515,7 +515,9 @@ impl Editor {
         let header_rows = t
             .rows
             .iter()
-            .take_while(|(_, p)| p.get("@group").map(String::as_str) == Some("table:table-header-rows"))
+            .take_while(|(_, p)| {
+                p.get("@group").map(String::as_str) == Some("table:table-header-rows")
+            })
             .count();
         let body = self.input.page.body_width();
         let fallback_w = body / t.cols.len().max(1) as f32;
@@ -564,7 +566,10 @@ impl Editor {
                 t.cells
                     .get(r)
                     .and_then(|row| row.get(next_col))
-                    .is_some_and(|c| !c.props.contains_key("@covered") && span(c, "table:number-rows-spanned") == 1)
+                    .is_some_and(|c| {
+                        !c.props.contains_key("@covered")
+                            && span(c, "table:number-rows-spanned") == 1
+                    })
             })
         };
         let can_merge_down = at.row + rowspan < t.rows.len() && {
@@ -573,7 +578,10 @@ impl Editor {
                 t.cells
                     .get(next_row)
                     .and_then(|row| row.get(c))
-                    .is_some_and(|cell| !cell.props.contains_key("@covered") && span(cell, "table:number-columns-spanned") == 1)
+                    .is_some_and(|cell| {
+                        !cell.props.contains_key("@covered")
+                            && span(cell, "table:number-columns-spanned") == 1
+                    })
             })
         };
         let can_split = colspan > 1 || rowspan > 1;
@@ -630,13 +638,15 @@ impl Editor {
             Ok(x) => x,
             Err(out) => return out,
         };
-        if widths_pt.len() != t.cols.len() || widths_pt.iter().any(|w| !w.is_finite() || *w < 18.0) {
+        if widths_pt.len() != t.cols.len() || widths_pt.iter().any(|w| !w.is_finite() || *w < 18.0)
+        {
             return self.refuse("invalid column widths");
         }
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
         self.begin(Kind::Format, (flat, 0), now);
         for ((cid, _), w) in t.cols.iter().zip(widths_pt) {
-            self.crdt.set_line_prop(&t.id, cid, false, "@width", Some(&cm(*w)));
+            self.crdt
+                .set_line_prop(&t.id, cid, false, "@width", Some(&cm(*w)));
         }
         self.crdt.commit();
         self.table_done(&t.id, (at.row, at.col), flat)
@@ -651,14 +661,19 @@ impl Editor {
         let Some((row0_id, row0_props)) = t.rows.first() else {
             return self.refuse(NOT_IN_TABLE);
         };
-        let is_header = row0_props.get("@group").map(String::as_str) == Some("table:table-header-rows");
+        let is_header =
+            row0_props.get("@group").map(String::as_str) == Some("table:table-header-rows");
         self.begin(Kind::Format, (flat, 0), now);
         self.crdt.set_line_prop(
             &t.id,
             row0_id,
             true,
             "@group",
-            if is_header { None } else { Some("table:table-header-rows") },
+            if is_header {
+                None
+            } else {
+                Some("table:table-header-rows")
+            },
         );
         self.crdt.commit();
         self.table_done(&t.id, (at.row, at.col), flat)
@@ -720,7 +735,13 @@ impl Editor {
                 }
             }
             if let Some(b) = border {
-                for side in ["fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left"] {
+                for side in [
+                    "fo:border",
+                    "fo:border-top",
+                    "fo:border-right",
+                    "fo:border-bottom",
+                    "fo:border-left",
+                ] {
                     attrs.remove(side);
                 }
                 match b {
@@ -741,7 +762,10 @@ impl Editor {
                     }
                 }
             }
-            let style_name = format!("skrCell{}", NodeId::mint().0.chars().take(8).collect::<String>());
+            let style_name = format!(
+                "skrCell{}",
+                NodeId::mint().0.chars().take(8).collect::<String>()
+            );
             let mut sa = Attrs::default();
             sa.set("style:name", &style_name);
             sa.set("style:family", "table-cell");
@@ -760,7 +784,13 @@ impl Editor {
             self.crdt.put_style(&key, &codec::style_json(&entry));
             self.styles.content_automatic.push(entry);
             self.styles_added = true;
-            self.crdt.set_cell_prop(&t.id, &t.rows[r].0, &t.cols[c].0, "table:style-name", Some(&style_name));
+            self.crdt.set_cell_prop(
+                &t.id,
+                &t.rows[r].0,
+                &t.cols[c].0,
+                "table:style-name",
+                Some(&style_name),
+            );
         }
         self.crdt.commit();
         self.table_done(&t.id, (at.row, at.col), flat)
@@ -828,15 +858,28 @@ impl Editor {
         {
             let hlen = self.crdt.para_len(&hpid).unwrap_or(0);
             let prefix = if hlen > 0 { " " } else { "" };
-            self.crdt.insert_text(&hpid, hlen, &format!("{prefix}{extra_text}"));
+            self.crdt
+                .insert_text(&hpid, hlen, &format!("{prefix}{extra_text}"));
         }
         let rid = &t.rows[at.row].0;
         let cid = &t.cols[at.col].0;
         if new_cs > 1 {
-            self.crdt.set_cell_prop(&t.id, rid, cid, "table:number-columns-spanned", Some(&new_cs.to_string()));
+            self.crdt.set_cell_prop(
+                &t.id,
+                rid,
+                cid,
+                "table:number-columns-spanned",
+                Some(&new_cs.to_string()),
+            );
         }
         if new_rs > 1 {
-            self.crdt.set_cell_prop(&t.id, rid, cid, "table:number-rows-spanned", Some(&new_rs.to_string()));
+            self.crdt.set_cell_prop(
+                &t.id,
+                rid,
+                cid,
+                "table:number-rows-spanned",
+                Some(&new_rs.to_string()),
+            );
         }
         for &(r, c) in &absorb {
             let arid = &t.rows[r].0;
@@ -849,9 +892,12 @@ impl Editor {
                     }
                 }
             }
-            self.crdt.set_cell_prop(&t.id, arid, acid, "table:number-columns-spanned", None);
-            self.crdt.set_cell_prop(&t.id, arid, acid, "table:number-rows-spanned", None);
-            self.crdt.set_cell_prop(&t.id, arid, acid, "@covered", Some("1"));
+            self.crdt
+                .set_cell_prop(&t.id, arid, acid, "table:number-columns-spanned", None);
+            self.crdt
+                .set_cell_prop(&t.id, arid, acid, "table:number-rows-spanned", None);
+            self.crdt
+                .set_cell_prop(&t.id, arid, acid, "@covered", Some("1"));
         }
         self.crdt.commit();
         self.table_done(&t.id, (at.row, at.col), flat)
@@ -870,14 +916,27 @@ impl Editor {
             return self.refuse("cell is not merged");
         }
         self.begin(Kind::Structure, (flat, 0), now);
-        self.crdt.set_cell_prop(&t.id, &t.rows[at.row].0, &t.cols[at.col].0, "table:number-columns-spanned", None);
-        self.crdt.set_cell_prop(&t.id, &t.rows[at.row].0, &t.cols[at.col].0, "table:number-rows-spanned", None);
+        self.crdt.set_cell_prop(
+            &t.id,
+            &t.rows[at.row].0,
+            &t.cols[at.col].0,
+            "table:number-columns-spanned",
+            None,
+        );
+        self.crdt.set_cell_prop(
+            &t.id,
+            &t.rows[at.row].0,
+            &t.cols[at.col].0,
+            "table:number-rows-spanned",
+            None,
+        );
         for r in at.row..(at.row + rs).min(t.rows.len()) {
             for c in at.col..(at.col + cs).min(t.cols.len()) {
                 if r == at.row && c == at.col {
                     continue;
                 }
-                self.crdt.set_cell_prop(&t.id, &t.rows[r].0, &t.cols[c].0, "@covered", None);
+                self.crdt
+                    .set_cell_prop(&t.id, &t.rows[r].0, &t.cols[c].0, "@covered", None);
             }
         }
         self.crdt.commit();

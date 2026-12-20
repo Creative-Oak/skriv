@@ -2291,8 +2291,10 @@ impl Builder<'_> {
             && pin.is_none()
             && (matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
                 || anchor == ImgAnchor::Page && hrel != Some("page-content"));
-        let y_page =
-            float.is_none() && pin.is_none() && vrel != Some("page-content") && anchor == ImgAnchor::Page;
+        let y_page = float.is_none()
+            && pin.is_none()
+            && vrel != Some("page-content")
+            && anchor == ImgAnchor::Page;
         Some(input::Img {
             float,
             chip,

@@ -796,12 +796,7 @@ impl crate::Editor {
     /// Clear direct character and paragraph formatting on `a..=b`, returning
     /// the text to its named paragraph style (preserving language, links, and
     /// inline objects). One undo step.
-    pub fn clear_formatting(
-        &mut self,
-        a: crate::Pos,
-        b: crate::Pos,
-        now: f64,
-    ) -> crate::Outcome {
+    pub fn clear_formatting(&mut self, a: crate::Pos, b: crate::Pos, now: f64) -> crate::Outcome {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
         let collapsed = a == b;
         let region = self.region(a.0);
@@ -824,7 +819,13 @@ impl crate::Editor {
             paras
                 .iter()
                 .filter_map(|(f, id)| {
-                    let len = self.crdt.para(id)?.runs.iter().map(|r| r.text.len()).sum::<usize>();
+                    let len = self
+                        .crdt
+                        .para(id)?
+                        .runs
+                        .iter()
+                        .map(|r| r.text.len())
+                        .sum::<usize>();
                     (len > 0).then_some((*f, id.clone(), 0usize, len))
                 })
                 .collect::<Vec<_>>()
@@ -853,12 +854,7 @@ impl crate::Editor {
             let Some(lp) = self.crdt.para(id) else {
                 continue;
             };
-            let keys: Vec<String> = lp
-                .props
-                .keys()
-                .filter(|k| !keep_key(k))
-                .cloned()
-                .collect();
+            let keys: Vec<String> = lp.props.keys().filter(|k| !keep_key(k)).cloned().collect();
             for k in keys {
                 self.crdt.set_para_prop(id, &k, None);
                 changed = true;

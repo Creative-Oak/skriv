@@ -1196,8 +1196,7 @@ impl Editor {
                 right: cm_str(right),
             };
             if let Ok(j) = serde_json::to_string(&spec) {
-                self.crdt
-                    .put_style(&format!("pmaster:{target_master}"), &j);
+                self.crdt.put_style(&format!("pmaster:{target_master}"), &j);
             }
         }
         let new_id = NodeId::mint().0;
@@ -1206,7 +1205,11 @@ impl Editor {
             .styles
             .find("paragraph", "Text_20_body")
             .map(|_| "Text_20_body")
-            .or_else(|| self.styles.find("paragraph", "Standard").map(|_| "Standard"))
+            .or_else(|| {
+                self.styles
+                    .find("paragraph", "Standard")
+                    .map(|_| "Standard")
+            })
         {
             props.insert("@style".into(), st.into());
         }

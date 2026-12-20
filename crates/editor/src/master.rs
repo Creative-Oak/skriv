@@ -383,9 +383,7 @@ impl Editor {
         logo_bytes: Option<Vec<u8>>,
         now: f64,
     ) -> Outcome {
-        let style = self
-            .page_style(0)
-            .unwrap_or_else(|| "Standard".to_owned());
+        let style = self.page_style(0).unwrap_or_else(|| "Standard".to_owned());
         if self.page_setup(&style).is_some_and(|s| s.locked) {
             return self.refuse("the header or footer can't be edited yet");
         }
@@ -462,7 +460,13 @@ impl Editor {
             for h in ["Heading_20_1", "Heading_20_2", "Heading_20_3"] {
                 self.ensure_standard_style(h);
             }
-            for h in ["Heading", "Title", "Heading_20_1", "Heading_20_2", "Heading_20_3"] {
+            for h in [
+                "Heading",
+                "Title",
+                "Heading_20_1",
+                "Heading_20_2",
+                "Heading_20_3",
+            ] {
                 self.patch_named_style_text_props(h, &heading_pairs);
             }
         }
@@ -537,17 +541,11 @@ impl Editor {
                 }
                 let pn = Run {
                     text: OBJ.to_string(),
-                    marks: BTreeMap::from([(
-                        "obj".into(),
-                        page_field_json(false, "1", 1, total),
-                    )]),
+                    marks: BTreeMap::from([("obj".into(), page_field_json(false, "1", 1, total))]),
                 };
                 let pc = || Run {
                     text: OBJ.to_string(),
-                    marks: BTreeMap::from([(
-                        "obj".into(),
-                        page_field_json(true, "1", 1, total),
-                    )]),
+                    marks: BTreeMap::from([("obj".into(), page_field_json(true, "1", 1, total))]),
                 };
                 match page_numbers {
                     "page" => {

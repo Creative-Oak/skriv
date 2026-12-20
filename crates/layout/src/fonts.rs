@@ -61,18 +61,36 @@ pub fn face_of_file(name: &str) -> Option<usize> {
 /// Map an ODF/DOCX font name to one of our bundled metric-compatible families.
 pub fn family_for(odf_name: &str) -> &'static str {
     let n = odf_name.to_ascii_lowercase();
-    if ["mono", "courier", "consolas", "menlo", "fira code", "jetbrains", "inconsolata", "source code"]
-        .iter()
-        .any(|k| n.contains(k))
+    if [
+        "mono",
+        "courier",
+        "consolas",
+        "menlo",
+        "fira code",
+        "jetbrains",
+        "inconsolata",
+        "source code",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
     {
         "Liberation Mono"
     } else if ["carlito", "calibri"].iter().any(|k| n.contains(k)) {
         "Carlito"
     } else if ["caladea", "cambria"].iter().any(|k| n.contains(k)) {
         "Caladea"
-    } else if ["sans", "arial", "helvetica", "verdana", "segoe", "inter", "roboto", "aptos"]
-        .iter()
-        .any(|k| n.contains(k))
+    } else if [
+        "sans",
+        "arial",
+        "helvetica",
+        "verdana",
+        "segoe",
+        "inter",
+        "roboto",
+        "aptos",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
     {
         "Liberation Sans"
     } else {

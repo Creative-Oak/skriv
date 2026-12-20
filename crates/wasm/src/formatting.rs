@@ -167,12 +167,7 @@ impl Session {
     }
 
     /// Update the named paragraph style of paragraph `flat` to match selection at `(flat, offset)`.
-    pub fn update_style_from_selection(
-        &mut self,
-        flat: usize,
-        offset: usize,
-        now: f64,
-    ) -> String {
+    pub fn update_style_from_selection(&mut self, flat: usize, offset: usize, now: f64) -> String {
         self.edit(|e| e.update_style_from_selection(flat, offset, now))
     }
 }

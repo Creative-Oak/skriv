@@ -607,8 +607,8 @@ impl Editor {
         self.engine
             .page_format_of(page)
             .and_then(|fi| self.input.formats.get(fi))
-            .map(|f| f.spec.clone())
-            .unwrap_or_else(|| self.input.page.clone())
+            .map(|f| f.spec)
+            .unwrap_or(self.input.page)
     }
 
     /// Like [`Editor::insert_picture`], placed as `placement`. A float
@@ -1295,13 +1295,7 @@ impl Editor {
     /// Snap a picture immediately to the `"top"` or `"bottom"` edge of its
     /// current page (centered horizontally, fixed to the page so surrounding
     /// text flows cleanly below/above it). One undo step.
-    pub fn snap_picture_page(
-        &mut self,
-        flat: usize,
-        ord: usize,
-        edge: &str,
-        now: f64,
-    ) -> Outcome {
+    pub fn snap_picture_page(&mut self, flat: usize, ord: usize, edge: &str, now: f64) -> Outcome {
         if !self.floats_allowed(flat) {
             return self.refuse("a picture in a table or a list stays in the line");
         }
@@ -1445,7 +1439,12 @@ impl Editor {
                 self.pages()
                     .pages
                     .iter()
-                    .find_map(|p| p.lines.iter().find(|l| l.para == reanchor_flat).map(|l| l.y))
+                    .find_map(|p| {
+                        p.lines
+                            .iter()
+                            .find(|l| l.para == reanchor_flat)
+                            .map(|l| l.y)
+                    })
                     .unwrap_or(body_top)
             };
             let rel_x = (page_x - spec.left).clamp(0.0, (body_w - width).max(0.0));
@@ -1486,8 +1485,7 @@ impl Editor {
                 for k in keys {
                     self.crdt.mark(&tid, target, target + 1, &k, None);
                 }
-                self.crdt
-                    .mark(&tid, target, target + 1, "obj", Some(&json));
+                self.crdt.mark(&tid, target, target + 1, "obj", Some(&json));
             }
             self.crdt.commit();
             self.rederive(flat);
