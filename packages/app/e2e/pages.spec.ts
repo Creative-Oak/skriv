@@ -53,7 +53,7 @@ function pageCount(page: Page): Promise<number> {
 }
 
 async function openDialog(app: App): Promise<void> {
-  await app.menu('format', 'Sideopsætning…')
+  await app.menu('format', 'Page setup…')
   await expect(app.page.locator('#page-dialog')).toBeVisible()
 }
 
@@ -74,7 +74,7 @@ async function twoPages(app: App): Promise<void> {
   const { page } = app
   await app.select([await plainPara(page), 0])
   await page.locator('#insert-btn').click()
-  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Sideskift' }).click()
+  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Page break' }).click()
   await expect.poll(() => pageCount(page)).toBeGreaterThan(1)
 }
 
@@ -174,15 +174,26 @@ test.describe('headers and footers', () => {
     await twoPages(app)
     // In the body the menu item is greyed out, with a reason.
     await app.select([await plainPara(page), 0])
-    const item = await app.paletteHit('Sidetal')
+    await page.keyboard.press('ControlOrMeta+/')
+    await page.locator('#palette-q').fill('Page number')
+    const item = page
+      .locator('#palette-list [role=option]')
+      .filter({ hasText: /^Page number(?!s)/ })
+      .first()
     await expect(item).toHaveAttribute('aria-disabled', 'true')
-    await expect(item).toContainText(/sidehoved eller sidefod/)
+    await expect(item).toContainText(/header or footer/)
     await page.keyboard.press('Escape')
     // In the footer it works, and page 2 says 2.
     await dblclickFurniture(page, 'last')
     await page.keyboard.press('Control+End')
     await page.keyboard.type(' side ')
-    await app.command('Sidetal')
+    await page.keyboard.press('ControlOrMeta+/')
+    await page.locator('#palette-q').fill('Page number')
+    await page
+      .locator('#palette-list [role=option]')
+      .filter({ hasText: /^Page number(?!s)/ })
+      .first()
+      .click()
     await expect.poll(() => furniture(page, 0)).toMatch(/side 1\b/)
     await expect.poll(() => furniture(page, 1)).toMatch(/side 2\b/)
   })

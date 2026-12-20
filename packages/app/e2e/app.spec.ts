@@ -52,9 +52,9 @@ test.describe('opening', () => {
     await expect(page.locator('#welcome')).toBeHidden()
     await expect(page.locator('#save')).toBeVisible()
     await expect(page.locator('#pill')).toBeVisible()
-    await expect(app.state).toHaveText('Gemt')
-    await expect(page.locator('#st-page')).toHaveText(/^Side 1 af \d+$/)
-    await expect(page.locator('#st-format')).toHaveText('ODF-tekst (.odt)')
+    await expect(app.state).toHaveText('Saved')
+    await expect(page.locator('#st-page')).toHaveText(/^Page 1 of \d+$/)
+    await expect(page.locator('#st-format')).toHaveText('ODF text (.odt)')
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen')
   })
 
@@ -97,7 +97,7 @@ test.describe('opening', () => {
       mimeType: 'text/plain',
       buffer: Buffer.from('hej'),
     })
-    await expect(page.locator('#error')).toContainText('hverken en .odt- eller en .docx-fil')
+    await expect(page.locator('#error')).toContainText('neither an .odt nor a .docx file')
   })
 })
 
@@ -111,7 +111,7 @@ test.describe('typing', () => {
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' blåbærgrød på øen')
     await expect.poll(() => app.text(SIGN)).toBe(`${before} blåbærgrød på øen`)
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
     expect(await app.head()).toEqual([SIGN, [...`${before} blåbærgrød på øen`].length])
     await expect(app.undo).toBeEnabled()
   })
@@ -366,7 +366,7 @@ test.describe('formatting', () => {
     // The selection stays, and the text is unchanged.
     expect(await app.head()).toEqual([SIGN, 5])
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen')
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
 
     await page.keyboard.press(`${MOD}+b`)
     await expect.poll(async () => (await app.charState([SIGN, 0], [SIGN, 5])).bold).toBe(false)
@@ -402,12 +402,12 @@ test.describe('formatting', () => {
     expect(headings).toBeGreaterThanOrEqual(2)
 
     await app.select([SIGN - 1, 0]) // "Med venlig hilsen"
-    await expect(page.locator('#style-name')).not.toHaveText('Overskrift 2')
+    await expect(page.locator('#style-name')).not.toHaveText('Heading 2')
     await page.locator('#style-btn').click()
     await expect(page.locator('#style-menu')).toBeVisible()
-    await page.locator('#style-menu button', { hasText: /^Overskrift 2/ }).click()
+    await page.locator('#style-menu button', { hasText: /^Heading 2/ }).click()
 
-    await expect(page.locator('#style-name')).toHaveText('Overskrift 2')
+    await expect(page.locator('#style-name')).toHaveText('Heading 2')
     await expect(items).toHaveCount(headings + 1)
     await expect(app.outline).toContainText('Med venlig hilsen')
     await expect(page.locator('#style-menu')).toBeHidden()
@@ -485,7 +485,7 @@ test.describe('lists', () => {
     await expect.poll(() => app.label(SIGN + 1)).toBe('•')
     await app.select([SIGN + 1, 1])
     await page.keyboard.press('Tab')
-    await expect(app.note).toHaveText('Det første punkt i en liste kan ikke rykkes ind.')
+    await expect(app.note).toHaveText('The first item in a list cannot be indented.')
     expect(await app.indent(SIGN + 1)).toBe(await app.indent(SIGN + 3))
   })
 
@@ -504,9 +504,9 @@ test.describe('lists', () => {
     await app.open('tables-widths-merged.odt')
     await app.select([1, 0]) // "Sagstype", in the table
     await app.bullets.click()
-    await expect(app.note).toHaveText('Lister i tabeller kan ikke laves endnu.')
+    await expect(app.note).toHaveText('Lists inside tables are not supported yet.')
     expect(await app.label(1)).toBeNull()
-    await expect(page.locator('#state-text')).toHaveText('Gemt')
+    await expect(page.locator('#state-text')).toHaveText('Saved')
   })
 })
 
@@ -530,7 +530,7 @@ test.describe('tables', () => {
     const cell = before[1]?.[1] as number
     await app.select([cell, 0])
     await expect(page.locator('#table-btn')).toBeEnabled()
-    await app.tableMenu('Indsæt række under')
+    await app.tableMenu('Insert row below')
     await expect
       .poll(async () => ((await app.tables())[0] as number[][]).length)
       .toBe(before.length + 1)
@@ -538,7 +538,7 @@ test.describe('tables', () => {
     const now = (await app.tables())[0] as number[][]
     expect((await app.head())[0]).toBe(now[2]?.[1])
     expect(await app.text(now[2]?.[1] as number)).toBe('')
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
     await page.locator('#undo').click()
     await expect
       .poll(async () => ((await app.tables())[0] as number[][]).length)
@@ -554,19 +554,19 @@ test.describe('tables', () => {
     await page.locator('#table-btn').click()
     const menu = page.locator('#table-menu')
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole('menuitem', { name: 'Indsæt tabel' })).toBeEnabled()
-    await expect(menu.getByRole('menuitem', { name: 'Slet række' })).toBeDisabled()
-    await expect(menu.getByRole('menuitem', { name: 'Indsæt kolonne til højre' })).toBeDisabled()
-    await expect(menu.getByRole('menuitem', { name: 'Indsæt tabel' })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: 'Insert table' })).toBeEnabled()
+    await expect(menu.getByRole('menuitem', { name: 'Delete row' })).toBeDisabled()
+    await expect(menu.getByRole('menuitem', { name: 'Insert column right' })).toBeDisabled()
+    await expect(menu.getByRole('menuitem', { name: 'Insert table' })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(menu).toBeHidden()
     // In a table every item is on, and arrows move between them.
     const t = (await app.tables())[0] as number[][]
     await app.select([t[0]?.[0] as number, 0])
     await page.locator('#table-btn').click()
-    await expect(menu.getByRole('menuitem', { name: 'Slet række' })).toBeEnabled()
+    await expect(menu.getByRole('menuitem', { name: 'Delete row' })).toBeEnabled()
     await page.keyboard.press('ArrowDown')
-    await expect(menu.getByRole('menuitem', { name: 'Indsæt række over' })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: 'Insert row above' })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(menu).toBeHidden()
   })
@@ -585,7 +585,7 @@ test.describe('tables', () => {
     expect((await app.head())[0]).toBe(t[1]?.[0])
     await page.keyboard.press('Shift+Tab')
     expect((await app.head())[0]).toBe(t[0]?.[2])
-    await expect(app.state).not.toHaveText('Ikke gemt')
+    await expect(app.state).not.toHaveText('Unsaved')
     // Walk to the end: the last Tab adds a row.
     const last = t[t.length - 1]?.[(t[t.length - 1]?.length ?? 1) - 1] as number
     await app.select([last, 0])
@@ -593,7 +593,7 @@ test.describe('tables', () => {
     await expect.poll(async () => ((await app.tables())[0] as number[][]).length).toBe(t.length + 1)
     const now = (await app.tables())[0] as number[][]
     expect((await app.head())[0]).toBe(now[t.length]?.[0])
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
   })
 
   test('Indsæt tabel makes a bordered 3×3 table you can type in', async ({ app, page }) => {
@@ -601,7 +601,7 @@ test.describe('tables', () => {
     const tables = (await app.tables()).length
     const lines = await borders(page)
     await app.select([SIGN, 0])
-    await app.tableMenu('Indsæt tabel')
+    await app.tableMenu('Insert table')
     await expect.poll(async () => (await app.tables()).length).toBe(tables + 1)
     const made = (await app.tables()).find(
       (t) => t.length === 3 && t[0]?.length === 3,
@@ -668,11 +668,11 @@ test.describe('view', () => {
   test('every dialog closes with its X ("Luk") and with Escape', async ({ app, page }) => {
     await app.open(LETTER)
     const keys = page.locator('#keys-dialog')
-    await app.command('Tastaturgenveje')
+    await app.command('Keyboard shortcuts')
     await expect(keys).toBeVisible()
-    await keys.getByRole('button', { name: 'Luk', exact: true }).click()
+    await keys.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(keys).toBeHidden()
-    await app.command('Tastaturgenveje')
+    await app.command('Keyboard shortcuts')
     await expect(keys).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(keys).toBeHidden()
@@ -747,7 +747,7 @@ test.describe('page styles, headers and footers', () => {
     await page.locator('#scroller').evaluate((el, y) => {
       el.scrollTop = y
     }, tops[wide] as number)
-    await expect(page.locator('#st-page')).toHaveText(`Side ${wide + 1} af ${widths.length}`)
+    await expect(page.locator('#st-page')).toHaveText(`Page ${wide + 1} of ${widths.length}`)
     // The caret and text on the landscape page are placed on it.
     const heading = await page.evaluate(() =>
       window.skriv.doc.paras.findIndex((_, i) =>
@@ -781,13 +781,13 @@ test.describe('footnotes and endnotes', () => {
     await app.open(LETTER)
     const first = page.locator('.pages .page').first()
     // The text is in the flow, after the body, as a note named by its number.
-    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16.')
+    await expect(note(page, 'Footnote 1')).toHaveText('Jf. byggelovens § 16.')
     // The paper has the short rule and the number.
     await expect(paper(page).locator('.note-rule')).toBeVisible()
     await expect(paper(page).locator('.note-label')).toHaveText('1')
     await expect(paper(page)).not.toContainText('Jf. byggelovens')
     const rule = await paper(page).locator('.note-rule').boundingBox()
-    const text = await note(page, 'Fodnote 1').locator('.r').first().boundingBox()
+    const text = await note(page, 'Footnote 1').locator('.r').first().boundingBox()
     const sheet = await first.boundingBox()
     const body = await page.locator('.flow > p span.r').last().boundingBox()
     expect(rule && text && sheet && body).toBeTruthy()
@@ -796,17 +796,17 @@ test.describe('footnotes and endnotes', () => {
     expect((text?.y ?? 0) + (text?.height ?? 0)).toBeLessThanOrEqual(
       (sheet?.y ?? 0) + (sheet?.height ?? 0),
     )
-    await expect(page.locator('#st-omitted')).not.toContainText('fodnote')
+    await expect(page.locator('#st-omitted')).not.toContainText('footnote')
   })
 
-  test('Indsæt › Fodnote puts the caret in the new note, its text is typed there, and undo removes it', async ({
+  test('Insert › Footnote puts the caret in the new note, its text is typed there, and undo removes it', async ({
     app,
     page,
   }) => {
     await app.open(LETTER)
     const flat = await app.findPara(60)
     await app.select([flat, 10])
-    await app.menu('insert', 'Fodnote')
+    await app.menu('insert', 'Footnote')
     // The citation comes before the letter's own note: it is 1, and that one 2.
     await expect.poll(() => app.text(flat)).toContain('1')
     const own = await noteFlat(page, '1')
@@ -815,18 +815,18 @@ test.describe('footnotes and endnotes', () => {
     await page.keyboard.type('Se også § 7.')
     await page.keyboard.press('Enter')
     await page.keyboard.type('Stk. 2.')
-    await expect(note(page, 'Fodnote 1').locator('p')).toHaveText(['Se også § 7.', 'Stk. 2.'])
-    await expect(note(page, 'Fodnote 2')).toHaveText('Jf. byggelovens § 16.')
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(note(page, 'Footnote 1').locator('p')).toHaveText(['Se også § 7.', 'Stk. 2.'])
+    await expect(note(page, 'Footnote 2')).toHaveText('Jf. byggelovens § 16.')
+    await expect(app.state).toHaveText('Unsaved')
     // The body is untouched by the typing.
     expect(await app.text(flat)).not.toContain('Se også')
     // Undo: the second paragraph's text, the paragraph, the first's text, the note.
     for (let i = 0; i < 3; i++) await app.undo.click()
-    await expect(note(page, 'Fodnote 1')).toHaveText('')
+    await expect(note(page, 'Footnote 1')).toHaveText('')
     await app.undo.click()
     await expect(page.locator('.flow .notes [role=note]')).toHaveCount(1)
     // The letter's own note is 1 again.
-    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16.')
+    await expect(note(page, 'Footnote 1')).toHaveText('Jf. byggelovens § 16.')
     expect(await app.text(flat)).not.toContain('1')
   })
 
@@ -843,7 +843,7 @@ test.describe('footnotes and endnotes', () => {
     await page.mouse.click(at.x + 1, at.y)
     expect(await app.head()).toEqual([flat, end])
     await page.keyboard.type(' Stk. 2.')
-    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16. Stk. 2.')
+    await expect(note(page, 'Footnote 1')).toHaveText('Jf. byggelovens § 16. Stk. 2.')
     // Backspace at the note's start, Delete at its end, and the arrow keys
     // don't leave it; select all is the note's text.
     await page.keyboard.press('Delete')
@@ -851,7 +851,7 @@ test.describe('footnotes and endnotes', () => {
     await page.keyboard.press('Backspace')
     await page.keyboard.press('ArrowLeft')
     expect(await app.head()).toEqual([flat, 0])
-    await expect(note(page, 'Fodnote 1')).toHaveText('Jf. byggelovens § 16. Stk. 2.')
+    await expect(note(page, 'Footnote 1')).toHaveText('Jf. byggelovens § 16. Stk. 2.')
     await page.keyboard.press(`${MOD}+a`)
     expect(await app.anchor()).toEqual([flat, 0])
     expect(await app.head()).toEqual([flat, [...'Jf. byggelovens § 16. Stk. 2.'].length])
@@ -860,7 +860,7 @@ test.describe('footnotes and endnotes', () => {
     await expect(app.bold).toHaveAttribute('aria-pressed', 'true')
   })
 
-  test('Indsæt › Tilbage til teksten and Gå til noten move between a citation and its note', async ({
+  test('Insert › Back to text and Go to note move between a citation and its note', async ({
     app,
     page,
   }) => {
@@ -870,18 +870,18 @@ test.describe('footnotes and endnotes', () => {
     await page.locator('#insert-btn').click()
     const menu = page.locator('#insert-menu')
     // A note can't hold a note.
-    await expect(menu.getByRole('menuitem', { name: 'Fodnote' })).toBeDisabled()
+    await expect(menu.getByRole('menuitem', { name: 'Footnote' })).toBeDisabled()
     await page.keyboard.press('Escape')
-    await app.command('Tilbage til teksten')
+    await app.command('Back to text')
     const [citing, off] = await app.head()
     expect(citing).toBeLessThan(flat)
     expect(await app.text(citing)).toContain('1')
-    await app.command('Gå til noten')
+    await app.command('Go to note')
     expect(await app.head()).toEqual([flat, [...'Jf. byggelovens § 16.'].length])
     expect(off).toBeGreaterThan(0)
   })
 
-  test('Indsæt › Slutnote puts the note on a page after the body, typed in place', async ({
+  test('Insert › Endnote puts the note on a page after the body, typed in place', async ({
     app,
     page,
   }) => {
@@ -889,16 +889,16 @@ test.describe('footnotes and endnotes', () => {
     const before = await page.locator('.pages .page').count()
     const flat = await app.findPara(60)
     await app.select([flat, 5])
-    await app.command('Slutnote')
+    await app.command('Endnote')
     await page.keyboard.type('Kilde: kommunens sagsdatabase.')
     await expect(page.locator('.pages .page')).toHaveCount(before + 1)
     // Numbered as the letter's settings say: i, ii, …
-    await expect(note(page, 'Slutnote i')).toHaveText('Kilde: kommunens sagsdatabase.')
+    await expect(note(page, 'Endnote i')).toHaveText('Kilde: kommunens sagsdatabase.')
     await expect(paper(page, before).locator('.note-label')).toHaveText('i')
     await expect(page.locator('.pages .page').nth(before).locator('.note-rule')).toHaveCount(0)
     // The note's text is on that page.
     const sheet = await page.locator('.pages .page').nth(before).boundingBox()
-    const text = await note(page, 'Slutnote i').locator('.r').first().boundingBox()
+    const text = await note(page, 'Endnote i').locator('.r').first().boundingBox()
     expect(text?.y ?? 0).toBeGreaterThan(sheet?.y ?? 1e9)
   })
 
@@ -909,9 +909,9 @@ test.describe('footnotes and endnotes', () => {
       ' Denne note er gjort lang med vilje, så den bryder over flere linjer i noteområdet nederst på siden, og hver linje tegnes for sig.'
     await app.caretAtEnd(flat)
     await page.keyboard.type(long)
-    const runs = note(page, 'Fodnote 1').locator('.r')
+    const runs = note(page, 'Footnote 1').locator('.r')
     await expect.poll(() => runs.count()).toBeGreaterThan(1)
-    await expect(note(page, 'Fodnote 1')).toHaveText(`Jf. byggelovens § 16.${long}`)
+    await expect(note(page, 'Footnote 1')).toHaveText(`Jf. byggelovens § 16.${long}`)
     // The lines stack: each run below the one before.
     const ys = await runs.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))
     for (let i = 1; i < ys.length; i++) expect(ys[i]).toBeGreaterThan(ys[i - 1] as number)
@@ -928,11 +928,11 @@ test.describe('saving', () => {
     await app.select([SIGN - 1, 0])
     await page.keyboard.press('Shift+End')
     await page.keyboard.press(`${MOD}+b`)
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
     const edited = await app.texts()
 
     const file = await app.saveDownload(testInfo, 'saved.odt', undefined, LETTER)
-    await expect(app.state).toHaveText('Gemt som download')
+    await expect(app.state).toHaveText('Saved as download')
 
     // A fresh page, the file through the (hidden) file input.
     const other = await app.reopenFile(file)
@@ -941,7 +941,7 @@ test.describe('saving', () => {
     expect(reopened[SIGN]).toBe('Byggesagsafdelingen – gemt med æøå')
     expect(reopened[SIGN + 1]).toBe('Ny linje')
     expect((await other.charState([SIGN - 1, 0], [SIGN - 1, 3])).bold).toBe(true)
-    await expect(other.state).toHaveText('Gemt')
+    await expect(other.state).toHaveText('Saved')
     await expect(other.page.locator('#title')).not.toHaveText('skriv')
   })
 
@@ -955,7 +955,7 @@ test.describe('saving', () => {
       () => page.keyboard.press(`${MOD}+s`),
       LETTER,
     )
-    await expect(app.state).toHaveText('Gemt som download')
+    await expect(app.state).toHaveText('Saved as download')
   })
 
   test('an untouched document saves and reopens unchanged', async ({ app, page }, testInfo) => {

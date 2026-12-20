@@ -14,7 +14,7 @@ import { FILE, insertFile, png, pointsPerPx, sizeOf, withPicture } from './pics'
 const LETTER = 'danish-municipal-letter.odt'
 /** In the letter: a long body paragraph. */
 const BODY = 3
-const NO_ALT = 'Billede uden alternativ tekst'
+const NO_ALT = 'Picture without alternative text'
 
 /** The pictures of the body, as the view draws them. */
 const pictures = (page: Page) => page.locator('#doc .flow img')
@@ -58,7 +58,7 @@ test.describe('inserting', () => {
     const s = await sizeOf(mine)
     expect(s.w * k).toBeCloseTo(144, 0)
     expect(s.h * k).toBeCloseTo(72, 0)
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
     expect(await img.count()).toBeGreaterThan(0)
     // The line makes room for it: the text after the picture is on the same line, lower.
     // The panel asks for the alternative text; Annullér leaves the picture without.
@@ -98,7 +98,7 @@ test.describe('inserting', () => {
       return d
     }, FILE.buffer.toString('base64'))
     await page.locator('#doc').dispatchEvent('dragenter', { dataTransfer: dt })
-    await expect(page.locator('#drop')).toContainText('Slip billedet for at sætte det ind')
+    await expect(page.locator('#drop')).toContainText('Drop image to insert')
     await page.locator('#doc').dispatchEvent('drop', {
       dataTransfer: dt,
       clientX: where.x,
@@ -142,23 +142,23 @@ test.describe('inserting', () => {
       mimeType: 'text/plain',
       buffer: Buffer.from('hej'),
     })
-    await expect(app.note).toContainText('«noter.txt» er ikke et billede')
+    await expect(app.note).toContainText('"noter.txt" is not a supported image')
     // A name and type that say picture over bytes that are not one: the core says no.
     await chooseFile(page, {
       name: 'falsk.png',
       mimeType: 'image/png',
       buffer: Buffer.from('hej'),
     })
-    await expect(app.note).toContainText('Filen er ikke et billede')
+    await expect(app.note).toContainText('This file is not a supported image')
     await chooseFile(page, {
       name: 'stort.png',
       mimeType: 'image/png',
       buffer: Buffer.alloc(21 * 1024 * 1024),
     })
-    await expect(app.note).toContainText('«stort.png» er for stort')
+    await expect(app.note).toContainText('"stort.png" is too large')
     await expect(pictures(page)).toHaveCount(before)
     await expect(page.locator('#alt-editor')).toBeHidden()
-    await expect(app.state).toHaveText('Gemt')
+    await expect(app.state).toHaveText('Saved')
   })
 
   test('undo takes the picture out in one step, redo puts it back', async ({ app, page }) => {
@@ -193,7 +193,7 @@ test.describe('selecting, resizing, deleting', () => {
     const f = await sizeOf(frame)
     expect(Math.abs(f.w - b.w)).toBeLessThan(2)
     expect(Math.abs(f.h - b.h)).toBeLessThan(2)
-    await expect(page.locator('#announce')).toContainText('Billede markeret: Kort over Aarhus')
+    await expect(page.locator('#announce')).toContainText('Picture selected: Kort over Aarhus')
     // Text click: back to a caret.
     await app.pointAt(BODY, 2)
     const t = await app.pointAt(BODY, 2)
@@ -301,13 +301,13 @@ test.describe('alternative text', () => {
   }) => {
     const img = await withPicture(app, 'Første')
     await app.pointAt(BODY, 2)
-    const off = await app.paletteHit('Alternativ tekst')
+    const off = await app.paletteHit('Alternative text')
     await expect(off).toHaveAttribute('aria-disabled', 'true')
-    await expect(off).toContainText('Markér et billede først')
+    await expect(off).toContainText('Select a picture first')
     await page.keyboard.press('Escape')
     const b = await sizeOf(img)
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await app.command('Alternativ tekst')
+    await app.command('Alternative text')
     await expect(page.locator('#alt-editor')).toBeVisible()
     await expect(page.locator('#alt-text')).toHaveValue('Første')
     await page.locator('#alt-text').fill('Anden <b>tekst</b> & mere')
@@ -320,20 +320,20 @@ test.describe('alternative text', () => {
     await expect(page.locator('#doc .flow img[alt="Første"]')).toHaveCount(1)
     // Emptied: announced as having none.
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await app.command('Alternativ tekst')
+    await app.command('Alternative text')
     await page.locator('#alt-text').fill('')
     await page.locator('#alt-save').click()
     await expect(page.getByRole('img', { name: NO_ALT })).toHaveCount(1)
   })
 
-  test('Indsæt › Billedstørrelse… sets the size in cm from the keyboard, keeping the aspect', async ({
+  test('Insert › Picture size… sets the size in cm from the keyboard, keeping the aspect', async ({
     app,
     page,
   }) => {
     const img = await withPicture(app, 'Første')
     const b = await sizeOf(img)
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await app.command('Billedstørrelse')
+    await app.command('Picture size')
     const w = page.locator('#pic-w')
     const h = page.locator('#pic-h')
     await expect(w).toBeFocused()
@@ -353,10 +353,10 @@ test.describe('alternative text', () => {
     await app.undo.click()
     await expect.poll(async () => (await sizeOf(img)).w).toBeLessThan(b.w * 1.1)
 
-    // Without "Bevar forholdet" each side is its own; nonsense is refused.
+    // Without "Keep aspect ratio" each side is its own; nonsense is refused.
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2)
-    await app.command('Billedstørrelse')
-    await page.getByLabel('Bevar forholdet').uncheck()
+    await app.command('Picture size')
+    await page.getByLabel('Keep aspect ratio').uncheck()
     await h.fill('0')
     await page.keyboard.press('Enter')
     await expect(page.locator('#alt-editor')).toBeVisible()
@@ -382,7 +382,7 @@ test.describe('keeping it', () => {
     await expect.poll(async () => (await sizeOf(img)).w).toBeGreaterThan(b.w + 30)
     const size = await sizeOf(img)
     const file = await app.saveDownload(testInfo, 'with-picture.odt')
-    await expect(app.state).toHaveText('Gemt som download')
+    await expect(app.state).toHaveText('Saved as download')
 
     // The package: the picture's part and its manifest entry.
     const part = zipNames(file).find((n) => /^Pictures\/[0-9a-f]{32}\.png$/.test(n))
@@ -405,7 +405,7 @@ test.describe('keeping it', () => {
     page,
   }, testInfo) => {
     await withPicture(app)
-    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Saved in browser')
     await app.resume()
     const back = page.locator('#doc .flow img[alt="Kort over Aarhus"]')
     await expect(back).toHaveCount(1)
@@ -413,7 +413,7 @@ test.describe('keeping it', () => {
     await expect.poll(() => back.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(192)
     // And it saves from there.
     await app.saveDownload(testInfo, 'resumed-picture.odt')
-    await expect(app.state).toHaveText('Gemt som download')
+    await expect(app.state).toHaveText('Saved as download')
   })
 })
 

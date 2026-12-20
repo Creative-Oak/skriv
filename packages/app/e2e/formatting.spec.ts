@@ -66,7 +66,7 @@ test.describe('strikethrough', () => {
     // Its two attributes are one direct property.
     await expect(page.locator('#style-btn')).toHaveAttribute(
       'aria-label',
-      /direkte formatering: gennemstregning$/,
+      /direct formatting: strikethrough$/,
     )
     expect((await values(app, [SIGN, 5], [SIGN, 10])).strike).toBe(false)
     await expect.poll(async () => (await drawn(app, SIGN, 'Bygge')).lines).toContain('line-through')
@@ -105,7 +105,7 @@ test.describe('background colour', () => {
   test('the Formatér menu highlights the selection, and "Ingen" takes it away', async ({ app }) => {
     await app.open(LETTER)
     await selectSign(app, 5)
-    await formatMenu(app, 'Baggrund', 'Gul')
+    await formatMenu(app, 'Highlight', 'Yellow')
     await expect
       .poll(() => values(app, [SIGN, 0], [SIGN, 5]))
       .toMatchObject({ background: '#fff176', direct_background: true })
@@ -116,13 +116,13 @@ test.describe('background colour', () => {
 
     // The palette shows what is chosen.
     await app.page.keyboard.press(`${MOD}+/`)
-    await app.page.locator('#palette-q').fill('Baggrund')
+    await app.page.locator('#palette-q').fill('Highlight')
     await app.page.keyboard.press('Enter')
-    await expect(app.page.locator('#palette-list [data-current]')).toContainText('Gul')
+    await expect(app.page.locator('#palette-list [data-current]')).toContainText('Yellow')
     await app.page.keyboard.press('Escape')
 
     await selectSign(app, 5)
-    await formatMenu(app, 'Baggrund', 'Ingen')
+    await formatMenu(app, 'Highlight', 'None')
     await expect.poll(async () => (await values(app, [SIGN, 0], [SIGN, 5])).background).toBeNull()
     await expect
       .poll(async () => (await drawn(app, SIGN, 'Bygge')).background)
@@ -137,7 +137,7 @@ test.describe('font', () => {
     expect(before).not.toBeNull()
     const other = before === 'Liberation Sans' ? 'Liberation Serif' : 'Liberation Sans'
     await selectSign(app, 5)
-    await formatMenu(app, 'Skrifttype', other)
+    await formatMenu(app, 'Font', other)
     await expect
       .poll(() => values(app, [SIGN, 0], [SIGN, 5]))
       .toMatchObject({ font: other, direct_font: true })
@@ -147,7 +147,7 @@ test.describe('font', () => {
     expect(await app.page.evaluate(() => window.skriv.session.missing_faces())).toBe('[]')
 
     await selectSign(app, 5)
-    await formatMenu(app, 'Skrifttype', 'Som typografien')
+    await formatMenu(app, 'Font', 'Same as style')
     await expect
       .poll(() => values(app, [SIGN, 0], [SIGN, 5]))
       .toMatchObject({ font: before, direct_font: false })

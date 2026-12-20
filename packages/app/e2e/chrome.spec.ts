@@ -163,12 +163,10 @@ test.describe('one story about saving', () => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('x')
-    await expect(app.state).toHaveText('Ikke gemt')
-    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren', { timeout: 10_000 })
-    // Neither says "gemt" about the other's subject.
-    await expect(page.locator('#st-local')).not.toContainText('Gemt')
-    await expect(page.locator('#st-local')).toHaveAttribute('title', /ikke i filen/)
-    await expect(page.locator('#state')).toHaveAttribute('title', /Ikke gemt i filen/)
+    await expect(app.state).toHaveText('Unsaved')
+    await expect(page.locator('#st-local')).toHaveText('Saved in browser', { timeout: 10_000 })
+    await expect(page.locator('#st-local')).toHaveAttribute('title', /not in the file/)
+    await expect(page.locator('#state')).toHaveAttribute('title', /Not saved to file/)
   })
 })
 
@@ -222,7 +220,7 @@ test.describe('Skrivebeskyttet', () => {
     expect(await box(page, '#doc')).toEqual(before)
     // Searching still works while read-only.
     await page.locator('#find-q').fill('kommune')
-    await expect(page.locator('#find-count')).toHaveText(/^\d+ af \d+$/)
+    await expect(page.locator('#find-count')).toHaveText(/^\d+ of \d+$/)
 
     await page.locator('#mode').click()
     await expect(page.locator('#find-toggle')).toBeVisible()
@@ -238,7 +236,7 @@ test.describe('Skrivebeskyttet', () => {
     await app.select([3, 10])
     await page.locator('#insert-btn').click()
     const chooser = page.waitForEvent('filechooser')
-    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billede…' }).click()
+    await page.locator('#insert-menu').getByRole('menuitem', { name: 'Picture…' }).click()
     await (await chooser).setFiles(FILE)
     await expect(page.locator('#alt-editor')).toBeVisible()
     await page.keyboard.type('Et halvskrevet billede')
@@ -251,6 +249,6 @@ test.describe('Skrivebeskyttet', () => {
   test('the switch has its tip when it can be used', async ({ app, page }) => {
     await app.open(LETTER)
     await page.locator('#mode').hover()
-    await expect(page.locator('.tip')).toHaveText(/Skift til skrivebeskyttet visning/)
+    await expect(page.locator('.tip')).toHaveText(/Switch to read-only view/)
   })
 })

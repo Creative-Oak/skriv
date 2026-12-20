@@ -37,7 +37,7 @@ test.describe('text boxes and shapes', () => {
     await page.keyboard.press('Control+f')
     await page.locator('#find-q').fill('findable')
     // The box's text is in the flat paragraphs now: Find steps into it like any text.
-    await expect(page.locator('#find-count')).toContainText('1 af 1')
+    await expect(page.locator('#find-count')).toContainText('1 of 1')
     await expect(page.locator('#doc .find-hit')).not.toHaveCount(0)
   })
 
@@ -47,10 +47,10 @@ test.describe('text boxes and shapes', () => {
   }) => {
     await app.open(FILE)
     const p = page.locator('#doc .flow p').first()
-    await expect(p.locator('.shape-box[role="group"]')).toHaveAccessibleName('Tekstboks 1')
+    await expect(p.locator('.shape-box[role="group"]')).toHaveAccessibleName('Text box 1')
     // The shapes without text are pictures with a name; the box comes inside the paragraph.
     await expect(page.locator('#doc .shape-box[role="img"]').first()).toHaveAccessibleName(
-      'Tegning',
+      'Drawing',
     )
   })
 

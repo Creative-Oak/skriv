@@ -16,8 +16,15 @@ const look = (page: Page) => page.evaluate((f) => window.skriv.doc.pictureLook(f
 
 const withPicture = (app: App) => withPic(app, 'Et billede', true)
 
+const openContextMenu = async (page: Page) => {
+  const b = await pics(page).first().boundingBox()
+  if (!b) throw new Error('not drawn')
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { button: 'right' })
+  await expect(page.locator('.pic-menu')).toBeVisible()
+}
+
 const menu = async (page: Page, label: string) => {
-  await page.locator('.pic-bar .pic-place').click()
+  await openContextMenu(page)
   await page.locator('.pic-menu').getByRole('menuitem', { name: label, exact: true }).click()
 }
 
@@ -77,7 +84,7 @@ test.describe('crop', () => {
 
   test('a click outside applies; "Nulstil beskæring" takes it off', async ({ app, page }) => {
     await withPicture(app)
-    await menu(page, 'Beskær')
+    await menu(page, 'Crop')
     await expect(page.locator('.crop-ui')).toBeVisible()
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
@@ -91,17 +98,17 @@ test.describe('crop', () => {
     const b = await pics(page).first().boundingBox()
     if (!b) throw new Error('not drawn')
     await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
-    await menu(page, 'Nulstil beskæring')
+    await menu(page, 'Reset crop')
     expect((await look(page)).crop).toEqual([0, 0, 0, 0])
     await page.keyboard.press(`${MOD}+z`)
     expect((await look(page)).crop[0]).toBeCloseTo(0.02, 2)
   })
 
-  test('"Nulstil beskæring" is off while nothing is cropped', async ({ app, page }) => {
+  test('"Reset crop" is off while nothing is cropped', async ({ app, page }) => {
     await withPicture(app)
-    await page.locator('.pic-bar .pic-place').click()
+    await openContextMenu(page)
     await expect(
-      page.locator('.pic-menu').getByRole('menuitem', { name: 'Nulstil beskæring' }),
+      page.locator('.pic-menu').getByRole('menuitem', { name: 'Reset crop' }),
     ).toBeDisabled()
   })
 })
@@ -110,7 +117,7 @@ test.describe('rotate', () => {
   test('90° to the right and left; one undo step each; the box follows', async ({ app, page }) => {
     await withPicture(app)
     const flat = await pics(page).first().boundingBox()
-    await menu(page, 'Rotér 90° til højre')
+    await menu(page, 'Rotate 90° right')
     expect((await look(page)).rotation).toBe(90)
     const turned = await pics(page).first().boundingBox()
     if (!flat || !turned) throw new Error('not drawn')
@@ -121,7 +128,7 @@ test.describe('rotate', () => {
         .first()
         .evaluate((i) => (i as HTMLImageElement).style.transform),
     ).toBe('rotate(90deg)')
-    await menu(page, 'Rotér 90° til venstre')
+    await menu(page, 'Rotate 90° left')
     expect((await look(page)).rotation).toBe(0)
     await page.keyboard.press(`${MOD}+z`)
     expect((await look(page)).rotation).toBe(90)
@@ -146,14 +153,14 @@ test.describe('rotate', () => {
     await menu(page, 'Rotation…')
     await page.locator('#rot-angle').fill('900')
     await page.keyboard.press('Enter')
-    await expect(page.locator('#rot-hint')).toContainText('mellem')
+    await expect(page.locator('#rot-hint')).toContainText('between')
     await page.keyboard.press('Escape')
     expect((await look(page)).rotation).toBe(30)
   })
 
-  test('"Beskær" waits while the picture is turned', async ({ app, page }) => {
+  test('"Crop" waits while the picture is turned', async ({ app, page }) => {
     await withPicture(app)
-    await menu(page, 'Rotér 90° til højre')
+    await menu(page, 'Rotate 90° right')
     await expect(page.locator('.pic-bar .pic-crop')).toBeDisabled()
   })
 })

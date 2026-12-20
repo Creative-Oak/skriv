@@ -153,7 +153,7 @@ test.describe('save', () => {
     await page.keyboard.press(`${MOD}+s`)
     await expect.poll(() => page.evaluate(() => window.birk.states.at(-1)?.error)).toBeTruthy()
     expect((await page.evaluate(() => window.birk.states.at(-1)))?.dirty).toBe(true)
-    await expect(host.root.locator('[id$="state-text"]')).toContainText('Ikke gemt')
+    await expect(host.root.locator('[id$="state-text"]')).toContainText('Unsaved')
     await page.evaluate(() => {
       window.birk.failSaves = false
     })
@@ -186,11 +186,13 @@ test.describe('the Filer menu', () => {
     const items = host.root.locator('[id$="file-menu"] [role="menuitem"]')
     // The everyday ones; the copy as ODT and the PDF are in the palette ("Flere kommandoer…").
     await expect(items).toHaveText([
-      /^Gem(Ctrl|Cmd|⌘)/,
-      'Hent som Word-dokument (.docx)',
-      /^Udskriv…/,
-      'Tastaturgenveje',
-      /^Flere kommandoer…/,
+      /^Save(Ctrl|Cmd|⌘)/,
+      'Download as Word document (.docx)',
+      'Download as ODT (.odt)',
+      'Save as PDF…',
+      /^Print…/,
+      'Keyboard shortcuts',
+      /^More commands…/,
     ])
     await page.keyboard.press('Escape')
     await host.focus()
@@ -198,9 +200,9 @@ test.describe('the Filer menu', () => {
     const q = host.root.locator('[id$="palette-q"]')
     await q.fill('ODT')
     await expect(host.root.locator('[id$="palette-list"] [role=option]').first()).toContainText(
-      'Hent som ODT (.odt)',
+      'Download as ODT (.odt)',
     )
-    await expect(host.root.locator('[id$="palette-list"]')).not.toContainText('Åbn')
+    await expect(host.root.locator('[id$="palette-list"]')).not.toContainText('Open…')
     await page.keyboard.press('Escape')
     expect(await page.locator('#file').count()).toBe(1) // the host's own input, untouched
   })
@@ -209,7 +211,7 @@ test.describe('the Filer menu', () => {
     await host.mount()
     await host.root.locator('[id$="file-btn"]').click()
     const dl = page.waitForEvent('download')
-    await host.root.locator('[id$="file-menu"]').getByText('Hent som Word-dokument').click()
+    await host.root.locator('[id$="file-menu"]').getByText('Download as Word document').click()
     const d = await dl
     expect(d.suggestedFilename()).toMatch(/\.docx$/)
     expect(await host.saveCount()).toBe(0)
@@ -223,20 +225,25 @@ test.describe('read-only', () => {
   }) => {
     await host.mountFocused({ readOnly: true })
     const before = await host.texts()
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     await expect(host.root.locator('dialog[open]')).toHaveCount(0)
     await host.root.locator('[id$="insert-btn"]').click()
     const menu = host.root.locator('[id$="insert-menu"]')
-    for (const name of [/^Link…/, /^Dato og klokkeslæt…/, /^Specialtegn…/, /^Indholdsfortegnelse$/])
+    for (const name of [
+      /^Link…/,
+      /^Date and time…/,
+      /^Special characters…/,
+      /^Table of contents…$/,
+    ])
       await expect(menu.getByRole('menuitem', { name })).toBeDisabled()
     // What moved to the palette is off there, with the reason.
     await page.keyboard.press('Escape')
     await host.focus()
     await page.keyboard.press(`${MOD}+/`)
-    await host.root.locator('[id$="palette-q"]').fill('Opdater indholdsfortegnelse')
+    await host.root.locator('[id$="palette-q"]').fill('Update table of contents')
     const hit = host.root.locator('[id$="palette-list"] [role=option]').first()
     await expect(hit).toHaveAttribute('aria-disabled', 'true')
-    await expect(hit).toContainText('skrivebeskyttet')
+    await expect(hit).toContainText('read-only')
     await page.keyboard.press('Escape')
     expect(await host.texts()).toEqual(before)
   })
@@ -250,7 +257,7 @@ test.describe('read-only', () => {
     await host.mountFocused({ readOnly: true })
     const before = await host.texts()
     await expect(host.root.locator('[id$="st-mode"]')).toBeVisible()
-    await expect(host.root.locator('[id$="st-mode"]')).toHaveText('Skrivebeskyttet')
+    await expect(host.root.locator('[id$="st-mode"]')).toHaveText('Read-only')
     await page.keyboard.press(`${MOD}+Home`)
     await page.keyboard.type('Nej tak')
     for (const key of [
@@ -297,7 +304,7 @@ test.describe('read-only', () => {
     await expect(mode).toHaveAttribute('aria-disabled', 'true')
     await expect(mode).toHaveAttribute('aria-pressed', 'true')
     await mode.hover()
-    await expect(host.root.locator('.tip')).toHaveText(/Skrivebeskyttet af værten/)
+    await expect(host.root.locator('.tip')).toHaveText(/Read-only \(locked by host\)/)
     await mode.click({ force: true })
     await expect(mode).toHaveAttribute('aria-pressed', 'true')
     await expect(host.root.locator('[id$="find-toggle"]')).toBeHidden()
@@ -346,12 +353,12 @@ test.describe('read-only', () => {
       await host.page.keyboard.press('Escape')
     }
     await host.root.locator('[id$="file-btn"]').click()
-    await expect(host.root.locator('[id$="file-menu"]').getByText('Udskriv…')).toBeEnabled()
+    await expect(host.root.locator('[id$="file-menu"]').getByText('Print…')).toBeEnabled()
     await expect(
-      host.root.locator('[id$="file-menu"]').getByRole('menuitem', { name: 'Gem', exact: true }),
+      host.root.locator('[id$="file-menu"]').getByRole('menuitem', { name: 'Save', exact: true }),
     ).toBeDisabled()
     await expect(host.root.locator('[id$="undo"]')).toBeDisabled()
-    await expect(host.root.locator('[id$="bold"]')).toBeDisabled()
+    await expect(host.root.locator('[data-command="bold"]')).toBeDisabled()
   })
 
   test('drag and drop of text does not change it', async ({ host, page }) => {
@@ -425,11 +432,11 @@ test.describe('command palette and % commands', () => {
     // A command by keyboard.
     await page.keyboard.press(`${MOD}+a`)
     await page.keyboard.press(`${MOD}+/`)
-    await host.root.locator('[id$="palette-q"]').fill('Fed')
-    await expect(list(host).first()).toContainText('Fed')
+    await host.root.locator('[id$="palette-q"]').fill('Bold')
+    await expect(list(host).first()).toContainText('Bold')
     await page.keyboard.press('Enter')
     await expect(dialog).toBeHidden()
-    await expect(host.root.locator('[id$="bold"]')).toHaveAttribute('aria-pressed', 'true')
+    await expect(host.root.locator('[data-command="bold"]')).toHaveAttribute('aria-pressed', 'true')
     expect(host.errors).toEqual([])
   })
 
@@ -437,16 +444,16 @@ test.describe('command palette and % commands', () => {
     host,
   }) => {
     await host.mount()
-    await host.root.getByRole('button', { name: 'Kommandoer', exact: true }).click()
+    await host.root.getByRole('button', { name: 'Commands', exact: true }).click()
     await expect(host.root.locator('[id$="palette-dialog"]')).toBeVisible()
     await host.page.keyboard.press('Escape')
     await host.root.locator('[id$="format-btn"]').click()
     await host.root
       .locator('[id$="format-menu"]')
-      .getByRole('menuitem', { name: /Flere kommandoer/ })
+      .getByRole('menuitem', { name: /More commands/ })
       .click()
-    await expect(host.root.locator('[id$="palette-chip"]')).toContainText('Formatér')
-    await expect(host.root.locator('[id$="palette-list"]')).toContainText('Skrifttype')
+    await expect(host.root.locator('[id$="palette-chip"]')).toContainText('Format')
+    await expect(host.root.locator('[id$="palette-list"]')).toContainText('Font')
     await host.page.keyboard.press('Escape')
   })
 
@@ -476,10 +483,10 @@ test.describe('command palette and % commands', () => {
     await host.mountFocused({ readOnly: true })
     const before = await host.texts()
     await page.keyboard.press(`${MOD}+/`)
-    await host.root.locator('[id$="palette-q"]').fill('Fed')
+    await host.root.locator('[id$="palette-q"]').fill('Bold')
     const hit = list(host).first()
     await expect(hit).toHaveAttribute('aria-disabled', 'true')
-    await expect(hit).toContainText('Dokumentet er skrivebeskyttet')
+    await expect(hit).toContainText('Document is read-only')
     await page.keyboard.press('Enter')
     await expect(host.root.locator('[id$="palette-dialog"]')).toBeVisible()
     await page.keyboard.press('Escape')
@@ -711,7 +718,7 @@ test.describe('assets and styles', () => {
       })
       await h.mount()
       await expect(h.root.locator('[id$="st-proofing"]')).toHaveText(
-        'Stavekontrol: dansk og engelsk',
+        'Spell check: Danish and English',
       )
       await p.evaluate(async () => {
         await document.fonts.ready
@@ -821,14 +828,14 @@ test.describe('dictionary', () => {
   }) => {
     await host.mountFocused({ dictionary: 'host' })
     await page.keyboard.press(`${MOD}+/`)
-    await host.root.locator('[id$="palette-q"]').fill('Personlig ordbog')
+    await host.root.locator('[id$="palette-q"]').fill('Personal dictionary')
     await page.keyboard.press('Enter')
     const dialog = host.root.locator('dialog[open]')
     await expect(dialog.getByText('skrivfejlx', { exact: true })).toBeVisible()
-    await dialog.getByLabel('Nyt ord').fill('nytord')
-    await dialog.getByRole('button', { name: 'Tilføj' }).click()
+    await dialog.getByLabel('New word').fill('nytord')
+    await dialog.getByRole('button', { name: 'Add' }).click()
     await expect(dialog.getByText('nytord', { exact: true })).toBeVisible()
-    await dialog.getByRole('button', { name: 'Fjern skrivfejlx' }).click()
+    await dialog.getByRole('button', { name: 'Remove skrivfejlx' }).click()
     await expect(dialog.getByText('skrivfejlx', { exact: true })).toHaveCount(0)
     expect(await page.evaluate(() => [window.birk.dict.added, window.birk.dict.removed])).toEqual([
       ['nytord'],
@@ -841,7 +848,7 @@ test.describe('dictionary', () => {
   test('a word the host knows is not underlined', async ({ host, page }) => {
     await host.mountFocused({ dictionary: 'host' })
     await expect(host.root.locator('[id$="st-proofing"]')).toHaveText(
-      'Stavekontrol: dansk og engelsk',
+      'Spell check: Danish and English',
     )
     await page.keyboard.press(`${MOD}+Home`)
     const squiggles = host.root.locator('.squiggles > *')
@@ -890,7 +897,7 @@ test.describe('collab hook', () => {
   test('without options.collab the chunk is not loaded', async ({ host }) => {
     await host.mount()
     await expect(host.root.locator('[id$="st-proofing"]')).toHaveText(
-      'Stavekontrol: dansk og engelsk',
+      'Spell check: Danish and English',
     )
     expect(host.requests.some((p) => /\/chunks\/collab-/.test(p))).toBe(false)
   })
@@ -921,7 +928,7 @@ test.describe('the Word module is loaded lazily', () => {
     expect(host.requests.some(docxWasm)).toBe(false)
     await host.root.locator('[id$="file-btn"]').click()
     const dl = page.waitForEvent('download')
-    await host.root.locator('[id$="file-menu"]').getByText('Hent som Word-dokument').click()
+    await host.root.locator('[id$="file-menu"]').getByText('Download as Word document').click()
     const path = await (await dl).path()
     expect(entry(path, 'word/document.xml')).toContain('Kommunen har modtaget')
     expect(host.requests.some(docxWasm)).toBe(true)
@@ -965,7 +972,7 @@ test.describe('co-editing through options.collab', () => {
     const host = new Host(page)
     const url = relay.url(room, who, who.toLowerCase(), mode)
     await host.mount({ collab: { url, name: who, id: who.toLowerCase(), readOnly: mode === 'ro' } })
-    await expect(host.root.locator('[id$="st-collab"]')).toHaveText('Forbundet')
+    await expect(host.root.locator('[id$="st-collab"]')).toHaveText('Connected')
     return { host, page, context }
   }
 
@@ -1096,7 +1103,7 @@ test.describe('pictures', () => {
   async function insert(page: Page, root: Locator): Promise<void> {
     await root.locator('[id$="insert-btn"]').click()
     const chooser = page.waitForEvent('filechooser')
-    await root.locator('[id$="insert-menu"]').getByRole('menuitem', { name: 'Billede…' }).click()
+    await root.locator('[id$="insert-menu"]').getByRole('menuitem', { name: 'Picture…' }).click()
     await (await chooser).setFiles(FILE)
     await root.locator('[id$="alt-cancel"]').click()
     await expect(root.locator('.flow img')).toHaveCount(1)

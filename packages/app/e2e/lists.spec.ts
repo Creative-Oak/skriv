@@ -73,7 +73,7 @@ test.describe('lists keep the caret', () => {
     expect(await app.head()).toEqual([f + 1, 6])
 
     // Forøg indrykning (from the palette) acts as Tab in a list.
-    await app.command('Forøg indrykning')
+    await app.command('Increase indent')
     expect(await level(app, f + 1)).toBe(1)
     expect(await app.head()).toEqual([f + 1, 6])
   })
@@ -133,12 +133,12 @@ test.describe('typing a marker starts a list', () => {
 })
 
 test.describe('typing a marker only starts a list in body text', () => {
-  for (const style of ['Billedtekst', 'Fodnote', 'Indeks', 'Liste']) {
+  for (const style of ['Caption', 'Footnote', 'Index', 'List']) {
     test(`not in ${style}`, async ({ app, page }) => {
       await app.open(LETTER)
       const f = await run(app, 1)
       await app.select([f, 0])
-      await app.command('Typografi', style)
+      await app.command('Paragraph style', style)
       const before = await app.text(f)
       await page.keyboard.type('- ')
       expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('none')
@@ -146,11 +146,11 @@ test.describe('typing a marker only starts a list in body text', () => {
     })
   }
 
-  test('still in Brødtekst and Standard', async ({ app, page }) => {
+  test('still in Body text and Normal', async ({ app, page }) => {
     await app.open(LETTER)
     const f = await run(app, 1)
     await app.select([f, 0])
-    await app.command('Typografi', 'Standard')
+    await app.command('Paragraph style', 'Normal')
     await page.keyboard.type('- ')
     await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('bullet')
   })
@@ -233,8 +233,8 @@ test.describe('list shortcuts', () => {
 
   test('they are in the palette and the shortcuts dialog', async ({ app, page }) => {
     await app.open(LETTER)
-    const hit = await app.paletteHit('punktliste')
-    await expect(hit).toContainText(/(Ctrl\+Skift\+|⇧⌘)8/)
+    const hit = await app.paletteHit('Bulleted list')
+    await expect(hit).toContainText(/(Ctrl\+Shift\+|⇧⌘)8/)
     await page.keyboard.press('Escape')
     const cells = page.locator(
       '#keys-dialog [data-shortcut="bullets"], #keys-dialog [data-shortcut="numbers"]',
@@ -265,10 +265,10 @@ test.describe('the style menu', () => {
 
     // Enter on an item applies it and the focus returns to the document.
     await page.locator('#style-btn').click()
-    await menu.getByRole('menuitemradio', { name: /^Overskrift 2/ }).focus()
+    await menu.getByRole('menuitemradio', { name: /^Heading 2/ }).focus()
     await page.keyboard.press('Enter')
     await expect(menu).toBeHidden()
-    await expect(page.locator('#style-name')).toHaveText('Overskrift 2')
+    await expect(page.locator('#style-name')).toHaveText('Heading 2')
     await page.keyboard.type('y')
     expect((await app.text(f)).includes('y')).toBe(true)
   })
@@ -397,14 +397,14 @@ test.describe("a Word document's own body style starts a list too", () => {
     const f = await run(app, 1)
     const typeIn = async (display: string) => {
       await app.select([f, 0])
-      await app.command('Typografi', display)
+      await app.command('Paragraph style', display)
       await page.keyboard.type('- ')
     }
     await typeIn(custom?.display ?? '')
     await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('bullet')
     await page.keyboard.press(`${MOD}+z`)
     await page.keyboard.press(`${MOD}+z`)
-    for (const display of ['Billedtekst', 'Overskrift 1', 'Indeks']) {
+    for (const display of ['Caption', 'Heading 1', 'Index']) {
       await typeIn(display)
       expect(await page.evaluate((i) => window.skriv.doc.listKind(i), f)).toBe('none')
       await page.keyboard.press('Backspace')

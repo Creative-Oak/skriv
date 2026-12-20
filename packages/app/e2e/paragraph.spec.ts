@@ -28,7 +28,7 @@ function raises(app: App): Promise<{ max: number; min: number }> {
 const plain = (app: App) => app.plainPara()
 
 async function openDialog(app: App): Promise<void> {
-  await app.menu('format', 'Afsnit…')
+  await app.menu('format', 'Paragraph…')
   await expect(app.page.locator('#para-dialog')).toBeVisible()
 }
 
@@ -127,17 +127,17 @@ test.describe('Formatér menu', () => {
     const flat = await plain(app)
     await app.caretAtEnd(flat)
 
-    await app.command('Linjeafstand', 'Dobbelt')
+    await app.command('Line spacing', 'Double')
     await expect.poll(async () => (await values(app, flat)).line_value).toBeCloseTo(200, 1)
 
-    await app.command('Forøg indrykning')
+    await app.command('Increase indent')
     await expect.poll(async () => (await values(app, flat)).left).toBeCloseTo(1.25, 2)
 
-    await app.command('Tilføj afstand før afsnit')
+    await app.command('Add space before paragraph')
     await expect.poll(async () => (await values(app, flat)).before).toBeGreaterThan(0)
 
-    const remove = await app.paletteHit('afstand før afsnit')
-    await expect(remove).toContainText('Fjern afstand før afsnit')
+    const remove = await app.paletteHit('space before paragraph')
+    await expect(remove).toContainText('Remove space before paragraph')
     await app.audit('the palette with paragraph spacing')
   })
 })
@@ -161,7 +161,7 @@ test.describe('shortcuts and Indsæt', () => {
     const flat = await plain(app)
     await app.caretAtEnd(flat)
     await page.locator('#insert-btn').click()
-    await page.getByRole('menuitem', { name: 'Sideskift' }).click()
+    await page.getByRole('menuitem', { name: 'Page break' }).click()
     await expect.poll(async () => (await values(app, flat + 1)).page_break).toBe(true)
   })
 

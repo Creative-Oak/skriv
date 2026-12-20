@@ -2081,6 +2081,7 @@ export class Editing {
     })
     el.addEventListener('pointercancel', () => this.pics.endDrag())
     el.addEventListener('contextmenu', (e) => {
+      if (e.defaultPrevented) return
       const pic = this.pics.under(e)
       if (pic && !this.readOnly) {
         e.preventDefault()

@@ -2009,7 +2009,8 @@ button:disabled {
   flex: 0 1 auto;
   min-width: 0;
 }
-.skriv-root[data-phone] .pill .pill-sep {
+.skriv-root[data-phone] .pill .pill-sep,
+.skriv-root[data-phone] .pill .pill-extra {
   display: none;
 }
 .skriv-root[data-phone] .style-menu {
@@ -2304,7 +2305,7 @@ button:disabled {
 .keys.insert input[aria-invalid="true"] {
   border-color: var(--sk-warning);
 }
-.keys.insert .field-hint {
+.keys .field-hint {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
@@ -3362,6 +3363,9 @@ fieldset[data-disabled="true"] {
 }
 .viewport:has(.ruler:not([hidden])) .outline {
   top: 40px;
+}
+.viewport:has(.ruler:not([hidden])) .find {
+  top: 34px;
 }
 .ruler-track {
   position: relative;

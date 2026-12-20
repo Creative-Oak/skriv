@@ -152,6 +152,11 @@ export class EditorIO {
       if (f) void this.openFile(f, null)
       ui.file.value = ''
     })
+    if (ui.file.files?.[0]) {
+      const f = ui.file.files[0]
+      ui.file.value = ''
+      void this.openFile(f, null)
+    }
     ui.resumeBtn.addEventListener('click', () => {
       if (ui.resumeBtn.dataset.id) void this.restore(ui.resumeBtn.dataset.id)
     })

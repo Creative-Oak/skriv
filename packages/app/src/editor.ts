@@ -678,7 +678,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       syncUndoButtons()
       outlineZoom.onScroll()
       outlineZoom.openOutline(doc)
-      ruler.setVisible(rulerEnabled && !readOnly)
+      ruler.setVisible(rulerEnabled)
       invisibles.schedule()
       tableHandles.sync()
       syncContextBars()
@@ -846,7 +846,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       toggleRuler: () => {
         rulerEnabled = !rulerEnabled
         setPref('ruler', rulerEnabled ? '1' : '0', scope)
-        ruler.setVisible(rulerEnabled && !!current && !readOnly)
+        ruler.setVisible(rulerEnabled && !!current)
         syncButtons()
       },
       zoom: (z) =>
@@ -1118,7 +1118,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       proofing.disabledChanged()
       ui.stProofing.hidden = readOnly || !current
       showProofing()
-      ruler.setVisible(rulerEnabled && !!current && !readOnly)
+      ruler.setVisible(rulerEnabled && !!current)
       tableHandles.sync()
       outlineZoom.syncOutlineFooter()
       syncContextBars()
@@ -1167,7 +1167,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const tocDlg = tocDialog(scope, announce, getEd, fallbackFocus, () => resolveMaster())
     const links = linkDialog(scope, announce, getEd, fallbackFocus)
 
-    let tableBarAsText = false
+    let tableBarAsText = true
     let wasInTable = false
 
     function syncContextBars(): void {
@@ -1193,8 +1193,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       const inHf = hfKind !== null
       const inToc = !inHf && !hasPic && ed.inToc()
       const inTable = !inHf && !hasPic && !inToc && doc.inTable(ed.head[0])
-      if (!inTable) tableBarAsText = false
-      else if (!wasInTable) tableBarAsText = false
+      if (!inTable) tableBarAsText = true
+      else if (!wasInTable) tableBarAsText = true
       wasInTable = inTable
       const showTable = inTable && !tableBarAsText
       const mode = hasPic ? 'picture' : inHf ? 'hf' : inToc ? 'toc' : showTable ? 'table' : 'text'

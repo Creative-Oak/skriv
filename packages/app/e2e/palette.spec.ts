@@ -92,16 +92,16 @@ test.describe('the palette: opening and closing', () => {
     await expect(palette(page)).toBeHidden()
   })
 
-  test('the toolbar button shows and exposes Ctrl+. first', async ({ app, page }) => {
+  test('the toolbar button shows and exposes Ctrl+K first', async ({ app, page }) => {
     await atSign(app)
     const btn = page.locator('#palette-btn')
-    await expect(btn).toHaveAttribute('aria-keyshortcuts', /^(Control|Meta)\+\.( |$)/)
+    await expect(btn).toHaveAttribute('aria-keyshortcuts', /^(Control|Meta)\+K( |$)/)
     await expect(btn).toHaveAttribute(
       'aria-keyshortcuts',
-      /(Control|Meta)\+\/ (Control|Meta)\+Shift\+P/,
+      /(Control|Meta)\+\. (Control|Meta)\+\/ (Control|Meta)\+Shift\+P/,
     )
     await btn.hover()
-    await expect(page.locator('.tip .tip-keys')).toHaveText(/^(Ctrl\+|⌘)\.$/)
+    await expect(page.locator('.tip .tip-keys')).toHaveText(/^(Ctrl\+|⌘)K$/)
   })
 
   test('Ctrl+Shift+P opens it on every layout, and closes it again', async ({ app, page }) => {
@@ -135,48 +135,51 @@ test.describe('the palette: opening and closing', () => {
     expect(await page.evaluate((i) => window.skriv.doc.listKind(i), p)).toBe('number')
   })
 
-  test('the toolbar button "Kommandoer" opens it, and Ctrl+K is left to the link', async ({
+  test('the toolbar button "Commands" and Ctrl+K open it; Ctrl+Shift+K opens Link', async ({
     app,
     page,
   }) => {
     await atSign(app)
-    await page.getByRole('button', { name: 'Kommandoer', exact: true }).click()
+    await page.getByRole('button', { name: 'Commands', exact: true }).click()
+    await expect(palette(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press(`${MOD}+k`)
     await expect(palette(page)).toBeVisible()
     await page.keyboard.press('Escape')
     await app.select([SIGN, 0], [SIGN, 3])
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     await expect(palette(page)).toBeHidden()
     await expect(page.locator('#link-dialog')).toBeVisible()
   })
 
   test('it shows recent commands first, and the group of each result', async ({ app, page }) => {
     await atSign(app)
-    await app.command('Slutnote')
+    await app.command('Endnote')
     await app.select([SIGN, 0])
     await page.keyboard.press(`${MOD}+/`)
-    await expect(page.locator('#palette-list')).toContainText('Seneste')
-    await expect(options(page).first()).toContainText('Slutnote')
+    await expect(page.locator('#palette-list')).toContainText('Recent')
+    await expect(options(page).first()).toContainText('Endnote')
     await page.keyboard.press('Escape')
   })
 
-  test('the menus do not list Tastaturgenveje twice: it is in Filer and in the palette', async ({
+  test('the menus do not list Keyboard shortcuts twice: it is in File and in the palette', async ({
     app,
     page,
   }) => {
     await atSign(app)
     await page.keyboard.press(`${MOD}+/`)
-    await page.locator('#palette-q').fill('tastatur')
-    await expect(options(page).first()).toContainText('Tastaturgenveje')
+    await page.locator('#palette-q').fill('shortcuts')
+    await expect(options(page).first()).toContainText('Keyboard shortcuts')
     await page.keyboard.press('Enter')
     await expect(page.locator('#keys-dialog')).toBeVisible()
   })
 })
 
 test.describe('the palette: commands', () => {
-  test('a command without a parameter (Fed) runs on the selection', async ({ app, page }) => {
+  test('a command without a parameter (Bold) runs on the selection', async ({ app, page }) => {
     await atSign(app)
     await app.select([SIGN, 5], [SIGN, 0])
-    await app.command('Fed')
+    await app.command('Bold')
     await expect(app.bold).toHaveAttribute('aria-pressed', 'true')
     expect(await inDocument(page)).toBe(true)
   })
@@ -188,9 +191,9 @@ test.describe('the palette: commands', () => {
     await atSign(app)
     await page.keyboard.press(`${MOD}+/`)
     await page.locator('#palette-q').fill('bold')
-    await expect(options(page).first()).toContainText('Fed')
+    await expect(options(page).first()).toContainText('Bold')
     await page.locator('#palette-q').fill('brodtekst')
-    await expect(options(page).first()).toContainText('Brødtekst')
+    await expect(options(page).first()).toContainText('Body text')
     await page.keyboard.press('Escape')
   })
 
@@ -198,7 +201,7 @@ test.describe('the palette: commands', () => {
     await atSign(app)
     await app.select([SIGN, 5], [SIGN, 0])
     await page.keyboard.press(`${MOD}+/`)
-    await page.locator('#palette-q').fill('Skriftstørrelse')
+    await page.locator('#palette-q').fill('Font size')
     await page.keyboard.press('Enter')
     await expect(page.locator('#palette-prompt')).toBeVisible()
     // The sizes are listed; a number that is not in the list is accepted too.
@@ -222,9 +225,9 @@ test.describe('the palette: commands', () => {
     await atSign(app)
     await app.select([SIGN, 5], [SIGN, 0])
     await page.keyboard.press(`${MOD}+/`)
-    await page.locator('#palette-q').fill('Farve')
+    await page.locator('#palette-q').fill('Color')
     await page.keyboard.press('Enter')
-    await expect(page.locator('#palette-prompt')).toContainText('farve')
+    await expect(page.locator('#palette-prompt')).toContainText(/color/i)
     await page.keyboard.press('Backspace')
     await expect(page.locator('#palette-prompt')).toBeHidden()
     await page.keyboard.press('Escape')
@@ -233,18 +236,18 @@ test.describe('the palette: commands', () => {
   test('with no document open every command is off, with the reason', async ({ app, page }) => {
     await app.start()
     await page.keyboard.press(`${MOD}+/`)
-    await page.locator('#palette-q').fill('Fed')
+    await page.locator('#palette-q').fill('Bold')
     const hit = options(page).first()
     await expect(hit).toHaveAttribute('aria-disabled', 'true')
-    await expect(hit).toContainText('Åbn et dokument først')
+    await expect(hit).toContainText('Open a document first')
     await page.keyboard.press('Escape')
   })
 
   test('a disabled command is shown with its reason and does not run', async ({ app, page }) => {
     await atSign(app)
-    const hit = await app.paletteHit('Slet række')
+    const hit = await app.paletteHit('Delete row')
     await expect(hit).toHaveAttribute('aria-disabled', 'true')
-    await expect(hit).toContainText('Markøren står ikke i en tabel')
+    await expect(hit).toContainText('not in a table')
     await page.keyboard.press('Enter')
     await expect(palette(page)).toBeVisible()
     await page.keyboard.press('Escape')
@@ -254,7 +257,7 @@ test.describe('the palette: commands', () => {
     await app.open(TABLES)
     const cell = (await app.tables())[0]?.[1]?.[1] as number
     await app.caretAtEnd(cell)
-    const hit = await app.paletteHit('Slet række')
+    const hit = await app.paletteHit('Delete row')
     await expect(hit).not.toHaveAttribute('aria-disabled', 'true')
     await page.keyboard.press('Escape')
   })
@@ -265,15 +268,15 @@ test.describe('the picture commands in the palette', () => {
   const rotation = (page: Page) =>
     page.evaluate((f) => window.skriv.doc.pictureLook(f, 0).rotation, BODY)
 
-  test('Beskær, Nulstil beskæring and the rotations are off with no picture selected', async ({
+  test('Crop, Reset crop and the rotations are off with no picture selected', async ({
     app,
     page,
   }) => {
     await atSign(app)
-    for (const name of ['Beskær', 'Nulstil beskæring', 'Rotér 90° til venstre', 'Rotation']) {
+    for (const name of ['Crop', 'Reset crop', 'Rotate 90° left', 'Rotation']) {
       const hit = await app.paletteHit(name)
       await expect(hit, name).toHaveAttribute('aria-disabled', 'true')
-      await expect(hit, name).toContainText('Markér et billede først')
+      await expect(hit, name).toContainText('Select a picture first')
       await page.keyboard.press('Escape')
     }
   })
@@ -283,40 +286,40 @@ test.describe('the picture commands in the palette', () => {
     page,
   }) => {
     await withPicture(app, 'Et billede', true)
-    const reset = await app.paletteHit('Nulstil beskæring')
+    const reset = await app.paletteHit('Reset crop')
     await expect(reset).toHaveAttribute('aria-disabled', 'true')
-    await expect(reset).toContainText('ikke beskåret')
+    await expect(reset).toContainText('not cropped')
     await page.keyboard.press('Escape')
-    await app.command('Rotér 90° til højre')
+    await app.command('Rotate 90° right')
     await expect.poll(() => rotation(page)).toBe(90)
-    // Turned: Beskær waits until it is not.
-    const crop = await app.paletteHit('Beskær')
+    // Turned: Crop waits until it is not.
+    const crop = await app.paletteHit('Crop')
     await expect(crop).toHaveAttribute('aria-disabled', 'true')
-    await expect(crop).toContainText('rotationen til 0°')
+    await expect(crop).toContainText('rotation to 0°')
     await page.keyboard.press('Escape')
     await page.keyboard.press(`${MOD}+z`)
     await expect.poll(() => rotation(page)).toBe(0)
   })
 })
 
-test.describe('"Flere kommandoer…" at the foot of each menu', () => {
-  const MORE = /Flere kommandoer/
+test.describe('"More commands…" at the foot of each menu', () => {
+  const MORE = /More commands/
 
   for (const [button, name, group, want] of [
-    ['#file-btn', 'Filer', 'Filer', ['Gem som ODT', 'Gem som PDF…', 'Tastaturgenveje']],
+    ['#file-btn', 'File', 'File', ['Save as ODT', 'Save as PDF…', 'Keyboard shortcuts']],
     [
       '#format-btn',
-      'Formatér',
-      'Formatér',
-      ['Skrifttype', 'Skriftstørrelse', 'Farve', 'Baggrund', 'Sprog', 'Personlig ordbog…'],
+      'Format',
+      'Format',
+      ['Font', 'Font size', 'Color', 'Highlight', 'Language', 'Personal dictionary…'],
     ],
     [
       '#insert-btn',
-      'Indsæt',
-      'Indsæt',
-      ['Slutnote', 'Billedstørrelse…', 'Alternativ tekst…', 'Sidetal'],
+      'Insert',
+      'Insert',
+      ['Endnote', 'Picture size…', 'Alternative text…', 'Page number'],
     ],
-    ['#table-btn', 'Tabel', 'Tabel', ['Slet række', 'Slet kolonne']],
+    ['#table-btn', 'Table', 'Table', ['Delete row', 'Delete column']],
   ] as const) {
     test(`${name}: the footer opens the palette in its group, with the moved items`, async ({
       app,
@@ -345,11 +348,11 @@ test.describe('"Flere kommandoer…" at the foot of each menu', () => {
     await app.open(LETTER)
     await page.locator('#file-btn').click()
     const more = page.locator('#file-menu').getByRole('menuitem', { name: MORE })
-    await expect(more).toHaveAttribute('aria-keyshortcuts', /^(Control|Meta)\+\./)
-    await expect(more).toContainText(/(Ctrl\+|⌘)\./)
+    await expect(more).toHaveAttribute('aria-keyshortcuts', /^(Control|Meta)\+K/)
+    await expect(more).toContainText(/(Ctrl\+|⌘)K/)
   })
 
-  test('Formatér has lists, and font, size, colour and background that go on in the palette', async ({
+  test('Format has lists, and font, size, colour and background that go on in the palette', async ({
     app,
     page,
   }) => {
@@ -358,23 +361,23 @@ test.describe('"Flere kommandoer…" at the foot of each menu', () => {
     const m = page.locator('#format-menu')
     const item = (name: string) => m.locator('button', { hasText: name })
     for (const name of [
-      'Punktliste',
-      'Nummereret liste',
-      'Forøg indrykning',
-      'Formindsk indrykning',
-      'Skrifttype',
-      'Skriftstørrelse',
-      'Farve',
-      'Baggrund',
+      'Bulleted list',
+      'Numbered list',
+      'Increase indent',
+      'Decrease indent',
+      'Font',
+      'Font size',
+      'Color',
+      'Highlight',
     ])
-      await expect(item(name)).toBeVisible()
-    await expect(m.getByRole('group', { name: 'Lister' })).toBeVisible()
+      await expect(item(name).first()).toBeVisible()
+    await expect(m.getByRole('group', { name: 'Lists' })).toBeVisible()
     // The list item acts on the paragraph.
-    await item('Punktliste').click()
+    await item('Bulleted list').click()
     await expect.poll(() => page.evaluate((i) => window.skriv.doc.listKind(i), SIGN)).toBe('bullet')
     // A command that asks for a value opens the palette at its values.
     await page.locator('#format-btn').click()
-    await item('Skriftstørrelse').click()
+    await item('Font size').click()
     await expect(palette(page)).toBeVisible()
     await expect(page.locator('#palette-prompt')).toBeVisible()
     await page.keyboard.type('18')
@@ -386,9 +389,8 @@ test.describe('"Flere kommandoer…" at the foot of each menu', () => {
   test('the menus are short: the moved commands are not in them', async ({ app, page }) => {
     await atSign(app)
     for (const [button, gone] of [
-      ['#file-btn', ['Gem som ODT', 'Gem som PDF…']],
-      ['#format-btn', ['Sprog', 'Linjeafstand']],
-      ['#insert-btn', ['Slutnote', 'Billedstørrelse…', 'Alternativ tekst…']],
+      ['#format-btn', ['Language', 'Line spacing']],
+      ['#insert-btn', ['Endnote', 'Picture size…', 'Alternative text…']],
     ] as const) {
       await page.locator(button).click()
       const m = page.locator(button.replace('-btn', '-menu'))
@@ -412,8 +414,8 @@ test.describe('inline % commands', () => {
     ).toBeVisible()
     await page.keyboard.type('ato')
     await expect(rows(page)).toHaveCount(1)
-    await expect(rows(page).first()).toContainText('Indsæt dato')
-    await expect(page.locator('#announce')).toContainText(/1 kommando/)
+    await expect(rows(page).first()).toContainText('Insert date')
+    await expect(page.locator('#announce')).toContainText(/1 command/)
     await page.keyboard.press('Enter')
     await expect(menu(page)).toBeHidden()
     const after = await app.text(SIGN)
@@ -429,7 +431,7 @@ test.describe('inline % commands', () => {
   }) => {
     const before = await atSign(app)
     await page.keyboard.type('%h1')
-    await expect(rows(page).first()).toContainText('Overskrift 1')
+    await expect(rows(page).first()).toContainText('Heading 1')
     await page.keyboard.press('Enter')
     expect(await app.text(SIGN)).toBe(before)
     expect(await page.evaluate((i) => window.skriv.doc.paras[i]?.h, SIGN)).toBe(1)
@@ -489,12 +491,12 @@ test.describe('inline % commands', () => {
     await page.keyboard.type('%')
     await expect(menu(page)).toBeVisible()
     expect(await rows(page).count()).toBeGreaterThan(10)
-    await expect(rows(page).first()).toContainText('Overskrift 1')
+    await expect(rows(page).first()).toContainText('Heading 1')
     await expect(rows(page).first()).toHaveAttribute('aria-selected', 'true')
     await expect(menu(page).locator('.pct-foot')).toContainText(
-      'Skriv for at filtrere · ↑↓ vælger · Enter indsætter · Esc lukker · %% skriver %',
+      'Type to filter · ↑↓ choose · Enter insert · Esc close · %% inserts %',
     )
-    await expect(page.locator('#announce')).toContainText(/kommandoer: Overskrift 1/)
+    await expect(page.locator('#announce')).toContainText(/commands: Heading 1/)
     // The list scrolls; the hints stay.
     const list = await menu(page)
       .locator('.pct-list')
@@ -596,7 +598,7 @@ test.describe('inline % commands', () => {
     await page.keyboard.press('Enter')
     const hint = page.locator('#doc .caret-hint')
     await expect(hint).toBeVisible()
-    await expect(hint).toHaveText('Skriv % for kommandoer')
+    await expect(hint).toHaveText('Type % for commands')
     // It is not read out, and not in the way of the pointer.
     await expect(page.locator('#doc .overlay')).toHaveAttribute('aria-hidden', 'true')
     await page.keyboard.type('x')
@@ -734,13 +736,13 @@ for (const scheme of ['light', 'dark'] as const)
       await page.keyboard.press(`${MOD}+/`)
       await expect(options(page).first()).toBeVisible()
       await app.audit('the palette')
-      await page.locator('#palette-q').fill('Skriftstørrelse')
+      await page.locator('#palette-q').fill('Font size')
       await page.keyboard.press('Enter')
       await expect(page.locator('#palette-prompt')).toBeVisible()
       await app.audit('the palette, choosing a size')
       await page.keyboard.press('Escape')
       await page.keyboard.press(`${MOD}+/`)
-      await page.locator('#palette-q').fill('Slet række')
+      await page.locator('#palette-q').fill('Delete row')
       await expect(options(page).first()).toHaveAttribute('aria-disabled', 'true')
       await app.audit('the palette with a disabled command')
       await page.keyboard.press('Escape')

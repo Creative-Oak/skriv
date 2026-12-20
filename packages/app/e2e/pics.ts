@@ -63,7 +63,7 @@ export async function insertFile(
 ): Promise<void> {
   await page.locator('#insert-btn').click()
   const chooser = page.waitForEvent('filechooser')
-  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Billede…' }).click()
+  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Picture…' }).click()
   await (await chooser).setFiles(file)
   if (alt === null) return
   await expect(page.locator('#alt-editor')).toBeVisible()

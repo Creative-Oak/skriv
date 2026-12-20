@@ -636,7 +636,7 @@ mod tests {
     fn master_applies_footer_logo_text_pagenums_headings_and_toc_in_one_undo() {
         let bytes = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packages/app/public/samples/table-of-contents.odt"),
+                .join("../../fidelity/corpus/generated/table-of-contents.odt"),
         )
         .expect("read table-of-contents.odt");
         let font_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../layout/fonts");
