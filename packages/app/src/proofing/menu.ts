@@ -43,7 +43,7 @@ export class SpellMenu {
     el.className = 'spell-menu'
     el.id = scope.id('spell-menu')
     el.setAttribute('role', 'menu')
-    el.setAttribute('aria-label', 'Stavekontrol')
+    el.setAttribute('aria-label', 'Spell check')
     el.hidden = true
     scope.root.append(el)
     scope.onDispose(() => el.remove())
@@ -79,11 +79,11 @@ export class SpellMenu {
   open(o: SpellMenuOptions): void {
     const doc = this.scope.document
     this.onClose = o.close
-    this.el.setAttribute('aria-label', o.label ?? 'Stavekontrol')
+    this.el.setAttribute('aria-label', o.label ?? 'Spell check')
     const note = doc.createElement('div')
     note.className = 'menu-note'
     note.setAttribute('role', 'none')
-    note.textContent = 'Finder forslag…'
+    note.textContent = 'Finding suggestions…'
     const list = doc.createElement('div')
     list.setAttribute('role', 'none')
     list.append(note)
@@ -102,8 +102,8 @@ export class SpellMenu {
       ...head,
       list,
       hr,
-      this.item('Ignorer', o.ignore),
-      ...(add ? [this.item('Tilføj til ordbog', add)] : []),
+      this.item('Ignore', o.ignore),
+      ...(add ? [this.item('Add to dictionary', add)] : []),
     )
     this.el.hidden = false
     // Beside the word, kept inside the window.
@@ -116,7 +116,7 @@ export class SpellMenu {
       if (this.el.hidden || !list.isConnected) return
       const focusedAtTop = this.scope.document.activeElement === this.buttons()[0]
       if (words.length === 0) {
-        note.textContent = 'Ingen forslag'
+        note.textContent = 'No suggestions'
         return
       }
       list.replaceChildren(

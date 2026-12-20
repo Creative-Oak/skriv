@@ -164,12 +164,11 @@ export function percentMenu(h: PercentHost): PercentMenu {
   rowsEl.className = 'pct-list'
   rowsEl.id = scope.id('pct-menu')
   rowsEl.setAttribute('role', 'listbox')
-  rowsEl.setAttribute('aria-label', 'Kommandoer med %')
+  rowsEl.setAttribute('aria-label', 'Commands with %')
   const foot = scope.document.createElement('p')
   foot.className = 'pal-foot pct-foot'
   foot.setAttribute('aria-hidden', 'true')
-  foot.textContent =
-    'Skriv for at filtrere · ↑↓ vælger · Enter indsætter · Esc lukker · %% skriver %'
+  foot.textContent = 'Type to filter · ↑↓ choose · Enter insert · Esc close · %% inserts %'
   box.append(rowsEl, foot)
   scope.root.append(box)
   scope.onDispose(() => {
@@ -341,7 +340,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
     flat = ed.head[0]
     open(ed)
     draw(ed, cmds, keep)
-    const say = `${cmds.length === 1 ? '1 kommando' : `${cmds.length} kommandoer`}: ${nameOf(
+    const say = `${cmds.length === 1 ? '1 command' : `${cmds.length} commands`}: ${nameOf(
       (list[active] as { cmd: Command }).cmd,
       h.ctx(),
     )}`
@@ -365,7 +364,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
     if (t.args !== null && t.args.trim() !== '') {
       const v = resolveArg(cmd, h.ctx(), t.args)
       if (v === null) {
-        h.announce(`«${t.args}» kan ikke bruges til ${nameOf(cmd, h.ctx())}`)
+        h.announce(`“${t.args}” cannot be used with ${nameOf(cmd, h.ctx())}`)
         return
       }
       arg = v

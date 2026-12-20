@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use skriv_crdt::codec;
-use skriv_crdt::logical::{LNode, Para, Props};
+use skriv_crdt::logical::{LNode, OBJ, Para, Props, Run};
 use skriv_layout::from_model;
 use skriv_model::{Field, FieldKind, HeaderFooter, Inline, NodeId, NodeMeta, StyleEntry, Text};
 
@@ -64,6 +64,226 @@ pub struct PageSetup {
     /// edit (a table in it): it can't be switched on or off.
     #[serde(default)]
     pub locked: bool,
+}
+
+/// Page-number settings for one page style, for the Page numbers dialog.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PageNumberSettings {
+    pub style: String,
+    pub enabled: bool,
+    /// `"footer"` or `"header"`.
+    pub position: String,
+    /// `"left"`, `"center"`, or `"right"`.
+    pub align: String,
+    /// `"plain"` (`1`), `"page"` (`Page 1`), `"of"` (`Page 1 of 5`), `"slash"` (`1 / 5`).
+    pub template: String,
+    /// `"1"`, `"i"`, `"I"`, `"a"`, `"A"`.
+    pub format: String,
+    /// Number shown on page 1 (default 1; e.g. 0 if page 1 is an unnumbered cover).
+    pub start: i32,
+    /// Hide the page number on the first page (`header-first` / `footer-first`).
+    pub hide_first: bool,
+    /// Font family override (`""` = document default, `"Liberation Serif"`, `"Liberation Sans"`).
+    #[serde(default)]
+    pub font: String,
+    /// Font size in pt (`None` = document default).
+    #[serde(default)]
+    pub size: Option<f32>,
+    /// Hex color override (`""` = automatic, e.g. `"#5a6270"`).
+    #[serde(default)]
+    pub color: String,
+    /// Bold page number text.
+    #[serde(default)]
+    pub bold: bool,
+    /// Italic page number text.
+    #[serde(default)]
+    pub italic: bool,
+    /// Header/footer cannot be edited (contains a table or non-paragraph block).
+    #[serde(default)]
+    pub locked: bool,
+}
+
+struct PnInspect {
+    align: String,
+    template: String,
+    format: String,
+    start: i32,
+    font: String,
+    size: Option<f32>,
+    color: String,
+    bold: bool,
+    italic: bool,
+}
+
+fn valid_hex_color(s: &str) -> Option<&str> {
+    let s = s.trim();
+    if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+fn parse_pt(s: &str) -> Option<f32> {
+    s.trim().strip_suffix("pt")?.trim().parse::<f32>().ok()
+}
+
+fn page_field_json(count: bool, format: &str, start: i32, total: usize) -> String {
+    let shown = if count {
+        skriv_layout::input::number_text(total.max(1), format)
+    } else {
+        skriv_layout::input::number_text(start.max(1) as usize, format)
+    };
+    let (name, kind) = if count {
+        ("text:page-count", FieldKind::PageCount)
+    } else {
+        ("text:page-number", FieldKind::PageNumber)
+    };
+    let mut attrs = skriv_model::Attrs::default();
+    if !count {
+        attrs.set("text:select-page", "current");
+        let adjust = start - 1;
+        if adjust != 0 {
+            attrs.set("text:page-adjust", adjust.to_string());
+        }
+    }
+    if format != "1" {
+        attrs.set("style:num-format", format);
+    }
+    codec::object_json(&Inline::Field(Field {
+        meta: NodeMeta::new(),
+        name: name.into(),
+        kind,
+        attrs,
+        display: vec![Inline::Text(Text::new(shown))],
+    }))
+}
+
+fn para_has_page_number(p: &Para) -> bool {
+    p.runs.iter().any(|r| {
+        r.marks
+            .get("obj")
+            .and_then(|j| codec::parse_object(j))
+            .is_some_and(|i| matches!(i, Inline::Field(f) if f.kind == FieldKind::PageNumber))
+    })
+}
+
+fn hf_has_page_number(hf: &Option<HeaderFooter>) -> bool {
+    let Some(hf) = hf.as_ref().filter(|x| x.display) else {
+        return false;
+    };
+    fn inlines_have_pn(inlines: &[Inline]) -> bool {
+        inlines.iter().any(|i| match i {
+            Inline::Field(f) => f.kind == FieldKind::PageNumber,
+            Inline::Span(s) => inlines_have_pn(&s.content),
+            _ => false,
+        })
+    }
+    hf.blocks.iter().any(|b| match b {
+        skriv_model::Block::Paragraph(p) => inlines_have_pn(&p.content),
+        _ => false,
+    })
+}
+
+fn inspect_hf_page_number(hf: &HeaderFooter, styles: &skriv_model::Styles) -> Option<PnInspect> {
+    fn walk<'a>(inlines: &'a [Inline], out: &mut Vec<&'a Field>, text: &mut String) {
+        for i in inlines {
+            match i {
+                Inline::Text(t) => text.push_str(&t.text),
+                Inline::Field(f) => {
+                    out.push(f);
+                    text.push('{');
+                    text.push_str(if f.kind == FieldKind::PageNumber {
+                        "N"
+                    } else if f.kind == FieldKind::PageCount {
+                        "T"
+                    } else {
+                        "?"
+                    });
+                    text.push('}');
+                }
+                Inline::Span(s) => walk(&s.content, out, text),
+                _ => {}
+            }
+        }
+    }
+    for b in &hf.blocks {
+        let skriv_model::Block::Paragraph(p) = b else {
+            continue;
+        };
+        let mut fields = Vec::new();
+        let mut text = String::new();
+        walk(&p.content, &mut fields, &mut text);
+        let Some(pn) = fields.iter().find(|f| f.kind == FieldKind::PageNumber) else {
+            continue;
+        };
+        let has_count = fields.iter().any(|f| f.kind == FieldKind::PageCount);
+        let fmt = pn
+            .attrs
+            .get("style:num-format")
+            .filter(|f| matches!(*f, "1" | "i" | "I" | "a" | "A"))
+            .unwrap_or("1")
+            .to_owned();
+        let adjust = pn
+            .attrs
+            .get("text:page-adjust")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+        let start = 1 + adjust;
+        let trimmed = text.trim();
+        let lower = trimmed.to_lowercase();
+        let template = if has_count {
+            if trimmed.contains('/') { "slash" } else { "of" }
+        } else if lower.contains("page") || lower.contains("side") {
+            "page"
+        } else {
+            "plain"
+        };
+        let sn = p.attrs.get("text:style-name");
+        let align_raw = sn.and_then(|sn| {
+            styles
+                .resolve(
+                    "paragraph",
+                    sn,
+                    "style:paragraph-properties",
+                    "fo:text-align",
+                )
+                .map(|r| r.value)
+        });
+        let align = match align_raw {
+            Some("center") => "center",
+            Some("end" | "right") => "right",
+            _ => "left",
+        };
+        let auto_tp = |attr: &str| {
+            sn.and_then(|sn| {
+                styles
+                    .resolve("paragraph", sn, "style:text-properties", attr)
+                    .filter(|r| r.automatic)
+                    .map(|r| r.value)
+            })
+        };
+        let font = auto_tp("style:font-name").unwrap_or("").to_owned();
+        let size = auto_tp("fo:font-size").and_then(parse_pt);
+        let color = auto_tp("fo:color")
+            .and_then(valid_hex_color)
+            .unwrap_or("")
+            .to_owned();
+        let bold = auto_tp("fo:font-weight").is_some_and(|v| v == "bold" || v == "700");
+        let italic = auto_tp("fo:font-style").is_some_and(|v| v == "italic" || v == "oblique");
+        return Some(PnInspect {
+            align: align.into(),
+            template: template.into(),
+            format: fmt,
+            start,
+            font,
+            size,
+            color,
+            bold,
+            italic,
+        });
+    }
+    None
 }
 
 fn cm(points: f32) -> f64 {
@@ -516,5 +736,342 @@ impl Editor {
     /// index of the first), for views that draw them.
     pub fn hf_base(&self) -> usize {
         self.input.hf_base()
+    }
+
+    // ------------------------------------------------------ page numbers
+
+    /// Read the active page-number configuration for page style `style`.
+    pub fn page_number_settings(&self, style: &str) -> Option<PageNumberSettings> {
+        let setup = self.page_setup(style)?;
+        let m = self.masters.iter().find(|m| m.name == style)?;
+        let footer_pn = m
+            .footer
+            .as_ref()
+            .filter(|h| h.display)
+            .and_then(|h| inspect_hf_page_number(h, &self.styles));
+        let header_pn = m
+            .header
+            .as_ref()
+            .filter(|h| h.display)
+            .and_then(|h| inspect_hf_page_number(h, &self.styles));
+        if let Some(info) = footer_pn {
+            let hide_first = m.footer_first.is_some() && !hf_has_page_number(&m.footer_first);
+            return Some(PageNumberSettings {
+                style: m.name.clone(),
+                enabled: true,
+                position: "footer".into(),
+                align: info.align,
+                template: info.template,
+                format: info.format,
+                start: info.start,
+                hide_first,
+                font: info.font,
+                size: info.size,
+                color: info.color,
+                bold: info.bold,
+                italic: info.italic,
+                locked: setup.locked,
+            });
+        }
+        if let Some(info) = header_pn {
+            let hide_first = m.header_first.is_some() && !hf_has_page_number(&m.header_first);
+            return Some(PageNumberSettings {
+                style: m.name.clone(),
+                enabled: true,
+                position: "header".into(),
+                align: info.align,
+                template: info.template,
+                format: info.format,
+                start: info.start,
+                hide_first,
+                font: info.font,
+                size: info.size,
+                color: info.color,
+                bold: info.bold,
+                italic: info.italic,
+                locked: setup.locked,
+            });
+        }
+        Some(PageNumberSettings {
+            style: m.name.clone(),
+            enabled: false,
+            position: "footer".into(),
+            align: "center".into(),
+            template: "plain".into(),
+            format: "1".into(),
+            start: 1,
+            hide_first: false,
+            font: String::new(),
+            size: None,
+            color: String::new(),
+            bold: false,
+            italic: false,
+            locked: setup.locked,
+        })
+    }
+
+    fn build_page_number_para(&self, cfg: &PageNumberSettings) -> Para {
+        let mut props = Props::new();
+        if let Some(s) = self.hf_style(cfg.position == "footer") {
+            props.insert("@style".into(), s);
+        }
+        let align = match cfg.align.as_str() {
+            "left" => "start",
+            "right" => "end",
+            _ => "center",
+        };
+        props.insert(crate::format::ALIGN_KEY.into(), align.into());
+
+        if !cfg.font.trim().is_empty() {
+            let f = cfg.font.trim().to_owned();
+            for k in crate::format::ValueProp::Font.keys() {
+                props.insert(k, f.clone());
+            }
+        }
+        if let Some(sz) = cfg
+            .size
+            .filter(|v| v.is_finite() && *v >= 6.0 && *v <= 72.0)
+        {
+            let s = format!("{sz}pt");
+            for k in crate::format::ValueProp::Size.keys() {
+                props.insert(k, s.clone());
+            }
+        }
+        if let Some(c) = valid_hex_color(&cfg.color) {
+            for k in crate::format::ValueProp::Color.keys() {
+                props.insert(k, c.to_owned());
+            }
+        }
+        if cfg.bold {
+            for (k, v) in crate::format::CharProp::Bold.marks(true) {
+                props.insert(k, v.to_owned());
+            }
+        }
+        if cfg.italic {
+            for (k, v) in crate::format::CharProp::Italic.marks(true) {
+                props.insert(k, v.to_owned());
+            }
+        }
+
+        let fmt = match cfg.format.as_str() {
+            "i" | "I" | "a" | "A" => cfg.format.as_str(),
+            _ => "1",
+        };
+        let start = cfg.start.clamp(-100, 9999);
+        let total = self.pages().pages.len().max(1);
+        let pn = Run {
+            text: OBJ.to_string(),
+            marks: BTreeMap::from([("obj".into(), page_field_json(false, fmt, start, total))]),
+        };
+        let pc = || Run {
+            text: OBJ.to_string(),
+            marks: BTreeMap::from([("obj".into(), page_field_json(true, fmt, start, total))]),
+        };
+        let txt = |s: &str| Run {
+            text: s.to_owned(),
+            marks: BTreeMap::new(),
+        };
+        let runs = match cfg.template.as_str() {
+            "page" => vec![txt("Page "), pn],
+            "of" => vec![txt("Page "), pn, txt(" of "), pc()],
+            "slash" => vec![pn, txt(" / "), pc()],
+            _ => vec![pn],
+        };
+        Para {
+            id: NodeId::mint().0,
+            props,
+            runs,
+        }
+    }
+
+    /// Replace or append a page-number paragraph inside an existing or new HF container.
+    fn put_hf_page_number(
+        &mut self,
+        present: &[(String, Props, Vec<LNode>)],
+        style: &str,
+        slot: &str,
+        para: Para,
+    ) {
+        let id = codec::hf_id(style, slot);
+        if let Some((_, props, kids)) = present.iter().find(|(i, ..)| *i == id) {
+            if props.contains_key("@removed") {
+                self.crdt.set_container_prop(&id, "@removed", None);
+            }
+            if props.contains_key("@display") {
+                self.crdt.set_container_prop(&id, "@display", None);
+            }
+            let paras: Vec<&Para> = kids
+                .iter()
+                .filter_map(|n| match n {
+                    LNode::Para(p) => Some(p),
+                    _ => None,
+                })
+                .collect();
+            if let Some(old) = paras.iter().find(|p| para_has_page_number(p)) {
+                self.crdt.insert_para_after(&old.id, &para);
+                self.crdt.delete_block(&old.id);
+            } else if paras.len() == 1 && paras[0].text().trim().is_empty() {
+                self.crdt.insert_para_after(&paras[0].id, &para);
+                self.crdt.delete_block(&paras[0].id);
+            } else if let Some(last) = paras.last() {
+                self.crdt.insert_para_after(&last.id, &para);
+            }
+        } else {
+            let mut props = Props::new();
+            props.insert("@master".into(), style.to_owned());
+            props.insert("@slot".into(), slot.to_owned());
+            self.crdt.add_hf(&LNode::Container {
+                id,
+                kind: codec::HF_KIND.into(),
+                props,
+                children: vec![LNode::Para(para)],
+            });
+        }
+    }
+
+    /// Remove page-number paragraphs from `slot`; if nothing else remains, hide the slot.
+    fn clear_hf_page_number(
+        &mut self,
+        present: &[(String, Props, Vec<LNode>)],
+        style: &str,
+        slot: &str,
+    ) {
+        let id = codec::hf_id(style, slot);
+        let Some((_, _, kids)) = present.iter().find(|(i, ..)| *i == id) else {
+            return;
+        };
+        let paras: Vec<&Para> = kids
+            .iter()
+            .filter_map(|n| match n {
+                LNode::Para(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let pn_ids: Vec<&str> = paras
+            .iter()
+            .filter(|p| para_has_page_number(p))
+            .map(|p| p.id.as_str())
+            .collect();
+        if pn_ids.is_empty() {
+            return;
+        }
+        let remaining_non_empty = paras
+            .iter()
+            .filter(|p| !pn_ids.contains(&p.id.as_str()) && !p.text().trim().is_empty())
+            .count();
+        if remaining_non_empty == 0 {
+            self.crdt.set_container_prop(&id, "@removed", Some("1"));
+        } else {
+            for pid in pn_ids {
+                self.crdt.delete_block(pid);
+            }
+        }
+    }
+
+    /// Apply page-number settings to page style `style` in one undo step.
+    pub fn set_page_number_settings(
+        &mut self,
+        style: &str,
+        cfg: &PageNumberSettings,
+        now: f64,
+    ) -> Outcome {
+        let Some(setup) = self.page_setup(style) else {
+            return self.refuse("no such page style");
+        };
+        if setup.locked {
+            return self.refuse("the header or footer can't be switched yet");
+        }
+        let pos = if cfg.position == "header" {
+            "header"
+        } else {
+            "footer"
+        };
+        let other = if pos == "header" { "footer" } else { "header" };
+
+        self.end_group();
+        let caret = self.caret;
+        self.begin(Kind::Structure, caret, now);
+        let present: Vec<(String, Props, Vec<LNode>)> = self.crdt.hf_containers();
+
+        if !cfg.enabled {
+            self.clear_hf_page_number(&present, style, "footer");
+            self.clear_hf_page_number(&present, style, "header");
+            self.clear_hf_page_number(&present, style, "footer-first");
+            self.clear_hf_page_number(&present, style, "header-first");
+        } else {
+            let para = self.build_page_number_para(cfg);
+            self.clear_hf_page_number(&present, style, other);
+            self.clear_hf_page_number(&present, style, &format!("{other}-first"));
+            self.put_hf_page_number(&present, style, pos, para);
+
+            let first_slot = format!("{pos}-first");
+            let first_id = codec::hf_id(style, &first_slot);
+            if cfg.hide_first {
+                // Ensure the first page has a clean slot without a page number.
+                if let Some((_, props, kids)) = present.iter().find(|(i, ..)| *i == first_id) {
+                    if props.contains_key("@removed") {
+                        self.crdt.set_container_prop(&first_id, "@removed", None);
+                    }
+                    if props.contains_key("@display") {
+                        self.crdt.set_container_prop(&first_id, "@display", None);
+                    }
+                    let paras: Vec<&Para> = kids
+                        .iter()
+                        .filter_map(|n| match n {
+                            LNode::Para(p) => Some(p),
+                            _ => None,
+                        })
+                        .collect();
+                    let pn_ids: Vec<&str> = paras
+                        .iter()
+                        .filter(|p| para_has_page_number(p))
+                        .map(|p| p.id.as_str())
+                        .collect();
+                    if pn_ids.len() == paras.len() && !paras.is_empty() {
+                        let empty = Para {
+                            id: NodeId::mint().0,
+                            props: Props::new(),
+                            runs: Vec::new(),
+                        };
+                        self.crdt.insert_para_after(&paras[0].id, &empty);
+                    }
+                    for pid in pn_ids {
+                        self.crdt.delete_block(pid);
+                    }
+                } else {
+                    let mut pprops = Props::new();
+                    if let Some(s) = self.hf_style(pos == "footer") {
+                        pprops.insert("@style".into(), s);
+                    }
+                    let empty = Para {
+                        id: NodeId::mint().0,
+                        props: pprops,
+                        runs: Vec::new(),
+                    };
+                    let mut cprops = Props::new();
+                    cprops.insert("@master".into(), style.to_owned());
+                    cprops.insert("@slot".into(), first_slot);
+                    self.crdt.add_hf(&LNode::Container {
+                        id: first_id,
+                        kind: codec::HF_KIND.into(),
+                        props: cprops,
+                        children: vec![LNode::Para(empty)],
+                    });
+                }
+            } else if let Some((_, _, kids)) = present.iter().find(|(i, ..)| *i == first_id) {
+                let all_empty_or_pn = kids.iter().all(|n| match n {
+                    LNode::Para(p) => p.text().trim().is_empty() || para_has_page_number(p),
+                    _ => false,
+                });
+                if all_empty_or_pn {
+                    self.crdt
+                        .set_container_prop(&first_id, "@removed", Some("1"));
+                }
+            }
+        }
+
+        self.crdt.commit();
+        let hint = self.sync();
+        self.finish(hint, true, caret)
     }
 }

@@ -179,6 +179,39 @@ export interface PageSetup {
   locked: boolean
 }
 
+/** Page-number settings for one page style (see `skriv_editor::PageNumberSettings`). */
+export interface PageNumberSettings {
+  style: string
+  enabled: boolean
+  position: 'footer' | 'header'
+  align: 'left' | 'center' | 'right'
+  template: 'plain' | 'page' | 'of' | 'slash'
+  format: '1' | 'i' | 'I' | 'a' | 'A'
+  start: number
+  hide_first: boolean
+  font: string
+  size: number | null
+  color: string
+  bold: boolean
+  italic: boolean
+  locked: boolean
+}
+
+/** Configuration for a table of contents (see `skriv_editor::TocSettings`). */
+export interface TocSettings {
+  title: string
+  levels: number
+  show_pages: boolean
+  leader: 'dotted' | 'dashed' | 'solid' | 'none'
+  font: string
+  title_size: number | null
+  entry_size: number | null
+  color: string
+  title_color: string
+  bold_top_level: boolean
+  spacing: 'compact' | 'normal' | 'relaxed'
+}
+
 export interface ParaInfo {
   id: string
   flat: number

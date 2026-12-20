@@ -27,12 +27,14 @@ import type {
   NotePara,
   Outcome,
   PageImage,
+  PageNumberSettings,
   PageSetup,
   ParaChange,
   ParaValues,
   Pending,
   Pos,
   ReplaceOutcome,
+  TocSettings,
   XrefFormat,
 } from './core'
 import { PictureController, type TextBoxOptions } from './editing-pictures'
@@ -55,6 +57,8 @@ export interface Host {
   flowEl: HTMLElement
   overlay: HTMLElement
   scroller: HTMLElement
+  /** Optional slot inside the floating pill bar to dock the picture toolbar. */
+  pillPic?: HTMLElement
   /**
    * Floating chrome over the scroller (the typography pill, the find bar): the
    * screen y below which the top is clear and above which the bottom is clear,
@@ -72,6 +76,8 @@ export interface Host {
   pictures(files: File[], at: Pos | null): void
   /** Billede › Rotation…: ask for an angle (degrees clockwise, now `deg`). */
   rotation(deg: number): void
+  /** Open the picture size and alternative-text panel. */
+  picSize?(): void
   /** Indsæt › Billedtekst…: ask for the label, place and text (what is offered to start with). */
   caption(d: { label: string; above: boolean }): void
   /** Indsæt › Henvisning…: pick a target and the form of the reference. */
@@ -99,17 +105,17 @@ export type TableOp =
   | 'delete-col'
 
 const ALIGN_NAMES: Record<Align, string> = {
-  start: 'venstre',
-  center: 'centreret',
-  end: 'højre',
-  justify: 'lige margener',
+  start: 'left',
+  center: 'center',
+  end: 'right',
+  justify: 'justified',
 }
 
 const LANGUAGE_NAMES: Record<LangChoice, string> = {
-  da: 'dansk',
-  en: 'engelsk',
-  zxx: 'ingen korrektur',
-  auto: 'automatisk',
+  da: 'Danish',
+  en: 'English',
+  zxx: 'no proofing',
+  auto: 'automatic',
 }
 
 const cmp = (a: Pos, b: Pos) => a[0] - b[0] || a[1] - b[1]
@@ -207,7 +213,7 @@ export class Editing {
   readonly useEC: boolean
   private readonly pics: PictureController
   private disposed = false
-  private what = 'Skrivning'
+  private what = 'Typing'
   private solo = false
   private done: { what: string; at: number; steps?: number; sel?: Sel; n: number }[] = []
   private serial = 0
@@ -235,7 +241,7 @@ export class Editing {
     this.caretEl.className = 'caret'
     this.hintEl = ownerDoc.createElement('div')
     this.hintEl.className = 'caret-hint'
-    this.hintEl.textContent = 'Skriv % for kommandoer'
+    this.hintEl.textContent = 'Type % for commands'
     this.hintEl.hidden = true
     host.overlay.append(this.caretEl, this.hintEl)
 
@@ -352,6 +358,7 @@ export class Editing {
     const c = this.doc.locate(this.head[0], this.head[1])
     if (c.length < 5) {
       this.refreshHint()
+      this.host.selection()
       return
     }
     const geo = this.doc.geo
@@ -452,6 +459,10 @@ export class Editing {
     return this.pics.selected()
   }
 
+  isCropping(): boolean {
+    return this.pics.crop.active
+  }
+
   selectPicture(im: PageImage): void {
     this.pics.select(im)
   }
@@ -516,6 +527,35 @@ export class Editing {
     return this.keep(f, this.anchor, this.head)
   }
 
+  /** Apply one live frame of a picture drag (records a single undo entry on `firstStep`). */
+  liveDragStep(
+    f: () => Outcome,
+    firstStep: boolean,
+  ): { out: Outcome; touched: Set<string> } | null {
+    if (this.readOnly) return null
+    const out = f()
+    this.lastOutcome = out
+    if (!out.ok) return null
+    if (firstStep) {
+      this.named('Move picture')
+      this.solo = true
+      this.record()
+    }
+    const before = this.doc.pages.length
+    const touched = this.doc.absorb(out)
+    if (out.structural || this.doc.notesChanged) this.view.reconcile()
+    this.view.update(touched, before !== out.pages)
+    this.anchor = out.caret
+    this.head = out.caret
+    this.goalX = null
+    return { out, touched }
+  }
+
+  /** Notify host after a live drag finishes so autosave, outline, and status catch up. */
+  finishLiveDrag(out: Outcome, touched: Set<string>): void {
+    this.host.changed(out, touched)
+  }
+
   select(a: Pos, h: Pos = a, keepGoal = false, scroll = true): void {
     h = this.doc.clamp(a, h)
     this.pics.sel = null
@@ -533,7 +573,7 @@ export class Editing {
   apply(out: Outcome): boolean {
     this.lastOutcome = out
     if (!out.ok) {
-      this.what = 'Skrivning'
+      this.what = 'Typing'
       this.solo = false
       this.host.refused(out.error ?? '')
       return false
@@ -560,7 +600,7 @@ export class Editing {
   }
 
   private refuseReadOnly(): false {
-    this.what = 'Skrivning'
+    this.what = 'Typing'
     this.solo = false
     this.host.refused('read-only')
     return false
@@ -578,13 +618,13 @@ export class Editing {
   private record(): void {
     const what = this.what
     const solo = this.solo
-    this.what = 'Skrivning'
+    this.what = 'Typing'
     this.solo = false
     if (this.undoing) return
     this.undone = []
     const now = performance.now()
     const top = this.done[this.done.length - 1]
-    const burst = !solo && (what === 'Skrivning' || what === 'Sletning')
+    const burst = !solo && (what === 'Typing' || what === 'Deletion')
     if (top && burst && top.what === what && now - top.at <= 1000) top.at = now
     else this.done.push({ what, at: now, steps: 1, n: ++this.serial })
     if (this.done.length > 200) this.done.shift()
@@ -597,18 +637,18 @@ export class Editing {
   deleteSelection(now: number): boolean {
     if (this.collapsed()) return false
     const [a, b] = this.ordered()
-    this.named('Sletning')
+    this.named('Deletion')
     this.edit(() => this.doc.delete(a, b, now))
     return true
   }
 
   replaceRange(flat: number, a: number, b: number, text: string, now: number): void {
-    this.named('Stavning')
+    this.named('Spelling')
     this.edit(() => this.doc.replace(flat, a, b, text, now))
   }
 
   replaceAll(ranges: [number, number, number][], text: string, now: number): ReplaceOutcome | null {
-    this.named('Erstatning')
+    this.named('Replace')
     let res: ReplaceOutcome | null = null
     this.edit(() => {
       const t0 = performance.now()
@@ -624,7 +664,7 @@ export class Editing {
     texts: string[],
     now: number,
   ): ReplaceOutcome | null {
-    this.named('Erstatning')
+    this.named('Replace')
     let res: ReplaceOutcome | null = null
     this.edit(() => {
       const t0 = performance.now()
@@ -651,7 +691,7 @@ export class Editing {
   }
 
   removeText(flat: number, a: number, b: number, now: number): boolean {
-    this.named('Kommando')
+    this.named('Command')
     return this.edit(() => this.doc.delete([flat, a], [flat, b], now))
   }
 
@@ -675,7 +715,7 @@ export class Editing {
   linkTo(href: string, now: number): boolean {
     const check = this.doc.checkLink(href)
     if ('error' in check) {
-      this.host.announce('Adressen kan ikke bruges som link')
+      this.host.announce('Address cannot be used as a link')
       return false
     }
     const [a, b] = this.ordered()
@@ -693,9 +733,9 @@ export class Editing {
     if (this.doc.listKind(p) !== 'none' || this.doc.inTable(p)) return false
     if (!bodyParagraph(this.doc, p)) return false
     let done = false
-    this.compound('Liste', () => {
+    this.compound('List', () => {
       if (!this.removeText(p, 0, o, now)) return
-      this.named('Liste')
+      this.named('List')
       if (this.toggleList(kind === 'number', now)) done = true
       else this.undo()
     })
@@ -721,12 +761,12 @@ export class Editing {
       { bold: 0, italic: 1, underline: 2, strike: 3, superscript: 4, subscript: 5 } as const
     )[prop]
     const name = {
-      bold: 'Fed',
-      italic: 'Kursiv',
-      underline: 'Understreget',
-      strike: 'Gennemstreget',
-      superscript: 'Hævet skrift',
-      subscript: 'Sænket skrift',
+      bold: 'Bold',
+      italic: 'Italic',
+      underline: 'Underline',
+      strike: 'Strikethrough',
+      superscript: 'Superscript',
+      subscript: 'Subscript',
     }[prop]
     const at = this.wordAtCaret()
     if (this.collapsed() && !at) {
@@ -738,14 +778,14 @@ export class Editing {
       if (other && !current) delete pending[other]
       this.pending = pending
       this.host.selection()
-      this.host.announce(`${name} ${current ? 'fra' : 'til'}`)
+      this.host.announce(`${name} ${current ? 'off' : 'on'}`)
       return
     }
     const [a, b] = at ?? this.ordered()
     const on = !this.doc.charValues(a, b)[prop]
     this.named(name)
     if (this.keep(() => this.doc.format(a, b, idx, on, now), this.anchor, this.head))
-      this.host.announce(`${name} ${on ? 'til' : 'fra'}`)
+      this.host.announce(`${name} ${on ? 'on' : 'off'}`)
   }
 
   /**
@@ -758,7 +798,7 @@ export class Editing {
     const targetAnchor = this.anchor
     const targetHead = this.head
     const targetOutcome = this.lastOutcome
-    this.host.announce('Henter skrifttyper …')
+    this.host.announce('Loading fonts…')
     this.host.fonts.rest().then(
       () => {
         if (this.disposed || this.doc !== targetDoc || this.readOnly) return
@@ -767,13 +807,13 @@ export class Editing {
           cmp(this.anchor, targetAnchor) ||
           cmp(this.head, targetHead)
         ) {
-          this.host.announce('Markeringen er ændret. Prøv igen.')
+          this.host.announce('Selection changed. Try again.')
           return
         }
         again()
       },
       () => {
-        if (!this.disposed) this.host.announce('Skrifttyperne kunne ikke hentes')
+        if (!this.disposed) this.host.announce('Could not load fonts')
       },
     )
     return true
@@ -811,10 +851,10 @@ export class Editing {
     const [a, b] = at ?? this.ordered()
     const [idx, name] = (
       {
-        size: [0, 'Skriftstørrelse'],
-        color: [1, 'Farve'],
-        background: [2, 'Baggrund'],
-        font: [3, 'Skrifttype'],
+        size: [0, 'Font size'],
+        color: [1, 'Color'],
+        background: [2, 'Highlight'],
+        font: [3, 'Font'],
       } as const
     )[prop]
     this.named(name)
@@ -823,9 +863,9 @@ export class Editing {
 
   align(align: Align, now: number): void {
     const [a, b] = this.ordered()
-    this.named('Justering')
+    this.named('Alignment')
     if (this.keep(() => this.doc.setAlign(a[0], b[0], align, now), this.anchor, this.head))
-      this.host.announce(`Justering: ${ALIGN_NAMES[align]}`)
+      this.host.announce(`Alignment: ${ALIGN_NAMES[align]}`)
   }
 
   paragraph(change: ParaChange, what: string, now: number): boolean {
@@ -842,35 +882,35 @@ export class Editing {
 
   lineSpacing(spec: LineSpec | null, now: number): void {
     const text = !spec
-      ? 'Linjeafstand som typografien'
+      ? 'Line spacing from style'
       : spec.kind === 'percent'
-        ? `Linjeafstand ${spec.value === 100 ? 'enkelt' : spec.value / 100}`.replace('.', ',')
-        : `Linjeafstand ${spec.kind === 'exact' ? 'præcis' : 'mindst'} ${spec.value} punkt`
+        ? `Line spacing ${spec.value === 100 ? 'single' : spec.value / 100}`
+        : `Line spacing ${spec.kind === 'exact' ? 'exactly' : 'at least'} ${spec.value} pt`
     this.paragraph({ line: spec }, text, now)
   }
 
   indentBy(increase: boolean, now: number): void {
     const [a, b] = this.ordered()
     if (this.doc.listKind(a[0]) !== 'none') {
-      this.named('Indrykning')
+      this.named('Indentation')
       this.keep(() => this.doc.indent(a[0], increase, now), this.anchor, this.head)
       return
     }
-    this.named('Indrykning')
+    this.named('Indentation')
     const ok = this.keep(
       () => this.doc.changeIndent(a[0], b[0], increase ? 1.25 : -1.25, now),
       this.anchor,
       this.head,
     )
-    if (ok) this.host.announce(increase ? 'Indrykning forøget' : 'Indrykning formindsket')
-    else if (!increase) this.host.announce('Ingen indrykning at fjerne')
+    if (ok) this.host.announce(increase ? 'Indentation increased' : 'Indentation decreased')
+    else if (!increase) this.host.announce('No indentation to remove')
   }
 
   spaceAround(before: boolean, now: number): void {
     const [a, b] = this.ordered()
     const had = this.paraValues()?.[before ? 'before' : 'after'] ?? 0
-    const what = `${had > 0 ? 'Fjernet' : 'Tilføjet'} afstand ${before ? 'før' : 'efter'} afsnit`
-    this.named('Afstand')
+    const what = `${had > 0 ? 'Removed' : 'Added'} space ${before ? 'before' : 'after'} paragraph`
+    this.named('Spacing')
     if (this.keep(() => this.doc.toggleSpace(a[0], b[0], before, now), this.anchor, this.head))
       this.host.announce(what)
   }
@@ -881,22 +921,22 @@ export class Editing {
 
   pageBreak(now: number): void {
     this.deleteSelection(now)
-    this.named('Sideskift')
+    this.named('Page break')
     if (this.edit(() => this.doc.insertPageBreak(this.head, now)))
-      this.host.announce('Sideskift indsat')
+      this.host.announce('Page break inserted')
   }
 
   tab(now: number): void {
     this.deleteSelection(now)
-    this.named('Tabulator')
+    this.named('Tab')
     this.edit(() => this.doc.insertTab(this.head, now))
   }
 
   setLanguage(lang: LangChoice, now: number): void {
     const [a, b] = this.ordered()
-    this.named('Sprog')
+    this.named('Language')
     if (this.keep(() => this.doc.setLanguage(a, b, lang, now), this.anchor, this.head))
-      this.host.announce(`Sprog: ${LANGUAGE_NAMES[lang]}`)
+      this.host.announce(`Language: ${LANGUAGE_NAMES[lang]}`)
   }
 
   language(): LangValue {
@@ -906,22 +946,47 @@ export class Editing {
 
   pageField(count: boolean, now: number): void {
     this.deleteSelection(now)
-    this.named(count ? 'Antal sider' : 'Sidetal')
+    this.named(count ? 'Page count' : 'Page number')
     if (this.edit(() => this.doc.insertPageField(this.head, count, now)))
-      this.host.announce(count ? 'Antal sider indsat' : 'Sidetal indsat')
+      this.host.announce(count ? 'Page count inserted' : 'Page number inserted')
   }
 
   insertToc(now: number): boolean {
-    this.named('Indholdsfortegnelse')
+    this.named('Table of contents')
     const ok = this.edit(() => this.doc.insertToc(this.head, now))
-    if (ok) this.host.announce('Indholdsfortegnelse indsat')
+    if (ok) this.host.announce('Table of contents inserted')
     return ok
   }
 
+  insertTocWith(settings: TocSettings, now: number): boolean {
+    this.named('Table of contents')
+    const ok = this.edit(() => this.doc.insertTocWith(this.head, settings, now))
+    if (ok) this.host.announce('Table of contents inserted')
+    return ok
+  }
+
+  configureToc(settings: TocSettings, now: number): boolean {
+    this.named('Table of contents')
+    const ok = this.edit(() => this.doc.configureToc(settings, now))
+    if (ok) this.host.announce('Table of contents updated')
+    return ok
+  }
+
+  removeToc(now: number): boolean {
+    this.named('Remove table of contents')
+    const ok = this.edit(() => this.doc.removeToc(now))
+    if (ok) this.host.announce('Table of contents removed')
+    return ok
+  }
+
+  inToc(): boolean {
+    return this.doc.tocAt(this.head[0])
+  }
+
   updateToc(now: number): boolean {
-    this.named('Opdater indholdsfortegnelse')
+    this.named('Update table of contents')
     const ok = this.keep(() => this.doc.updateToc(now), this.anchor, this.head)
-    if (ok) this.host.announce('Indholdsfortegnelse opdateret')
+    if (ok) this.host.announce('Table of contents updated')
     return ok
   }
 
@@ -932,10 +997,10 @@ export class Editing {
   }
 
   captionState(): true | string {
-    if (this.readOnly) return 'Dokumentet er skrivebeskyttet'
+    if (this.readOnly) return 'The document is read-only'
     const sub = this.captionSubject()
-    if (!sub) return 'Markér et billede eller en tekstboks, eller stå i en tabel'
-    return this.doc.captionDefaults(sub.flat, sub.ord) ? true : 'Der er en billedtekst allerede'
+    if (!sub) return 'Select a picture or text box, or place the cursor in a table'
+    return this.doc.captionDefaults(sub.flat, sub.ord) ? true : 'Already has a caption'
   }
 
   openCaption(): void {
@@ -948,19 +1013,19 @@ export class Editing {
   addCaption(label: string, above: boolean, text: string, now: number): boolean {
     const sub = this.captionSubject()
     if (!sub) return false
-    this.named('Billedtekst')
+    this.named('Caption')
     const ok = this.edit(() => this.doc.addCaption(sub.flat, sub.ord, label, above, text, now))
-    if (ok) this.host.announce(`Billedtekst indsat: ${label}`)
+    if (ok) this.host.announce(`Caption inserted: ${label}`)
     return ok
   }
 
   insertReference(key: string, format: XrefFormat, withWord: boolean, now: number): boolean {
     this.deleteSelection(now)
-    this.named('Henvisning')
+    this.named('Cross-reference')
     const ok = this.edit(() =>
       this.doc.insertReference(this.head[0], this.head[1], key, format, withWord, now),
     )
-    if (ok) this.host.announce('Henvisning indsat')
+    if (ok) this.host.announce('Cross-reference inserted')
     return ok
   }
 
@@ -968,12 +1033,12 @@ export class Editing {
     const t = this.doc.referenceTarget(at[0], at[1])
     if (t === null) return false
     if (t === 'broken') {
-      this.host.announce('Henvisningen peger på noget, der ikke findes mere')
+      this.host.announce('This reference points to something that no longer exists')
       return true
     }
     this.select(t)
     this.focus()
-    this.host.announce('Gik til henvisningens mål')
+    this.host.announce('Jumped to reference target')
     return true
   }
 
@@ -988,9 +1053,9 @@ export class Editing {
 
   dateTime(id: string, auto: boolean, now: number): void {
     this.deleteSelection(now)
-    this.named(auto ? 'Dato og klokkeslæt' : 'Dato')
+    this.named(auto ? 'Date and time' : 'Date')
     if (this.edit(() => this.doc.insertDateTime(this.head, id, auto, now)))
-      this.host.announce(auto ? 'Dato indsat som felt, der opdateres' : 'Dato indsat')
+      this.host.announce(auto ? 'Date inserted as auto-updating field' : 'Date inserted')
   }
 
   pageSetup(): PageSetup | null {
@@ -999,31 +1064,41 @@ export class Editing {
   }
 
   setPageSetup(setup: PageSetup, now: number): boolean {
-    this.named('Sideopsætning')
+    this.named('Page setup')
     return this.edit(() => this.doc.setPageSetup(setup.style, setup, now))
+  }
+
+  pageNumberSettings(): PageNumberSettings | null {
+    const w = this.doc.hfPage >= 0 ? { page: this.doc.hfPage } : this.doc.where(this.head[0])
+    return this.doc.pageNumberSettings(this.doc.pageStyle(w?.page ?? 0))
+  }
+
+  setPageNumberSettings(settings: PageNumberSettings, now: number): boolean {
+    this.named('Page numbers')
+    return this.edit(() => this.doc.setPageNumberSettings(settings.style, settings, now))
   }
 
   toggleList(numbered: boolean, now: number): boolean {
     const [a, b] = this.ordered()
-    this.named('Liste')
+    this.named('List')
     if (!this.keep(() => this.doc.toggleList(a[0], b[0], numbered, now), this.anchor, this.head))
       return false
     const kind = this.doc.listKind(this.head[0])
     this.host.announce(
-      kind === 'bullet' ? 'Punktliste' : kind === 'number' ? 'Nummereret liste' : 'Ikke en liste',
+      kind === 'bullet' ? 'Bulleted list' : kind === 'number' ? 'Numbered list' : 'Not a list',
     )
     return true
   }
 
   insertTable(rows: number, cols: number, now: number): boolean {
-    this.named('Tabel')
+    this.named('Table')
     return this.edit(() => this.doc.insertTable(this.head[0], rows, cols, now))
   }
 
   tableEdit(op: TableOp, now: number): void {
     const f = this.head[0]
     const d = this.doc
-    this.named('Tabel')
+    this.named('Table')
     this.edit(() => {
       switch (op) {
         case 'insert':
@@ -1046,7 +1121,7 @@ export class Editing {
 
   insertNote(endnote: boolean, now: number): NotePara | null {
     this.deleteSelection(now)
-    this.named(endnote ? 'Slutnote' : 'Fodnote')
+    this.named(endnote ? 'Endnote' : 'Footnote')
     if (!this.edit(() => this.doc.insertNote(this.head, endnote, now))) return null
     const [flat, off] = this.head
     const k = this.doc.noteAt(flat, off)
@@ -1125,15 +1200,15 @@ export class Editing {
     const ok = this.edit(() => this.doc.setLink(a, b, text, href, now))
     if (!ok) return false
     const l = this.doc.linkAt(this.head)
-    this.host.announce(l ? `Link til ${l.href}` : 'Link indsat')
+    this.host.announce(l ? `Link to ${l.href}` : 'Link inserted')
     return true
   }
 
   removeLink(now: number): boolean {
     const [a, b] = this.ordered()
-    this.named('Fjern link')
+    this.named('Remove link')
     const ok = this.keep(() => this.doc.removeLink(a, b, now), this.anchor, this.head)
-    if (ok) this.host.announce('Link fjernet')
+    if (ok) this.host.announce('Link removed')
     return ok
   }
 
@@ -1163,16 +1238,16 @@ export class Editing {
     if (link.internal) {
       const at = this.doc.bookmark(link.href.slice(1))
       if (!at) {
-        this.host.announce('Bogmærket findes ikke')
+        this.host.announce('Bookmark not found')
         return false
       }
       this.select(at)
       this.focus()
-      this.host.announce('Gik til bogmærket')
+      this.host.announce('Jumped to bookmark')
       return true
     }
     if (!link.safe) {
-      this.host.announce('Linket kan ikke åbnes: kun http, https og mailto')
+      this.host.announce('Cannot open link: only http, https, and mailto are supported')
       return false
     }
     const a = this.host.scope.document.createElement('a')
@@ -1186,7 +1261,7 @@ export class Editing {
   setStyle(name: string, now: number): void {
     if (this.waitForFaces(() => this.setStyle(name, performance.now()))) return
     const [a, b] = this.ordered()
-    this.named('Typografi')
+    this.named('Style')
     if (!this.keep(() => this.doc.setStyle(a[0], b[0], name, now), this.anchor, this.head)) return
     this.host.announce(this.doc.paraStyle(this.head[0])?.display || name)
   }
@@ -1248,18 +1323,18 @@ export class Editing {
 
   enter(now: number): void {
     this.deleteSelection(now)
-    this.named('Nyt afsnit')
+    this.named('New paragraph')
     this.edit(() => this.doc.split(this.head, now))
   }
 
   backspace(now: number): void {
     if (this.deleteSelection(now)) return
     const [p, o] = this.head
-    this.named('Sletning')
+    this.named('Deletion')
     if (o > 0) this.edit(() => this.doc.delete([p, o - 1], [p, o], now))
     else if (this.doc.listKind(p) !== 'none') {
-      if (this.doc.listLevel(p) > 0) this.named('Indrykning')
-      else this.named('Liste')
+      if (this.doc.listLevel(p) > 0) this.named('Indentation')
+      else this.named('List')
       this.keep(
         () =>
           this.doc.listLevel(p) > 0
@@ -1275,7 +1350,7 @@ export class Editing {
   forwardDelete(now: number): void {
     if (this.deleteSelection(now)) return
     const [p, o] = this.head
-    this.named('Sletning')
+    this.named('Deletion')
     if (o < this.doc.length(p)) this.edit(() => this.doc.delete([p, o], [p, o + 1], now))
     else if (p < this.doc.region(p)[1]) this.edit(() => this.doc.delete([p, o], [p + 1, 0], now))
   }
@@ -1291,7 +1366,7 @@ export class Editing {
 
   undo(): void {
     if (!this.doc.s.can_undo()) {
-      this.host.announce('Intet at fortryde')
+      this.host.announce('Nothing to undo')
       return
     }
     const was = this.done.pop()
@@ -1304,12 +1379,12 @@ export class Editing {
     if (!ok) return
     if (was) this.undone.push({ what: was.what, steps, ...(was.sel ? { sel: was.sel } : {}) })
     if (was?.sel) this.restore(was.sel, true)
-    this.host.announce(`Fortrudt: ${was ? was.what.toLowerCase() : 'ændring'}`)
+    this.host.announce(`Undone: ${was ? was.what.toLowerCase() : 'change'}`)
   }
 
   redo(): void {
     if (!this.doc.s.can_redo()) {
-      this.host.announce('Intet at gentage')
+      this.host.announce('Nothing to redo')
       return
     }
     const was = this.undone.pop()
@@ -1329,7 +1404,7 @@ export class Editing {
         ...(was.sel ? { sel: was.sel } : {}),
       })
     if (was?.sel) this.restore(was.sel, false)
-    this.host.announce(`Gentaget: ${was ? was.what.toLowerCase() : 'ændring'}`)
+    this.host.announce(`Redone: ${was ? was.what.toLowerCase() : 'change'}`)
   }
 
   selectedText(): string {
@@ -1521,7 +1596,7 @@ export class Editing {
         const [flat, offset] = this.head
         const start = e.metaKey ? this.lineEnds(this.head)[0] : this.step(this.head, -1, true)[1]
         if (start < offset) {
-          this.named('Sletning')
+          this.named('Deletion')
           this.edit(() => this.doc.delete([flat, start], [flat, offset], now))
         }
         return true
@@ -1539,7 +1614,7 @@ export class Editing {
       const at = this.head
       if (this.doc.listKind(at[0]) !== 'none') {
         e.preventDefault()
-        this.named('Indrykning')
+        this.named('Indentation')
         this.keep(() => this.doc.indent(at[0], !e.shiftKey, now), this.anchor, this.head)
         return true
       }
@@ -1551,7 +1626,7 @@ export class Editing {
       }
       e.preventDefault()
       const out = this.doc.tableTab(at[0], e.shiftKey, now)
-      this.named('Tabel')
+      this.named('Table')
       if (out.structural) this.edit(() => out)
       else if (out.ok) this.select(out.caret)
       else this.host.refused(out.error ?? '')
@@ -1621,6 +1696,60 @@ export class Editing {
     return this.doc.hfPage >= 0 && this.head[0] >= this.doc.hfBase
   }
 
+  currentHfKind(): 'header' | 'footer' | null {
+    if (!this.inHeaderFooter()) return null
+    const w = this.doc.where(this.head[0])
+    const pageH = this.doc.sizes[this.doc.hfPage]?.[1] ?? 842
+    return w && w.y > pageH / 2 ? 'footer' : 'header'
+  }
+
+  openHeaderFooter(kind: 'header' | 'footer'): boolean {
+    if (this.readOnly) return false
+    const page = this.doc.hfPage >= 0 ? this.doc.hfPage : (this.doc.where(this.head[0])?.page ?? 0)
+    const size = this.doc.sizes[page]
+    const style = this.doc.pageStyle(page)
+    const setup = style ? this.doc.pageSetup(style) : null
+    if (!size || !setup) return false
+    if (setup.locked) {
+      this.host.announce('This page style header or footer cannot be edited directly')
+      return false
+    }
+    if (kind === 'header' && !setup.header) {
+      if (!this.setPageSetup({ ...setup, header: true }, performance.now())) return false
+    } else if (kind === 'footer' && !setup.footer) {
+      if (!this.setPageSetup({ ...setup, footer: true }, performance.now())) return false
+    }
+    const x = Math.max(20, this.doc.spec.left + 8)
+    const y =
+      kind === 'header'
+        ? Math.max(12, this.doc.spec.top * 0.45)
+        : size[1] - Math.max(12, this.doc.spec.bottom * 0.45)
+    let at = this.doc.hitHf(page, x, y)
+    if (!at) {
+      // Fall back to scanning near the very top/bottom of the page.
+      at = this.doc.hitHf(page, size[0] / 2, kind === 'header' ? 18 : size[1] - 18)
+    }
+    if (!at) return false
+    this.doc.setHfPage(page)
+    this.select(at, at, false, true)
+    this.focus()
+    this.host.announce(kind === 'header' ? 'Editing header' : 'Editing footer')
+    return true
+  }
+
+  removeHeaderFooter(kind: 'header' | 'footer'): boolean {
+    if (this.readOnly) return false
+    const page = this.doc.hfPage >= 0 ? this.doc.hfPage : (this.doc.where(this.head[0])?.page ?? 0)
+    const style = this.doc.pageStyle(page)
+    const setup = style ? this.doc.pageSetup(style) : null
+    if (!setup || setup.locked) return false
+    this.leaveHeaderFooter()
+    const next = kind === 'header' ? { ...setup, header: false } : { ...setup, footer: false }
+    const ok = this.setPageSetup(next, performance.now())
+    if (ok) this.host.announce(kind === 'header' ? 'Header removed' : 'Footer removed')
+    return ok
+  }
+
   leaveHeaderFooter(): void {
     const page = this.doc.hfPage
     this.doc.setHfPage(-1)
@@ -1631,15 +1760,28 @@ export class Editing {
       if (h.length === 2) to = [h[0] as number, h[1] as number]
     }
     this.select(to, to)
-    this.host.announce('Tilbage i teksten')
+    this.host.announce('Back in document text')
   }
 
-  private enterHeaderFooter(page: number, x: number, y: number): Pos | null {
-    const zone = this.doc.hfZone(page, y)
+  private enterHeaderFooter(page: number, x: number, y: number, allowCreate = false): Pos | null {
+    let zone = this.doc.hfZone(page, y)
+    if (!zone && allowCreate && !this.readOnly) {
+      const size = this.doc.sizes[page]
+      const style = this.doc.pageStyle(page)
+      const setup = style ? this.doc.pageSetup(style) : null
+      if (size && setup && !setup.locked) {
+        const marginZone = 54
+        if (y >= 0 && y <= marginZone && !setup.header) {
+          if (this.setPageSetup({ ...setup, header: true }, performance.now())) zone = 1
+        } else if (y >= size[1] - marginZone && y <= size[1] && !setup.footer) {
+          if (this.setPageSetup({ ...setup, footer: true }, performance.now())) zone = 2
+        }
+      }
+    }
     if (!zone) return null
     const at = this.doc.hitHf(page, x, y)
     if (!at) return null
-    if (!this.inHeaderFooter()) this.host.announce(zone === 1 ? 'Sidehoved' : 'Sidefod')
+    if (!this.inHeaderFooter()) this.host.announce(zone === 1 ? 'Header' : 'Footer')
     this.doc.setHfPage(page)
     return at
   }
@@ -1734,7 +1876,7 @@ export class Editing {
       if (inHf || n >= 2) {
         const r = this.host.docEl.getBoundingClientRect()
         const w = this.view.toPage(e.clientX - r.left, e.clientY - r.top)
-        const at = e.shiftKey ? null : this.enterHeaderFooter(w.page, w.x, w.y)
+        const at = e.shiftKey ? null : this.enterHeaderFooter(w.page, w.x, w.y, n >= 2 && !inHf)
         if (at) {
           this.focus()
           if (!inHf || !selectUnit(at, n)) this.select(at, at, false, false)
@@ -1879,7 +2021,7 @@ export class Editing {
 
   private pasteReference(label: string, now: number): boolean {
     this.deleteSelection(now)
-    this.named('Henvisning')
+    this.named('Cross-reference')
     const [flat, off] = this.head
     const out = this.doc.pasteReferenceToken(flat, off, label, now)
     if (!out?.ok || !this.apply(out)) return false
@@ -1907,7 +2049,7 @@ export class Editing {
     if (formatted && this.waitForFaces(() => this.pasteBlocks(blocks, performance.now(), text)))
       return
     const [a, b] = this.ordered()
-    this.named('Indsæt')
+    this.named('Paste')
     if (this.edit(() => this.doc.pasteBlocks(a, b, blocks, now))) return
     if (text) this.typeText(text, now)
   }

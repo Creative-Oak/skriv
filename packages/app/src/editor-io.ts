@@ -59,11 +59,11 @@ function sampleName(file: string): string {
 /** The core's errors, in words a person can act on. */
 function explain(msg: string): string {
   if (msg.includes('encrypted'))
-    return 'filen er beskyttet med en adgangskode, og det kan skriv ikke åbne endnu.'
+    return 'the file is password-protected, which skriv cannot open yet.'
   if (msg.includes('not a text document'))
-    return 'filen er ikke et tekstdokument (måske et regneark, en præsentation eller en tegning).'
+    return 'the file is not a text document (it may be a spreadsheet, presentation, or drawing).'
   if (msg.includes('Zip') || msg.includes('zip'))
-    return 'filen ser ikke ud til at være en gyldig .odt-fil (den kan være beskadiget).'
+    return 'the file does not appear to be a valid .odt file (it may be corrupted).'
   return msg
 }
 
@@ -119,7 +119,7 @@ export class EditorIO {
   restoredEdits = false
   openingCount = 0
 
-  private fileName = 'dokument.odt'
+  private fileName = 'document.odt'
   private handle: FileHandle | null = null
   private openSeq = 0
   private openChain: Promise<boolean> = Promise.resolve(true)
@@ -174,9 +174,7 @@ export class EditorIO {
       dragDepth++
       const label = ui.drop.firstElementChild
       if (label)
-        label.textContent = draggingPictures(e)
-          ? 'Slip billedet for at sætte det ind'
-          : 'Slip filen for at åbne den'
+        label.textContent = draggingPictures(e) ? 'Drop image to insert' : 'Drop file to open'
       ui.drop.hidden = false
     })
     scope.on(win, 'dragleave', () => {
@@ -286,7 +284,7 @@ export class EditorIO {
     return (
       !this.d.core.session.edited() ||
       this.d.local.safe() ||
-      confirm('Dokumentet har ændringer, der ikke er gemt. Fortsæt alligevel?')
+      confirm('The document has unsaved changes. Continue anyway?')
     )
   }
 
@@ -317,17 +315,17 @@ export class EditorIO {
       if (!r.ok) throw new Error(`${r.status}`)
       bytes = new Uint8Array(await r.arrayBuffer())
     } catch {
-      this.d.showError('Kunne ikke lave et nyt dokument.')
+      this.d.showError('Could not create a new document.')
       return
     }
     if (this.d.isDestroyed() || this.d.core.guard.dead) return
-    await this.open(bytes, 'Nyt dokument.odt')
+    await this.open(bytes, 'New document.odt')
   }
 
   async openFile(f: File, h: FileHandle | null): Promise<void> {
     if (!formatOf(f.name)) {
       this.d.showError(
-        `«${f.name}» er hverken en .odt- eller en .docx-fil. skriv åbner ODF-tekst og Word-dokumenter.`,
+        `"${f.name}" is neither an .odt nor a .docx file. skriv opens ODF text and Word documents.`,
       )
       return
     }
@@ -405,8 +403,8 @@ export class EditorIO {
           fallback.readOnly = this.d.isReadOnly()
           this.d.note(
             kept
-              ? `Ændringerne fra browseren kunne ikke gendannes (${why}). De ligger stadig i listen over seneste dokumenter.`
-              : `Ændringerne fra browseren kunne ikke gendannes (${why}).`,
+              ? `Browser edits could not be restored (${why}). They are still kept in Recent documents.`
+              : `Browser edits could not be restored (${why}).`,
           )
           restored = undefined
         } catch {
@@ -417,8 +415,8 @@ export class EditorIO {
         unlock()
         this.d.showError(
           restored
-            ? `Kunne ikke gendanne «${name}» med ændringerne: ${why} Dem ligger stadig i browseren.`
-            : `Kunne ikke åbne «${name}»: ${why}`,
+            ? `Could not restore "${name}" with its edits: ${why} They are still saved in the browser.`
+            : `Could not open "${name}": ${why}`,
         )
         return false
       }
@@ -448,7 +446,7 @@ export class EditorIO {
     const stored = await this.d.local.load(id)
     if (this.d.isDestroyed()) return
     if (!stored) {
-      this.d.note('Dokumentet findes ikke længere i browseren.')
+      this.d.note('This document is no longer stored in the browser.')
       await this.recent()
       return
     }
@@ -466,7 +464,7 @@ export class EditorIO {
     if (
       m?.unsaved &&
       !confirm(
-        `«${m.name}» har ændringer, der ikke er gemt i filen. Fjerner du den fra listen, går de tabt. Fjern alligevel?`,
+        `"${m.name}" has changes that have not been saved to the file. Removing it from the list will lose them. Remove anyway?`,
       )
     )
       return
@@ -500,7 +498,7 @@ export class EditorIO {
     const r = await fetch(url)
     if (this.d.isDestroyed()) return
     if (!r.ok) {
-      this.d.showError(`Kunne ikke hente «${doc}» (${r.status}).`)
+      this.d.showError(`Could not fetch "${doc}" (${r.status}).`)
       return
     }
     const bytes = new Uint8Array(await r.arrayBuffer())
@@ -518,12 +516,12 @@ export class EditorIO {
     if (key === this.shownState) return
     this.shownState = key
     const text = this.saving
-      ? 'Gemmer…'
+      ? 'Saving…'
       : this.saveError
-        ? 'Ikke gemt'
+        ? 'Unsaved'
         : this.dirty()
-          ? 'Ikke gemt'
-          : 'Gemt'
+          ? 'Unsaved'
+          : 'Saved'
     ui.stSave.hidden = false
     ui.stSave.textContent = text
     ui.stSave.title = this.saveError ?? ''
@@ -612,7 +610,7 @@ export class EditorIO {
         local.delivered(origin, gen)
       } catch (e) {
         if (this.d.isDestroyed()) return
-        this.saveError = (e instanceof Error && e.message) || 'Kunne ikke gemme'
+        this.saveError = (e instanceof Error && e.message) || 'Could not save'
         if (sent && !core.guard.dead) local.undelivered()
         if (!core.guard.dead) this.scheduleAutosave(RETRY_MS)
         throw e
@@ -677,7 +675,7 @@ export class EditorIO {
       local.rebase(odt, rebased)
     } catch (e) {
       if (!this.d.isDestroyed())
-        this.d.note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
+        this.d.note(`Could not save: ${e instanceof Error ? e.message : String(e)}`)
       return
     }
     const blob = new Blob([bytes as BlobPart], { type: mimeOf(fmt) })
@@ -692,14 +690,14 @@ export class EditorIO {
             throw new Error('permission')
         }
         if (this.d.isDestroyed() || this.d.getDoc() !== targetDoc) return
-        this.d.setSaved(false, 'Gemmer…')
+        this.d.setSaved(false, 'Saving…')
         const writable = await fh.createWritable()
         w = writable
         await writable.write(blob)
         await writable.close()
         if (this.d.isDestroyed() || this.d.getDoc() !== targetDoc) return
         this.d.setSaved(local.generation === gen)
-        this.d.announce('Gemt')
+        this.d.announce('Saved')
         local.saved(odt, fh, rebased, gen)
         this.d.getTabs()?.saved()
         return
@@ -710,8 +708,8 @@ export class EditorIO {
     }
     this.download(blob, withExtension(this.fileName, fmt))
     const unchanged = local.generation === gen
-    this.d.setSaved(unchanged, unchanged ? 'Gemt som download' : undefined)
-    this.d.announce('Gemt som download')
+    this.d.setSaved(unchanged, unchanged ? 'Saved as download' : undefined)
+    this.d.announce('Saved as download')
     local.saved(odt, null, rebased, gen)
     this.d.getTabs()?.saved()
   }
@@ -747,10 +745,10 @@ export class EditorIO {
         new Blob([out as BlobPart], { type: mimeOf(fmt) }),
         withExtension(this.fileName, fmt),
       )
-      this.d.note(`Gemt som ${formatLabel(fmt)} (en kopi; den åbne fil er uændret).`)
+      this.d.note(`Saved as ${formatLabel(fmt)} (a copy; the open file is unchanged).`)
     } catch (e) {
       if (!this.d.isDestroyed())
-        this.d.note(`Kunne ikke gemme: ${e instanceof Error ? e.message : String(e)}`)
+        this.d.note(`Could not save: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
 
@@ -766,7 +764,7 @@ export class EditorIO {
   async printDocument(pdf: boolean): Promise<void> {
     const doc = this.d.getDoc()
     if (!doc || this.d.isDestroyed() || this.d.core.guard.dead) return
-    if (pdf) this.d.note('Vælg «Gem som PDF» som printer i udskriftsdialogen.')
+    if (pdf) this.d.note('Choose "Save as PDF" as the printer in the print dialog.')
     const p = this.preparePrint(doc)
     await print.imagesReady(p.root)
     if (this.d.isDestroyed() || this.d.core.guard.dead || this.d.getDoc() !== doc) return

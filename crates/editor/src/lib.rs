@@ -76,7 +76,7 @@ pub use lang::{LangChoice, LangValue, proof_code};
 pub use links::{LinkError, LinkInfo, check_href, openable};
 pub use lists::ListKind;
 pub use loro::UndoManager;
-pub use pagesetup::PageSetup;
+pub use pagesetup::{PageNumberSettings, PageSetup};
 pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};
 pub use paste::{PasteBlock, PasteList, PastePic, PasteRun};
 pub use pictures::{MAX_PICTURE_BYTES, Sniffed, TOO_LARGE, UNSUPPORTED, sniff};
@@ -87,6 +87,7 @@ use snapshot::{
     KEPT_STEPS, fresh_peer, legacy_seed_peer, rename_nodes, seed_peer, source_hash, unwrap_snapshot,
 };
 use sync::Top;
+pub use toc::TocSettings;
 
 /// A caret: flat paragraph index and character offset.
 pub type Pos = (usize, usize);
@@ -102,6 +103,7 @@ enum Kind {
     Delete,
     Structure,
     Format,
+    Drag,
 }
 
 struct Group {
@@ -1527,7 +1529,7 @@ impl Editor {
         if let Some(g) = &self.group
             && (g.kind != kind
                 || matches!(kind, Kind::Structure | Kind::Format)
-                || now - g.last > BURST_MS)
+                || (kind != Kind::Drag && now - g.last > BURST_MS))
         {
             self.end_group();
         }

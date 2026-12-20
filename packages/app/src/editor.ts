@@ -32,6 +32,7 @@ import { Local } from './local'
 import { mountMarkup } from './markup'
 import { asks, focusFirst, menuItems, menuKeys } from './menus'
 import { trayOverflow } from './overflow'
+import { pageNumberDialog } from './pagenumdialog'
 import { pageSetupDialog } from './pagesetup'
 import { type Palette, palette, rememberCommand } from './palette'
 import { paragraphDialog } from './paragraph'
@@ -45,6 +46,7 @@ import { Scope } from './scope'
 import { fillShortcuts, matches } from './shortcuts'
 import { type Stored, sha256 } from './store'
 import { startTabs, type Tabs } from './tabs'
+import { tocDialog } from './tocdialog'
 import { tooltips } from './tooltip'
 
 export interface EmbedConfig {
@@ -87,6 +89,8 @@ export interface EditorOptions {
   embed?: EmbedConfig
   /** The look the editor starts with (the embed's comes with `embed.theme`). */
   theme?: 'light' | 'dark'
+  /** Optional stylesheet readiness promise so embed mode can fetch CSS and WASM in parallel. */
+  cssReady?: Promise<void>
   /** `textarea`: the hidden-textarea input path (the standalone app's `?input=textarea`). */
   input?: 'textarea'
 }
@@ -101,27 +105,29 @@ export interface Editor {
 }
 
 const REFUSALS: Record<string, string> = {
-  'read-only': 'Du kan kun læse dette dokument.',
+  'read-only': 'This document is read-only.',
   "the document changed since; the earlier steps can't be undone":
-    'Andre har ændret dokumentet, så de ældre trin kan ikke fortrydes.',
-  "lists in tables can't be made here yet": 'Lister i tabeller kan ikke laves endnu.',
-  "the first item can't go a level in": 'Det første punkt i en liste kan ikke rykkes ind.',
+    'Others have edited the document, so earlier steps cannot be undone.',
+  "lists in tables can't be made here yet": 'Lists inside tables are not supported yet.',
+  "the first item can't go a level in": 'The first item in a list cannot be indented.',
   "this part of the document can't be edited yet":
-    'Den her del af dokumentet kan ikke redigeres endnu.',
+    'This part of the document cannot be edited yet.',
   "a selection that leaves or enters a table can't be deleted yet":
-    'En markering ind i eller ud af en tabel kan ikke slettes endnu.',
+    'A selection entering or leaving a table cannot be deleted yet.',
   "a selection across a table can't be deleted yet":
-    'En markering hen over en tabel kan ikke slettes endnu.',
-  'not in a table': 'Markøren står ikke i en tabel.',
-  unsupported: 'Filen er ikke et billede, skriv kan indsætte. Brug PNG, JPEG, GIF, WebP eller SVG.',
-  'too-large': 'Billedet er for stort. Billeder må højst fylde 20 MB.',
-  'no such picture': 'Billedet findes ikke mere.',
+    'A selection spanning a table cannot be deleted yet.',
+  'not in a table': 'Cursor is not in a table.',
+  unsupported: 'This file is not a supported image. Use PNG, JPEG, GIF, WebP, or SVG.',
+  'too-large': 'Image is too large. Images may be at most 20 MB.',
+  'no such picture': 'This picture no longer exists.',
+  'a picture in a table or a list stays in the line':
+    'Images inside tables, lists, or headers stay inline. Move the image to a body paragraph to wrap text.',
   'the table has merged cells here':
-    'Tabellen har sammenlagte celler her, så det kan ikke lade sig gøre endnu.',
-  "the last row can't be deleted": 'Den sidste række kan ikke slettes.',
-  "the last column can't be deleted": 'Den sidste kolonne kan ikke slettes.',
+    'The table has merged cells here, so this action is not supported yet.',
+  "the last row can't be deleted": 'The last row cannot be deleted.',
+  "the last column can't be deleted": 'The last column cannot be deleted.',
   'a table needs 1 to 200 rows and 1 to 26 columns':
-    'En tabel skal have 1 til 200 rækker og 1 til 26 kolonner.',
+    'A table must have 1 to 200 rows and 1 to 26 columns.',
 }
 
 export async function createEditor(opts: EditorOptions): Promise<Editor> {
@@ -136,6 +142,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
   const root = opts.root
   mountMarkup(scope, embed?.theme ?? opts.theme)
   root.dataset.mode = embed ? 'embed' : 'standalone'
+  if (embed) root.dataset.loading = ''
   const announce = announcer(scope)
   let locked = embed?.readOnly ?? false
   let viewOnly = false
@@ -169,7 +176,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     }
     root.replaceChildren()
     root.classList.remove('skriv-root')
-    for (const k of ['theme', 'mode', 'input', 'readonly', 'anchors', 'start', 'phone'])
+    for (const k of ['theme', 'mode', 'input', 'readonly', 'anchors', 'start', 'phone', 'loading'])
       delete root.dataset[k]
   }
 
@@ -183,6 +190,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
   async function build(): Promise<Editor> {
     if (standalone) root.dataset.start = ''
     const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
+    if (embed) $('welcome').hidden = true
 
     const ui = {
       title: $('title'),
@@ -198,6 +206,22 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       toggleAnchors: $<HTMLButtonElement>('toggle-anchors'),
       outline: $('outline'),
       outlineList: $('outline-list'),
+      outlineFoot: $('outline-foot'),
+      outlineTocBtn: $<HTMLButtonElement>('outline-toc'),
+      tocBar: $('toc-bar'),
+      tocBarLabel: $('toc-bar-label'),
+      tocBarUpdate: $<HTMLButtonElement>('toc-bar-update'),
+      tocBarConfig: $<HTMLButtonElement>('toc-bar-config'),
+      tocBarRemove: $<HTMLButtonElement>('toc-bar-remove'),
+      hfBar: $('hf-bar'),
+      hfBarLabel: $('hf-bar-label'),
+      hfBarInsertPn: $<HTMLButtonElement>('hf-bar-insert-pn'),
+      hfBarPn: $<HTMLButtonElement>('hf-bar-pn'),
+      hfBarSwitch: $<HTMLButtonElement>('hf-bar-switch'),
+      hfBarRemove: $<HTMLButtonElement>('hf-bar-remove'),
+      hfBarClose: $<HTMLButtonElement>('hf-bar-close'),
+      hfGuide: $('hf-guide'),
+      hfGuideTag: $('hf-guide-tag'),
       scroller: $('scroller'),
       find: $('find'),
       welcome: $('welcome'),
@@ -224,6 +248,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       omittedPanel: $('omitted-panel'),
       drop: $('drop'),
       pill: $('pill'),
+      pillText: $('pill-text'),
+      pillPic: $('pill-pic'),
       styleBtn: $<HTMLButtonElement>('style-btn'),
       styleName: $('style-name'),
       styleDirect: $('style-direct'),
@@ -251,7 +277,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const pagesEl = ui.doc.querySelector('.pages') as HTMLElement
     const flowEl = ui.doc.querySelector('.flow') as HTMLElement
     const overlay = ui.doc.querySelector('.overlay') as HTMLElement
-    const num = new Intl.NumberFormat('da-DK')
+    const num = new Intl.NumberFormat('en-US')
 
     let current: Doc | null = null
     let flow: Flow | null = null
@@ -263,10 +289,16 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const updateSubs = new Set<() => void>()
 
     const core = await start(assets, opts.wasm, opts.docxWasm).catch((e: unknown) => {
-      ui.error.textContent = `skriv kunne ikke starte: ${String(e)}`
+      delete root.dataset.loading
+      ui.error.textContent = `skriv could not start: ${String(e)}`
       ui.error.hidden = false
       throw e
     })
+    if (opts.cssReady) await opts.cssReady
+    if (destroyed) {
+      core.dispose()
+      throw new Error('skriv destroyed while loading')
+    }
     coreRef = core
     const session = core.session
 
@@ -312,12 +344,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       const on = proofing.on
       ui.stProofing.setAttribute('aria-pressed', `${on}`)
       ui.stProofing.textContent = !on
-        ? 'Stavekontrol: fra'
+        ? 'Spell check: off'
         : proofing.state === 'failed'
-          ? 'Stavekontrol: ikke tilgængelig'
+          ? 'Spell check: unavailable'
           : proofing.state === 'loading'
-            ? 'Stavekontrol: henter ordbøger…'
-            : 'Stavekontrol: dansk og engelsk'
+            ? 'Spell check: loading dictionaries…'
+            : 'Spell check: Danish and English'
     }
     function toggleProofing(): void {
       proofing.setEnabled(!proofing.on)
@@ -374,6 +406,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       getEditing: () => editing,
       isDestroyed: () => destroyed,
       isDead: () => core.guard.dead,
+      isReadOnly: () => readOnly,
+      onTocAction: (hasToc) => {
+        if (hasToc) runById('toc-update')
+        else tocDlg.open(false)
+      },
       onZoomed: () => {
         proofing.refresh()
         find.refresh()
@@ -512,6 +549,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       syncUndoButtons()
       outlineZoom.onScroll()
       outlineZoom.openOutline(doc)
+      syncContextBars()
+      delete root.dataset.loading
       core.fonts.startBackground()
     }
 
@@ -528,6 +567,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         flowEl,
         overlay,
         scroller: ui.scroller,
+        pillPic: ui.pillPic,
         obscured(x0: number, x1: number) {
           const view = ui.scroller.getBoundingClientRect()
           let top = view.top
@@ -571,7 +611,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
             if (current !== doc || destroyed || core.guard.dead) return
             doc.readSummary()
             status.updateWords(doc)
+            outlineZoom.syncOutlineFooter()
             outlineZoom.onScroll()
+            syncContextBars()
           }, 400)
         },
         fonts: core.fonts,
@@ -583,6 +625,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         onCompositionEnd: () => io.onCompositionEnd(),
         selection: () => {
           pill.schedule()
+          syncContextBars()
           for (const f of [...selectionSubs]) f()
           const wasEdited = percentEdited
           percentEdited = false
@@ -593,6 +636,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         insertLink: () => links.open(),
         pictures: (files: File[], at: Pos | null) => void alt.insertFiles(files, at),
         rotation: (deg: number) => rotation.open(deg),
+        picSize: () => alt.open(true),
         caption: (d: { label: string; above: boolean }) => captions.open(d),
         reference: () => refs.open(),
       }
@@ -613,6 +657,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       versions: () => collab?.openVersions?.(),
       paragraph: () => para.open(),
       pageSetup: () => pageSetup.open(),
+      pageNumbers: () => pageNumbers.open(),
+      headerFooter: (kind) => {
+        editing?.openHeaderFooter(kind)
+        syncContextBars()
+      },
+      tocDialog: (configure) => tocDlg.open(configure ?? !!current?.hasToc()),
       link: () => links.open(),
       date: () => dates.open(),
       reference: () => refs.open(),
@@ -665,7 +715,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       rememberCommand(cmd.id, scope)
       const failed = (e: unknown) =>
         status.note(
-          `Kunne ikke køre «${nameOf(cmd, c)}»: ${e instanceof Error ? e.message : String(e)}`,
+          `Could not run "${nameOf(cmd, c)}": ${e instanceof Error ? e.message : String(e)}`,
         )
       try {
         const r = cmd.run(c, arg)
@@ -862,10 +912,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       if (locked) ui.mode.setAttribute('aria-disabled', 'true')
       else ui.mode.removeAttribute('aria-disabled')
       ui.mode.dataset.tip = locked
-        ? 'Skrivebeskyttet af værten'
+        ? 'Read-only (locked by host)'
         : readOnly
-          ? 'Skift til redigering'
-          : 'Skift til skrivebeskyttet visning'
+          ? 'Switch to editing'
+          : 'Switch to read-only view'
       pill.closeMenu(false)
       closeNav()
       pct.close()
@@ -878,6 +928,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       proofing.disabledChanged()
       ui.stProofing.hidden = readOnly || !current
       showProofing()
+      outlineZoom.syncOutlineFooter()
+      syncContextBars()
       if (!dead) syncButtons()
     }
 
@@ -897,7 +949,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       viewOnly = !viewOnly
       readOnly = viewOnly
       applyReadOnly()
-      announce(readOnly ? 'Skrivebeskyttet' : 'Redigerer')
+      announce(readOnly ? 'Read-only' : 'Editing')
       editing?.focus()
     })
 
@@ -916,8 +968,139 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const fallbackFocus = () => ui.fileBtn.focus()
     const keys = keysDialog(scope, focus)
     const para = paragraphDialog(scope, announce, getEd, fallbackFocus)
-    const pageSetup = pageSetupDialog(scope, announce, getEd, fallbackFocus)
+    const pageNumbers = pageNumberDialog(scope, announce, getEd, fallbackFocus)
+    const pageSetup = pageSetupDialog(scope, announce, getEd, fallbackFocus, () =>
+      pageNumbers.open(),
+    )
+    const tocDlg = tocDialog(scope, announce, getEd, fallbackFocus)
     const links = linkDialog(scope, announce, getEd, fallbackFocus)
+
+    function syncContextBars(): void {
+      const doc = current
+      const ed = editing
+      if (!doc || !ed || readOnly || destroyed || core.guard.dead) {
+        ui.pill.dataset.mode = 'text'
+        ui.pillText.hidden = false
+        ui.pillPic.hidden = true
+        ui.tocBar.hidden = true
+        ui.hfBar.hidden = true
+        ui.hfGuide.hidden = true
+        delete ui.doc.dataset.hf
+        return
+      }
+      const hasPic = !!ed.selectedPicture() && !ed.isCropping()
+      const hfKind = ed.currentHfKind()
+      const inHf = hfKind !== null
+      const inToc = !inHf && !hasPic && ed.inToc()
+      const mode = hasPic ? 'picture' : inHf ? 'hf' : inToc ? 'toc' : 'text'
+      ui.pill.dataset.mode = mode
+      ui.pillText.hidden = mode !== 'text'
+      ui.pillPic.hidden = mode !== 'picture'
+      ui.hfBar.hidden = mode !== 'hf'
+      ui.tocBar.hidden = mode !== 'toc'
+      if (mode !== 'text') pill.closeMenu(false)
+      ui.hfGuide.hidden = !inHf
+      if (inHf) {
+        const isFooter = hfKind === 'footer'
+        ui.doc.dataset.hf = hfKind
+        ui.hfBarLabel.textContent = isFooter ? 'Footer' : 'Header'
+        ui.hfBarSwitch.textContent = isFooter ? 'Go to header' : 'Go to footer'
+        ui.hfGuideTag.textContent = isFooter ? 'Footer' : 'Header'
+        ui.hfGuide.dataset.kind = hfKind
+        const page = Math.max(0, ed.doc.hfPage)
+        const px = ed.doc.geo.px
+        const pageTop = ed.doc.geo.pageTop(page)
+        const pageW = ed.doc.geo.pageWidth(page)
+        const pageH = ed.doc.geo.pageHeight(page)
+        const fLines = ed.doc.furniture[page]?.lines ?? []
+        const loc = ed.doc.locate(ed.head[0], ed.head[1]) as unknown as number[]
+        const hasLoc = loc.length >= 5 && loc[0] === page
+        const caretTopPx = hasLoc ? (loc[3] as number) * px : pageH
+        const caretBotPx = hasLoc ? ((loc[3] as number) + (loc[4] as number)) * px : 0
+        if (isFooter) {
+          const minLineTop = fLines
+            .filter((l) => l.id.startsWith('hf:f') || l.y * px >= pageH / 2)
+            .reduce((m, l) => Math.min(m, l.y * px), caretTopPx)
+          const zoneTop = Math.max(
+            0,
+            Math.min(pageH - Math.max(44, ed.doc.spec.bottom * px), minLineTop - 10),
+          )
+          Object.assign(ui.hfGuide.style, {
+            left: '0px',
+            width: `${Math.round(pageW)}px`,
+            top: `${Math.round(pageTop + zoneTop)}px`,
+            height: `${Math.round(pageH - zoneTop)}px`,
+          })
+        } else {
+          const maxLineBot = fLines
+            .filter((l) => l.id.startsWith('hf:h') || l.y * px < pageH / 2)
+            .reduce((m, l) => Math.max(m, (l.y + l.h) * px), caretBotPx)
+          const zoneH = Math.max(44, ed.doc.spec.top * px, maxLineBot + 10)
+          Object.assign(ui.hfGuide.style, {
+            left: '0px',
+            width: `${Math.round(pageW)}px`,
+            top: `${Math.round(pageTop)}px`,
+            height: `${Math.round(zoneH)}px`,
+          })
+        }
+      } else {
+        delete ui.doc.dataset.hf
+      }
+      if (inToc) {
+        const stale = doc.tocIsStale()
+        ui.tocBarLabel.textContent = stale
+          ? 'Table of contents · update needed'
+          : 'Table of contents'
+        ui.tocBarUpdate.classList.toggle('is-stale', stale)
+      }
+    }
+
+    for (const b of [
+      ui.tocBarUpdate,
+      ui.tocBarConfig,
+      ui.tocBarRemove,
+      ui.hfBarInsertPn,
+      ui.hfBarPn,
+      ui.hfBarSwitch,
+      ui.hfBarRemove,
+      ui.hfBarClose,
+    ]) {
+      b.addEventListener('mousedown', (e) => e.preventDefault())
+    }
+    ui.tocBarUpdate.addEventListener('click', () => {
+      editing?.updateToc(performance.now())
+      outlineZoom.syncOutlineFooter()
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.tocBarConfig.addEventListener('click', () => tocDlg.open(true))
+    ui.tocBarRemove.addEventListener('click', () => {
+      editing?.removeToc(performance.now())
+      outlineZoom.syncOutlineFooter()
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.hfBarInsertPn.addEventListener('click', () => {
+      editing?.pageField(false, performance.now())
+      editing?.focus()
+    })
+    ui.hfBarPn.addEventListener('click', () => pageNumbers.open())
+    ui.hfBarSwitch.addEventListener('click', () => {
+      const kind = editing?.currentHfKind()
+      editing?.openHeaderFooter(kind === 'footer' ? 'header' : 'footer')
+      syncContextBars()
+    })
+    ui.hfBarRemove.addEventListener('click', () => {
+      const kind = editing?.currentHfKind()
+      if (kind) editing?.removeHeaderFooter(kind)
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.hfBarClose.addEventListener('click', () => {
+      editing?.leaveHeaderFooter()
+      syncContextBars()
+      editing?.focus()
+    })
     const rotation = rotationDialog(scope, getEd, fallbackFocus)
     const captions = captionDialog(scope, getEd, fallbackFocus)
     const refs = refDialog(scope, getEd, fallbackFocus)
@@ -1013,7 +1196,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           if (scope.isDisposed || destroyed) return
           collab = startCollab(collabContext(), {
             connect: async () => ({ url, readOnly: q.get('ro') === '1' }),
-            user: { id: q.get('user') ?? 'u', name: q.get('name') ?? 'Jeg', color: '#1565c0' },
+            user: { id: q.get('user') ?? 'u', name: q.get('name') ?? 'Me', color: '#1565c0' },
           })
           Object.assign(window, { skrivCollab: collab })
         })
@@ -1060,8 +1243,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       local.halt()
       clearDocTimers()
       const msg = local.safe()
-        ? 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden: ændringerne fra det seneste automatiske gem gendannes fra browseren.'
-        : 'skriv er gået i stå og kan ikke redigere mere. Genindlæs siden.'
+        ? 'skriv stopped unexpectedly and can no longer edit. Reload the page: edits from the latest autosave will be restored from the browser.'
+        : 'skriv stopped unexpectedly and can no longer edit. Reload the page.'
       io.onCrash(msg)
       status.showError(msg)
       announce(msg)
@@ -1089,9 +1272,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         stored ?? undefined,
         origin,
       )
-      if (!opened) throw new Error(ui.error.textContent || 'skriv kunne ikke åbne filen')
+      if (!opened) throw new Error(ui.error.textContent || 'skriv could not open the file')
       if (stored && io.restoredEdits) {
-        status.note('Ændringer, der ikke var gemt, er gendannet.')
+        status.note('Unsaved changes have been restored.')
         io.edited()
       }
       io.emitState(true)

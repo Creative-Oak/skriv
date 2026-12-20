@@ -16,27 +16,27 @@ import { languageLabel } from './proofing/language'
 import type { Scope } from './scope'
 
 const PROPS: Record<string, string> = {
-  'font-weight': 'fed',
-  'font-style': 'kursiv',
-  'font-size': 'skriftstørrelse',
-  'font-name': 'skrifttype',
-  'font-family': 'skrifttype',
-  color: 'farve',
-  'background-color': 'baggrund',
-  'text-underline-style': 'understregning',
-  'text-underline-width': 'understregning',
-  'text-underline-color': 'understregning',
-  'text-line-through-style': 'gennemstregning',
-  'text-line-through-type': 'gennemstregning',
-  'text-align': 'justering',
-  'margin-left': 'indrykning',
-  'margin-right': 'indrykning',
-  'text-indent': 'indrykning af første linje',
-  'margin-top': 'afstand over',
-  'margin-bottom': 'afstand under',
-  'line-height': 'linjeafstand',
-  'break-before': 'sideskift',
-  'keep-with-next': 'hold sammen med næste',
+  'font-weight': 'bold',
+  'font-style': 'italic',
+  'font-size': 'font size',
+  'font-name': 'font',
+  'font-family': 'font',
+  color: 'color',
+  'background-color': 'highlight',
+  'text-underline-style': 'underline',
+  'text-underline-width': 'underline',
+  'text-underline-color': 'underline',
+  'text-line-through-style': 'strikethrough',
+  'text-line-through-type': 'strikethrough',
+  'text-align': 'alignment',
+  'margin-left': 'indentation',
+  'margin-right': 'indentation',
+  'text-indent': 'first-line indent',
+  'margin-top': 'space before',
+  'margin-bottom': 'space after',
+  'line-height': 'line spacing',
+  'break-before': 'page break',
+  'keep-with-next': 'keep with next',
 }
 const propName = (p: string) => PROPS[p] ?? p
 
@@ -116,7 +116,7 @@ export class PillController {
     if (!doc || !ed) return
     const { ui } = this.d
     const st = doc.paraStyle(ed.head[0])
-    const display = st?.display || 'Ingen typografi'
+    const display = st?.display || 'Normal'
     if (ui.styleName.textContent !== display) ui.styleName.textContent = display
     const direct = [...new Set((st?.direct ?? []).map(propName))]
     ui.styleDirect.hidden = direct.length === 0
@@ -124,7 +124,7 @@ export class PillController {
     if (ui.styleDirect.textContent !== directText) ui.styleDirect.textContent = directText
     ui.styleBtn.setAttribute(
       'aria-label',
-      `Typografi: ${st?.display || 'ingen'}${direct.length ? `, direkte formatering: ${direct.join(', ')}` : ''}`,
+      `Style: ${st?.display || 'Normal'}${direct.length ? `, direct formatting: ${direct.join(', ')}` : ''}`,
     )
     ui.stLang.hidden = false
     const langText = languageLabel(ed.language())
@@ -137,8 +137,8 @@ export class PillController {
     const n = doc.noteOf(ed.head[0])
     const region = n ? `${n.note[0]}.${n.note[1]}` : ''
     if (region !== this.caretRegion) {
-      if (n) this.d.announce(`${n.endnote ? 'Slutnote' : 'Fodnote'} ${n.label}`.trim())
-      else if (this.caretRegion) this.d.announce('Tilbage i teksten')
+      if (n) this.d.announce(`${n.endnote ? 'Endnote' : 'Footnote'} ${n.label}`.trim())
+      else if (this.caretRegion) this.d.announce('Back in text')
       this.caretRegion = region
     }
     const c = doc.s.locate(ed.head[0], ed.head[1])
@@ -146,7 +146,7 @@ export class PillController {
     if (page >= 0 && page !== this.caretPage) {
       if (this.caretPage >= 0)
         this.d.announce(
-          `Side ${this.d.num.format(page + 1)} af ${this.d.num.format(doc.pages.length)}`,
+          `Page ${this.d.num.format(page + 1)} of ${this.d.num.format(doc.pages.length)}`,
         )
       this.caretPage = page
     }
@@ -155,7 +155,7 @@ export class PillController {
       ed.collapsed() && now - this.d.getLastEdit() > 1500 ? this.d.proofing.flaggedAt(ed.head) : ''
     if (flag && flag !== this.caretFlag && now - this.flagAnnouncedAt > 1500) {
       this.flagAnnouncedAt = now
-      this.d.announce(flag.startsWith('grammar') ? 'Grammatikfejl' : 'Stavefejl')
+      this.d.announce(flag.startsWith('grammar') ? 'Grammar error' : 'Spelling error')
     }
     this.caretFlag = flag
   }
@@ -173,7 +173,7 @@ export class PillController {
     if (direct.length) {
       const note = ownerDoc.createElement('div')
       note.className = 'menu-note'
-      note.textContent = `${st?.display || 'Afsnittet'} med direkte formatering: ${direct.join(', ')}.`
+      note.textContent = `${st?.display || 'Paragraph'} with direct formatting: ${direct.join(', ')}.`
       items.push(note)
     }
     let more: HTMLElement | null = null
@@ -206,7 +206,7 @@ export class PillController {
         const h = ownerDoc.createElement('div')
         h.className = 'heading'
         h.id = scope.id('style-more')
-        h.textContent = 'Flere typografier'
+        h.textContent = 'More styles'
         more.append(h)
         items.push(more)
       }

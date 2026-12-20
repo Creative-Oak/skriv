@@ -505,3 +505,49 @@ fn hf_content_is_present_in_the_layout_input_only_where_shown() {
     let f = &ed.input().formats[0];
     assert!(matches!(f.header.first, Content::Blocks(_)));
 }
+
+#[test]
+fn page_number_settings_configure_format_start_hide_first_and_roundtrip() {
+    let mut ed = sample("danish-municipal-letter.odt");
+    let style = ed.used_page_styles()[0].clone();
+    let mut cfg = ed.page_number_settings(&style).unwrap();
+    cfg.enabled = true;
+    cfg.position = "footer".into();
+    cfg.align = "center".into();
+    cfg.template = "of".into();
+    cfg.format = "i".into();
+    cfg.start = 2;
+    cfg.hide_first = true;
+    cfg.font = "Liberation Sans".into();
+    cfg.size = Some(9.0);
+    cfg.color = "#1f4f7a".into();
+    cfg.bold = true;
+    cfg.italic = true;
+    let out = ed.set_page_number_settings(&style, &cfg, 1.0);
+    assert!(out.ok, "{:?}", out.error);
+
+    let read = ed.page_number_settings(&style).unwrap();
+    assert!(read.enabled);
+    assert_eq!(read.position, "footer");
+    assert_eq!(read.align, "center");
+    assert_eq!(read.template, "of");
+    assert_eq!(read.format, "i");
+    assert_eq!(read.start, 2);
+    assert!(read.hide_first);
+    assert_eq!(read.font, "Liberation Sans");
+    assert_eq!(read.size, Some(9.0));
+    assert_eq!(read.color, "#1f4f7a");
+    assert!(read.bold);
+    assert!(read.italic);
+
+    // Save and reopen preserves everything.
+    let back = save_and_reopen(&mut ed);
+    let reopened = back.page_number_settings(&style).unwrap();
+    assert_eq!(reopened, read);
+
+    // Turning page numbers off works cleanly.
+    let mut off = read;
+    off.enabled = false;
+    assert!(ed.set_page_number_settings(&style, &off, 2.0).ok);
+    assert!(!ed.page_number_settings(&style).unwrap().enabled);
+}

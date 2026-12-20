@@ -1532,13 +1532,32 @@ impl Ctx {
     /// replaces it.
     fn field_xml(&mut self, instr: &str, shown: Option<&str>) -> String {
         use skriv_model::datefmt::{DataStyle, Kind};
+        let num_fmt = |s: &str| -> &'static str {
+            let mut it = s.split_whitespace();
+            while let Some(tok) = it.next() {
+                if tok.eq_ignore_ascii_case("\\*")
+                    && let Some(kind) = it.next()
+                {
+                    match kind {
+                        "roman" => return " style:num-format=\"i\"",
+                        "ROMAN" => return " style:num-format=\"I\"",
+                        "alphabetic" => return " style:num-format=\"a\"",
+                        "ALPHABETIC" => return " style:num-format=\"A\"",
+                        _ => {}
+                    }
+                }
+            }
+            ""
+        };
         let (kind, tag) = match instr_kind(instr) {
-            "NUMPAGES" => return "<text:page-count>1</text:page-count>".into(),
+            "NUMPAGES" => return format!("<text:page-count{}>1</text:page-count>", num_fmt(instr)),
             "DATE" => (Kind::Date, "text:date"),
             "TIME" => (Kind::Time, "text:time"),
             _ => {
-                return "<text:page-number text:select-page=\"current\">1</text:page-number>"
-                    .into();
+                return format!(
+                    "<text:page-number text:select-page=\"current\"{}>1</text:page-number>",
+                    num_fmt(instr)
+                );
             }
         };
         let default = if kind == Kind::Date {

@@ -27,16 +27,16 @@ export type GroupId = 'file' | 'edit' | 'view' | 'format' | 'table' | 'insert' |
 
 /** In the order the palette shows them. */
 export const GROUPS: readonly { id: GroupId; da: string; en: string }[] = [
-  { id: 'file', da: 'Filer', en: 'File' },
-  { id: 'edit', da: 'Redigér', en: 'Edit' },
-  { id: 'view', da: 'Vis', en: 'View' },
-  { id: 'format', da: 'Formatér', en: 'Format' },
-  { id: 'table', da: 'Tabel', en: 'Table' },
-  { id: 'insert', da: 'Indsæt', en: 'Insert' },
-  { id: 'help', da: 'Hjælp', en: 'Help' },
+  { id: 'file', da: 'File', en: 'File' },
+  { id: 'edit', da: 'Edit', en: 'Edit' },
+  { id: 'view', da: 'View', en: 'View' },
+  { id: 'format', da: 'Format', en: 'Format' },
+  { id: 'table', da: 'Table', en: 'Table' },
+  { id: 'insert', da: 'Insert', en: 'Insert' },
+  { id: 'help', da: 'Help', en: 'Help' },
 ]
 
-export const groupName = (id: GroupId): string => GROUPS.find((g) => g.id === id)?.da ?? id
+export const groupName = (id: GroupId): string => GROUPS.find((g) => g.id === id)?.en ?? id
 
 /** What the editor offers a command to work with. */
 export interface Ctx {
@@ -66,6 +66,9 @@ export interface Actions {
   versions(): void
   paragraph(): void
   pageSetup(): void
+  pageNumbers(): void
+  headerFooter(kind: 'header' | 'footer'): void
+  tocDialog(configure?: boolean): void
   link(): void
   date(): void
   reference(): void
@@ -162,8 +165,8 @@ export interface Command extends CommandDef {
   enabled(ctx: Ctx): true | string
 }
 
-export const NO_DOCUMENT = 'Åbn et dokument først'
-export const READ_ONLY = 'Dokumentet er skrivebeskyttet'
+export const NO_DOCUMENT = 'Open a document first'
+export const READ_ONLY = 'Document is read-only'
 
 /** The Outcome of what `f` made the editor do, or null when it did nothing to the document. */
 export function edit(ctx: Ctx, f: (ed: Editing) => unknown): Outcome | null {
@@ -245,13 +248,13 @@ function fields(c: Command, ctx?: Ctx): Field[] {
     ...(c.synonyms ?? []).map((text) => ({ text, weight: 0.85 })),
   ]
   const now = ctx ? c.label?.(ctx) : undefined
-  if (now && now !== c.da) out.push({ text: now, weight: 1 })
+  if (now && now !== c.en && now !== c.da) out.push({ text: now, weight: 1 })
   if (c.percent) out.push({ text: c.percent, weight: 0.9 })
   return out
 }
 
-/** The name to show: `label(ctx)` where it changes, else the Danish one. */
-export const nameOf = (c: Command, ctx: Ctx): string => c.label?.(ctx) ?? c.da
+/** The name to show: `label(ctx)` where it changes, else the English one. */
+export const nameOf = (c: Command, ctx: Ctx): string => c.label?.(ctx) ?? c.en
 
 /** The shortcut as people read it, or ''. */
 export const keysOf = (c: Command): string => (c.shortcut ? shortcutLabel(c.shortcut) : '')
@@ -259,7 +262,7 @@ export const keysOf = (c: Command): string => (c.shortcut ? shortcutLabel(c.shor
 /** The same for `aria-keyshortcuts`, or ''. */
 export const ariaKeysOf = (c: Command): string => (c.shortcut ? shortcutAria(c.shortcut) : '')
 
-const same = (a: string, b: string) => a.localeCompare(b, 'da', { sensitivity: 'base' }) === 0
+const same = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' }) === 0
 
 /**
  * The value an argument stands for: `{...}` after `%`, or what was typed in

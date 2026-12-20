@@ -19,7 +19,7 @@ const MIME: Record<Format, string> = {
 /** What the file pickers offer when opening. */
 export const OPEN_TYPES = [
   {
-    description: 'Dokumenter (ODT og Word)',
+    description: 'Documents (ODT and Word)',
     accept: { [MIME.odt]: ['.odt'], [MIME.docx]: ['.docx'] },
   },
 ]
@@ -34,7 +34,7 @@ export function formatOf(name: string): Format | null {
 export const mimeOf = (f: Format): string => MIME[f]
 
 export const formatLabel = (f: Format): string =>
-  f === 'docx' ? 'Word-dokument (.docx)' : 'ODF-tekst (.odt)'
+  f === 'docx' ? 'Word document (.docx)' : 'ODF text (.odt)'
 
 /** The title a file name gives: its name without the extension. */
 export const stem = (name: string): string => name.replace(/\.(odt|docx)$/i, '')

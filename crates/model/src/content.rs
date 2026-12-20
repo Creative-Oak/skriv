@@ -249,6 +249,11 @@ pub const TOC_TITLE: &str = "skriv:toc-title";
 /// headings up to `levels`, titled `title`: LibreOffice's own shape (a link
 /// from the text through a right tab with a dot leader to the page number).
 pub fn toc_source(levels: u8, title: &str) -> String {
+    toc_source_with(levels, title, true)
+}
+
+/// Like [`toc_source`], with optional page numbers and dot leaders.
+pub fn toc_source_with(levels: u8, title: &str, show_pages: bool) -> String {
     let esc = |t: &str| {
         t.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -261,8 +266,14 @@ pub fn toc_source(levels: u8, title: &str) -> String {
     ));
     for l in 1..=levels {
         s.push_str(&format!(
-            "<text:table-of-content-entry-template text:outline-level=\"{l}\" text:style-name=\"Contents_20_{l}\"><text:index-entry-link-start text:style-name=\"Index_20_Link\"/><text:index-entry-chapter/><text:index-entry-text/><text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\"/><text:index-entry-page-number/><text:index-entry-link-end/></text:table-of-content-entry-template>"
+            "<text:table-of-content-entry-template text:outline-level=\"{l}\" text:style-name=\"Contents_20_{l}\"><text:index-entry-link-start text:style-name=\"Index_20_Link\"/><text:index-entry-chapter/><text:index-entry-text/>"
         ));
+        if show_pages {
+            s.push_str(
+                "<text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\"/><text:index-entry-page-number/>",
+            );
+        }
+        s.push_str("<text:index-entry-link-end/></text:table-of-content-entry-template>");
     }
     s.push_str("</text:table-of-content-source>");
     s

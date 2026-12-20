@@ -71,13 +71,13 @@ export async function mount(
   const root = document.createElement('div')
   element.append(root)
   try {
-    await css.ready
     const editor = await createEditor({
       root,
       assets: base,
       wasm: `${base}skriv_wasm_bg.wasm`,
       // Fetched only when a Word document is opened or written.
       docxWasm: `${base}skriv_docx_wasm_bg.wasm`,
+      cssReady: css.ready,
       proofing: {
         script: `${base}proofing-worker.js`,
         wasm: `${base}skriv_proofing_wasm_bg.wasm`,

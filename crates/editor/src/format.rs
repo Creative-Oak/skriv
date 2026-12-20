@@ -220,45 +220,44 @@ pub struct StyleInfo {
     pub level: Option<u8>,
 }
 
-/// Danish names for LibreOffice's built-in paragraph styles (as
-/// LibreOffice's Danish interface shows them).
-fn danish(name: &str) -> Option<&'static str> {
+/// English display names for LibreOffice's built-in paragraph styles.
+fn display_style(name: &str) -> Option<&'static str> {
     Some(match name {
-        "Standard" => "Standard",
-        "Text_20_body" | "Text body" | "Body_20_Text" => "Brødtekst",
-        "Title" => "Titel",
-        "Subtitle" => "Undertitel",
-        "Heading" => "Overskrift",
-        "Heading_20_1" => "Overskrift 1",
-        "Heading_20_2" => "Overskrift 2",
-        "Heading_20_3" => "Overskrift 3",
-        "Heading_20_4" => "Overskrift 4",
-        "Heading_20_5" => "Overskrift 5",
-        "Heading_20_6" => "Overskrift 6",
-        "List" => "Liste",
-        "Quotations" => "Citater",
-        "Caption" => "Billedtekst",
-        "Figure" => "Figur",
-        "Table_20_Contents" => "Tabelindhold",
-        "Table_20_Heading" => "Tabeloverskrift",
-        "Footnote" => "Fodnote",
-        "Header" => "Sidehoved",
-        "Header_20_and_20_Footer" => "Sidehoved og sidefod",
-        "Index" => "Indeks",
-        "Contents_20_Heading" => "Indholdsfortegnelse, overskrift",
-        "Contents_20_1" => "Indholdsfortegnelse 1",
-        "Contents_20_2" => "Indholdsfortegnelse 2",
-        "Contents_20_3" => "Indholdsfortegnelse 3",
-        "Numbering_20_1" => "Nummerering 1",
-        "List_20_1" => "Liste 1",
-        "List_20_Bullet" => "Punktopstilling",
-        "List_20_Number" => "Nummereret liste",
-        "Frame_20_contents" => "Rammeindhold",
-        "Endnote" => "Slutnote",
-        "Footer" => "Sidefod",
-        "Signature" => "Underskrift",
-        "Salutation" => "Hilsen",
-        "Preformatted_20_Text" => "Præformateret tekst",
+        "Standard" => "Normal",
+        "Text_20_body" | "Text body" | "Body_20_Text" => "Body text",
+        "Title" => "Title",
+        "Subtitle" => "Subtitle",
+        "Heading" => "Heading",
+        "Heading_20_1" => "Heading 1",
+        "Heading_20_2" => "Heading 2",
+        "Heading_20_3" => "Heading 3",
+        "Heading_20_4" => "Heading 4",
+        "Heading_20_5" => "Heading 5",
+        "Heading_20_6" => "Heading 6",
+        "List" => "List",
+        "Quotations" => "Quote",
+        "Caption" => "Caption",
+        "Figure" => "Figure",
+        "Table_20_Contents" => "Table contents",
+        "Table_20_Heading" => "Table heading",
+        "Footnote" => "Footnote",
+        "Header" => "Header",
+        "Header_20_and_20_Footer" => "Header and footer",
+        "Index" => "Index",
+        "Contents_20_Heading" => "Contents heading",
+        "Contents_20_1" => "Contents 1",
+        "Contents_20_2" => "Contents 2",
+        "Contents_20_3" => "Contents 3",
+        "Numbering_20_1" => "Numbering 1",
+        "List_20_1" => "List 1",
+        "List_20_Bullet" => "Bulleted list",
+        "List_20_Number" => "Numbered list",
+        "Frame_20_contents" => "Frame contents",
+        "Endnote" => "Endnote",
+        "Footer" => "Footer",
+        "Signature" => "Signature",
+        "Salutation" => "Salutation",
+        "Preformatted_20_Text" => "Preformatted text",
         _ => return None,
     })
 }
@@ -277,7 +276,7 @@ pub fn styles(styles: &Styles) -> Vec<StyleInfo> {
                     .get("style:default-outline-level")
                     .and_then(|v| v.parse().ok())
                     .filter(|l| *l > 0);
-                let display = danish(&name)
+                let display = display_style(&name)
                     .map(str::to_owned)
                     .or_else(|| s.display_name().map(str::to_owned))
                     .unwrap_or_else(|| name.replace("_20_", " "));
@@ -304,7 +303,7 @@ pub fn styles(styles: &Styles) -> Vec<StyleInfo> {
 
 /// The name people see for style `name`.
 pub fn display(styles: &Styles, name: &str) -> String {
-    danish(name)
+    display_style(name)
         .map(str::to_owned)
         .or_else(|| {
             styles

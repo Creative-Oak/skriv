@@ -29,6 +29,8 @@ export interface OutlineZoomDeps {
   getEditing(): Editing | null
   isDestroyed(): boolean
   isDead(): boolean
+  isReadOnly?(): boolean
+  onTocAction?(hasToc: boolean): void
   onZoomed(): void
   syncButtons(): void
   ui: {
@@ -41,6 +43,8 @@ export interface OutlineZoomDeps {
     toggleAnchors: HTMLButtonElement
     outline: HTMLElement
     outlineList: HTMLElement
+    outlineFoot?: HTMLElement
+    outlineTocBtn?: HTMLButtonElement
     stPage: HTMLElement
   }
 }
@@ -65,7 +69,7 @@ export class OutlineZoomController {
       const phone = root.clientWidth <= PHONE
       if (phone) root.dataset.phone = ''
       else delete root.dataset.phone
-      if (phone) ui.open.dataset.tip = 'Åbn…'
+      if (phone) ui.open.dataset.tip = 'Open…'
       else delete ui.open.dataset.tip
       if (phone && !ui.pill.hidden)
         root.style.setProperty('--sk-pill-clear', `${ui.pill.offsetHeight + 16}px`)
@@ -91,6 +95,12 @@ export class OutlineZoomController {
     this.widthWatch.observe(root)
     this.widthWatch.observe(ui.pill)
     this.widthWatch.observe(ui.scroller)
+
+    ui.outlineTocBtn?.addEventListener('click', () => {
+      const doc = this.d.getDoc()
+      if (!doc || this.d.isReadOnly?.()) return
+      this.d.onTocAction?.(doc.hasToc())
+    })
 
     ui.scroller.addEventListener(
       'scroll',
@@ -134,12 +144,12 @@ export class OutlineZoomController {
 
   showZoom(): void {
     const pct = Math.round((this.d.geo.px / PX_100) * 100)
-    this.d.ui.zoomFit.textContent = `${pct} %`
+    this.d.ui.zoomFit.textContent = `${pct}%`
     this.d.ui.zoomFit.setAttribute(
       'aria-label',
       this.zoom === null
-        ? 'Zoom: tilpasset bredden'
-        : `Zoom ${Math.round(this.zoom * 100)} %. Tilpas til bredden`,
+        ? 'Zoom: fit to width'
+        : `Zoom ${Math.round(this.zoom * 100)}%. Fit to width`,
     )
   }
 
@@ -247,7 +257,7 @@ export class OutlineZoomController {
     if (doc.outline.length === 0) {
       const li = ownerDoc.createElement('li')
       li.className = 'empty'
-      li.textContent = 'Ingen overskrifter'
+      li.textContent = 'No headings'
       this.d.ui.outlineList.replaceChildren(li)
       return
     }
@@ -265,8 +275,13 @@ export class OutlineZoomController {
         const t = ownerDoc.createElement('span')
         t.className = 'label'
         t.textContent = h.text
-        a.title = h.text
-        a.append(n, t)
+        const at = doc.where(h.flat)
+        const pg = ownerDoc.createElement('span')
+        pg.className = 'pg'
+        pg.textContent = at ? String(at.page + 1) : ''
+        pg.hidden = !at
+        a.title = at ? `${h.text} (page ${at.page + 1})` : h.text
+        a.append(n, t, pg)
         a.addEventListener('click', (e) => {
           e.preventDefault()
           this.goTo(h.id)
@@ -275,7 +290,27 @@ export class OutlineZoomController {
         return li
       }),
     )
+    this.syncOutlineFooter()
     this.onScroll()
+  }
+
+  syncOutlineFooter(): void {
+    const { outlineFoot, outlineTocBtn } = this.d.ui
+    if (!outlineFoot || !outlineTocBtn) return
+    const doc = this.d.getDoc()
+    if (!doc || this.d.isReadOnly?.()) {
+      outlineFoot.hidden = true
+      return
+    }
+    outlineFoot.hidden = false
+    const hasToc = doc.hasToc()
+    const stale = hasToc && doc.tocIsStale()
+    outlineTocBtn.textContent = !hasToc
+      ? 'Insert table of contents…'
+      : stale
+        ? 'Update table of contents •'
+        : 'Update table of contents'
+    outlineTocBtn.classList.toggle('is-stale', stale)
   }
 
   goTo(id: string): void {
@@ -299,7 +334,7 @@ export class OutlineZoomController {
     const geo = this.d.geo
     const probe = scroller.scrollTop - docEl.offsetTop + scroller.clientHeight / 3
     const page = Math.max(0, Math.min(doc.pages.length - 1, geo.pageAt(probe)))
-    const pageText = `Side ${this.d.num.format(page + 1)} af ${this.d.num.format(doc.pages.length)}`
+    const pageText = `Page ${this.d.num.format(page + 1)} of ${this.d.num.format(doc.pages.length)}`
     if (pageText !== this.lastPageText) {
       this.lastPageText = pageText
       stPage.textContent = pageText

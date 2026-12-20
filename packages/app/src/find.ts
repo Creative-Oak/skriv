@@ -20,7 +20,7 @@ const EDIT_DEBOUNCE_MS = 150
 /** A selection this short (and in one paragraph) becomes the search text when the bar opens. */
 const PREFILL_MAX = 200
 
-const num = new Intl.NumberFormat('da')
+const num = new Intl.NumberFormat('en')
 const plural = (n: number, one: string, many: string) => `${num.format(n)} ${n === 1 ? one : many}`
 
 /** A match in a header or footer paragraph, on one page. */
@@ -185,7 +185,7 @@ export class Find {
     if (!readOnly || this.row.hidden) return
     this.row.hidden = true
     this.toggle.setAttribute('aria-expanded', 'false')
-    this.toggle.setAttribute('aria-label', 'Vis erstat')
+    this.toggle.setAttribute('aria-label', 'Show replace')
     if (this.bar.contains(this.h.scope.document.activeElement) && !this.q.matches(':focus'))
       this.q.focus()
     if (this.isOpen) this.h.layout()
@@ -195,7 +195,7 @@ export class Find {
     if (this.h.readOnly) on = false
     this.row.hidden = !on
     this.toggle.setAttribute('aria-expanded', `${on}`)
-    this.toggle.setAttribute('aria-label', on ? 'Skjul erstat' : 'Vis erstat')
+    this.toggle.setAttribute('aria-label', on ? 'Hide replace' : 'Show replace')
     this.h.layout()
     if (on && !this.q.matches(':focus')) this.r.focus()
   }
@@ -331,7 +331,7 @@ export class Find {
     this.showError(
       found.error ??
         (found.aborted
-          ? 'Søgningen tog for lang tid og blev afbrudt, så ikke alle resultater er med.'
+          ? 'Search took too long and was canceled, so not all results are shown.'
           : ''),
       o.say,
     )
@@ -504,18 +504,18 @@ export class Find {
     let text = ''
     if (this.q.value === '' || this.found?.error) text = ''
     else if (header + footer + box === 0) {
-      if (n === 0) text = 'Ingen resultater'
-      else if (this.current >= 0) text = `${num.format(this.current + 1)} af ${num.format(n)}`
-      else text = plural(n, 'resultat', 'resultater')
+      if (n === 0) text = 'No results'
+      else if (this.current >= 0) text = `${num.format(this.current + 1)} of ${num.format(n)}`
+      else text = plural(n, 'result', 'results')
     } else {
       const parts: string[] = []
-      if (n === 0) parts.push('Ingen i teksten')
+      if (n === 0) parts.push('None in body text')
       else if (this.current >= 0)
-        parts.push(`${num.format(this.current + 1)} af ${num.format(n)} i teksten`)
-      else parts.push(`${num.format(n)} i teksten`)
-      if (header) parts.push(`${num.format(header)} i sidehoved`)
-      if (footer) parts.push(`${num.format(footer)} i sidefod`)
-      if (box) parts.push(`${num.format(box)} i tekstbokse`)
+        parts.push(`${num.format(this.current + 1)} of ${num.format(n)} in body text`)
+      else parts.push(`${num.format(n)} in body text`)
+      if (header) parts.push(`${num.format(header)} in header`)
+      if (footer) parts.push(`${num.format(footer)} in footer`)
+      if (box) parts.push(`${num.format(box)} in text boxes`)
       text = parts.join(', ')
     }
     this.count.textContent = text
@@ -532,13 +532,13 @@ export class Find {
     let text: string
     if (this.regexBox.checked) {
       if (!this.tpl) {
-        this.h.note('Erstatningen passer ikke til udtrykket: se under feltet.')
+        this.h.note('Replacement does not match the expression: see below the field.')
         return null
       }
       text = expand(this.tpl as Template & { ok: true }, m)
     } else text = this.replacement()
     if (/\p{Cc}/u.test(text)) {
-      this.h.note('Erstatningen må ikke have linjeskift eller andre styretegn.')
+      this.h.note('Replacement cannot contain line breaks or other control characters.')
       return null
     }
     return text
@@ -556,7 +556,7 @@ export class Find {
     }
     const m = this.matches[on] as Match
     if (this.locked(m.flat)) {
-      this.h.note('Den her tekst kan ikke redigeres endnu, så den er sprunget over.')
+      this.h.note('This text cannot be edited yet, so it was skipped.')
       this.step(1)
       return
     }
@@ -588,8 +588,8 @@ export class Find {
     if (ranges.length === 0) {
       this.h.note(
         all.length === 0
-          ? 'Ingen resultater at erstatte.'
-          : 'Teksten kan ikke redigeres endnu, så intet er erstattet.',
+          ? 'No results to replace.'
+          : 'This text cannot be edited yet, so nothing was replaced.',
       )
       return
     }
@@ -610,8 +610,8 @@ export class Find {
     this.run({ select: false, say: false })
     const skipped = locked + (out.skipped ?? 0)
     this.h.note(
-      `${plural(out.replaced, 'erstatning', 'erstatninger')}${
-        skipped ? `, ${num.format(skipped)} sprunget over (kan ikke redigeres)` : ''
+      `${plural(out.replaced, 'replacement', 'replacements')}${
+        skipped ? `, ${num.format(skipped)} skipped (cannot be edited)` : ''
       }`,
     )
   }

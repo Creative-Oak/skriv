@@ -165,7 +165,7 @@ export class EditContextSurface implements Surface {
     flowEl.tabIndex = 0
     flowEl.setAttribute('role', 'textbox')
     flowEl.setAttribute('aria-multiline', 'true')
-    flowEl.setAttribute('aria-label', 'Dokumenttekst')
+    flowEl.setAttribute('aria-label', 'Document text')
     flowEl.addEventListener('focus', () => this.mirror())
     this.ec.addEventListener('textupdate', (e) => this.onText(e as TextUpdateEvent))
     this.ec.addEventListener('textformatupdate', (e) => {
@@ -303,10 +303,10 @@ export class TextareaSurface implements Surface {
     const ta = ed.host.scope.document.createElement('textarea')
     this.ta = ta
     ta.className = 'input'
-    ta.setAttribute('aria-label', 'Dokumenttekst ved markøren')
+    ta.setAttribute('aria-label', 'Document text at cursor')
     ta.setAttribute('aria-multiline', 'true')
     ed.host.flowEl.setAttribute('role', 'document')
-    ed.host.flowEl.setAttribute('aria-label', 'Dokumentets tekst')
+    ed.host.flowEl.setAttribute('aria-label', 'Document text')
     ta.spellcheck = false
     ta.readOnly = ed.host.readOnly
     ed.host.docEl.append(ta)

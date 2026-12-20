@@ -28,6 +28,7 @@ import type {
   NotePara,
   Outcome,
   PageImage,
+  PageNumberSettings,
   PageSetup,
   PageSpec,
   ParaChange,
@@ -42,6 +43,7 @@ import type {
   ReplaceOutcome,
   StyleInfo,
   Summary,
+  TocSettings,
   XrefFormat,
   XrefTarget,
 } from './core-types'
@@ -645,6 +647,10 @@ export class Doc {
     return JSON.parse(this.s.page_setup(style))
   }
 
+  pageNumberSettings(style: string): PageNumberSettings | null {
+    return JSON.parse(this.s.page_number_settings(style))
+  }
+
   /**
    * A read-only document refuses every edit here, whatever asked for it: the
    * session is never reached. (The interface hides what edits; this is the
@@ -673,6 +679,11 @@ export class Doc {
     return this.mutate(() => this.s.set_page_setup(style, JSON.stringify(setup), now))
   }
 
+  /** Apply page-number settings to a page style: one undo step. */
+  setPageNumberSettings(style: string, settings: PageNumberSettings, now: number): Outcome {
+    return this.mutate(() => this.s.set_page_number_settings(style, JSON.stringify(settings), now))
+  }
+
   /** The date and time formats, as the clock has them now. */
   dateFormats(): DateFormat[] {
     setClock()
@@ -689,10 +700,38 @@ export class Doc {
     return this.s.toc_at(flat)
   }
 
+  /** Settings of the first table of contents, or null. */
+  tocSettings(): TocSettings | null {
+    return JSON.parse(this.s.toc_settings())
+  }
+
+  /** Whether any table of contents is out of sync with the headings/pages. */
+  tocIsStale(): boolean {
+    return this.s.toc_is_stale()
+  }
+
   /** A table of contents (headings 1 to 3 with their pages) at `at`. One undo step. */
   insertToc(at: Pos, now: number): Outcome {
     setClock()
     return this.mutate(() => this.s.insert_toc(at[0], at[1], now))
+  }
+
+  /** A table of contents with custom settings at `at`. One undo step. */
+  insertTocWith(at: Pos, settings: TocSettings, now: number): Outcome {
+    setClock()
+    return this.mutate(() => this.s.insert_toc_with(at[0], at[1], JSON.stringify(settings), now))
+  }
+
+  /** Reconfigure and refresh the table of contents. One undo step. */
+  configureToc(settings: TocSettings, now: number): Outcome {
+    setClock()
+    return this.mutate(() => this.s.configure_toc(JSON.stringify(settings), now))
+  }
+
+  /** Remove the document's table of contents. One undo step. */
+  removeToc(now: number): Outcome {
+    setClock()
+    return this.mutate(() => this.s.remove_toc(now))
   }
 
   /** Make the entries of every table of contents again. One undo step; nothing changes if they are right. */
@@ -1028,6 +1067,29 @@ export class Doc {
   /** Nudge a wrapped picture by points (one undo step). */
   nudgePicture(flat: number, ord: number, dx: number, dy: number, now: number): Outcome {
     return this.mutate(() => this.s.nudge_picture(flat, ord, dx, dy, now))
+  }
+
+  /** Snap a picture immediately to the top or bottom of its current page. */
+  snapPicturePage(flat: number, ord: number, edge: 'top' | 'bottom', now: number): Outcome {
+    return this.mutate(() => this.s.snap_picture_page(flat, ord, edge, now))
+  }
+
+  /** Live-drag a picture to page coordinates (coalesced into one undo step until `endPictureDrag`). */
+  dragPicture(
+    flat: number,
+    ord: number,
+    targetFlat: number,
+    pageX: number,
+    pageY: number,
+    page: number,
+    now: number,
+  ): Outcome {
+    return this.mutate(() => this.s.drag_picture(flat, ord, targetFlat, pageX, pageY, page, now))
+  }
+
+  /** Close an active live picture drag so the entire drag is one undo step. */
+  endPictureDrag(): void {
+    if (!this.readOnly) this.s.end_picture_drag()
   }
 
   /** The picture a `%fig{label}` stands for, if this document has it. */

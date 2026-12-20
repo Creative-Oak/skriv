@@ -129,13 +129,13 @@ const keyText = (k: string): string =>
 /**
  * The one way a shortcut is written, for menus, the palette, tooltips and the
  * keys dialog. A Mac gets the symbols joined without plus ("⌘B", "⌘⇧8", "⌘⌥1"),
- * anywhere else the Danish names ("Ctrl+B", "Ctrl+Skift+8", "Ctrl+Alt+1").
+ * anywhere else the English names ("Ctrl+B", "Ctrl+Shift+8", "Ctrl+Alt+1").
  */
 export function formatKeys(k: Keys, mac: boolean = isMac()): string {
   const key = keyText(k.key)
   // Apple's order: Control, Option, Shift, Command (Ctrl is the Mac's own, never `mod`).
   if (mac) return `${k.alt ? '⌥' : ''}${k.shift ? '⇧' : ''}${k.mod ? '⌘' : ''}${key}`
-  return [k.mod && 'Ctrl', k.alt && 'Alt', k.shift && 'Skift', key].filter(Boolean).join('+')
+  return [k.mod && 'Ctrl', k.alt && 'Alt', k.shift && 'Shift', key].filter(Boolean).join('+')
 }
 
 /** The same for `aria-keyshortcuts` ("Meta+Shift+8", "Control+Shift+8"). */

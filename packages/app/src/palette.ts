@@ -90,7 +90,7 @@ export function rememberCommand(id: string, scope?: PrefScope): void {
 }
 
 const countText = (n: number, one: string, many: string) =>
-  n === 0 ? 'Ingen' : n === 1 ? `1 ${one}` : `${n} ${many}`
+  n === 0 ? 'None' : n === 1 ? `1 ${one}` : `${n} ${many}`
 
 export function palette(h: PaletteHost): Palette {
   const { scope } = h
@@ -137,10 +137,10 @@ export function palette(h: PaletteHost): Palette {
       .filter((id) => pool.has(id))
       .map((id) => h.registry.get(id))
       .filter((x): x is Command => !!x)
-    if (recent.length) out.push({ id: 'recent', title: 'Seneste', rows: recent.map(row) })
+    if (recent.length) out.push({ id: 'recent', title: 'Recent', rows: recent.map(row) })
     for (const g of GROUPS) {
       const cmds = found.filter((x) => x.group === g.id)
-      if (cmds.length) out.push({ id: `g-${g.id}`, title: g.da, rows: cmds.map(row) })
+      if (cmds.length) out.push({ id: `g-${g.id}`, title: groupName(g.id), rows: cmds.map(row) })
     }
     return out
   }
@@ -183,7 +183,7 @@ export function palette(h: PaletteHost): Palette {
       if (typed && !hits.some((x) => x.value === typed))
         rows.push({ kind: 'choice', cmd, label: p.custom?.label(text) ?? text, value: typed })
     } else if (text) {
-      rows.push({ kind: 'choice', cmd, label: `Brug «${text}»`, value: text })
+      rows.push({ kind: 'choice', cmd, label: `Use “${text}”`, value: text })
     }
     return [{ id: 'values', title: '', rows }]
   }
@@ -208,7 +208,7 @@ export function palette(h: PaletteHost): Palette {
         head.textContent = s.title
         box.setAttribute('aria-labelledby', head.id)
         box.append(head)
-      } else box.setAttribute('aria-label', asking ? nameOf(asking, ctx()) : 'Kommandoer')
+      } else box.setAttribute('aria-label', asking ? nameOf(asking, ctx()) : 'Commands')
       for (const row of s.rows) {
         const el = optionEl(row, `${base}-${options.length}`)
         box.append(el)
@@ -222,13 +222,13 @@ export function palette(h: PaletteHost): Palette {
     const enabled = options.findIndex((o) => o.row.kind === 'choice' || o.row.reason === true)
     setActive(same >= 0 ? same : asking && first >= 0 ? first : enabled >= 0 ? enabled : n ? 0 : -1)
     $('palette-empty').hidden = n > 0
-    $('palette-empty').textContent = asking ? 'Ingen valg passer' : 'Ingen kommandoer passer'
+    $('palette-empty').textContent = asking ? 'No matching options' : 'No matching commands'
     // Said after the typing pauses, so it does not talk over what is being typed.
     cancelCount?.()
     cancelCount = scope.timeout(() => {
       cancelCount = null
       if (dlg.open)
-        say(asking ? countText(n, 'valg', 'valg') : countText(n, 'kommando', 'kommandoer'))
+        say(asking ? countText(n, 'option', 'options') : countText(n, 'command', 'commands'))
     }, 250)
   }
   let cancelCount: (() => void) | null = null
@@ -303,8 +303,8 @@ export function palette(h: PaletteHost): Palette {
         el.dataset.current = ''
         const tick = scope.document.createElement('span')
         tick.className = 'pal-current'
-        tick.textContent = 'nu'
-        tick.setAttribute('aria-label', 'nuværende')
+        tick.textContent = 'current'
+        tick.setAttribute('aria-label', 'current')
         el.append(tick)
       }
     }
@@ -394,13 +394,13 @@ export function palette(h: PaletteHost): Palette {
       chip.hidden = false
       chip.textContent = groupName(group)
       prompt.hidden = true
-      input.placeholder = `Søg i ${groupName(group)}…`
-      input.setAttribute('aria-label', `Søg efter en kommando i ${groupName(group)}`)
+      input.placeholder = `Search in ${groupName(group)}…`
+      input.setAttribute('aria-label', `Search for a command in ${groupName(group)}`)
     } else {
       chip.hidden = true
       prompt.hidden = true
-      input.placeholder = 'Søg efter en kommando…'
-      input.setAttribute('aria-label', 'Søg efter en kommando')
+      input.placeholder = 'Search for a command…'
+      input.setAttribute('aria-label', 'Search for a command')
     }
   }
 

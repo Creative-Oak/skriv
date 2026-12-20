@@ -21,7 +21,7 @@ export interface SkrivFile {
 export interface SkrivMountOptions {
   file: SkrivFile
   readOnly: boolean
-  locale: 'da'
+  locale: 'en' | 'da'
   /** Birk passes its resolved theme; skriv follows it */
   theme: 'light' | 'dark'
   /** Called with the full file when skriv saves (Ctrl+S, or debounced autosave when idle ~3s after an edit). Reject to show "Ikke gemt". */

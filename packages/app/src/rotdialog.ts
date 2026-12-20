@@ -21,7 +21,7 @@ export function rotationDialog(
   const form = $<HTMLFormElement>('rot-form')
   const angle = $<HTMLInputElement>('rot-angle')
   const hint = $('rot-hint')
-  const HINT = 'Grader med uret. 90 er en kvart omgang til højre, -90 til venstre'
+  const HINT = 'Degrees clockwise. 90 is a quarter turn right, -90 to the left.'
 
   const modal = bindModal({
     scope,
@@ -40,7 +40,7 @@ export function rotationDialog(
     e.preventDefault()
     const v = Number(angle.value)
     if (angle.value.trim() === '' || !Number.isFinite(v) || v < -360 || v > 360) {
-      hint.textContent = 'Skriv en vinkel mellem -360 og 360 grader'
+      hint.textContent = 'Enter an angle between -360 and 360 degrees.'
       angle.setAttribute('aria-invalid', 'true')
       angle.focus()
       return

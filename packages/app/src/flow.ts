@@ -14,7 +14,7 @@ import type { BlockInfo, Doc, NotePara, PageImage, ParaInfo, Run } from './core'
 import { boxEl, imageStyle } from './picbox'
 
 /** What a picture without alternative text is announced as. */
-const NO_ALT = 'Billede uden alternativ tekst'
+const NO_ALT = 'Picture without alternative text'
 
 /**
  * Cancelable idle callback: `requestIdleCallback` where supported, else a
@@ -126,11 +126,14 @@ export class Flow {
         const n = boxNums ? (boxNums.get(`${im.p}.${im.o}`) ?? 0) : this.doc.boxNumber(im)
         el.setAttribute(
           'aria-label',
-          im.bx.pic ? 'Billede med billedtekst' : n ? `Tekstboks ${n}` : 'Tekstboks',
+          im.bx.pic ? 'Picture with caption' : n ? `Text box ${n}` : 'Text box',
         )
       } else {
         el.setAttribute('role', 'img')
-        el.setAttribute('aria-label', im.bx.k === 'ph' ? 'Indhold, der ikke kan vises' : 'Tegning')
+        el.setAttribute(
+          'aria-label',
+          im.bx.k === 'ph' ? 'Content that cannot be displayed' : 'Drawing',
+        )
       }
       return el
     }
@@ -181,12 +184,12 @@ export class Flow {
       const c = this.doc.locate(im.p, im.t)
       if (c.length < 5) continue
       const [page, , x, y] = c as unknown as number[]
-      const text = box ? `Tekstboks ${boxNums.get(key) ?? 0}` : `Figur ${n}`
+      const text = box ? `Text box ${boxNums.get(key) ?? 0}` : `Figure ${n}`
       const title = box
-        ? 'Ankeret til en tekstboks'
+        ? 'Anchor for a text box'
         : im.alt
-          ? `Anker: ${im.alt}`
-          : 'Ankeret til et billede'
+          ? `Anchor: ${im.alt}`
+          : 'Anchor for a picture'
       const left = `${(x as number) * geo.px}px`
       const top = `${geo.pageTop(page as number) + (y as number) * geo.px}px`
       this.chipPics.set(key, im)
@@ -361,7 +364,7 @@ export class Flow {
         g.setAttribute('role', 'note')
         this.noteEls.set(first.id, g)
       }
-      const label = `${first.endnote ? 'Slutnote' : 'Fodnote'} ${first.label}`.trim()
+      const label = `${first.endnote ? 'Endnote' : 'Footnote'} ${first.label}`.trim()
       if (g.getAttribute('aria-label') !== label) g.setAttribute('aria-label', label)
       place(
         g,

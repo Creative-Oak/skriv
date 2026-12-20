@@ -144,10 +144,58 @@ impl Session {
         self.ed.as_ref().is_some_and(|e| e.toc_at(flat))
     }
 
+    /// Settings of the document's table of contents (JSON), or `null`.
+    pub fn toc_settings(&self) -> String {
+        match self.ed.as_ref().and_then(Editor::toc_settings) {
+            Some(s) => json(&s),
+            None => "null".into(),
+        }
+    }
+
+    /// Whether the document's table of contents is out of sync with the headings/pages.
+    pub fn toc_is_stale(&self) -> bool {
+        self.ed.as_ref().is_some_and(Editor::toc_is_stale)
+    }
+
     /// A new table of contents at (flat, offset): the headings 1 to 3 with
     /// their pages. One undo step.
     pub fn insert_toc(&mut self, flat: usize, offset: usize, now: f64) -> String {
         self.edit(|e| e.insert_toc((flat, offset), now))
+    }
+
+    /// A new table of contents at (flat, offset) with custom settings JSON.
+    pub fn insert_toc_with(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        settings: &str,
+        now: f64,
+    ) -> String {
+        match serde_json::from_str::<skriv_editor::TocSettings>(settings) {
+            Ok(s) => self.edit(|e| e.insert_toc_with((flat, offset), &s, now)),
+            Err(e) => self.edit(|_| skriv_editor::Outcome {
+                ok: false,
+                error: Some(format!("bad toc settings: {e}")),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Reconfigure the document's table of contents from settings JSON.
+    pub fn configure_toc(&mut self, settings: &str, now: f64) -> String {
+        match serde_json::from_str::<skriv_editor::TocSettings>(settings) {
+            Ok(s) => self.edit(|e| e.configure_toc(&s, now)),
+            Err(e) => self.edit(|_| skriv_editor::Outcome {
+                ok: false,
+                error: Some(format!("bad toc settings: {e}")),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Remove the document's table of contents in one undo step.
+    pub fn remove_toc(&mut self, now: f64) -> String {
+        self.edit(|e| e.remove_toc(now))
     }
 
     /// Make the entries of every table of contents again from the headings
@@ -552,6 +600,33 @@ impl Session {
     /// Nudge a floating picture (a wrap mode) by `dx`, `dy` points. One undo step.
     pub fn nudge_picture(&mut self, flat: usize, ord: usize, dx: f32, dy: f32, now: f64) -> String {
         self.edit(|e| e.nudge_picture(flat, ord, dx, dy, now))
+    }
+
+    /// Snap a picture immediately to the `"top"` or `"bottom"` of its current page.
+    pub fn snap_picture_page(&mut self, flat: usize, ord: usize, edge: &str, now: f64) -> String {
+        self.edit(|e| e.snap_picture_page(flat, ord, edge, now))
+    }
+
+    /// Live-drag a picture to page coordinates `(page_x, page_y)` on `page`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drag_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        target_flat: usize,
+        page_x: f32,
+        page_y: f32,
+        page: usize,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.drag_picture(flat, ord, target_flat, page_x, page_y, page, now))
+    }
+
+    /// Close an active live picture drag undo group.
+    pub fn end_picture_drag(&mut self) {
+        if let Some(e) = &mut self.ed {
+            e.end_picture_drag();
+        }
     }
 
     /// The picture a `%fig{label}` in pasted text stands for, if this

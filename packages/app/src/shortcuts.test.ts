@@ -27,18 +27,18 @@ describe('formatKeys', () => {
 
   it('writes names joined with plus elsewhere', () => {
     expect(formatKeys({ mod: true, key: 'b' }, false)).toBe('Ctrl+B')
-    expect(formatKeys({ mod: true, shift: true, key: '8' }, false)).toBe('Ctrl+Skift+8')
+    expect(formatKeys({ mod: true, shift: true, key: '8' }, false)).toBe('Ctrl+Shift+8')
     expect(formatKeys({ mod: true, alt: true, key: '1' }, false)).toBe('Ctrl+Alt+1')
     expect(formatKeys({ key: 'enter' }, false)).toBe('Enter')
     expect(formatKeys({ mod: true, key: '/' }, false)).toBe('Ctrl+/')
-    expect(formatKeys(parseKeys('mod+shift+z'), false)).toBe('Ctrl+Skift+Z')
-    expect(formatKeys(parseKeys('shift+f3'), false)).toBe('Skift+F3')
+    expect(formatKeys(parseKeys('mod+shift+z'), false)).toBe('Ctrl+Shift+Z')
+    expect(formatKeys(parseKeys('shift+f3'), false)).toBe('Shift+F3')
   })
 
   it('can show a modifier alone', () => {
     expect(formatKeys(parseKeys('mod'), true)).toBe('⌘')
     expect(formatKeys(parseKeys('mod'), false)).toBe('Ctrl')
-    expect(formatKeys(parseKeys('shift'), false)).toBe('Skift')
+    expect(formatKeys(parseKeys('shift'), false)).toBe('Shift')
   })
 })
 

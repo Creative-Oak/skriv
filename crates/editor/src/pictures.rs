@@ -612,7 +612,9 @@ impl Editor {
         };
         let (mut w, mut h) = s.points();
         let (mw, mh) = self.picture_room(at.0);
-        let k = (mw / w).min(mh / h).min(1.0);
+        // Keep tall portrait photos comfortably inside the page body (leaving room for headers/footers/text).
+        let max_h = (mh * 0.65).max(120.0);
+        let k = (mw / w).min(max_h / h).min(1.0);
         (w, h) = (w * k, h * k);
         let count: usize = self.input.paras().iter().map(|p| p.images.len()).sum();
         let href = self.add_picture(bytes, &s);
@@ -695,9 +697,11 @@ impl Editor {
         let Some((pos, mut frame)) = self.picture_object(&pid, ord) else {
             return self.refuse("no such picture");
         };
+        let was_page = frame.attrs.get("text:anchor-type") == Some("page");
         if !change(&mut frame) {
             return self.refuse("nothing changed");
         }
+        let is_page = frame.attrs.get("text:anchor-type") == Some("page");
         frame.meta.dirty = true;
         let json = codec::object_json(&Inline::Frame(frame));
         let at = self.caret;
@@ -705,7 +709,12 @@ impl Editor {
         self.crdt.mark(&pid, pos, pos + 1, "obj", Some(&json));
         self.crdt.commit();
         self.rederive(flat);
-        self.finish(EditHint::Para(flat), false, at)
+        let hint = if was_page || is_page {
+            EditHint::Full
+        } else {
+            EditHint::Para(flat)
+        };
+        self.finish(hint, false, at)
     }
 
     /// Make picture `ord` of paragraph `flat` `w` by `h` points. One undo
@@ -1039,29 +1048,52 @@ impl Editor {
             .and_then(|w| w.strip_suffix("cm"))
             .and_then(|w| w.parse::<f32>().ok())
             .map_or(0.0, |cm| cm / 2.54 * 72.0);
-        if this.as_ref().and_then(placement_of) == Some(placement) {
+        let prev = this.as_ref().and_then(placement_of);
+        if prev == Some(placement) {
             return self.refuse("nothing changed");
         }
+        // When switching a full-width picture into Wrap text (Square), shrink it
+        // to half the body width so text can actually wrap beside it right away.
+        let shrink_for_wrap = matches!(placement, Placement::Square(_))
+            && !matches!(prev, Some(Placement::Square(_)))
+            && width > room * 0.72
+            && room > 80.0;
+        let effective_width = if shrink_for_wrap { room * 0.5 } else { width };
         // Fixed to the page, a picture stays where it is on it.
         let now_at = self.pid_of(flat).and_then(|pid| {
-            self.pages().pages.iter().find_map(|p| {
+            self.pages().pages.iter().enumerate().find_map(|(pg, p)| {
                 p.images
                     .iter()
                     .find(|i| i.id == pid && i.ord == ord)
-                    .map(|i| (i.x, i.y))
+                    .map(|i| (pg, i.x, i.y))
             })
         });
         self.rewrite_picture_ref(flat, ord, now, |ed, f| {
-            ed.place_frame(f, placement, (room, width));
+            if shrink_for_wrap {
+                let cm_val = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+                let old_h = f
+                    .attrs
+                    .get("svg:height")
+                    .and_then(|h| h.strip_suffix("cm"))
+                    .and_then(|h| h.parse::<f32>().ok())
+                    .map_or(0.0, |c| c / 2.54 * 72.0);
+                if width > 0.0 && old_h > 0.0 {
+                    let new_h = old_h * (effective_width / width);
+                    f.attrs.set("svg:width", cm_val(effective_width));
+                    f.attrs.set("svg:height", cm_val(new_h));
+                }
+            }
+            ed.place_frame(f, placement, (room, effective_width));
             if let (
                 Placement::Square(Anchor::Page)
                 | Placement::TopBottom(Anchor::Page)
                 | Placement::Behind(Anchor::Page)
                 | Placement::Front(Anchor::Page),
-                Some((x, y)),
+                Some((pg, x, y)),
             ) = (placement, now_at)
             {
                 let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+                f.attrs.set("text:anchor-page-number", (pg + 1).to_string());
                 f.attrs.set("svg:x", cm(x));
                 f.attrs.set("svg:y", cm(y));
             }
@@ -1172,15 +1204,271 @@ impl Editor {
         };
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
         self.rewrite_picture(flat, ord, now, |f| {
-            if f.attrs.get("skriv:wrap").is_none() {
+            let Some(wrap) = f.attrs.get("skriv:wrap") else {
                 return false;
-            }
+            };
+            let is_page = f.attrs.get("text:anchor-type") == Some("page");
             let x = pt(f.attrs.get("svg:x")) + dx;
-            let y = pt(f.attrs.get("svg:y")) + dy;
+            let raw_y = pt(f.attrs.get("svg:y")) + dy;
+            // Text-wrapping modes anchored to a paragraph cannot wrap earlier
+            // paragraphs above their anchor; keep y >= 0 so they never float
+            // backward over text that was already laid out.
+            let y = if !is_page && matches!(wrap, "square" | "topbottom") {
+                raw_y.max(0.0)
+            } else {
+                raw_y
+            };
             f.attrs.set("svg:x", cm(x));
             f.attrs.set("svg:y", cm(y));
             true
         })
+    }
+
+    /// Snap a picture immediately to the `"top"` or `"bottom"` edge of its
+    /// current page (centered horizontally, fixed to the page so surrounding
+    /// text flows cleanly below/above it). One undo step.
+    pub fn snap_picture_page(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        edge: &str,
+        now: f64,
+    ) -> Outcome {
+        if !self.floats_allowed(flat) {
+            return self.refuse("a picture in a table or a list stays in the line");
+        }
+        let Some((pg, cur_w, cur_h)) = self.pid_of(flat).and_then(|pid| {
+            self.pages().pages.iter().enumerate().find_map(|(pg, p)| {
+                p.images
+                    .iter()
+                    .find(|i| i.id == pid && i.ord == ord)
+                    .map(|i| (pg, i.w, i.h))
+            })
+        }) else {
+            return self.refuse("no such picture");
+        };
+        let spec = self.input.page.clone();
+        let body_w = spec.body_width();
+        let body_h = spec.body_height();
+        let header_bot = self.pages().pages.get(pg).and_then(|p| {
+            p.furniture
+                .lines
+                .iter()
+                .filter(|l| l.y < spec.height / 2.0)
+                .map(|l| l.y + l.height)
+                .reduce(f32::max)
+        });
+        let top = header_bot.map_or(spec.body_top(), |hb| (hb + 8.0).max(spec.body_top()));
+        let notes_top = self.pages().pages.get(pg).and_then(|p| {
+            let mut m: Option<f32> = p.notes.rule.as_ref().map(|r| r.y);
+            for l in &p.notes.lines {
+                m = Some(m.map_or(l.y, |v| v.min(l.y)));
+            }
+            m
+        });
+        let footer_top = self.pages().pages.get(pg).and_then(|p| {
+            p.furniture
+                .lines
+                .iter()
+                .filter(|l| l.y >= spec.height / 2.0)
+                .map(|l| l.y)
+                .reduce(f32::min)
+        });
+        let bottom_limit = [Some(spec.body_top() + body_h), notes_top.map(|y| y - 8.0), footer_top.map(|y| y - 8.0)]
+            .into_iter()
+            .flatten()
+            .reduce(f32::min)
+            .unwrap_or(spec.body_top() + body_h);
+        let x = spec.left + ((body_w - cur_w) / 2.0).max(0.0);
+        let y = if edge == "bottom" {
+            (bottom_limit - cur_h).max(top)
+        } else {
+            top
+        };
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        self.rewrite_picture_ref(flat, ord, now, |ed, f| {
+            ed.place_frame(f, Placement::TopBottom(Anchor::Page), (body_w, cur_w));
+            f.attrs.set("text:anchor-page-number", (pg + 1).to_string());
+            f.attrs.set("svg:x", cm(x));
+            f.attrs.set("svg:y", cm(y));
+            true
+        })
+    }
+
+    /// Live-drag a picture to page coordinates `(page_x, page_y)` on `page`,
+    /// re-anchoring to `target_flat` if needed for paragraph-anchored wrapping
+    /// modes. Coalesces all frames of one drag into a single undo step until
+    /// [`Editor::end_picture_drag`] is called.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drag_picture(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        target_flat: usize,
+        page_x: f32,
+        page_y: f32,
+        page: usize,
+        now: f64,
+    ) -> Outcome {
+        if !(page_x.is_finite() && page_y.is_finite()) {
+            return self.refuse("not a distance");
+        }
+        let Some((pid, _)) = self.body_at(flat) else {
+            return self.refuse(super::LOCKED);
+        };
+        let Some((pos, mut frame)) = self.picture_object(&pid, ord) else {
+            return self.refuse("no such picture");
+        };
+        let Some(pl) = placement_of(&frame) else {
+            return self.refuse("nothing changed");
+        };
+        if pl == Placement::Inline {
+            return self.refuse("nothing changed");
+        }
+        let spec = self.input.page.clone();
+        let body_w = spec.body_width();
+        let body_h = spec.body_height();
+        let body_top = spec.body_top();
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        let read_cm = |a: Option<&str>| {
+            a.and_then(|v| v.strip_suffix("cm"))
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(0.0, |c| c / 2.54 * 72.0)
+        };
+        let mut width = read_cm(frame.attrs.get("svg:width"));
+        let mut height = read_cm(frame.attrs.get("svg:height"));
+
+        // Dragging an Auto (ht/hb) float converts it seamlessly to Wrap text.
+        if matches!(pl, Placement::Ht | Placement::Hb) {
+            if width > body_w * 0.72 && body_w > 80.0 && height > 0.0 {
+                let new_w = body_w * 0.5;
+                height *= new_w / width;
+                width = new_w;
+                frame.attrs.set("svg:width", cm(width));
+                frame.attrs.set("svg:height", cm(height));
+            }
+            self.place_frame(&mut frame, Placement::Square(Anchor::Char), (body_w, width));
+        }
+
+        let wrap = frame.attrs.get("skriv:wrap").unwrap_or("square").to_owned();
+        let is_page = frame.attrs.get("text:anchor-type") == Some("page");
+        let reanchor_flat = if !is_page
+            && matches!(wrap.as_str(), "square" | "topbottom")
+            && target_flat != flat
+            && self.floats_allowed(target_flat)
+            && self.body_at(target_flat).is_some()
+        {
+            target_flat
+        } else {
+            flat
+        };
+
+        // Compute svg:x / svg:y from desired page coordinates in Rust so there
+        // is zero coordinate drift between JS and layout.
+        if is_page {
+            let header_bot = self.pages().pages.get(page).and_then(|p| {
+                p.furniture
+                    .lines
+                    .iter()
+                    .filter(|l| l.y < spec.height / 2.0)
+                    .map(|l| l.y + l.height)
+                    .reduce(f32::max)
+            });
+            let min_y = header_bot.map_or(body_top, |hb| (hb + 6.0).max(body_top));
+            let clamped_x = page_x.clamp(spec.left, (spec.left + body_w - width).max(spec.left));
+            let clamped_y = page_y.clamp(min_y, (body_top + body_h - height).max(min_y));
+            frame
+                .attrs
+                .set("text:anchor-page-number", (page + 1).to_string());
+            frame.attrs.set("svg:x", cm(clamped_x));
+            frame.attrs.set("svg:y", cm(clamped_y));
+        } else {
+            // Find the target paragraph's exact vertical anchor origin.
+            // When staying on the same paragraph, `cur_y - old_svg_y` cancels
+            // out any `lead` (e.g. Break text) so dragging never stalls.
+            let old_rel_y = read_cm(frame.attrs.get("svg:y"));
+            let cur_img_y = self.pages().pages.iter().find_map(|p| {
+                p.images
+                    .iter()
+                    .find(|i| i.id == pid && i.ord == ord)
+                    .map(|i| i.y)
+            });
+            let para_top = if reanchor_flat == flat
+                && let Some(cy) = cur_img_y
+            {
+                cy - old_rel_y
+            } else {
+                self.pages()
+                    .pages
+                    .iter()
+                    .find_map(|p| p.lines.iter().find(|l| l.para == reanchor_flat).map(|l| l.y))
+                    .unwrap_or(body_top)
+            };
+            let rel_x = (page_x - spec.left).clamp(0.0, (body_w - width).max(0.0));
+            let raw_y = page_y - para_top;
+            let rel_y = if matches!(wrap.as_str(), "square" | "topbottom") {
+                raw_y.max(0.0)
+            } else {
+                raw_y
+            };
+            frame.attrs.set("svg:x", cm(rel_x));
+            frame.attrs.set("svg:y", cm(rel_y));
+        }
+
+        frame.meta.dirty = true;
+        let json = codec::object_json(&Inline::Frame(frame));
+        let at = self.caret;
+        self.begin(Kind::Drag, at, now);
+        let final_caret = if reanchor_flat != flat {
+            let Some((tid, tmap)) = self.body_at(reanchor_flat) else {
+                self.end_group();
+                return self.refuse(super::LOCKED);
+            };
+            let target = tmap.to_pos(0, true, Snap::After);
+            if !self.crdt.insert_text(&tid, target, &OBJ.to_string()) {
+                self.end_group();
+                return self.refuse("the document refused the picture");
+            }
+            self.textify(&tid);
+            self.crdt.delete_text(&pid, pos, 1);
+            self.textify(&pid);
+            if let Some(lp) = self.crdt.para(&tid) {
+                let keys: std::collections::BTreeSet<String> = lp
+                    .runs
+                    .iter()
+                    .flat_map(|r| r.marks.keys().cloned())
+                    .filter(|k| k != "obj")
+                    .collect();
+                for k in keys {
+                    self.crdt.mark(&tid, target, target + 1, &k, None);
+                }
+                self.crdt
+                    .mark(&tid, target, target + 1, "obj", Some(&json));
+            }
+            self.crdt.commit();
+            self.rederive(flat);
+            self.rederive(reanchor_flat);
+            (reanchor_flat, self.map(reanchor_flat).to_offset(target + 1))
+        } else {
+            self.crdt.mark(&pid, pos, pos + 1, "obj", Some(&json));
+            self.crdt.commit();
+            self.rederive(flat);
+            (flat, self.map(flat).to_offset(pos + 1))
+        };
+        self.finish(EditHint::Full, false, final_caret)
+    }
+
+    /// Close an active live picture drag so the entire drag is one undo step.
+    pub fn end_picture_drag(&mut self) {
+        if matches!(
+            self.group,
+            Some(super::Group {
+                kind: Kind::Drag,
+                ..
+            })
+        ) {
+            self.end_group();
+        }
     }
 
     /// What is cut off picture `ord` of paragraph `flat` now, as fractions of

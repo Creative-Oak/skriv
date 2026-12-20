@@ -167,7 +167,7 @@ export class Local {
     const meta: Meta = {
       ...stored.meta,
       id,
-      name: `${stored.meta.name} (kunne ikke gendannes)`,
+      name: `${stored.meta.name} (could not be restored)`,
       unsaved: true,
     }
     return this.run(async () => {
@@ -602,15 +602,15 @@ export class Local {
     this.set('failed')
     this.hooks.note(
       full
-        ? 'Browserens lager er fuldt. Gem filen, så ændringerne ikke går tabt.'
-        : 'Kunne ikke gemme i browseren. Gem filen, så ændringerne ikke går tabt.',
+        ? 'Browser storage is full. Save the file so your changes are not lost.'
+        : 'Could not save in browser storage. Save the file so your changes are not lost.',
     )
   }
 
   private note(): void {
     this.noted = true
     if (this.opts.disabled || this.closed) return
-    this.hooks.note('Browseren kan ikke gemme her. Gem filen, så ændringerne ikke går tabt.')
+    this.hooks.note('Browser cannot save here. Save the file so your changes are not lost.')
   }
 
   private set(s: LocalState): void {

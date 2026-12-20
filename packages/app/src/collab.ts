@@ -39,11 +39,11 @@ const MAX_RESYNCS = 3
 
 /** The status bar's words. */
 const STATE_TEXT: Record<ConnectionState, string> = {
-  connected: 'Forbundet',
-  reconnecting: 'Forbinder igen…',
-  offline: 'Offline – ændringer gemmes lokalt',
+  connected: 'Connected',
+  reconnecting: 'Reconnecting…',
+  offline: 'Offline — changes are saved locally',
   incompatible:
-    'Kan ikke deles: den delte version bygger på en anden fil eller udgave. Du kan redigere her, men ændringerne deles ikke',
+    'Cannot share: the shared version is based on a different file or edition. You can edit here, but changes will not be shared',
 }
 
 const frame = (tag: number, bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
@@ -290,7 +290,7 @@ class Collab implements CollabHandle {
       } catch (e) {
         if (isTrap(e) || e instanceof CoreCrashed) throw e
         // Edits made offline can't be worked out for the service: say so, and retry with a new connection.
-        this.ctx.announce?.('Dine ændringer kunne ikke sendes til den delte version. Prøver igen.')
+        this.ctx.announce?.('Your changes could not be sent to the shared version. Retrying.')
         ws.close(1000)
         return
       }
@@ -337,7 +337,7 @@ class Collab implements CollabHandle {
       if (!this.resyncGaveUp) {
         this.resyncGaveUp = true
         this.ctx.announce?.(
-          'Nogle ændringer fra de andre kunne ikke hentes. Genindlæs siden, hvis du ikke kan se deres ændringer.',
+          'Some changes from others could not be fetched. Reload the page if you cannot see their changes.',
         )
       }
       return
@@ -362,14 +362,14 @@ class Collab implements CollabHandle {
       this.people.set(p.id, p)
       this.presence.set([...this.people.values()])
       if (!had && !known && performance.now() - this.readyAt > 600) {
-        this.ctx.announce?.(`${p.name} er kommet med i dokumentet`)
+        this.ctx.announce?.(`${p.name} joined the document`)
       }
     } else if (n.type === 'gone') {
       const p = this.people.get(n.id)
       if (this.people.delete(n.id)) {
         this.presence.set([...this.people.values()])
         if (p && ![...this.people.values()].some((x) => x.user === p.user)) {
-          this.ctx.announce?.(`${p.name} har forladt dokumentet`)
+          this.ctx.announce?.(`${p.name} left the document`)
         }
       }
     } else if (n.type === 'versions') {

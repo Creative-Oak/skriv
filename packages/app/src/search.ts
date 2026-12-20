@@ -137,22 +137,21 @@ function explain(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e)
   const m = raw.toLowerCase()
   let why = ''
-  if (/unterminated group|missing \)|unclosed/.test(m)) why = 'en parentes er ikke lukket'
+  if (/unterminated group|missing \)|unclosed/.test(m)) why = 'a parenthesis is not closed'
   else if (/unmatched|unbalanced/.test(m) && /\)/.test(m))
-    why = 'en lukkeparentes mangler sin åbning'
+    why = 'a closing parenthesis is missing its opening one'
   else if (/nothing to repeat|lone quantifier|incomplete quantifier|invalid quantifier/.test(m))
-    why = 'der er en gentagelse (*, + eller ?) uden noget foran'
+    why = 'there is a quantifier (*, +, or ?) with nothing before it'
   else if (/unterminated character class|missing \]/.test(m))
-    why = 'en firkantet parentes [ er ikke lukket'
-  else if (/range out of order/.test(m))
-    why = 'et område i en firkantet parentes står i omvendt rækkefølge'
-  else if (/numbers out of order/.test(m)) why = 'tallene i {…} står i omvendt rækkefølge'
-  else if (/\\ at end/.test(m)) why = 'udtrykket ender med en enkelt \\'
-  else if (/escape/.test(m)) why = 'en \\-kode kendes ikke'
-  else if (/group name|named reference|named group/.test(m)) why = 'et gruppenavn er ugyldigt'
-  else if (/property/.test(m)) why = 'en \\p{…}-egenskab kendes ikke'
-  else if (/invalid group/.test(m)) why = 'en gruppe med (? er ugyldig'
-  return why ? `Ugyldigt regulært udtryk: ${why}.` : 'Ugyldigt regulært udtryk.'
+    why = 'a square bracket [ is not closed'
+  else if (/range out of order/.test(m)) why = 'a range in a character class is in reverse order'
+  else if (/numbers out of order/.test(m)) why = 'the numbers in {…} are in reverse order'
+  else if (/\\ at end/.test(m)) why = 'the expression ends with a single \\'
+  else if (/escape/.test(m)) why = 'a \\ escape sequence is not recognized'
+  else if (/group name|named reference|named group/.test(m)) why = 'a group name is invalid'
+  else if (/property/.test(m)) why = 'a \\p{…} property is not recognized'
+  else if (/invalid group/.test(m)) why = 'a group starting with (? is invalid'
+  return why ? `Invalid regular expression: ${why}.` : 'Invalid regular expression.'
 }
 
 interface Frame {
@@ -292,7 +291,7 @@ export function compile(query: Query): Compiled {
     return {
       ok: false,
       message:
-        'Udtrykket gentager en gentagelse, som (+)+, og kan tage uforholdsmæssig lang tid. Skriv det om.',
+        'The expression repeats a repetition, like (+)+, and could take an excessively long time. Please rewrite it.',
     }
   const empty = new RegExp(`(?:${query.text})|`, flags.replace('g', '')).exec('')
   const groups = (empty?.length ?? 1) - 1
@@ -333,11 +332,11 @@ function parseDollarRef(rest: string, groups: number, names: string[]): DollarRe
     if (names.includes(ref)) return { ok: true, step: braces[0].length, group: ref }
     return {
       ok: false,
-      message: `Erstatningen henviser til gruppen «${ref}», som udtrykket ikke har.`,
+      message: `The replacement references group "${ref}", which the expression does not have.`,
     }
   }
   if (rest[0] === '{')
-    return { ok: false, message: 'Erstatningen har et $ og en { uden en afsluttende }.' }
+    return { ok: false, message: 'The replacement has a $ and { without a closing }.' }
   const digits = /^\d{1,2}/.exec(rest)
   if (digits) {
     let d = digits[0]
@@ -376,8 +375,8 @@ export function template(text: string, groups: number, names: string[]): Templat
 }
 
 function groupError(n: number, groups: number): string {
-  return `Erstatningen henviser til gruppe ${n}, men udtrykket har ${
-    groups === 0 ? 'ingen grupper' : groups === 1 ? 'kun én gruppe' : `kun ${groups} grupper`
+  return `The replacement references group ${n}, but the expression has ${
+    groups === 0 ? 'no groups' : groups === 1 ? 'only 1 group' : `only ${groups} groups`
   }.`
 }
 

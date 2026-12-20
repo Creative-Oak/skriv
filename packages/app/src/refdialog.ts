@@ -15,10 +15,10 @@ import type { Scope } from './scope'
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled)'
 
 const GROUPS: [XrefTarget['group'], string][] = [
-  ['figures', 'Figurer'],
-  ['tables', 'Tabeller'],
-  ['headings', 'Overskrifter'],
-  ['notes', 'Fodnoter'],
+  ['figures', 'Figures'],
+  ['tables', 'Tables'],
+  ['headings', 'Headings'],
+  ['notes', 'Footnotes'],
 ]
 
 interface RefForm {
@@ -30,24 +30,24 @@ interface RefForm {
 
 function formsFor(t: XrefTarget): RefForm[] {
   const page: RefForm[] = [
-    { id: 'page-word', label: 'Sidetal med "side" (side 4)', format: 'page', word: true },
-    { id: 'page', label: 'Kun sidetal (4)', format: 'page' },
-    { id: 'direction', label: 'Ovenfor eller nedenfor', format: 'direction' },
+    { id: 'page-word', label: 'Page number with "page" (page 4)', format: 'page', word: true },
+    { id: 'page', label: 'Page number only (4)', format: 'page' },
+    { id: 'direction', label: 'Above or below', format: 'direction' },
   ]
   if (t.group === 'figures' || t.group === 'tables')
     return [
-      { id: 'label', label: `Navn og nummer (${t.label})`, format: 'category-and-value' },
-      { id: 'number', label: `Kun nummer (${t.number})`, format: 'value' },
-      { id: 'text', label: 'Hele billedteksten', format: 'text' },
+      { id: 'label', label: `Label and number (${t.label})`, format: 'category-and-value' },
+      { id: 'number', label: `Number only (${t.number})`, format: 'value' },
+      { id: 'text', label: 'Full caption', format: 'text' },
       ...page,
     ]
   if (t.group === 'headings')
     return [
-      { id: 'text', label: 'Overskriftens tekst', format: 'text' },
-      { id: 'number', label: 'Overskriftens nummer', format: 'number' },
+      { id: 'text', label: 'Heading text', format: 'text' },
+      { id: 'number', label: 'Heading number', format: 'number' },
       ...page,
     ]
-  return [{ id: 'number', label: `Notens nummer (${t.number})`, format: 'value' }, ...page]
+  return [{ id: 'number', label: `Note number (${t.number})`, format: 'value' }, ...page]
 }
 
 function targetLine(t: XrefTarget): string {
@@ -71,7 +71,7 @@ export function refDialog(
   const ok = $<HTMLButtonElement>('ref-ok')
   const hint = $('ref-hint')
   let targets: XrefTarget[] = []
-  const HINT = 'Figurer, tabeller, overskrifter og fodnoter, som de er nummereret nu.'
+  const HINT = 'Figures, tables, headings, and footnotes as currently numbered.'
 
   const modal = bindModal({
     scope,
@@ -136,8 +136,8 @@ export function refDialog(
       p.className = 'field-hint'
       p.textContent =
         targets.length === 0
-          ? 'Dokumentet har ingen figurer, tabeller, overskrifter eller fodnoter at henvise til.'
-          : 'Intet passer til søgningen.'
+          ? 'The document has no figures, tables, headings, or footnotes to reference.'
+          : 'Nothing matches the search.'
       frag.push(p)
     }
     list.replaceChildren(...frag)
@@ -146,7 +146,7 @@ export function refDialog(
       list.querySelector<HTMLInputElement>('input[name="ref-target"]')
     if (pick) pick.checked = true
     hint.textContent =
-      shown.length === targets.length ? HINT : `${shown.length} af ${targets.length}`
+      shown.length === targets.length ? HINT : `${shown.length} of ${targets.length}`
     fillForms()
   }
 
