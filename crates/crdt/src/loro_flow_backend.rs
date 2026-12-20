@@ -1805,6 +1805,35 @@ impl LoroFlowDocument {
             None => lp.delete(key).is_ok(),
         }
     }
+
+    /// Set (or remove) one property of a table cell at `(row_id, col_id)`.
+    pub fn set_cell_prop(
+        &mut self,
+        tid: &str,
+        row_id: &str,
+        col_id: &str,
+        key: &str,
+        value: Option<&str>,
+    ) -> bool {
+        let Some(n) = self.node(tid) else {
+            return false;
+        };
+        let Some(cn) = self
+            .cell_nodes(n)
+            .get(&(row_id.to_owned(), col_id.to_owned()))
+            .and_then(|v| v.first().copied())
+        else {
+            return false;
+        };
+        let m = self.meta(cn);
+        let Some(p) = get_map(&m, "p") else {
+            return false;
+        };
+        match value {
+            Some(v) => p.insert(key, v).is_ok(),
+            None => p.delete(key).is_ok(),
+        }
+    }
 }
 
 impl LoroFlowDocument {

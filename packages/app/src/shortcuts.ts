@@ -31,22 +31,20 @@ export interface Shortcut {
 }
 
 export const SHORTCUTS = {
-  /** Indsæt › Link… */
-  link: { key: 'k', mod: true },
+  /** Insert › Link… */
+  link: { key: 'k', mod: true, shift: true, code: 'KeyK' },
   /**
-   * The command palette: Ctrl/Cmd+. on every layout (the one shown), plus
-   * Ctrl/Cmd+/ where "/" is typed without Shift (US, UK) and Ctrl/Cmd+Shift+P.
-   * Why a third key: on a Danish keyboard "/" is Shift+7, and Ctrl/Cmd+Shift+7
-   * is the numbered list (`numbers`), so Ctrl+/ does not open the palette there
-   * (Shift is not allowed on the slash key); and Firefox and Edge keep
-   * Ctrl+Shift+P for a private window, so the page never sees it. "." is
-   * unshifted on the Period key of the Danish, US, UK and German layouts, and
-   * Ctrl/Cmd+. is not text input, so it collides with nothing typed. On macOS
-   * Cmd+. traditionally means "cancel" in some apps, but browsers do not keep
-   * it for the page; Ctrl+. is not reserved by Chrome, Edge, Firefox or Safari.
-   * (From knowledge, not verified in each browser.)
+   * Command palette: Ctrl/Cmd+K primary, with Ctrl/Cmd+., Ctrl/Cmd+/ and
+   * Ctrl/Cmd+Shift+P as fallbacks across keyboard layouts.
    */
   palette: {
+    key: 'k',
+    mod: true,
+    shift: false,
+    code: 'KeyK',
+    also: 'paletteDot',
+  },
+  paletteDot: {
     key: '.',
     mod: true,
     shift: false,
@@ -54,9 +52,9 @@ export const SHORTCUTS = {
     codeIfNotChar: true,
     also: 'paletteSlash',
   },
-  /** The palette's second key; only ever read through `palette`. */
+  /** The palette's third key; only ever read through `palette`. */
   paletteSlash: { key: '/', mod: true, shift: false, code: 'Slash', also: 'paletteP' },
-  /** The palette's third key, in every layout; only ever read through `palette`. */
+  /** The palette's fourth key, in every layout; only ever read through `palette`. */
   paletteP: { key: 'p', mod: true, shift: true, code: 'KeyP' },
   save: { key: 's', mod: true },
   print: { key: 'p', mod: true },
@@ -85,6 +83,8 @@ export const SHORTCUTS = {
   bullets: { key: '8', mod: true, shift: true, code: 'Digit8' },
   numbers: { key: '7', mod: true, shift: true, code: 'Digit7' },
   pageBreak: { key: 'enter', mod: true, text: 'Enter' },
+  clearFormatting: { key: '\\', mod: true, code: 'Backslash' },
+  formatPainter: { key: 'c', mod: true, alt: true, code: 'KeyC' },
   heading1: { key: '1', mod: true, alt: true },
   heading2: { key: '2', mod: true, alt: true },
   heading3: { key: '3', mod: true, alt: true },
@@ -129,13 +129,13 @@ const keyText = (k: string): string =>
 /**
  * The one way a shortcut is written, for menus, the palette, tooltips and the
  * keys dialog. A Mac gets the symbols joined without plus ("⌘B", "⌘⇧8", "⌘⌥1"),
- * anywhere else the Danish names ("Ctrl+B", "Ctrl+Skift+8", "Ctrl+Alt+1").
+ * anywhere else the English names ("Ctrl+B", "Ctrl+Shift+8", "Ctrl+Alt+1").
  */
 export function formatKeys(k: Keys, mac: boolean = isMac()): string {
   const key = keyText(k.key)
   // Apple's order: Control, Option, Shift, Command (Ctrl is the Mac's own, never `mod`).
   if (mac) return `${k.alt ? '⌥' : ''}${k.shift ? '⇧' : ''}${k.mod ? '⌘' : ''}${key}`
-  return [k.mod && 'Ctrl', k.alt && 'Alt', k.shift && 'Skift', key].filter(Boolean).join('+')
+  return [k.mod && 'Ctrl', k.alt && 'Alt', k.shift && 'Shift', key].filter(Boolean).join('+')
 }
 
 /** The same for `aria-keyshortcuts` ("Meta+Shift+8", "Control+Shift+8"). */

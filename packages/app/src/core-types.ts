@@ -88,6 +88,8 @@ export interface PageImage {
   }
   /** The lines of a text box's text, from its top left corner. */
   in?: Line[]
+  /** Visual frame style preset (`"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`). */
+  st?: string
 }
 
 /** A target of a cross-reference, as the picker lists it. */
@@ -146,6 +148,23 @@ export interface CellBox {
   background: string | null
 }
 
+/** Summary of the table and active cell at the caret. */
+export interface TableInfo {
+  row: number
+  col: number
+  rows: number
+  cols: number
+  header_rows: number
+  col_widths: number[]
+  cell_bg: string | null
+  cell_border: 'none' | 'thin' | 'medium' | 'bottom'
+  colspan: number
+  rowspan: number
+  can_merge_right: boolean
+  can_merge_down: boolean
+  can_split: boolean
+}
+
 /**
  * A page's header and footer, placed (page furniture, not body text): lines
  * as for the body, with `p` of -1, pictures and table cells in page points.
@@ -177,6 +196,39 @@ export interface PageSetup {
   footer: boolean
   first_different: boolean
   locked: boolean
+}
+
+/** Page-number settings for one page style (see `skriv_editor::PageNumberSettings`). */
+export interface PageNumberSettings {
+  style: string
+  enabled: boolean
+  position: 'footer' | 'header'
+  align: 'left' | 'center' | 'right'
+  template: 'plain' | 'page' | 'of' | 'slash'
+  format: '1' | 'i' | 'I' | 'a' | 'A'
+  start: number
+  hide_first: boolean
+  font: string
+  size: number | null
+  color: string
+  bold: boolean
+  italic: boolean
+  locked: boolean
+}
+
+/** Configuration for a table of contents (see `skriv_editor::TocSettings`). */
+export interface TocSettings {
+  title: string
+  levels: number
+  show_pages: boolean
+  leader: 'dotted' | 'dashed' | 'solid' | 'none'
+  font: string
+  title_size: number | null
+  entry_size: number | null
+  color: string
+  title_color: string
+  bold_top_level: boolean
+  spacing: 'compact' | 'normal' | 'relaxed'
 }
 
 export interface ParaInfo {
@@ -408,4 +460,32 @@ export type LinkCheck = { href: string } | { error: 'empty' | 'space' | 'scheme'
 export interface ReplaceOutcome extends Outcome {
   replaced: number
   skipped: number
+}
+
+/** Rust wire format for applying a company document master. */
+export interface DocumentMasterSpec {
+  font: string
+  heading_color: string
+  logo_place: 'footer' | 'header' | 'none'
+  footer_text: string
+  page_numbers: 'none' | 'plain' | 'page' | 'of' | 'slash'
+  different_first_page: boolean
+  toc_preset: 'modern' | 'classic' | 'compact' | 'minimal'
+  toc_color: string
+}
+
+/** Host-provided Company Document Master configuration. */
+export interface DocumentMasterConfig {
+  name?: string
+  font?: 'Carlito' | 'Liberation Sans' | 'Caladea' | 'Liberation Serif' | string
+  headingColor?: string
+  logoPlace?: 'footer' | 'header' | 'none'
+  logoUrl?: string | null
+  logoBytes?: Uint8Array | null
+  footerText?: string
+  pageNumbers?: 'none' | 'plain' | 'page' | 'of' | 'slash'
+  differentFirstPage?: boolean
+  tocPreset?: 'modern' | 'classic' | 'compact' | 'minimal'
+  tocColor?: string
+  autoApply?: boolean
 }

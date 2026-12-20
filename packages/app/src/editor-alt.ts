@@ -95,13 +95,11 @@ export class AltPictureController {
     let last: PageImage | null = null
     for (const f of files) {
       if (f.size > MAX_PICTURE_BYTES) {
-        this.d.note(`«${f.name}» er for stort. Billeder må højst fylde 20 MB.`)
+        this.d.note(`"${f.name}" is too large. Images may be at most 20 MB.`)
         continue
       }
       if (!isPictureFile(f)) {
-        this.d.note(
-          `«${f.name}» er ikke et billede, skriv kan indsætte. Brug PNG, JPEG, GIF, WebP eller SVG.`,
-        )
+        this.d.note(`"${f.name}" is not a supported image. Use PNG, JPEG, GIF, WebP, or SVG.`)
         continue
       }
       const bytes = new Uint8Array(await f.arrayBuffer())
@@ -158,7 +156,7 @@ export class AltPictureController {
     const h = Number(ui.picH.value)
     const ok = (v: number) => v >= 0.1 && v <= 100
     if (!ok(w) || !ok(h)) {
-      this.d.announce('Størrelsen skal være mellem 0,1 og 100 cm')
+      this.d.announce('Size must be between 0.1 and 100 cm')
       ;(ok(w) ? ui.picH : ui.picW).focus()
       return
     }

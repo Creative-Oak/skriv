@@ -388,9 +388,52 @@ interface Fmt {
   i: boolean
   u: boolean
   s: boolean
+  sup?: boolean | undefined
+  sub?: boolean | undefined
+  size?: number | undefined
+  font?: string | undefined
   color?: string | undefined
   bg?: string | undefined
   link?: string | undefined
+}
+
+const NAMED_COLORS: Record<string, [number, number, number]> = {
+  red: [180, 35, 24],
+  crimson: [185, 28, 28],
+  maroon: [128, 0, 0],
+  blue: [31, 79, 122],
+  navy: [20, 45, 95],
+  indigo: [67, 56, 202],
+  green: [27, 94, 58],
+  teal: [15, 118, 110],
+  purple: [107, 33, 168],
+  orange: [180, 83, 9],
+  brown: [124, 45, 18],
+  gray: [90, 98, 112],
+  grey: [90, 98, 112],
+  yellow: [255, 241, 118],
+}
+
+function parseFontSizePt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined
+  const m = /^([\d.]+)\s*(pt|px)$/i.exec(raw.trim())
+  if (!m) return undefined
+  const v = Number(m[1])
+  if (!Number.isFinite(v) || v <= 0) return undefined
+  const pt = m[2]?.toLowerCase() === 'px' ? v * 0.75 : v
+  return pt >= 7 && pt <= 72 ? Math.round(pt * 2) / 2 : undefined
+}
+
+function mapFontFamily(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const n = raw.toLowerCase()
+  if (/(mono|courier|consolas|menlo|fira code|jetbrains|source code)/.test(n))
+    return 'Liberation Mono'
+  if (/(carlito|calibri)/.test(n)) return 'Carlito'
+  if (/(caladea|cambria)/.test(n)) return 'Caladea'
+  if (/(sans|arial|helvetica|verdana|segoe|inter|roboto|aptos)/.test(n)) return 'Liberation Sans'
+  if (/(serif|times|georgia|garamond)/.test(n)) return 'Liberation Serif'
+  return undefined
 }
 
 interface Ctx {
@@ -412,6 +455,8 @@ function colour(value: string | null | undefined): string | undefined {
   if (hex?.[1]) {
     const h = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join('') : hex[1]
     rgb = [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16)) as [number, number, number]
+  } else if (v in NAMED_COLORS) {
+    rgb = NAMED_COLORS[v] ?? null
   } else {
     const m = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/.exec(v)
     if (m) rgb = [Number(m[1]), Number(m[2]), Number(m[3])]
@@ -455,8 +500,23 @@ function applyTagFormat(el: Element, out: Fmt): void {
     case 'MARK':
       out.bg = MARK
       break
+    case 'SUP':
+      out.sup = true
+      out.sub = false
+      break
+    case 'SUB':
+      out.sub = true
+      out.sup = false
+      break
+    case 'CODE':
+    case 'KBD':
+    case 'SAMP':
+    case 'PRE':
+      out.font = 'Liberation Mono'
+      break
     case 'FONT':
       out.color = colour(el.getAttribute('color')) ?? out.color
+      out.font = mapFontFamily(el.getAttribute('face') ?? undefined) ?? out.font
       break
     case 'A':
       if (el.hasAttribute('href')) out.link = safeHref(el.getAttribute('href'))
@@ -482,6 +542,8 @@ function applyStyleFormat(s: CSSStyleDeclaration | undefined, out: Fmt): void {
   else if (noDeco) out.s = false
   out.color = colour(s.color) ?? out.color
   out.bg = backgroundColour(s.backgroundColor) ?? out.bg
+  out.size = parseFontSizePt(s.fontSize) ?? out.size
+  out.font = mapFontFamily(s.fontFamily) ?? out.font
 }
 
 function formatOf(el: Element, fmt: Fmt): Fmt {
@@ -526,9 +588,13 @@ function sameFormat(prev: Run, fmt: Fmt): boolean {
     prev.i === (fmt.i || undefined) &&
     prev.u === (fmt.u || undefined) &&
     prev.s === (fmt.s || undefined) &&
+    prev.size === fmt.size &&
+    prev.font === fmt.font &&
     prev.color === fmt.color &&
     prev.bg === fmt.bg &&
-    prev.link === fmt.link
+    prev.link === fmt.link &&
+    prev.marks?.['Δstyle:text-properties|style:text-position'] ===
+      (fmt.sup ? 'super 58%' : fmt.sub ? 'sub 58%' : undefined)
   )
 }
 
@@ -538,9 +604,16 @@ function makeRun(text: string, fmt: Fmt, heading: number | undefined): Run {
   if (fmt.i) run.i = true
   if (fmt.u) run.u = true
   if (fmt.s) run.s = true
+  if (fmt.size && !heading) run.size = fmt.size
+  if (fmt.font) run.font = fmt.font
   if (fmt.bg) run.bg = fmt.bg
   if (fmt.link) run.link = fmt.link
   if (fmt.color && !heading) run.color = fmt.color
+  if (fmt.sup || fmt.sub) {
+    run.marks = {
+      'Δstyle:text-properties|style:text-position': fmt.sup ? 'super 58%' : 'sub 58%',
+    }
+  }
   return run
 }
 

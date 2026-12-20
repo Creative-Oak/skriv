@@ -352,14 +352,11 @@ impl Editor {
         let head = self.crdt.read_head();
         self.styles = codec::styles_of(&head, &self.base);
         self.exporter = ParaExporter::new(&self.styles);
-        self.refresh_masters();
-        let (shell, omitted) = from_model::shell(&self.styles, &self.masters);
+        self.refresh_masters_layouts();
+        let (shell, _) = from_model::shell(&self.styles, &self.masters);
         self.input = shell;
-        self.shell_omitted = omitted;
-        self.lock_hf();
         self.places = Places::default();
         self.locked.clear();
-        self.lock_hf();
         self.tops.clear();
         let mut blocks = Vec::new();
         let notes_root = self.crdt.notes_root();
@@ -374,6 +371,11 @@ impl Editor {
                 blocks.append(&mut b);
             }
         }
+        self.refresh_masters_hf();
+        let (shell, omitted) = from_model::shell(&self.styles, &self.masters);
+        self.input = shell;
+        self.shell_omitted = omitted;
+        self.lock_hf();
         self.input.blocks = blocks;
         self.note_sigs = self.crdt.note_sigs();
         self.notes_shifted = false;
@@ -1138,7 +1140,17 @@ fn page_hash<'a>(
         }
     }
     for i in &p.images {
-        (&i.id, &i.href, &i.alt, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        (
+            &i.id,
+            &i.href,
+            &i.alt,
+            &i.look.style,
+            q(i.x),
+            q(i.y),
+            q(i.w),
+            q(i.h),
+        )
+            .hash(&mut h);
         // A text box's lines are drawn with it: what is typed in it changes the page.
         if let Some(inner) = &i.look.inner {
             inner.texts.hash(&mut h);
@@ -1166,7 +1178,7 @@ fn page_hash<'a>(
         }
     }
     for i in &p.furniture.images {
-        (&i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        (&i.href, &i.look.style, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
     }
     p.furniture.cells.len().hash(&mut h);
     for l in &p.repeated.lines {

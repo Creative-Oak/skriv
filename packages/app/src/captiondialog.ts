@@ -29,7 +29,8 @@ export function captionDialog(
   const above = $<HTMLInputElement>('cap-above')
   const below = $<HTMLInputElement>('cap-below')
   const hint = $('cap-hint')
-  const HINT = 'Ordet før nummeret: "Figur 1" eller "Tabel 2". Hvert navn tæller for sig.'
+  const HINT =
+    'The word before the number: "Figure 1" or "Table 2". Each label is numbered separately.'
 
   const modal = bindModal({
     scope,
@@ -48,7 +49,7 @@ export function captionDialog(
     e.preventDefault()
     const name = label.value.trim().replace(/[\n\r:]/g, ' ')
     if (!name) {
-      hint.textContent = 'Skriv et navn, for eksempel Figur'
+      hint.textContent = 'Enter a label, for example Figure'
       label.setAttribute('aria-invalid', 'true')
       label.focus()
       return
@@ -65,7 +66,7 @@ export function captionDialog(
   return {
     open(d: CaptionDefaults) {
       if (modal.isOpen) return
-      label.value = d.label
+      label.value = d.label === 'Figur' ? 'Figure' : d.label === 'Tabel' ? 'Table' : d.label
       text.value = ''
       above.checked = d.above
       below.checked = !d.above

@@ -9,10 +9,10 @@ import type { LangChoice, LangValue } from '../core'
 
 /** The four choices, in menu order. */
 export const LANGUAGE_CHOICES: [choice: LangChoice, name: string][] = [
-  ['da', 'Dansk'],
-  ['en', 'Engelsk'],
-  ['zxx', 'Ingen korrektur'],
-  ['auto', 'Automatisk'],
+  ['da', 'Danish'],
+  ['en', 'English'],
+  ['zxx', 'No proofing'],
+  ['auto', 'Automatic'],
 ]
 
 /** Which choice is ticked for what is at the caret or selection. */
@@ -21,20 +21,20 @@ export function ticked(v: LangValue, choice: LangChoice): boolean {
   return v.direct && !v.mixed && v.lang === (choice === 'zxx' ? 'zxx' : choice)
 }
 
-/** The language at the caret, for the status bar: "Dansk", "Engelsk", "Ingen korrektur", "Automatisk". */
+/** The language at the caret, for the status bar: "Danish", "English", "No proofing", "Automatic". */
 export function languageLabel(v: LangValue): string {
-  if (v.mixed) return 'Flere sprog'
+  if (v.mixed) return 'Multiple languages'
   switch (v.lang) {
     case null:
-      return 'Automatisk'
+      return 'Automatic'
     case 'da':
-      return 'Dansk'
+      return 'Danish'
     case 'en':
-      return 'Engelsk'
+      return 'English'
     case 'zxx':
-      return 'Ingen korrektur'
+      return 'No proofing'
     default:
       // A language the file names that has no dictionary here: not proofed.
-      return `Andet sprog (${v.lang}), ingen korrektur`
+      return `Other language (${v.lang}), no proofing`
   }
 }

@@ -534,6 +534,23 @@ impl Editor {
         self.put_object(pid, pos, &tab_json())
     }
 
+    /// Insert a soft line break (`<text:line-break/>`, Shift+Enter) at `at`.
+    pub fn insert_line_break(&mut self, at: Pos, now: f64) -> Outcome {
+        let Some((pid, map)) = self.body_at(at.0).or_else(|| self.para_at(at.0)) else {
+            return self.refuse(LOCKED);
+        };
+        self.begin(Kind::Type, at, now);
+        let pos = map.to_pos(at.1.min(self.para_len(at.0)), true, Snap::After);
+        if !self.put_object(&pid, pos, &line_break_json()) {
+            return self.refuse("the document refused the line break");
+        }
+        self.textify(&pid);
+        self.crdt.commit();
+        self.rederive(at.0);
+        let caret = (at.0, self.map(at.0).to_offset(pos + 1));
+        self.finish(self.hint(at.0), false, caret)
+    }
+
     /// Put an inline object (the `obj` mark's `json`) at CRDT position
     /// `pos` of paragraph `pid`: one position, whatever stood next to it
     /// (a link, bold) does not belong to it.
@@ -586,6 +603,15 @@ pub(crate) fn tab_json() -> String {
     codec::object_json(&Inline::Control(Control {
         meta: NodeMeta::new(),
         kind: ControlKind::Tab,
+        attrs: Attrs::default(),
+    }))
+}
+
+/// The JSON of a new `text:line-break` object.
+pub(crate) fn line_break_json() -> String {
+    codec::object_json(&Inline::Control(Control {
+        meta: NodeMeta::new(),
+        kind: ControlKind::LineBreak,
         attrs: Attrs::default(),
     }))
 }

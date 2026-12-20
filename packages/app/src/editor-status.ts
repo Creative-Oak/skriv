@@ -12,16 +12,16 @@ import type { Local, LocalState } from './local'
 import type { Scope } from './scope'
 
 const ELEMENT_NAMES: Record<string, string> = {
-  'text:table-of-content': 'indholdsfortegnelse',
-  'text:alphabetical-index': 'stikordsregister',
-  'text:illustration-index': 'figurfortegnelse',
-  'text:table-index': 'tabelfortegnelse',
-  'text:bibliography': 'litteraturliste',
-  'draw:custom-shape': 'figur (tegning)',
-  'draw:g': 'gruppe af tegninger',
-  'draw:line': 'streg (tegning)',
-  'draw:rect': 'rektangel (tegning)',
-  'office:annotation': 'kommentar',
+  'text:table-of-content': 'table of contents',
+  'text:alphabetical-index': 'alphabetical index',
+  'text:illustration-index': 'table of figures',
+  'text:table-index': 'index of tables',
+  'text:bibliography': 'bibliography',
+  'draw:custom-shape': 'shape (drawing)',
+  'draw:g': 'group of drawings',
+  'draw:line': 'line (drawing)',
+  'draw:rect': 'rectangle (drawing)',
+  'office:annotation': 'comment',
 }
 
 export interface StatusDeps {
@@ -86,7 +86,7 @@ export class StatusController {
   }
 
   updateWords(doc: Doc | null): void {
-    if (doc) this.d.ui.stWords.textContent = `${this.d.num.format(doc.summary.words)} ord`
+    if (doc) this.d.ui.stWords.textContent = this.plural(doc.summary.words, 'word', 'words')
   }
 
   setSaved(saved: boolean, text?: string): void {
@@ -94,7 +94,7 @@ export class StatusController {
     ui.state.hidden = false
     if (saved) ui.state.dataset.saved = ''
     else delete ui.state.dataset.saved
-    ui.stateText.textContent = text ?? (saved ? 'Gemt' : 'Ikke gemt')
+    ui.stateText.textContent = text ?? (saved ? 'Saved' : 'Unsaved')
     this.showLocal(this.d.local.state)
   }
 
@@ -104,7 +104,7 @@ export class StatusController {
     const saved = ui.state.dataset.saved !== undefined
     const failed = !saved && (s === 'failed' || s === 'off')
     const stored = !saved && s === 'stored'
-    const text = stored ? 'Kopi i browseren' : failed ? 'Ingen kopi i browseren' : ''
+    const text = stored ? 'Saved in browser' : failed ? 'No browser copy' : ''
     if (text !== ui.stLocal.textContent && text) {
       const now = performance.now()
       if (failed || now - this.localAnnouncedAt > 20_000) {
@@ -114,17 +114,17 @@ export class StatusController {
     }
     ui.stLocal.textContent = text
     ui.stLocal.title = stored
-      ? 'Ændringerne er gemt i browseren, ikke i filen'
+      ? 'Changes are saved in the browser, not in the file'
       : failed
-        ? 'Ændringerne kan ikke gemmes i browseren. Gem filen for ikke at miste noget.'
+        ? 'Changes cannot be saved in the browser. Save the file to avoid losing your work.'
         : ''
     if (failed) ui.stLocal.dataset.failed = ''
     else delete ui.stLocal.dataset.failed
     ui.state.title = saved
-      ? 'Gemt i filen'
+      ? 'Saved to file'
       : failed
-        ? 'Ikke gemt i filen, og kan ikke gemmes i browseren. Gem filen for ikke at miste noget.'
-        : 'Ikke gemt i filen. Dine ændringer gemmes i browseren, så de overlever en genindlæsning.'
+        ? 'Not saved to file, and cannot be saved in the browser. Save the file to avoid losing your work.'
+        : 'Not saved to file. Your changes are kept in the browser so they survive a reload.'
   }
 
   showConnection(state: ConnectionState, text: string): void {
@@ -140,16 +140,15 @@ export class StatusController {
 
   private omissionItems(o: Omissions, notes: string[] = []): string[] {
     const out: string[] = [...notes]
-    if (o.images) out.push(this.plural(o.images, 'billede', 'billeder'))
-    if (o.frames)
-      out.push(this.plural(o.frames, 'tekstfelt eller ramme', 'tekstfelter eller rammer'))
-    if (o.comments) out.push(this.plural(o.comments, 'kommentar', 'kommentarer'))
-    if (o.footnotes) out.push(`teksten i ${this.plural(o.footnotes, 'fodnote', 'fodnoter')}`)
+    if (o.images) out.push(this.plural(o.images, 'image', 'images'))
+    if (o.frames) out.push(this.plural(o.frames, 'text box or frame', 'text boxes or frames'))
+    if (o.comments) out.push(this.plural(o.comments, 'comment', 'comments'))
+    if (o.footnotes) out.push(`text in ${this.plural(o.footnotes, 'footnote', 'footnotes')}`)
     if (o.columns)
-      out.push(`spalter (${this.plural(o.columns, 'sted', 'steder')} vist som én spalte)`)
-    if (o.tracked_changes) out.push('registrerede ændringer (slettet tekst)')
+      out.push(`columns (${this.plural(o.columns, 'place', 'places')} shown as a single column)`)
+    if (o.tracked_changes) out.push('tracked changes (deleted text)')
     for (const [k, n] of Object.entries(o.other)) {
-      const name = ELEMENT_NAMES[k] ?? `andet indhold (${k})`
+      const name = ELEMENT_NAMES[k] ?? `other content (${k})`
       out.push(n === 1 ? name : `${this.d.num.format(n)} × ${name}`)
     }
     return out
@@ -164,12 +163,12 @@ export class StatusController {
     ui.stOmitted.hidden = items.length === 0
     if (!items.length) return
     const short = items.slice(0, 2).join(', ')
-    ui.stOmitted.textContent = `Ikke vist: ${short}${items.length > 2 ? ` og ${items.length - 2} mere` : ''}`
+    ui.stOmitted.textContent = `Not shown: ${short}${items.length > 2 ? ` and ${items.length - 2} more` : ''}`
     const h = doc.createElement('h2')
-    h.textContent = 'Det her viser skriv ikke endnu'
+    h.textContent = 'Not yet displayed by skriv'
     const p = doc.createElement('p')
     p.textContent =
-      'Det er stadig i filen, og det bliver der, når du gemmer; det er kun visningen, der springer det over. Åbn filen i LibreOffice for at se det.'
+      'It is still in the file and preserved when you save; only the view skips it. Open the file in LibreOffice to see it.'
     const ul = doc.createElement('ul')
     ul.append(
       ...items.map((t) => {

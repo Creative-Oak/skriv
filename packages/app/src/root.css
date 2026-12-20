@@ -25,10 +25,20 @@
 /* It fills its element (style.css sizes it to the window: 100dvh). */
 .skriv-root .app {
   height: 100%;
+  transition: opacity 140ms ease;
 }
 /* The host has its own title bar and its own state: the editor's first row is not shown. */
 .skriv-root[data-mode="embed"] .bar {
   display: none;
+}
+/* Embed mode opens a document directly: never flash the standalone start screen while loading. */
+.skriv-root[data-mode="embed"] .welcome {
+  display: none;
+}
+/* Keep the editor chrome invisible while the first embedded document is still opening and laying out. */
+.skriv-root[data-loading] .app {
+  opacity: 0;
+  pointer-events: none;
 }
 /* A picture's frame without handles: a read-only document, where the picture can be selected, not resized. */
 .skriv-root .pic-frame.fixed .pic-handle {

@@ -30,7 +30,7 @@ test.describe('Word documents', () => {
       buffer: readFileSync(DOCX),
     })
     await app.ready()
-    await expect(page.locator('#st-format')).toHaveText('Word-dokument (.docx)')
+    await expect(page.locator('#st-format')).toHaveText('Word document (.docx)')
     const before = await app.texts()
     expect(before.join('\n')).toContain('Afgørelse om byggetilladelse')
 
@@ -38,7 +38,7 @@ test.describe('Word documents', () => {
     expect(para).toBeGreaterThan(-1)
     await app.caretAtEnd(para)
     await page.keyboard.type(' – skrevet i Word-filen æøå')
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
     const edited = await app.texts()
     expect(edited[para]).toMatch(/ – skrevet i Word-filen æøå$/)
 
@@ -55,7 +55,7 @@ test.describe('Word documents', () => {
     const reopened = await other.texts()
     expect(reopened[para]).toBe(edited[para])
     expect(reopened).toEqual(edited)
-    await expect(other.page.locator('#st-format')).toHaveText('Word-dokument (.docx)')
+    await expect(other.page.locator('#st-format')).toHaveText('Word document (.docx)')
   })
 
   test('a reviewed .docx lists its tracked changes under "Ikke vist" and keeps them on Gem', async ({
@@ -69,7 +69,7 @@ test.describe('Word documents', () => {
       buffer: readFileSync(REVIEWED),
     })
     await app.ready()
-    await expect(page.locator('#st-omitted')).toContainText('registrerede ændringer')
+    await expect(page.locator('#st-omitted')).toContainText('tracked changes')
     const para = await app.findPara()
     await app.caretAtEnd(para)
     await page.keyboard.type(' x')
@@ -85,20 +85,20 @@ test.describe('Word documents', () => {
 
   test('the File menu saves a copy as Word or as ODT', async ({ app, page }, testInfo) => {
     await app.open('danish-municipal-letter.odt')
-    await expect(page.locator('#st-format')).toHaveText('ODF-tekst (.odt)')
+    await expect(page.locator('#st-format')).toHaveText('ODF text (.odt)')
     await app.saveDownload(
       testInfo,
       'copy.docx',
-      () => app.menu('file', 'Gem som Word-dokument (.docx)'),
+      () => app.menu('file', 'Save as Word document (.docx)'),
       'danish-municipal-letter.docx',
     )
     // The open file is still the ODT and still counts as unchanged.
-    await expect(page.locator('#st-format')).toHaveText('ODF-tekst (.odt)')
+    await expect(page.locator('#st-format')).toHaveText('ODF text (.odt)')
 
     await app.saveDownload(
       testInfo,
       'copy.odt',
-      () => app.command('Gem som ODT'),
+      () => app.command('Save as ODT'),
       'danish-municipal-letter.odt',
     )
   })

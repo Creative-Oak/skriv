@@ -628,7 +628,7 @@ export class Proofing {
     e.preventDefault()
     const flag = this.flagAt(this.ed.head, true)
     if (!flag) {
-      this.h.note('Ingen stave- eller grammatikfejl ved markøren.')
+      this.h.note('No spelling or grammar issues at the cursor.')
       return
     }
     const doc = this.doc
@@ -669,7 +669,7 @@ export class Proofing {
         x,
         y,
         word: flag.word,
-        label: 'Grammatik',
+        label: 'Grammar',
         message: flag.msg,
         suggest: async (n) => flag.sug.slice(0, n),
         pick: replace,

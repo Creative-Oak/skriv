@@ -35,7 +35,7 @@ test.describe('tooltips', () => {
     // Not at once.
     await expect(tip(page)).toBeHidden()
     await expect(tip(page)).toBeVisible()
-    await expect(tip(page)).toContainText('Fed')
+    await expect(tip(page)).toContainText('Bold')
     await expect(tip(page).locator('.tip-keys')).toHaveText(KEYS)
     const font = await tip(page)
       .locator('.tip-keys')
@@ -47,7 +47,7 @@ test.describe('tooltips', () => {
       t.x < b.x + b.width && t.x + t.width > b.x && t.y < b.y + b.height && t.y + t.height > b.y
     expect(overlap).toBe(false)
     // The button's name and shortcut are for assistive technology as they were; the tip is not read.
-    await expect(bold).toHaveAttribute('aria-label', 'Fed')
+    await expect(bold).toHaveAttribute('aria-label', 'Bold')
     await expect(bold).toHaveAttribute('aria-keyshortcuts', /(Meta|Control)\+B/)
     await expect(tip(page)).toHaveAttribute('aria-hidden', 'true')
     // The pointer leaving takes it away.
@@ -74,8 +74,8 @@ test.describe('tooltips', () => {
     await page.locator('#palette-btn').focus()
     await expect(page.locator('#palette-btn')).toBeFocused()
     await expect(tip(page)).toBeVisible({ timeout: 300 })
-    await expect(tip(page)).toContainText('Kommandoer')
-    await expect(tip(page).locator('.tip-keys')).toHaveText(/(Ctrl\+|⌘)\./)
+    await expect(tip(page)).toContainText('Commands')
+    await expect(tip(page).locator('.tip-keys')).toHaveText(/(Ctrl\+|⌘)K/)
     await page.keyboard.press('Escape')
     await expect(tip(page)).toBeHidden()
     // Still focused, still no tip.

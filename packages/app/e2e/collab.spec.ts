@@ -60,7 +60,7 @@ async function join(
     `/?doc=samples/${doc}${q}&collab=${encodeURIComponent(url)}&name=${who}&user=${who.toLowerCase()}${mode === 'ro' ? '&ro=1' : ''}`,
   )
   await app.ready()
-  await expect(page.locator('#st-collab')).toHaveText('Forbundet')
+  await expect(page.locator('#st-collab')).toHaveText('Connected')
   return { app, page }
 }
 
@@ -108,7 +108,7 @@ test.describe('co-editing', () => {
     const ben = await join(browser, input, LETTER, r, 'Ben')
     await anna.app.select([3, 5])
     await anna.page.locator('#insert-btn').click()
-    await anna.page.locator('#insert-menu').getByRole('menuitem', { name: 'Tekstboks' }).click()
+    await anna.page.locator('#insert-menu').getByRole('menuitem', { name: 'Text box' }).click()
     await anna.page.keyboard.type('midten')
     const boxOf = (p: Person) => p.page.locator('#doc .flow .shape-box[role="group"]')
     await expect(boxOf(ben)).toContainText('midten', { timeout: 15_000 })
@@ -148,7 +148,7 @@ test.describe('co-editing', () => {
     await anna.app.select([3, 10])
     await anna.page.locator('#insert-btn').click()
     const chooser = anna.page.waitForEvent('filechooser')
-    await anna.page.locator('#insert-menu').getByRole('menuitem', { name: 'Billede…' }).click()
+    await anna.page.locator('#insert-menu').getByRole('menuitem', { name: 'Picture…' }).click()
     await (await chooser).setFiles({ name: 'b.png', mimeType: 'image/png', buffer: PNG })
     const img = ben.page.locator('#doc .flow img')
     await expect(img).toHaveCount(before + 1, { timeout: 15_000 })
@@ -170,7 +170,7 @@ test.describe('co-editing', () => {
     const before = (await anna.app.tables())[0] as number[][]
     const cell = before[1]?.[0] as number
     await anna.app.select([cell, 0])
-    await anna.app.tableMenu('Indsæt række under')
+    await anna.app.tableMenu('Insert row below')
     await expect
       .poll(async () => ((await ben.app.tables())[0] as number[][]).length, { timeout: 15_000 })
       .toBe(before.length + 1)
@@ -217,11 +217,11 @@ test.describe('co-editing', () => {
     ]
     expect(ca).not.toBe(cb)
     // For a screen reader: a list of who is where; joins are announced.
-    await expect(ben.page.locator('.collab-people')).toContainText('Anna: afsnit')
+    await expect(ben.page.locator('.collab-people')).toContainText('Anna: paragraph')
     const late = await join(browser, input, LETTER, r, 'Carl')
-    await expect(anna.page.locator('#announce')).toHaveText('Carl er kommet med i dokumentet')
+    await expect(anna.page.locator('#announce')).toHaveText('Carl joined the document')
     await late.page.close()
-    await expect(anna.page.locator('#announce')).toHaveText('Carl har forladt dokumentet')
+    await expect(anna.page.locator('#announce')).toHaveText('Carl left the document')
     // The caret follows the text: Anna types before Ben's caret, it moves with it.
     await ben.app.select([SIGN, 2])
     await anna.app.select([SIGN, 0])
@@ -239,15 +239,15 @@ test.describe('co-editing', () => {
     const ben = await join(browser, input, LETTER, r, 'Ben')
     await ben.page.context().setOffline(true)
     relay.drop()
-    await expect(ben.page.locator('#st-collab')).toHaveText('Offline – ændringer gemmes lokalt')
+    await expect(ben.page.locator('#st-collab')).toHaveText('Offline — changes are saved locally')
     await ben.app.caretAtEnd(SIGN)
     await ben.page.keyboard.type(' (Ben offline)')
     await anna.app.select([SIGN - 1, 0])
     await anna.page.keyboard.type('Anna imens ')
     await anna.page.keyboard.press('Enter')
     await ben.page.context().setOffline(false)
-    await expect(ben.page.locator('#st-collab')).toHaveText('Forbundet', { timeout: 20_000 })
-    await expect(anna.page.locator('#st-collab')).toHaveText('Forbundet', { timeout: 20_000 })
+    await expect(ben.page.locator('#st-collab')).toHaveText('Connected', { timeout: 20_000 })
+    await expect(anna.page.locator('#st-collab')).toHaveText('Connected', { timeout: 20_000 })
     const texts = await converged(anna, ben)
     const all = texts.join('\n')
     expect(all).toContain('Anna imens ')
@@ -266,7 +266,7 @@ test.describe('co-editing', () => {
     await ben.page.keyboard.type('nej')
     await ben.page.keyboard.press('Enter')
     expect(await ben.app.texts()).toEqual(before)
-    await expect(ben.page.locator('#st-note')).toContainText('læse')
+    await expect(ben.page.locator('#st-note')).toContainText('read-only')
     expect(await anna.app.texts()).toEqual(before)
   })
 
@@ -277,12 +277,12 @@ test.describe('co-editing', () => {
     const r = newRoom()
     const ben = await join(browser, input, LETTER, r, 'Ben', 'ro')
     await ben.app.caretAtEnd(SIGN)
-    const hit = await ben.app.paletteHit('Fed')
+    const hit = await ben.app.paletteHit('Bold')
     await expect(hit).toHaveAttribute('aria-disabled', 'true')
-    await expect(hit).toContainText('Dokumentet er skrivebeskyttet')
+    await expect(hit).toContainText('Document is read-only')
     await ben.page.keyboard.press('Escape')
     // The palette still works for what only reads: the shortcuts dialog.
-    await ben.app.command('Tastaturgenveje')
+    await ben.app.command('Keyboard shortcuts')
     await expect(ben.page.locator('#keys-dialog')).toBeVisible()
   })
 
@@ -300,24 +300,24 @@ test.describe('co-editing', () => {
     await expect.poll(() => ben.app.text(SIGN), { timeout: 15_000 }).toContain('anden')
     const open = async (p: Person) => {
       await p.page.locator('#file-btn').click()
-      await p.page.getByRole('menuitem', { name: 'Versionshistorik…' }).click()
+      await p.page.getByRole('menuitem', { name: 'Version history…' }).click()
     }
-    // Read-only: the list, but no Gendan.
+    // Read-only: the list, but no Restore.
     await open(ben)
-    const dlg = ben.page.getByRole('dialog', { name: 'Versionshistorik' })
+    const dlg = ben.page.getByRole('dialog', { name: 'Version history' })
     await expect(dlg.getByRole('listitem')).toHaveCount(1)
-    await expect(dlg.getByRole('button', { name: /Gendan/ })).toBeDisabled()
-    await dlg.getByRole('button', { name: 'Luk' }).click()
+    await expect(dlg.getByRole('button', { name: /Restore/ })).toBeDisabled()
+    await dlg.getByRole('button', { name: 'Close' }).click()
     // Anna: the dialog passes axe, restoring asks first.
     await open(anna)
-    const d = anna.page.getByRole('dialog', { name: 'Versionshistorik' })
+    const d = anna.page.getByRole('dialog', { name: 'Version history' })
     await expect(d.getByRole('listitem')).toHaveCount(1)
     await anna.app.audit('versions dialog', { include: ['dialog.versions'] })
-    await d.getByRole('button', { name: /Gendan/ }).click()
-    await expect(d).toContainText('Gendan versionen')
-    await d.getByRole('button', { name: 'Annuller' }).click()
-    await d.getByRole('button', { name: /Gendan/ }).click()
-    await d.getByRole('button', { name: 'Gendan', exact: true }).click()
+    await d.getByRole('button', { name: /Restore/ }).click()
+    await expect(d).toContainText('Restore the version')
+    await d.getByRole('button', { name: 'Cancel' }).click()
+    await d.getByRole('button', { name: /Restore/ }).click()
+    await d.getByRole('button', { name: 'Restore', exact: true }).click()
     await expect(d).toBeHidden()
     const texts = await converged(anna, ben)
     expect(texts[SIGN]).toContain('første')
@@ -337,12 +337,12 @@ test.describe('co-editing', () => {
     await anna.app.caretAtEnd(SIGN)
     await anna.page.keyboard.type(' x')
     await fetch(`http://127.0.0.1:${relay.port}/versions/${r}`, { method: 'POST' })
-    await ben.app.menu('file', 'Versionshistorik…')
-    const d = ben.page.getByRole('dialog', { name: 'Versionshistorik' })
+    await ben.app.menu('file', 'Version history…')
+    const d = ben.page.getByRole('dialog', { name: 'Version history' })
     await expect(d.getByRole('listitem')).toHaveCount(1)
     await ben.app.audit('dark versions and carets')
-    await d.getByRole('button', { name: /Gendan/ }).click()
-    await expect(d).toContainText('Gendan versionen')
+    await d.getByRole('button', { name: /Restore/ }).click()
+    await expect(d).toContainText('Restore the version')
     await ben.app.audit('dark versions confirmation', { include: ['dialog.versions'] })
   })
 

@@ -18,8 +18,8 @@ async function edit(app: App, text = ' – og videre'): Promise<string[]> {
   await app.open(LETTER)
   await app.caretAtEnd(SIGN)
   await app.page.keyboard.type(text)
-  await expect(app.state).toHaveText('Ikke gemt')
-  await expect(app.page.locator('#st-local')).toHaveText('Kopi i browseren')
+  await expect(app.state).toHaveText('Unsaved')
+  await expect(app.page.locator('#st-local')).toHaveText('Saved in browser')
   return app.texts()
 }
 
@@ -32,11 +32,11 @@ test.describe('local-first', () => {
     await app.kept()
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' ny')
-    await app.saveDownload(testInfo, 'copy.odt', () => app.command('Gem som ODT'))
+    await app.saveDownload(testInfo, 'copy.odt', () => app.command('Save as ODT'))
     await app.kept()
     await app.resume()
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen ny')
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
   })
 
   test('a second save without reloading includes the latest edits', async ({
@@ -61,18 +61,18 @@ test.describe('local-first', () => {
     const edited = await edit(app)
     expect(edited[SIGN]).toBe('Byggesagsafdelingen – og videre')
     // "Ikke gemt" still means the file; the tooltip says the work is safe.
-    await expect(page.locator('#state')).toHaveAttribute('title', /gemmes i browseren/)
+    await expect(page.locator('#state')).toHaveAttribute('title', /kept in the browser/)
 
     await app.start()
     await expect(page.locator('#resume')).toBeVisible()
-    await expect(page.locator('#resume-btn')).toHaveText(`Fortsæt med ${LETTER}`)
+    await expect(page.locator('#resume-btn')).toHaveText(`Resume ${LETTER}`)
     // Not opened by itself.
     await expect(page.locator('#doc')).toBeHidden()
 
     await page.locator('#resume-btn').click()
     await app.ready()
     expect(await app.texts()).toEqual(edited)
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
     await expect(page.locator('#title')).not.toHaveText('skriv')
     // It edits on from there.
     await app.caretAtEnd(SIGN)
@@ -88,7 +88,7 @@ test.describe('local-first', () => {
     await app.select([SIGN - 1, 0])
     await page.keyboard.press('Shift+End')
     await page.keyboard.press('ControlOrMeta+b')
-    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
+    await expect(page.locator('#st-local')).toHaveText('Saved in browser')
     const edited = await app.texts()
 
     await app.resume()
@@ -105,14 +105,14 @@ test.describe('local-first', () => {
     const item = page.locator('#recent-list li')
     await expect(item).toHaveCount(1)
     await expect(item).toContainText(LETTER)
-    await expect(item).toContainText(/Åbnet/)
-    await expect(item).not.toContainText('Ikke gemt i filen')
+    await expect(item).toContainText(/Opened/)
+    await expect(item).not.toContainText('Not saved to file')
     await expect(page.locator('#resume')).toBeHidden()
 
-    await item.getByRole('button', { name: new RegExp(`^Åbn ${LETTER}`) }).click()
+    await item.getByRole('button', { name: new RegExp(`^Open ${LETTER}`) }).click()
     await app.ready()
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen')
-    await expect(app.state).toHaveText('Gemt')
+    await expect(app.state).toHaveText('Saved')
     // Opening the same file again does not add an entry.
     await app.start()
     await expect(page.locator('#recent-list li')).toHaveCount(1)
@@ -125,8 +125,8 @@ test.describe('local-first', () => {
     await edit(app)
     await app.start()
     const item = page.locator('#recent-list li')
-    await expect(item).toContainText('Ikke gemt i filen')
-    await expect(item).toContainText(/Redigeret/)
+    await expect(item).toContainText('Not saved to file')
+    await expect(item).toContainText(/Edited/)
     const recent = await page.locator('#recent').boundingBox()
     const samples = await page.locator('#samples').boundingBox()
     expect(recent && samples && recent.y < samples.y).toBe(true)
@@ -140,7 +140,7 @@ test.describe('local-first', () => {
     await app.kept()
     await app.start()
     await expect(page.locator('#recent-list li')).toHaveCount(1)
-    await page.getByRole('button', { name: `Fjern ${LETTER} fra listen` }).click()
+    await page.getByRole('button', { name: `Remove ${LETTER} from list` }).click()
     await expect(page.locator('#recent-list li')).toHaveCount(0)
     await expect(page.locator('#recent')).toBeHidden()
     await app.start()
@@ -148,7 +148,7 @@ test.describe('local-first', () => {
 
     await edit(app)
     await app.start()
-    const remove = page.getByRole('button', { name: `Fjern ${LETTER} fra listen` })
+    const remove = page.getByRole('button', { name: `Remove ${LETTER} from list` })
     // The page's JavaScript is blocked while `confirm()` is open, and so is
     // the click that opened it: a click that is awaited before the dialog is
     // answered can wait for the answer that it is itself holding up. So the
@@ -164,7 +164,7 @@ test.describe('local-first', () => {
     answer(false)
     await remove.click()
     await expect.poll(() => asked.length).toBe(1)
-    expect(asked[0]).toContain('ikke er gemt i filen')
+    expect(asked[0]).toContain('not been saved to the file')
     await expect(page.locator('#recent-list li')).toHaveCount(1)
     // Say yes: it goes, and with it the offer to continue.
     answer(true)
@@ -177,7 +177,7 @@ test.describe('local-first', () => {
   test('saving to the file resets "Ikke gemt i filen"', async ({ app, page }, testInfo) => {
     const edited = await edit(app)
     const file = await app.saveDownload(testInfo, 'saved.odt')
-    await expect(app.state).toHaveText('Gemt som download')
+    await expect(app.state).toHaveText('Saved as download')
     // The browser copy no longer claims unsaved edits.
     await expect(page.locator('#st-local')).toHaveText('')
     await app.kept()
@@ -185,19 +185,19 @@ test.describe('local-first', () => {
     await expect(page.locator('#resume')).toBeHidden()
     const item = page.locator('#recent-list li')
     await expect(item).toHaveCount(1)
-    await expect(item).not.toContainText('Ikke gemt i filen')
+    await expect(item).not.toContainText('Not saved to file')
 
     // What the browser kept is the saved file: it opens with the edit, as saved.
-    await item.getByRole('button', { name: /^Åbn / }).click()
+    await item.getByRole('button', { name: /^Open / }).click()
     await app.ready()
     expect(await app.texts()).toEqual(edited)
-    await expect(app.state).toHaveText('Gemt')
+    await expect(app.state).toHaveText('Saved')
 
     // Editing on after the save is kept again, with the saved file as baseline.
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('!')
-    await expect(app.state).toHaveText('Ikke gemt')
-    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
+    await expect(app.state).toHaveText('Unsaved')
+    await expect(page.locator('#st-local')).toHaveText('Saved in browser')
     await app.resume()
     expect((await app.texts())[SIGN]).toBe('Byggesagsafdelingen – og videre!')
 
@@ -212,7 +212,7 @@ test.describe('local-first', () => {
   }, testInfo) => {
     await edit(app)
     await app.saveDownload(testInfo, 'first.odt')
-    await expect(app.state).toHaveText('Gemt som download')
+    await expect(app.state).toHaveText('Saved as download')
     await app.kept()
 
     // Keep editing in the same session: more text, and a structural edit.
@@ -220,8 +220,8 @@ test.describe('local-first', () => {
     await page.keyboard.type(' to')
     await page.keyboard.press('Enter')
     await page.keyboard.type('Ny linje')
-    await expect(app.state).toHaveText('Ikke gemt')
-    await expect(page.locator('#st-local')).toHaveText('Kopi i browseren')
+    await expect(app.state).toHaveText('Unsaved')
+    await expect(page.locator('#st-local')).toHaveText('Saved in browser')
     const edited = await app.texts()
     expect(edited[SIGN]).toBe('Byggesagsafdelingen – og videre to')
     expect(edited[SIGN + 1]).toBe('Ny linje')
@@ -253,13 +253,13 @@ test.describe('local-first', () => {
       }
     })
     await app.open(LETTER)
-    await expect(page.locator('#st-note')).toContainText('Browseren kan ikke gemme her')
+    await expect(page.locator('#st-note')).toContainText('Browser cannot save here')
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' virker stadig')
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen virker stadig')
-    await expect(app.state).toHaveText('Ikke gemt')
-    await expect(page.locator('#st-local')).toHaveText('Ingen kopi i browseren')
-    await expect(page.locator('#state')).toHaveAttribute('title', /kan ikke gemmes i browseren/)
+    await expect(app.state).toHaveText('Unsaved')
+    await expect(page.locator('#st-local')).toHaveText('No browser copy')
+    await expect(page.locator('#state')).toHaveAttribute('title', /cannot be saved in the browser/)
     // The start screen has no list, and works.
     await app.start()
     await expect(page.locator('#recent')).toBeHidden()
@@ -276,8 +276,8 @@ test.describe('local-first', () => {
     })
     await app.caretAtEnd(SIGN)
     await page.keyboard.type(' mere')
-    await expect(page.locator('#st-note')).toContainText('Browserens lager er fuldt')
-    await expect(page.locator('#st-local')).toHaveText('Ingen kopi i browseren')
+    await expect(page.locator('#st-note')).toContainText('Browser storage is full')
+    await expect(page.locator('#st-local')).toHaveText('No browser copy')
     await page.keyboard.type(' og mere')
     expect(await app.text(SIGN)).toBe('Byggesagsafdelingen mere og mere')
   })

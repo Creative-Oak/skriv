@@ -220,45 +220,44 @@ pub struct StyleInfo {
     pub level: Option<u8>,
 }
 
-/// Danish names for LibreOffice's built-in paragraph styles (as
-/// LibreOffice's Danish interface shows them).
-fn danish(name: &str) -> Option<&'static str> {
+/// English display names for LibreOffice's built-in paragraph styles.
+fn display_style(name: &str) -> Option<&'static str> {
     Some(match name {
-        "Standard" => "Standard",
-        "Text_20_body" | "Text body" | "Body_20_Text" => "Brødtekst",
-        "Title" => "Titel",
-        "Subtitle" => "Undertitel",
-        "Heading" => "Overskrift",
-        "Heading_20_1" => "Overskrift 1",
-        "Heading_20_2" => "Overskrift 2",
-        "Heading_20_3" => "Overskrift 3",
-        "Heading_20_4" => "Overskrift 4",
-        "Heading_20_5" => "Overskrift 5",
-        "Heading_20_6" => "Overskrift 6",
-        "List" => "Liste",
-        "Quotations" => "Citater",
-        "Caption" => "Billedtekst",
-        "Figure" => "Figur",
-        "Table_20_Contents" => "Tabelindhold",
-        "Table_20_Heading" => "Tabeloverskrift",
-        "Footnote" => "Fodnote",
-        "Header" => "Sidehoved",
-        "Header_20_and_20_Footer" => "Sidehoved og sidefod",
-        "Index" => "Indeks",
-        "Contents_20_Heading" => "Indholdsfortegnelse, overskrift",
-        "Contents_20_1" => "Indholdsfortegnelse 1",
-        "Contents_20_2" => "Indholdsfortegnelse 2",
-        "Contents_20_3" => "Indholdsfortegnelse 3",
-        "Numbering_20_1" => "Nummerering 1",
-        "List_20_1" => "Liste 1",
-        "List_20_Bullet" => "Punktopstilling",
-        "List_20_Number" => "Nummereret liste",
-        "Frame_20_contents" => "Rammeindhold",
-        "Endnote" => "Slutnote",
-        "Footer" => "Sidefod",
-        "Signature" => "Underskrift",
-        "Salutation" => "Hilsen",
-        "Preformatted_20_Text" => "Præformateret tekst",
+        "Standard" => "Normal",
+        "Text_20_body" | "Text body" | "Body_20_Text" => "Body text",
+        "Title" => "Title",
+        "Subtitle" => "Subtitle",
+        "Heading" => "Heading",
+        "Heading_20_1" => "Heading 1",
+        "Heading_20_2" => "Heading 2",
+        "Heading_20_3" => "Heading 3",
+        "Heading_20_4" => "Heading 4",
+        "Heading_20_5" => "Heading 5",
+        "Heading_20_6" => "Heading 6",
+        "List" => "List",
+        "Quotations" => "Quote",
+        "Caption" => "Caption",
+        "Figure" => "Figure",
+        "Table_20_Contents" => "Table contents",
+        "Table_20_Heading" => "Table heading",
+        "Footnote" => "Footnote",
+        "Header" => "Header",
+        "Header_20_and_20_Footer" => "Header and footer",
+        "Index" => "Index",
+        "Contents_20_Heading" => "Contents heading",
+        "Contents_20_1" => "Contents 1",
+        "Contents_20_2" => "Contents 2",
+        "Contents_20_3" => "Contents 3",
+        "Numbering_20_1" => "Numbering 1",
+        "List_20_1" => "List 1",
+        "List_20_Bullet" => "Bulleted list",
+        "List_20_Number" => "Numbered list",
+        "Frame_20_contents" => "Frame contents",
+        "Endnote" => "Endnote",
+        "Footer" => "Footer",
+        "Signature" => "Signature",
+        "Salutation" => "Salutation",
+        "Preformatted_20_Text" => "Preformatted text",
         _ => return None,
     })
 }
@@ -277,7 +276,7 @@ pub fn styles(styles: &Styles) -> Vec<StyleInfo> {
                     .get("style:default-outline-level")
                     .and_then(|v| v.parse().ok())
                     .filter(|l| *l > 0);
-                let display = danish(&name)
+                let display = display_style(&name)
                     .map(str::to_owned)
                     .or_else(|| s.display_name().map(str::to_owned))
                     .unwrap_or_else(|| name.replace("_20_", " "));
@@ -304,7 +303,7 @@ pub fn styles(styles: &Styles) -> Vec<StyleInfo> {
 
 /// The name people see for style `name`.
 pub fn display(styles: &Styles, name: &str) -> String {
-    danish(name)
+    display_style(name)
         .map(str::to_owned)
         .or_else(|| {
             styles
@@ -792,6 +791,230 @@ impl crate::Editor {
         let hint = self.sync();
         let caret = self.caret;
         self.finish(hint, true, caret)
+    }
+
+    /// Clear direct character and paragraph formatting on `a..=b`, returning
+    /// the text to its named paragraph style (preserving language, links, and
+    /// inline objects). One undo step.
+    pub fn clear_formatting(&mut self, a: crate::Pos, b: crate::Pos, now: f64) -> crate::Outcome {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let collapsed = a == b;
+        let region = self.region(a.0);
+        let paras: Vec<(usize, String)> = (a.0..=b.0)
+            .filter(|f| self.region(*f) == region)
+            .filter_map(|f| self.para_at(f).map(|(id, _)| (f, id)))
+            .collect();
+        if paras.is_empty() {
+            return self.refuse(crate::LOCKED);
+        }
+        let keep_key = |k: &str| {
+            !k.starts_with('Δ')
+                || noise(k)
+                || k.contains("fo:language")
+                || k.contains("fo:country")
+                || k.contains("language-asian")
+                || k.contains("language-complex")
+        };
+        let char_ranges = if collapsed {
+            paras
+                .iter()
+                .filter_map(|(f, id)| {
+                    let len = self
+                        .crdt
+                        .para(id)?
+                        .runs
+                        .iter()
+                        .map(|r| r.text.len())
+                        .sum::<usize>();
+                    (len > 0).then_some((*f, id.clone(), 0usize, len))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            self.ranges(a, b)
+        };
+        self.begin(crate::Kind::Format, a, now);
+        let mut changed = false;
+        for (_, id, s, e) in &char_ranges {
+            let Some(lp) = self.crdt.para(id) else {
+                continue;
+            };
+            let keys: std::collections::BTreeSet<String> = lp
+                .runs
+                .iter()
+                .flat_map(|r| r.marks.keys())
+                .filter(|k| !keep_key(k))
+                .cloned()
+                .collect();
+            for k in keys {
+                self.crdt.mark(id, *s, *e, &k, None);
+                changed = true;
+            }
+        }
+        for (_, id) in &paras {
+            let Some(lp) = self.crdt.para(id) else {
+                continue;
+            };
+            let keys: Vec<String> = lp.props.keys().filter(|k| !keep_key(k)).cloned().collect();
+            for k in keys {
+                self.crdt.set_para_prop(id, &k, None);
+                changed = true;
+            }
+        }
+        if !changed {
+            return self.refuse_begun("nothing changed");
+        }
+        self.crdt.commit();
+        let hint = self.sync();
+        let caret = self.caret;
+        self.finish(hint, false, caret)
+    }
+
+    /// Update the named paragraph style of paragraph `flat` so it matches the
+    /// direct text and paragraph formatting at `(flat, offset)`, then strip
+    /// those now-redundant direct overrides from `flat`. Every paragraph using
+    /// the style updates immediately (one undo step, CRDT-synced).
+    pub fn update_style_from_selection(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        now: f64,
+    ) -> crate::Outcome {
+        let Some((pid, map)) = self.para_at(flat) else {
+            return self.refuse(crate::LOCKED);
+        };
+        let Some(lp) = self.crdt.para(&pid) else {
+            return self.refuse(crate::LOCKED);
+        };
+        let style_name = style_of(&lp.props)
+            .map(str::to_owned)
+            .or_else(|| {
+                self.styles
+                    .find("paragraph", "Text_20_body")
+                    .map(|_| "Text_20_body".to_owned())
+            })
+            .unwrap_or_else(|| "Standard".to_owned());
+
+        // Collect direct paragraph-level and run-level Δ overrides at the caret.
+        let mut p_attrs: Vec<(String, String)> = Vec::new();
+        let mut t_attrs: Vec<(String, String)> = Vec::new();
+        let mut p_clear: Vec<String> = Vec::new();
+        let mut t_clear: Vec<String> = Vec::new();
+
+        for (k, v) in &lp.props {
+            if noise(k) || k.contains("fo:language") || k.contains("fo:country") {
+                continue;
+            }
+            if let Some(attr) = k.strip_prefix("Δstyle:paragraph-properties|") {
+                p_attrs.push((attr.to_owned(), v.clone()));
+                p_clear.push(k.clone());
+            } else if let Some(attr) = k.strip_prefix("Δstyle:text-properties|") {
+                t_attrs.push((attr.to_owned(), v.clone()));
+                t_clear.push(k.clone());
+            }
+        }
+        let pos = map.to_pos(
+            offset.min(self.para_len(flat)),
+            true,
+            skriv_layout::input::Snap::Before,
+        );
+        let mut cursor = 0usize;
+        let mut chosen_run = None;
+        for r in &lp.runs {
+            let end = cursor + r.text.len();
+            if pos >= cursor && pos <= end && !r.text.is_empty() {
+                chosen_run = Some(r);
+                break;
+            }
+            cursor = end;
+        }
+        if chosen_run.is_none() {
+            chosen_run = lp.runs.iter().find(|r| !r.text.is_empty());
+        }
+        if let Some(r) = chosen_run {
+            for (k, v) in &r.marks {
+                if noise(k) || k.contains("fo:language") || k.contains("fo:country") {
+                    continue;
+                }
+                if let Some(attr) = k.strip_prefix("Δstyle:text-properties|") {
+                    t_attrs.push((attr.to_owned(), v.clone()));
+                    if !t_clear.contains(k) {
+                        t_clear.push(k.clone());
+                    }
+                }
+            }
+        }
+        if p_attrs.is_empty() && t_attrs.is_empty() {
+            return self.refuse("nothing changed");
+        }
+
+        self.ensure_standard_style(&style_name);
+        // Find the CRDT style entry for this named paragraph style.
+        let found = self
+            .crdt
+            .styles_with("named:")
+            .into_iter()
+            .find_map(|(suffix, json)| {
+                let entry: StyleEntry = serde_json::from_str(&json).ok()?;
+                let StyleEntry::Style(ref s) = entry else {
+                    return None;
+                };
+                (s.family() == Some("paragraph") && s.name() == Some(style_name.as_str()))
+                    .then(|| (format!("named:{suffix}"), entry))
+            });
+        let Some((key, mut entry)) = found else {
+            return self.refuse("no such style");
+        };
+        let StyleEntry::Style(ref mut st) = entry else {
+            return self.refuse("no such style");
+        };
+        let apply_set = |children: &mut Vec<skriv_model::StyleChild>,
+                         set_name: &str,
+                         pairs: &[(String, String)]| {
+            if pairs.is_empty() {
+                return;
+            }
+            if let Some(ps) = children.iter_mut().find_map(|c| match c {
+                skriv_model::StyleChild::Props(p) if p.name == set_name => Some(p),
+                _ => None,
+            }) {
+                for (a, v) in pairs {
+                    ps.attrs.set(a, v.clone());
+                }
+                ps.meta.dirty = true;
+            } else {
+                let mut attrs = skriv_model::Attrs::default();
+                for (a, v) in pairs {
+                    attrs.set(a, v.clone());
+                }
+                children.push(skriv_model::StyleChild::Props(skriv_model::PropertySet {
+                    meta: skriv_model::NodeMeta::new(),
+                    name: set_name.to_owned(),
+                    attrs,
+                    children: Vec::new(),
+                }));
+            }
+        };
+        apply_set(&mut st.children, "style:paragraph-properties", &p_attrs);
+        apply_set(&mut st.children, "style:text-properties", &t_attrs);
+        st.meta.dirty = true;
+
+        let total_len: usize = lp.runs.iter().map(|r| r.text.len()).sum();
+        self.begin(crate::Kind::Format, (flat, offset), now);
+        self.crdt
+            .put_style(&key, &skriv_crdt::codec::style_json(&entry));
+        self.named_added = true;
+        for k in &p_clear {
+            self.crdt.set_para_prop(&pid, k, None);
+        }
+        if total_len > 0 {
+            for k in &t_clear {
+                self.crdt.mark(&pid, 0, total_len, k, None);
+            }
+        }
+        self.crdt.commit();
+        self.rebuild();
+        let caret = self.caret;
+        self.finish(skriv_layout::EditHint::Full, true, caret)
     }
 
     pub(crate) fn apply_style(&mut self, id: &str, name: &str) {

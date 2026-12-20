@@ -204,7 +204,7 @@ describe('enabled', () => {
   })
 
   it('wants the caret in a table for table edits, but not to make one', () => {
-    expect(get('delete-row').enabled(ctx())).toBe('Markøren står ikke i en tabel')
+    expect(get('delete-row').enabled(ctx())).toBe('The cursor is not in a table')
     expect(get('table-insert').enabled(ctx())).toBe(true)
     const inTable = ctx()
     ;(inTable.doc as unknown as { inTable: () => boolean }).inTable = () => true
@@ -213,7 +213,7 @@ describe('enabled', () => {
 
   it('shows and hides anchors only where the document has anything anchored', () => {
     const app = (hasAnchors: boolean) => ({ app: { hasAnchors } as Actions })
-    expect(get('toggle-anchors').enabled(ctx(app(false)))).toBe('Dokumentet har ingen ankre')
+    expect(get('toggle-anchors').enabled(ctx(app(false)))).toBe('The document has no anchors')
     expect(get('toggle-anchors').enabled(ctx(app(true)))).toBe(true)
   })
 
@@ -237,7 +237,7 @@ describe('enabled', () => {
   })
 
   it("wants a selected picture for a picture's alternative text", () => {
-    expect(get('alt-text').enabled(ctx())).toBe('Markér et billede først')
+    expect(get('alt-text').enabled(ctx())).toBe('Select a picture first')
   })
 
   it('has "Henvisning" (%ref) and "Billedtekst" (%billedtekst)', () => {
@@ -288,13 +288,13 @@ describe('arguments', () => {
 
   it('take a choice by its value or its label, or a typed number', () => {
     expect(resolveArg(get('size'), c, '14')).toBe('14')
-    expect(resolveArg(get('size'), c, '14 punkt')).toBe('14')
+    expect(resolveArg(get('size'), c, '14 pt')).toBe('14')
     expect(resolveArg(get('size'), c, '13')).toBe('13')
     expect(resolveArg(get('size'), c, '11,5')).toBe('11.5')
-    expect(resolveArg(get('size'), c, 'meget')).toBeNull()
-    expect(resolveArg(get('size'), c, 'som typografien')).toBe('style')
-    expect(resolveArg(get('language'), c, 'engelsk')).toBe('en')
-    expect(resolveArg(get('color'), c, 'blå')).toBe('#1f4f7a')
+    expect(resolveArg(get('size'), c, 'very')).toBeNull()
+    expect(resolveArg(get('size'), c, 'same as style')).toBe('style')
+    expect(resolveArg(get('language'), c, 'english')).toBe('en')
+    expect(resolveArg(get('color'), c, 'blue')).toBe('#1f4f7a')
     expect(resolveArg(get('zoom'), c, '150')).toBe('150')
     expect(resolveArg(get('zoom'), c, '9999')).toBeNull()
   })
@@ -315,7 +315,7 @@ describe('picture commands', () => {
     for (const id of ['crop', 'reset-crop', 'rotate-left', 'rotate-right', 'rotation']) {
       const cmd = registry.get(id)
       expect(cmd, id).toBeDefined()
-      expect(cmd?.enabled(c), id).toBe('Markér et billede først')
+      expect(cmd?.enabled(c), id).toBe('Select a picture first')
       expect(cmd?.enabled(ctx({ readOnly: true })), id).toBe(READ_ONLY)
     }
   })
@@ -335,10 +335,10 @@ describe('picture commands', () => {
           pictureLookState: () => ({ cropped, turned }),
         } as unknown as Editing,
       })
-    expect(registry.get('crop')?.enabled(look(false, true))).toContain('rotationen til 0°')
+    expect(registry.get('crop')?.enabled(look(false, true))).toContain('rotation to 0°')
     expect(registry.get('crop')?.enabled(look(false, false))).toBe(true)
     expect(registry.get('reset-crop')?.enabled(look(false, false))).toBe(
-      'Billedet er ikke beskåret',
+      'The picture is not cropped',
     )
     expect(registry.get('reset-crop')?.enabled(look(true, false))).toBe(true)
   })

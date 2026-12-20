@@ -106,7 +106,7 @@ export function menuItems(spec: MenuSpec, d: MenuDeps): HTMLElement[] {
   more.dataset.always = ''
   more.dataset.op = 'more'
   more.setAttribute('role', 'menuitem')
-  more.append('Flere kommandoer…')
+  more.append('More commands…')
   const k = doc.createElement('span')
   k.className = 'shortcut'
   k.setAttribute('aria-hidden', 'true')

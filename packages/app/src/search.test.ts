@@ -120,25 +120,25 @@ describe('regular expressions', () => {
 
 describe('invalid and dangerous patterns', () => {
   it.each([
-    ['(a', 'parentes'],
-    ['a)', 'lukkeparentes'],
-    ['*a', 'gentagelse'],
-    ['[a', 'firkantet'],
+    ['(a', 'parenthesis'],
+    ['a)', 'closing parenthesis'],
+    ['*a', 'quantifier'],
+    ['[a', 'square bracket'],
     ['a\\', '\\'],
-    ['[z-a]', 'omvendt'],
-    ['a{3,1}', 'omvendt'],
-  ])('%s is explained in Danish', (pattern, word) => {
+    ['[z-a]', 'reverse order'],
+    ['a{3,1}', 'reverse order'],
+  ])('%s is explained in English', (pattern, word) => {
     const found = find(['abc'], q(pattern))
     expect(found.matches).toEqual([])
-    expect(found.error).toMatch(/^Ugyldigt regulært udtryk/)
+    expect(found.error).toMatch(/^Invalid regular expression/)
     // Engines word their errors differently: the explanation is there where the message is known.
     expect(found.error).toContain(word)
   })
 
-  it('an unknown message still gets a generic Danish one', () => {
+  it('an unknown message still gets a generic English one', () => {
     const c = compile(q('\\p{Nonsense}'))
     expect(c.ok).toBe(false)
-    expect(c.ok ? '' : c.message).toMatch(/^Ugyldigt regulært udtryk/)
+    expect(c.ok ? '' : c.message).toMatch(/^Invalid regular expression/)
   })
 
   it('a pattern that is only valid inside the whole-word wrapper is still refused', () => {
@@ -170,7 +170,7 @@ describe('invalid and dangerous patterns', () => {
     const t0 = performance.now()
     const found = find([`${'a'.repeat(60)}!`], q('(a+)+$'))
     expect(performance.now() - t0).toBeLessThan(200)
-    expect(found.error).toMatch(/gentager en gentagelse/)
+    expect(found.error).toMatch(/repeats a repetition/)
   })
 
   it('refuses a repeated choice whose alternatives can begin alike', () => {
@@ -183,7 +183,7 @@ describe('invalid and dangerous patterns', () => {
     const t0 = performance.now()
     const found = find([`${'a'.repeat(40)}b`], q('(a|aa)+$'))
     expect(performance.now() - t0).toBeLessThan(200)
-    expect(found.error).toMatch(/gentager en gentagelse/)
+    expect(found.error).toMatch(/repeats a repetition/)
   })
 
   it('checks the budget after every paragraph, and leaves a huge paragraph out', () => {
@@ -227,22 +227,22 @@ describe('replacement templates', () => {
     expect(replaceAll('abc', 'b', '$0x')).toBe('abxc')
   })
 
-  it('a group the pattern lacks is an error, in Danish', () => {
+  it('a group the pattern lacks is an error, in English', () => {
     const c = compile(q('(a)(?<n>b)'))
     if (!c.ok) throw new Error('compile')
     const bad = (s: string) => {
       const t = template(s, c.groups, c.names)
       return t.ok ? '' : t.message
     }
-    expect(bad('$3')).toMatch(/gruppe 3, men udtrykket har kun 2 grupper/)
-    expect(bad('${x}')).toMatch(/gruppen «x»/)
-    expect(bad('${5}')).toMatch(/gruppe 5/)
-    expect(bad('${n')).toMatch(/afsluttende/)
+    expect(bad('$3')).toMatch(/group 3, but the expression has only 2 groups/)
+    expect(bad('${x}')).toMatch(/group "x"/)
+    expect(bad('${5}')).toMatch(/group 5/)
+    expect(bad('${n')).toMatch(/closing \}/)
     expect(bad('$1 ${n} $$ $0')).toBe('')
     const none = compile(q('a'))
     if (!none.ok) throw new Error('compile')
     const t = template('$1', none.groups, none.names)
-    expect(t.ok ? '' : t.message).toMatch(/ingen grupper/)
+    expect(t.ok ? '' : t.message).toMatch(/no groups/)
     // $12 with two groups is group 1 followed by "2".
     expect(replaceAll('ab', '(a)(b)', '$12')).toBe('a2')
   })

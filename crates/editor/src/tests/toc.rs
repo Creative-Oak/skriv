@@ -74,7 +74,7 @@ fn a_new_table_lists_the_headings_with_their_pages_in_one_undo_step() {
     assert!(out.ok, "{:?}", out.error);
     let t = toc_texts(&ed);
     assert_eq!(t.len(), 4, "{t:?}");
-    assert_eq!(t[0], "Indholdsfortegnelse");
+    assert_eq!(t[0], "Table of Contents");
     for (e, h) in t[1..].iter().zip(&heads) {
         assert!(e.starts_with(h.trim()), "{e:?} for {h:?}");
     }
@@ -131,7 +131,7 @@ fn a_saved_table_is_text_table_of_content_with_its_source_and_links() {
     let x = toc_xml(&saved.content_xml);
     assert!(x.contains("<text:table-of-content-source text:outline-level=\"3\">"));
     assert!(
-        x.contains("<text:index-body><text:index-title text:name=\"Indholdsfortegnelse1_Head\">")
+        x.contains("<text:index-body><text:index-title text:name=\"Table of Contents1_Head\">")
     );
     assert!(x.contains("text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\""));
     assert_eq!(x.matches("<text:a ").count(), 3, "{x}");
@@ -185,4 +185,171 @@ fn the_dot_leader_is_laid_out() {
         .flat_map(|l| &l.runs)
         .find_map(|r| r.leader);
     assert_eq!(leader, Some('.'));
+}
+
+#[test]
+fn toc_settings_configure_staleness_and_remove() {
+    let mut ed = open(&corpus("landscape-page-in-the-middle.odt"));
+    let cfg = crate::TocSettings {
+        title: "Contents".into(),
+        levels: 2,
+        show_pages: false,
+        ..crate::TocSettings::default()
+    };
+    let out = ed.insert_toc_with((0, 0), &cfg, 0.0);
+    assert!(out.ok, "{:?}", out.error);
+    assert!(
+        !out.dirty.is_empty(),
+        "inserting a TOC must mark affected pages dirty for the view"
+    );
+    assert!(!ed.toc_is_stale());
+    let read = ed.toc_settings().unwrap();
+    assert_eq!(read, cfg);
+    let t = toc_texts(&ed);
+    assert_eq!(t[0], "Contents");
+    assert!(t.len() > 1);
+
+    // Reconfigure with page numbers, custom styling (dashed leader, sans font, colors, bold L1, relaxed spacing).
+    let next = crate::TocSettings {
+        title: "Overview".into(),
+        levels: 4,
+        show_pages: true,
+        leader: "dashed".into(),
+        font: "Liberation Sans".into(),
+        title_size: Some(18.0),
+        entry_size: Some(10.0),
+        color: "#2a2f36".into(),
+        title_color: "#1f4f7a".into(),
+        bold_top_level: true,
+        spacing: "relaxed".into(),
+    };
+    let cfg_out = ed.configure_toc(&next, 1.0);
+    assert!(cfg_out.ok, "{:?}", cfg_out.error);
+    assert!(!cfg_out.dirty.is_empty());
+    assert_eq!(ed.toc_settings().unwrap(), next);
+    assert_eq!(toc_texts(&ed)[0], "Overview");
+    let flat = (0..ed.input().paras().len())
+        .find(|f| ed.toc_at(*f) && *f > 0)
+        .unwrap();
+    let leader = ed
+        .pages()
+        .pages
+        .iter()
+        .flat_map(|p| &p.lines)
+        .filter(|l| l.para == flat)
+        .flat_map(|l| &l.runs)
+        .find_map(|r| r.leader);
+    assert_eq!(leader, Some('-'));
+
+    // Edit a heading: staleness is reported until updated, and update preserves style.
+    let flat = (0..ed.input().paras().len())
+        .find(|f| ed.input().paras()[*f].style.heading.is_some() && !ed.toc_at(*f))
+        .unwrap();
+    assert!(ed.insert((flat, 0), "Updated ", 2.0).ok);
+    assert!(ed.toc_is_stale());
+    assert!(ed.update_toc(3.0).ok);
+    assert!(!ed.toc_is_stale());
+    assert_eq!(ed.toc_settings().unwrap(), next);
+
+    // Removing the TOC works and undoes cleanly.
+    assert!(ed.remove_toc(4.0).ok);
+    assert!(!ed.has_toc());
+    assert!(ed.undo().ok);
+    assert!(ed.has_toc());
+}
+
+#[test]
+fn blank_doc_toc_presets_stay_on_one_line_and_restyle() {
+    let blank = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/app/public/blank.odt"),
+    )
+    .unwrap();
+    let mut ed = open(&blank);
+    assert!(ed.set_style(0, 0, "Heading_20_1", 0.0).ok);
+    assert!(ed.insert((0, 0), "Index", 1.0).ok);
+    assert!(ed.split((0, 5), 2.0).ok);
+    assert!(ed.set_style(1, 1, "Heading_20_2", 3.0).ok);
+    assert!(ed.insert((1, 0), "Details", 4.0).ok);
+
+    let modern = crate::TocSettings {
+        title: "Table of Contents".into(),
+        levels: 3,
+        show_pages: true,
+        leader: "none".into(),
+        font: "Liberation Sans".into(),
+        title_size: Some(16.0),
+        entry_size: Some(10.0),
+        color: "#374151".into(),
+        title_color: "#1f4f7a".into(),
+        bold_top_level: true,
+        spacing: "relaxed".into(),
+    };
+    let out = ed.insert_toc_with((0, 0), &modern, 5.0);
+    assert!(out.ok, "{:?}", out.error);
+
+    let assert_single_line =
+        |ed: &Editor, want_leader: Option<char>, want_l1_bold: bool, label: &str| {
+            let toc_entries: Vec<usize> = (0..ed.input().paras().len())
+                .filter(|f| ed.toc_at(*f))
+                .skip(1)
+                .collect();
+            assert_eq!(toc_entries.len(), 2, "{label}");
+            for (idx, flat) in toc_entries.into_iter().enumerate() {
+                let lines: Vec<_> = ed
+                    .pages()
+                    .pages
+                    .iter()
+                    .flat_map(|p| &p.lines)
+                    .filter(|l| l.para == flat)
+                    .collect();
+                assert_eq!(
+                    lines.len(),
+                    1,
+                    "{label}: TOC entry flat={flat} wrapped onto {} lines!",
+                    lines.len()
+                );
+                let leader = lines[0].runs.iter().find_map(|r| r.leader);
+                assert_eq!(leader, want_leader, "{label}: wrong leader");
+                if idx == 0 {
+                    let first_run = lines[0].runs.first().expect("entry run");
+                    assert_eq!(
+                        first_run.bold, want_l1_bold,
+                        "{label}: expected L1 bold={want_l1_bold}"
+                    );
+                }
+            }
+        };
+
+    assert_single_line(&ed, None, true, "modern");
+
+    // Reconfigure to Classic (dotted leader, serif, bold L1).
+    let classic = crate::TocSettings {
+        leader: "dotted".into(),
+        font: "Liberation Serif".into(),
+        title_size: Some(16.0),
+        entry_size: Some(11.0),
+        color: String::new(),
+        title_color: String::new(),
+        bold_top_level: true,
+        spacing: "normal".into(),
+        ..modern.clone()
+    };
+    assert!(ed.configure_toc(&classic, 6.0).ok);
+    assert_single_line(&ed, Some('.'), true, "classic");
+
+    // Reconfigure to Minimal (solid underline leader, non-bold L1).
+    let minimal = crate::TocSettings {
+        leader: "solid".into(),
+        font: "Liberation Sans".into(),
+        title_size: Some(14.0),
+        entry_size: Some(10.0),
+        color: "#5a6270".into(),
+        title_color: "#1a1d21".into(),
+        bold_top_level: false,
+        spacing: "normal".into(),
+        ..modern
+    };
+    assert!(ed.configure_toc(&minimal, 7.0).ok);
+    assert_single_line(&ed, Some('_'), false, "minimal");
 }

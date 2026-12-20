@@ -14,9 +14,9 @@ import type { Scope } from './scope'
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled)'
 
 const KIND_NAMES: Record<TabKind, string> = {
-  left: 'venstre',
-  center: 'centreret',
-  right: 'højre',
+  left: 'left',
+  center: 'center',
+  right: 'right',
   decimal: 'decimal',
 }
 
@@ -88,8 +88,8 @@ export function paragraphDialog(
         const label = `${formatCm(t.pos)} cm, ${KIND_NAMES[t.kind]}`
         const rm = doc.createElement('button')
         rm.type = 'button'
-        rm.textContent = 'Fjern'
-        rm.setAttribute('aria-label', `Fjern tabulator ved ${label}`)
+        rm.textContent = 'Remove'
+        rm.setAttribute('aria-label', `Remove tab stop at ${label}`)
         rm.addEventListener('click', () => {
           stops = stops.filter((x) => x !== t)
           drawStops()
@@ -142,7 +142,7 @@ export function paragraphDialog(
         const o = scope.document.createElement('option')
         o.value = val
         o.dataset.extra = ''
-        o.textContent = `${formatCm(v.line_value)} %`
+        o.textContent = `${formatCm(v.line_value)}%`
         f.line.prepend(o)
       }
       f.line.value = val
@@ -165,7 +165,7 @@ export function paragraphDialog(
 
   const setStop = () => {
     const pos = f.tabPos.valueAsNumber
-    if (!(pos >= 0 && pos <= 100)) return fail('Skriv en position mellem 0 og 100 cm.', f.tabPos)
+    if (!(pos >= 0 && pos <= 100)) return fail('Enter a position between 0 and 100 cm.', f.tabPos)
     error.hidden = true
     const kind = f.tabKind.value as TabKind
     stops = [...stops.filter((t) => !same(t.pos, pos)), { pos, kind }].sort((a, b) => a.pos - b.pos)
@@ -190,15 +190,15 @@ export function paragraphDialog(
       const n = el.value === '' ? 0 : el.valueAsNumber
       const [lo, hi] = [Number(el.min), Number(el.max)]
       if (Number.isFinite(n) && n >= lo && n <= hi) return n
-      throw new Error(`${what}: skriv et tal mellem ${formatCm(lo)} og ${formatCm(hi)} cm.`)
+      throw new Error(`${what}: enter a number between ${formatCm(lo)} and ${formatCm(hi)} cm.`)
     }
     const change: ParaChange = {}
     try {
-      const left = num(f.left, 'Før tekst')
-      const right = num(f.right, 'Efter tekst')
-      const by = num(f.by, 'Første linje, med')
-      const before = num(f.before, 'Før afsnit')
-      const after = num(f.after, 'Efter afsnit')
+      const left = num(f.left, 'Before text')
+      const right = num(f.right, 'After text')
+      const by = num(f.by, 'First line, by')
+      const before = num(f.before, 'Before paragraph')
+      const after = num(f.after, 'After paragraph')
       if (!same(left, v.left)) change.left = left
       if (!same(right, v.right)) change.right = right
       const first = f.special.value === 'none' ? 0 : f.special.value === 'first' ? by : -by
@@ -209,7 +209,7 @@ export function paragraphDialog(
       return (e as Error).message
     }
     const line = lineSpec()
-    if (line === undefined) return 'Linjeafstand: skriv et antal punkt mellem 1 og 1000.'
+    if (line === undefined) return 'Line spacing: enter a number of points between 1 and 1000.'
     if (line === null) change.line = null
     else if (line.kind !== v.line_kind || Math.abs(line.value - v.line_value) > 0.05)
       change.line = line
@@ -228,8 +228,8 @@ export function paragraphDialog(
     const change = collect(start)
     if (typeof change === 'string') return fail(change)
     if (Object.keys(change).length === 0) return modal.close()
-    if (!ed.paragraph(change, 'Afsnit ændret', performance.now()))
-      return fail('Afsnittet kunne ikke ændres.')
+    if (!ed.paragraph(change, 'Paragraph changed', performance.now()))
+      return fail('Paragraph could not be changed.')
     modal.close()
   })
 

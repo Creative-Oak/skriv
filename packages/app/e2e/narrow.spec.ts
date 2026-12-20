@@ -67,14 +67,15 @@ for (const width of WIDTHS)
       const more = page.locator('#more-btn')
       // What is out of the row, by id, and the names it has in the menu.
       const NAMES: Record<string, string> = {
-        mode: 'Skrivebeskyttet',
-        'zoom-out': 'Zoom ud',
-        'zoom-fit': 'Tilpas til bredden',
-        'zoom-in': 'Zoom ind',
-        'toggle-outline': 'Indhold',
-        'format-btn': 'Formatér',
-        'table-btn': 'Tabel',
-        'insert-btn': 'Indsæt',
+        mode: 'Read-only',
+        'zoom-out': 'Zoom out',
+        'zoom-fit': 'Fit width',
+        'zoom-in': 'Zoom in',
+        'toggle-outline': 'Outline',
+        'view-btn': 'View',
+        'format-btn': 'Format',
+        'table-btn': 'Table',
+        'insert-btn': 'Insert',
       }
       const gone = await page.evaluate(
         (ids) =>
@@ -142,57 +143,54 @@ test.describe('the overflow menu at 390 px', () => {
   }) => {
     await app.open(LETTER)
     // `display: none`: not in the accessibility tree, not in the tab order.
-    await expect(page.getByRole('button', { name: 'Zoom ind', exact: true })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Indhold', exact: true })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Skrivebeskyttet', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Zoom in', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Outline', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Read-only', exact: true })).toHaveCount(0)
     await page.locator('#more-btn').click()
-    for (const name of ['Zoom ind', 'Zoom ud', 'Tilpas til bredden'])
+    for (const name of ['Zoom in', 'Zoom out', 'Fit width'])
       await expect(page.locator('#more-menu').getByRole('menuitem', { name })).toBeVisible()
     await expect(
-      page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Indhold' }),
+      page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Outline' }),
     ).toHaveAttribute('aria-checked', 'false')
     await expect(
-      page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Skrivebeskyttet' }),
+      page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Read-only' }),
     ).toHaveAttribute('aria-checked', 'false')
   })
 
-  test('Indhold from "Mere" toggles the outline, and the item shows the state', async ({
+  test('Outline from "More" toggles the outline, and the item shows the state', async ({
     app,
     page,
   }) => {
     await open(app)
-    await page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Indhold' }).click()
+    await page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Outline' }).click()
     await expect(page.locator('#more-menu')).toBeHidden()
     await expect(page.locator('#toggle-outline')).toHaveAttribute('aria-pressed', 'true')
     await page.locator('#more-btn').click()
     await expect(
-      page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Indhold' }),
+      page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Outline' }),
     ).toHaveAttribute('aria-checked', 'true')
   })
 
-  test('zoom from "Mere" zooms the page', async ({ app, page }) => {
+  test('zoom from "More" zooms the page', async ({ app, page }) => {
     await open(app)
     const before = await app.zoom.textContent()
-    await page.locator('#more-menu').getByRole('menuitem', { name: 'Zoom ind' }).click()
+    await page.locator('#more-menu').getByRole('menuitem', { name: 'Zoom in' }).click()
     await expect(app.zoom).not.toHaveText(before ?? '')
     await page.locator('#more-btn').click()
-    await page.locator('#more-menu').getByRole('menuitem', { name: 'Tilpas til bredden' }).click()
+    await page.locator('#more-menu').getByRole('menuitem', { name: 'Fit width' }).click()
     await expect(app.zoom).toHaveText(before ?? '')
   })
 
-  test('Skrivebeskyttet from "Mere" is the same switch', async ({ app, page }) => {
+  test('Read-only from "More" is the same switch', async ({ app, page }) => {
     await open(app)
-    await page
-      .locator('#more-menu')
-      .getByRole('menuitemcheckbox', { name: 'Skrivebeskyttet' })
-      .click()
+    await page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Read-only' }).click()
     await expect(page.locator('#mode')).toHaveAttribute('aria-pressed', 'true')
     await expect(page.locator('#st-mode')).toBeVisible()
   })
 
-  test('Tabel and Indsæt go on in the palette, in their group', async ({ app, page }) => {
+  test('Table and Insert go on in the palette, in their group', async ({ app, page }) => {
     await open(app)
-    await page.locator('#more-menu').getByRole('menuitem', { name: 'Tabel' }).click()
+    await page.locator('#more-menu').getByRole('menuitem', { name: 'Table' }).click()
     await expect(page.locator('#palette-dialog')).toBeVisible()
     await expect(page.locator('#palette-list [role=option]').first()).toBeVisible()
     await page.keyboard.press('Escape')
@@ -271,7 +269,7 @@ test.describe('the overflow menu at 390 px', () => {
 
   test('the items follow their controls while the menu is open', async ({ app, page }) => {
     await open(app)
-    const item = page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Indhold' })
+    const item = page.locator('#more-menu').getByRole('menuitemcheckbox', { name: 'Outline' })
     await expect(item).toHaveAttribute('aria-checked', 'false')
     await page.evaluate(() => document.getElementById('toggle-outline')?.click())
     await expect(item).toHaveAttribute('aria-checked', 'true')
@@ -281,14 +279,14 @@ test.describe('the overflow menu at 390 px', () => {
     })
     await expect(item).toBeDisabled()
     await expect(
-      page.locator('#more-menu').getByRole('menuitem', { name: 'Zoom ind' }),
+      page.locator('#more-menu').getByRole('menuitem', { name: 'Zoom in' }),
     ).toBeDisabled()
     await page.evaluate(() => {
       const z = document.getElementById('zoom-fit') as HTMLElement
       z.textContent = '55 %'
     })
     await expect(
-      page.locator('#more-menu').getByRole('menuitem', { name: 'Tilpas til bredden' }),
+      page.locator('#more-menu').getByRole('menuitem', { name: 'Fit width' }),
     ).toContainText('55 %')
   })
 
@@ -337,8 +335,8 @@ test.describe('the overflow menu at 390 px', () => {
     await page.addStyleTag({ content: '#zoom-out { display: none !important }' })
     await page.locator('#more-btn').click()
     const menu = page.locator('#more-menu')
-    await expect(menu.getByRole('menuitem', { name: 'Zoom ind' })).toBeVisible()
-    await expect(menu.getByRole('menuitem', { name: 'Zoom ud' })).toHaveCount(0)
+    await expect(menu.getByRole('menuitem', { name: 'Zoom in' })).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: 'Zoom out' })).toHaveCount(0)
   })
 
   test('a hidden host (no width) does not undo the fit', async ({ app, page }) => {
@@ -378,7 +376,7 @@ test.describe('the title bar and the status row at 390 px', () => {
     page,
   }) => {
     await app.open(LETTER)
-    const open = page.getByRole('button', { name: 'Åbn…' })
+    const open = page.getByRole('button', { name: 'Open…' })
     await expect(open).toBeVisible()
     expect((await box(page, '#open')).width).toBeLessThan(44)
     const save = await box(page, '#save')
@@ -386,8 +384,8 @@ test.describe('the title bar and the status row at 390 px', () => {
     expect(save.x + save.width).toBeLessThanOrEqual(390)
     expect(save.y).toBeGreaterThanOrEqual(bar.y)
     expect(save.y + save.height).toBeLessThanOrEqual(bar.y + bar.height)
-    // "Gemt" is only for a screen reader, and still its name.
-    await expect(page.locator('#state')).toContainText('Gemt')
+    // "Saved" is only for a screen reader, and still its name.
+    await expect(page.locator('#state')).toContainText('Saved')
     expect((await box(page, '#state')).width).toBeLessThan(40)
     await page.keyboard.press('Tab')
   })
@@ -529,9 +527,9 @@ test.describe('dialogs and menus at 390 px', () => {
   }
 
   for (const [name, label] of [
-    ['Tastaturgenveje', 'the shortcuts'],
-    ['Afsnit…', 'Afsnit'],
-    ['Sideopsætning…', 'Sideopsætning'],
+    ['Keyboard shortcuts', 'the shortcuts'],
+    ['Paragraph…', 'Paragraph'],
+    ['Page setup…', 'Page setup'],
   ] as const)
     test(`${label} fits the window`, async ({ app, page }) => {
       await app.open(LETTER)

@@ -2227,7 +2227,8 @@ impl Builder<'_> {
         {
             anchor = ImgAnchor::Page;
         }
-        let x = if float.is_some() {
+        let pin = f.attrs.get("skriv:pin");
+        let x = if float.is_some() || matches!(pin, Some("top" | "bottom")) {
             XPos::Center
         } else {
             match hpos {
@@ -2237,8 +2238,10 @@ impl Builder<'_> {
                 _ => XPos::From(off("svg:x")),
             }
         };
-        let y = if float.is_some() {
+        let y = if float.is_some() || pin == Some("top") {
             YPos::From(0.0)
+        } else if pin == Some("bottom") {
+            YPos::End
         } else {
             match vpos {
                 Some("middle") => YPos::Middle,
@@ -2262,6 +2265,11 @@ impl Builder<'_> {
                 frame_clip(f, |a| gp(a))
             },
             boxed: boxed.map(Box::new),
+            style: f
+                .attrs
+                .get("skriv:style")
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             ..input::Look::default()
         };
         let (mut w, mut h) = (w, h);
@@ -2280,9 +2288,13 @@ impl Builder<'_> {
             (w, h) = (bw, bh);
         }
         let x_page = float.is_none()
+            && pin.is_none()
             && (matches!(hrel, Some("page" | "page-start-margin" | "page-end-margin"))
                 || anchor == ImgAnchor::Page && hrel != Some("page-content"));
-        let y_page = float.is_none() && vrel != Some("page-content") && anchor == ImgAnchor::Page;
+        let y_page = float.is_none()
+            && pin.is_none()
+            && vrel != Some("page-content")
+            && anchor == ImgAnchor::Page;
         Some(input::Img {
             float,
             chip,

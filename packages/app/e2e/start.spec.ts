@@ -23,7 +23,7 @@ const NEEDS_DOCUMENT = [
   '#zoom-fit',
   '#zoom-in',
   '#toggle-outline',
-  '#toggle-anchors',
+  '#view-btn',
   '#format-btn',
   '#table-btn',
   '#insert-btn',
@@ -61,7 +61,7 @@ test.describe('the start screen', () => {
     await app.start()
     const fresh = page.locator('#welcome-new')
     const open = page.locator('#welcome-open')
-    await expect(fresh).toHaveText('Nyt dokument')
+    await expect(fresh).toHaveText('New document')
     await expect(fresh).toHaveClass(/primary/)
     await expect(open).not.toHaveClass(/primary/)
     const [a, b] = [await fresh.boundingBox(), await open.boundingBox()]
@@ -79,22 +79,22 @@ test.describe('the start screen', () => {
     await page.locator('#welcome-new').click()
     await app.ready()
     await expect(page.locator('#welcome')).toBeHidden()
-    await expect(page.locator('#title')).toHaveText('Nyt dokument')
-    await expect(app.state).toHaveText('Gemt')
+    await expect(page.locator('#title')).toHaveText('New document')
+    await expect(app.state).toHaveText('Saved')
     expect(await app.texts()).toEqual([''])
-    await expect(page.locator('#style-name')).toHaveText('Brødtekst')
+    await expect(page.locator('#style-name')).toHaveText('Body text')
     for (const sel of ['#undo', '#format-btn', '#toggle-outline', '#mode', '#pill'])
       await expect(page.locator(sel), sel).toBeVisible()
 
     // The caret is already in it.
     await page.keyboard.type('Hej verden æøå')
     expect(await app.text(0)).toBe('Hej verden æøå')
-    await expect(app.state).toHaveText('Ikke gemt')
+    await expect(app.state).toHaveText('Unsaved')
     await page.keyboard.press('Enter')
     await page.keyboard.type('Anden linje')
 
-    const file = await app.saveDownload(testInfo, 'nyt.odt', undefined, 'Nyt dokument.odt')
-    await expect(app.state).toHaveText('Gemt som download')
+    const file = await app.saveDownload(testInfo, 'nyt.odt', undefined, 'New document.odt')
+    await expect(app.state).toHaveText('Saved as download')
 
     // It is a real ODT: a fresh page opens it with the text.
     const other = await app.reopenFile(file)
@@ -107,28 +107,28 @@ test.describe('the start screen', () => {
     await app.ready()
     await page.keyboard.type('Titel')
     await page.keyboard.press(`${MOD}+Alt+1`)
-    await expect(page.locator('#style-name')).toHaveText('Overskrift 1')
+    await expect(page.locator('#style-name')).toHaveText('Heading 1')
   })
 
   test('Filer and the palette have "Nyt dokument" too', async ({ app, page }) => {
     await app.start()
     await page.locator('#file-btn').click()
-    const item = page.locator('#file-menu').getByRole('menuitem', { name: /^Nyt dokument/ })
+    const item = page.locator('#file-menu').getByRole('menuitem', { name: /^New document/ })
     await expect(item).toBeVisible()
     // First in the menu.
-    await expect(page.locator('#file-menu [role=menuitem]').first()).toHaveText(/^Nyt dokument/)
+    await expect(page.locator('#file-menu [role=menuitem]').first()).toHaveText(/^New document/)
     await page.keyboard.press('Escape')
 
-    const hit = await app.paletteHit('nyt dokument')
-    await expect(hit).toContainText('Nyt dokument')
+    const hit = await app.paletteHit('new document')
+    await expect(hit).toContainText('New document')
     await page.keyboard.press('Enter')
     await app.ready()
-    await expect(page.locator('#title')).toHaveText('Nyt dokument')
+    await expect(page.locator('#title')).toHaveText('New document')
 
     // From a document that is open, and unedited: at once, in place of it.
     await app.open(LETTER)
-    await app.menu('file', /^Nyt dokument/)
-    await expect(page.locator('#title')).toHaveText('Nyt dokument')
+    await app.menu('file', /^New document/)
+    await expect(page.locator('#title')).toHaveText('New document')
     expect(await app.texts()).toEqual([''])
   })
 
@@ -167,11 +167,18 @@ test.describe('"Vis ankre"', () => {
     await expect(app.page.locator('#doc .flow img').first()).toBeVisible()
   }
 
-  test('is not there when nothing is anchored', async ({ app, page }) => {
+  test('is disabled in View menu when nothing is anchored', async ({ app, page }) => {
     await app.open(LETTER)
-    await expect(page.locator('#toggle-anchors')).toBeHidden()
+    await page.locator('#view-btn').click()
+    await expect(
+      page.locator('#view-menu').getByRole('menuitemcheckbox', { name: 'Show or hide anchors' }),
+    ).toBeDisabled()
+    await page.keyboard.press('Escape')
     await app.open(FLOATS)
-    await expect(page.locator('#toggle-anchors')).toBeHidden()
+    await page.locator('#view-btn').click()
+    await expect(
+      page.locator('#view-menu').getByRole('menuitemcheckbox', { name: 'Show or hide anchors' }),
+    ).toBeDisabled()
   })
 
   test('the palette command is off too, with its reason, and keeps no choice', async ({
@@ -179,9 +186,9 @@ test.describe('"Vis ankre"', () => {
     page,
   }) => {
     await app.open(LETTER)
-    const hit = await app.paletteHit('ankre')
+    const hit = await app.paletteHit('anchors')
     await expect(hit).toHaveAttribute('aria-disabled', 'true')
-    await expect(hit).toContainText('ingen ankre')
+    await expect(hit).toContainText('no anchors')
     await page.keyboard.press('Enter')
     await page.keyboard.press('Escape')
     expect(await page.evaluate(() => localStorage.getItem('skriv.anchors'))).toBeNull()
@@ -189,26 +196,36 @@ test.describe('"Vis ankre"', () => {
 
   test('comes with a floating picture, off, and goes with it', async ({ app, page }) => {
     await withFloat(app)
-    const btn = page.locator('#toggle-anchors')
-    await expect(btn).toBeVisible()
-    await expect(btn).toHaveAttribute('aria-pressed', 'false')
+    const item = () =>
+      page.locator('#view-menu').getByRole('menuitemcheckbox', { name: 'Show or hide anchors' })
+    await page.locator('#view-btn').click()
+    await expect(item()).toBeEnabled()
+    await expect(item()).toHaveAttribute('aria-checked', 'false')
     await expect(page.locator('#doc .anchor-chip').first()).toBeHidden()
-    await btn.click()
-    await expect(btn).toHaveAttribute('aria-pressed', 'true')
+    await item().click()
     await expect(page.locator('#doc .anchor-chip').first()).toBeVisible()
+    await page.locator('#view-btn').click()
+    await expect(item()).toHaveAttribute('aria-checked', 'true')
+    await page.keyboard.press('Escape')
     await page.locator('#undo').click()
     await expect(page.locator('#doc .flow img')).toHaveCount(0)
-    await expect(btn).toBeHidden()
+    await page.locator('#view-btn').click()
+    await expect(item()).toBeDisabled()
   })
 
   test('the choice is kept for the next document and the next visit', async ({ app, page }) => {
     await withFloat(app)
-    await page.locator('#toggle-anchors').click()
+    const item = () =>
+      page.locator('#view-menu').getByRole('menuitemcheckbox', { name: 'Show or hide anchors' })
+    await page.locator('#view-btn').click()
+    await item().click()
     await withFloat(app)
-    await expect(page.locator('#toggle-anchors')).toHaveAttribute('aria-pressed', 'true')
-    await page.locator('#toggle-anchors').click()
+    await page.locator('#view-btn').click()
+    await expect(item()).toHaveAttribute('aria-checked', 'true')
+    await item().click()
     await withFloat(app)
-    await expect(page.locator('#toggle-anchors')).toHaveAttribute('aria-pressed', 'false')
+    await page.locator('#view-btn').click()
+    await expect(item()).toHaveAttribute('aria-checked', 'false')
   })
 })
 
@@ -263,22 +280,22 @@ test.describe('the style menu', () => {
     const menu = page.locator('#style-menu')
     await expect(menu).toBeVisible()
     const all = await labels(page)
-    expect(all.slice(0, 4)).toEqual(['Brødtekst', 'Overskrift 1', 'Overskrift 2', 'Overskrift 3'])
-    // The rest is under "Flere typografier", and none of it is the document's machinery.
-    const group = menu.getByRole('group', { name: 'Flere typografier' })
+    expect(all.slice(0, 4)).toEqual(['Body text', 'Heading 1', 'Heading 2', 'Heading 3'])
+    // The rest is under "More styles", and none of it is the document's machinery.
+    const group = menu.getByRole('group', { name: 'More styles' })
     await expect(group).toBeVisible()
     const more = await group.locator('button .preview').allTextContents()
     expect(more.length).toBeGreaterThan(0)
     expect(all.slice(4)).toEqual(more)
     for (const hidden of [
-      'Sidehoved',
-      'Sidefod',
-      'Sidehoved og sidefod',
-      'Indeks',
-      'Fodnote',
-      'Slutnote',
-      'Overskrift',
-      'Standard',
+      'Header',
+      'Footer',
+      'Header and footer',
+      'Index',
+      'Footnote',
+      'Endnote',
+      'Heading',
+      'Normal',
     ])
       expect(all, hidden).not.toContain(hidden)
     // The current style is checked.
@@ -295,10 +312,10 @@ test.describe('the style menu', () => {
           const s = getComputedStyle(e)
           return { px: Number.parseFloat(s.fontSize), weight: Number(s.fontWeight) }
         })
-    const body = await size('Brødtekst')
-    const h1 = await size('Overskrift 1')
-    const h2 = await size('Overskrift 2')
-    const h3 = await size('Overskrift 3')
+    const body = await size('Body text')
+    const h1 = await size('Heading 1')
+    const h2 = await size('Heading 2')
+    const h3 = await size('Heading 3')
     expect(h1.px).toBeGreaterThan(h2.px)
     expect(h2.px).toBeGreaterThan(h3.px)
     expect(h3.px).toBeGreaterThan(body.px)
@@ -309,7 +326,7 @@ test.describe('the style menu', () => {
     expect(m?.width ?? 0).toBeLessThanOrEqual(300)
   })
 
-  test('Overskrift 3 can be chosen in a document that has no such style', async ({ app, page }) => {
+  test('Heading 3 can be chosen in a document that has no such style', async ({ app, page }) => {
     await app.open(LETTER)
     const styles = await page.evaluate(() =>
       (window.skriv.doc as unknown as { styles(): { level: number | null }[] })
@@ -321,18 +338,18 @@ test.describe('the style menu', () => {
     await app.select([flat - 1, 0])
     const headings = await app.outline.locator('li a').count()
     await page.locator('#style-btn').click()
-    await page.locator('#style-menu button', { hasText: /^Overskrift 3/ }).click()
-    await expect(page.locator('#style-name')).toHaveText('Overskrift 3')
+    await page.locator('#style-menu button', { hasText: /^Heading 3/ }).click()
+    await expect(page.locator('#style-name')).toHaveText('Heading 3')
     expect(await page.evaluate((i) => window.skriv.doc.paras[i]?.h, flat - 1)).toBe(3)
     await expect(app.outline.locator('li a')).toHaveCount(headings + 1)
     // The style is the document's now: it is in the list and survives undo of the paragraph change.
     await page.keyboard.press(`${MOD}+z`)
-    await expect(page.locator('#style-name')).not.toHaveText('Overskrift 3')
+    await expect(page.locator('#style-name')).not.toHaveText('Heading 3')
     await page.keyboard.press(`${MOD}+Alt+3`)
-    await expect(page.locator('#style-name')).toHaveText('Overskrift 3')
+    await expect(page.locator('#style-name')).toHaveText('Heading 3')
   })
 
-  test('Brødtekst is there in a document that has no body style, and Overskrift 2 works from the keyboard', async ({
+  test('Body text is there in a document that has no body style, and Heading 2 works from the keyboard', async ({
     app,
     page,
   }) => {
@@ -341,10 +358,10 @@ test.describe('the style menu', () => {
     await app.ready()
     await page.keyboard.type('Abc')
     await page.keyboard.press(`${MOD}+Alt+2`)
-    await expect(page.locator('#style-name')).toHaveText('Overskrift 2')
+    await expect(page.locator('#style-name')).toHaveText('Heading 2')
     await page.locator('#style-btn').click()
-    await page.getByRole('menuitemradio', { name: /^Brødtekst/ }).click()
-    await expect(page.locator('#style-name')).toHaveText('Brødtekst')
+    await page.getByRole('menuitemradio', { name: /^Body text/ }).click()
+    await expect(page.locator('#style-name')).toHaveText('Body text')
   })
 
   test('keeps the keyboard: arrows pass the heading of the second group, Escape closes', async ({
@@ -359,7 +376,7 @@ test.describe('the style menu', () => {
     await expect(menu.locator('button:focus')).toHaveCount(1)
     await expect(menu.locator('.more-styles button:focus')).toHaveCount(1)
     await page.keyboard.press('Home')
-    await expect(menu.locator('button:focus .preview')).toHaveText('Brødtekst')
+    await expect(menu.locator('button:focus .preview')).toHaveText('Body text')
     await page.keyboard.press('Escape')
     await expect(menu).toBeHidden()
   })

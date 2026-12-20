@@ -762,7 +762,7 @@ fn styles_change_the_paragraph_and_headings_follow() {
     let out = ed.set_style(flat, flat, &h2.name.clone(), 0.0);
     assert!(out.ok, "{:?}", out.error);
     assert_eq!(ed.input().paras()[flat].style.heading, Some(2));
-    assert_eq!(ed.para_style(flat).display, "Overskrift 2");
+    assert_eq!(ed.para_style(flat).display, "Heading 2");
     let back = save_and_reopen(&mut ed);
     assert_eq!(back.input().paras()[flat].style.heading, Some(2));
     // Back to body text.
@@ -784,7 +784,7 @@ fn a_standard_heading_the_document_lacks_is_made_when_chosen() {
     let out = ed.set_style(flat, flat, "Heading_20_3", 0.0);
     assert!(out.ok, "{:?}", out.error);
     assert_eq!(ed.input().paras()[flat].style.heading, Some(3));
-    assert_eq!(ed.para_style(flat).display, "Overskrift 3");
+    assert_eq!(ed.para_style(flat).display, "Heading 3");
     assert!(ed.styles().iter().any(|s| s.level == Some(3)));
     // It is the file's own after a save.
     let back = save_and_reopen(&mut ed);

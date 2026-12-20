@@ -27,16 +27,16 @@ export type GroupId = 'file' | 'edit' | 'view' | 'format' | 'table' | 'insert' |
 
 /** In the order the palette shows them. */
 export const GROUPS: readonly { id: GroupId; da: string; en: string }[] = [
-  { id: 'file', da: 'Filer', en: 'File' },
-  { id: 'edit', da: 'Redigér', en: 'Edit' },
-  { id: 'view', da: 'Vis', en: 'View' },
-  { id: 'format', da: 'Formatér', en: 'Format' },
-  { id: 'table', da: 'Tabel', en: 'Table' },
-  { id: 'insert', da: 'Indsæt', en: 'Insert' },
-  { id: 'help', da: 'Hjælp', en: 'Help' },
+  { id: 'file', da: 'File', en: 'File' },
+  { id: 'edit', da: 'Edit', en: 'Edit' },
+  { id: 'view', da: 'View', en: 'View' },
+  { id: 'format', da: 'Format', en: 'Format' },
+  { id: 'table', da: 'Table', en: 'Table' },
+  { id: 'insert', da: 'Insert', en: 'Insert' },
+  { id: 'help', da: 'Help', en: 'Help' },
 ]
 
-export const groupName = (id: GroupId): string => GROUPS.find((g) => g.id === id)?.da ?? id
+export const groupName = (id: GroupId): string => GROUPS.find((g) => g.id === id)?.en ?? id
 
 /** What the editor offers a command to work with. */
 export interface Ctx {
@@ -51,6 +51,8 @@ export interface Ctx {
   readonly app: Actions
   /** Editor scope for per-instance preferences. */
   readonly scope?: PrefScope
+  /** Brand palette colors passed by the host (e.g. Frank& brand kit). */
+  readonly brandColors?: readonly { name: string; hex: string }[]
   /** Something to say to the person: the status row and the screen reader. */
   say(msg: string): void
 }
@@ -62,10 +64,15 @@ export interface Actions {
   save(): void
   saveAs(format: 'docx' | 'odt'): void
   print(pdf: boolean): void
+  exportPdf(): void
   keys(): void
   versions(): void
   paragraph(): void
   pageSetup(): void
+  pageNumbers(): void
+  applyMaster(): void
+  headerFooter(kind: 'header' | 'footer'): void
+  tocDialog(configure?: boolean): void
   link(): void
   date(): void
   reference(): void
@@ -75,13 +82,18 @@ export interface Actions {
   altEditor(size: boolean): void
   toggleOutline(): void
   toggleAnchors(): void
+  toggleInvisibles(): void
+  toggleRuler(): void
   zoom(z: 'in' | 'out' | 'fit' | number): void
   find(replace: boolean): void
   toggleProofing(): void
   readonly outlineShown: boolean
   readonly anchorsShown: boolean
+  readonly invisiblesShown: boolean
+  readonly rulerShown: boolean
   /** The document has anything anchored (the "Vis ankre" button is there). */
   readonly hasAnchors: boolean
+  readonly hasMaster: boolean
   readonly proofingOn: boolean
 }
 
@@ -132,6 +144,8 @@ export interface CommandDef {
   group: GroupId
   /** The keyword after `%` that runs it from the text. */
   percent?: string
+  /** Additional `%` keywords (e.g. English aliases for Danish keywords, or vice versa). */
+  percentAliases?: readonly string[]
   shortcut?: ShortcutId
   param?: Param
   /** It changes the document: off in a read-only one. */
@@ -162,8 +176,8 @@ export interface Command extends CommandDef {
   enabled(ctx: Ctx): true | string
 }
 
-export const NO_DOCUMENT = 'Åbn et dokument først'
-export const READ_ONLY = 'Dokumentet er skrivebeskyttet'
+export const NO_DOCUMENT = 'Open a document first'
+export const READ_ONLY = 'Document is read-only'
 
 /** The Outcome of what `f` made the editor do, or null when it did nothing to the document. */
 export function edit(ctx: Ctx, f: (ed: Editing) => unknown): Outcome | null {
@@ -214,10 +228,12 @@ export class Registry {
     return this.all(ctx).filter((c) => c.percent)
   }
 
-  /** The command with this `%` keyword (exactly), if any. */
+  /** The command with this `%` keyword (exactly, including aliases), if any. */
   byPercent(keyword: string): Command | undefined {
     const k = keyword.toLowerCase()
-    return [...this.map.values()].find((c) => c.percent === k)
+    return [...this.map.values()].find(
+      (c) => c.percent === k || (c.percentAliases?.includes(k) ?? false),
+    )
   }
 
   /**
@@ -245,13 +261,14 @@ function fields(c: Command, ctx?: Ctx): Field[] {
     ...(c.synonyms ?? []).map((text) => ({ text, weight: 0.85 })),
   ]
   const now = ctx ? c.label?.(ctx) : undefined
-  if (now && now !== c.da) out.push({ text: now, weight: 1 })
+  if (now && now !== c.en && now !== c.da) out.push({ text: now, weight: 1 })
   if (c.percent) out.push({ text: c.percent, weight: 0.9 })
+  for (const a of c.percentAliases ?? []) out.push({ text: a, weight: 0.88 })
   return out
 }
 
-/** The name to show: `label(ctx)` where it changes, else the Danish one. */
-export const nameOf = (c: Command, ctx: Ctx): string => c.label?.(ctx) ?? c.da
+/** The name to show: `label(ctx)` where it changes, else the English one. */
+export const nameOf = (c: Command, ctx: Ctx): string => c.label?.(ctx) ?? c.en
 
 /** The shortcut as people read it, or ''. */
 export const keysOf = (c: Command): string => (c.shortcut ? shortcutLabel(c.shortcut) : '')
@@ -259,7 +276,7 @@ export const keysOf = (c: Command): string => (c.shortcut ? shortcutLabel(c.shor
 /** The same for `aria-keyshortcuts`, or ''. */
 export const ariaKeysOf = (c: Command): string => (c.shortcut ? shortcutAria(c.shortcut) : '')
 
-const same = (a: string, b: string) => a.localeCompare(b, 'da', { sensitivity: 'base' }) === 0
+const same = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' }) === 0
 
 /**
  * The value an argument stands for: `{...}` after `%`, or what was typed in

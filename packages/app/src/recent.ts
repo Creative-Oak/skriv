@@ -8,18 +8,18 @@
 
 import { type Meta, touched } from './store'
 
-const rtf = new Intl.RelativeTimeFormat('da', { numeric: 'auto' })
-const date = new Intl.DateTimeFormat('da-DK', { day: 'numeric', month: 'long' })
-const dateYear = new Intl.DateTimeFormat('da-DK', {
+const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+const date = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'long' })
+const dateYear = new Intl.DateTimeFormat('en', {
   day: 'numeric',
   month: 'long',
   year: 'numeric',
 })
 
-/** "for 5 minutter siden", "i går", "12. marts": Danish, relative for the first week. */
+/** "5 minutes ago", "yesterday", "12 March": English, relative for the first week. */
 function when(t: number, now = Date.now()): string {
   const s = Math.round((now - t) / 1000)
-  if (s < 45) return 'lige nu'
+  if (s < 45) return 'just now'
   const m = Math.round(s / 60)
   if (m < 60) return rtf.format(-m, 'minute')
   const h = Math.round(m / 60)
@@ -40,9 +40,9 @@ export interface Actions {
   remove(id: string): void
 }
 
-/** "Redigeret for 5 minutter siden", or "Åbnet …" when nothing was edited. */
+/** "Edited 5 minutes ago", or "Opened …" when nothing was edited. */
 function stamp(m: Meta, now: number): string {
-  return m.editedAt ? `Redigeret ${when(m.editedAt, now)}` : `Åbnet ${when(m.openedAt, now)}`
+  return m.editedAt ? `Edited ${when(m.editedAt, now)}` : `Opened ${when(m.openedAt, now)}`
 }
 
 /**
@@ -74,19 +74,19 @@ export function renderRecent(
       if (m.unsaved) {
         const mark = document.createElement('span')
         mark.className = 'recent-unsaved'
-        mark.textContent = 'Ikke gemt i filen'
+        mark.textContent = 'Not saved to file'
         open.append(mark)
       }
       open.setAttribute(
         'aria-label',
-        `Åbn ${m.name}, ${stamp(m, now).toLowerCase()}${m.unsaved ? ', ikke gemt i filen' : ''}`,
+        `Open ${m.name}, ${stamp(m, now).toLowerCase()}${m.unsaved ? ', not saved to file' : ''}`,
       )
       open.addEventListener('click', () => act.open(m.id))
       const del = document.createElement('button')
       del.type = 'button'
       del.className = 'recent-remove'
-      del.textContent = 'Fjern fra listen'
-      del.setAttribute('aria-label', `Fjern ${m.name} fra listen`)
+      del.textContent = 'Remove from list'
+      del.setAttribute('aria-label', `Remove ${m.name} from list`)
       del.addEventListener('click', () => act.remove(m.id))
       li.append(open, del)
       return li
@@ -105,8 +105,8 @@ export function renderResume(
   const show = !!m?.unsaved
   box.hidden = !show
   if (!m || !show) return
-  button.textContent = `Fortsæt med ${m.name}`
-  text.textContent = `Du var midt i et dokument med ændringer, der ikke er gemt i filen. ${stamp(m, now)}.`
+  button.textContent = `Resume ${m.name}`
+  text.textContent = `You were working on a document with changes not saved to the file. ${stamp(m, now)}.`
   button.dataset.id = m.id
 }
 

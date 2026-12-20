@@ -14,7 +14,7 @@
 /** Thrown for a call into a core that has trapped before. */
 export class CoreCrashed extends Error {
   constructor(detail?: string) {
-    super(detail ? `skriv er gået i stå: ${detail}` : 'skriv er gået i stå')
+    super(detail ? `skriv has stopped responding: ${detail}` : 'skriv has stopped responding')
     this.name = 'CoreCrashed'
   }
 }

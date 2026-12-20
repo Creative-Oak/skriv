@@ -29,6 +29,8 @@ export interface OutlineZoomDeps {
   getEditing(): Editing | null
   isDestroyed(): boolean
   isDead(): boolean
+  isReadOnly?(): boolean
+  onTocAction?(hasToc: boolean): void
   onZoomed(): void
   syncButtons(): void
   ui: {
@@ -38,9 +40,11 @@ export interface OutlineZoomDeps {
     doc: HTMLElement
     zoomFit: HTMLButtonElement
     toggleOutline: HTMLButtonElement
-    toggleAnchors: HTMLButtonElement
+    toggleAnchors?: HTMLButtonElement
     outline: HTMLElement
     outlineList: HTMLElement
+    outlineFoot?: HTMLElement
+    outlineTocBtn?: HTMLButtonElement
     stPage: HTMLElement
   }
 }
@@ -49,6 +53,8 @@ export class OutlineZoomController {
   /** Zoom as a factor of 100 %; null fits the page to the scroller's width. */
   private zoom: number | null = null
   private outlineChoice: boolean | null
+  private anchorsOn = false
+  private anchorCount = 0
   private cancelScrollFrame: (() => void) | null = null
   private cancelResizeFrame: (() => void) | null = null
   private lastScrollerWidth = -1
@@ -65,7 +71,7 @@ export class OutlineZoomController {
       const phone = root.clientWidth <= PHONE
       if (phone) root.dataset.phone = ''
       else delete root.dataset.phone
-      if (phone) ui.open.dataset.tip = 'Åbn…'
+      if (phone) ui.open.dataset.tip = 'Open…'
       else delete ui.open.dataset.tip
       if (phone && !ui.pill.hidden)
         root.style.setProperty('--sk-pill-clear', `${ui.pill.offsetHeight + 16}px`)
@@ -91,6 +97,12 @@ export class OutlineZoomController {
     this.widthWatch.observe(root)
     this.widthWatch.observe(ui.pill)
     this.widthWatch.observe(ui.scroller)
+
+    ui.outlineTocBtn?.addEventListener('click', () => {
+      const doc = this.d.getDoc()
+      if (!doc || this.d.isReadOnly?.()) return
+      this.d.onTocAction?.(doc.hasToc())
+    })
 
     ui.scroller.addEventListener(
       'scroll',
@@ -134,12 +146,12 @@ export class OutlineZoomController {
 
   showZoom(): void {
     const pct = Math.round((this.d.geo.px / PX_100) * 100)
-    this.d.ui.zoomFit.textContent = `${pct} %`
+    this.d.ui.zoomFit.textContent = `${pct}%`
     this.d.ui.zoomFit.setAttribute(
       'aria-label',
       this.zoom === null
-        ? 'Zoom: tilpasset bredden'
-        : `Zoom ${Math.round(this.zoom * 100)} %. Tilpas til bredden`,
+        ? 'Zoom: fit to width'
+        : `Zoom ${Math.round(this.zoom * 100)}%. Fit to width`,
     )
   }
 
@@ -179,15 +191,16 @@ export class OutlineZoomController {
   // ------------------------------------------------------------- anchors
 
   get anchorsShown(): boolean {
-    return this.d.ui.toggleAnchors.getAttribute('aria-pressed') === 'true'
+    return this.anchorsOn
   }
 
   get hasAnchors(): boolean {
-    return !this.d.ui.toggleAnchors.hidden
+    return this.anchorCount > 0
   }
 
   private setAnchors(on: boolean): void {
-    this.d.ui.toggleAnchors.setAttribute('aria-pressed', `${on}`)
+    this.anchorsOn = on
+    this.d.ui.toggleAnchors?.setAttribute('aria-pressed', `${on}`)
     if (on) delete this.d.ui.doc.dataset.anchors
     else this.d.ui.doc.dataset.anchors = 'off'
   }
@@ -199,7 +212,8 @@ export class OutlineZoomController {
   }
 
   showAnchorsButton(n: number): void {
-    this.d.ui.toggleAnchors.hidden = n === 0
+    this.anchorCount = n
+    if (this.d.ui.toggleAnchors) this.d.ui.toggleAnchors.hidden = n === 0
     this.d.syncButtons()
   }
 
@@ -247,17 +261,56 @@ export class OutlineZoomController {
     if (doc.outline.length === 0) {
       const li = ownerDoc.createElement('li')
       li.className = 'empty'
-      li.textContent = 'Ingen overskrifter'
+      li.textContent = 'No headings'
       this.d.ui.outlineList.replaceChildren(li)
       return
     }
+    let dragFlat: number | null = null
+    const canDrag = !this.d.isReadOnly?.()
     this.d.ui.outlineList.replaceChildren(
       ...doc.outline.map((h) => {
         const li = ownerDoc.createElement('li')
         const a = ownerDoc.createElement('a')
         a.href = '#'
         a.dataset.id = h.id
+        a.dataset.flat = `${h.flat}`
         a.style.paddingLeft = `${12 + (Math.min(h.level, 6) - 1) * 14}px`
+        if (canDrag) {
+          a.draggable = true
+          a.addEventListener('dragstart', (e) => {
+            dragFlat = h.flat
+            li.classList.add('is-dragging')
+            e.dataTransfer?.setData('text/plain', String(h.flat))
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+          })
+          a.addEventListener('dragend', () => {
+            dragFlat = null
+            li.classList.remove('is-dragging')
+            for (const el of this.d.ui.outlineList.querySelectorAll('.drop-before'))
+              el.classList.remove('drop-before')
+          })
+          li.addEventListener('dragover', (e) => {
+            if (dragFlat === null || dragFlat === h.flat) return
+            e.preventDefault()
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+            for (const el of this.d.ui.outlineList.querySelectorAll('.drop-before'))
+              if (el !== li) el.classList.remove('drop-before')
+            li.classList.add('drop-before')
+          })
+          li.addEventListener('dragleave', () => li.classList.remove('drop-before'))
+          li.addEventListener('drop', (e) => {
+            e.preventDefault()
+            li.classList.remove('drop-before')
+            const from = dragFlat
+            dragFlat = null
+            if (from === null || from === h.flat) return
+            const ed = this.d.getEditing()
+            if (ed?.moveSection(from, h.flat, performance.now())) {
+              this.buildOutline()
+              ed.focus()
+            }
+          })
+        }
         const n = ownerDoc.createElement('span')
         n.className = 'num'
         n.textContent = h.label ?? ''
@@ -265,8 +318,13 @@ export class OutlineZoomController {
         const t = ownerDoc.createElement('span')
         t.className = 'label'
         t.textContent = h.text
-        a.title = h.text
-        a.append(n, t)
+        const at = doc.where(h.flat)
+        const pg = ownerDoc.createElement('span')
+        pg.className = 'pg'
+        pg.textContent = at ? String(at.page + 1) : ''
+        pg.hidden = !at
+        a.title = at ? `${h.text} (page ${at.page + 1})` : h.text
+        a.append(n, t, pg)
         a.addEventListener('click', (e) => {
           e.preventDefault()
           this.goTo(h.id)
@@ -275,7 +333,27 @@ export class OutlineZoomController {
         return li
       }),
     )
+    this.syncOutlineFooter()
     this.onScroll()
+  }
+
+  syncOutlineFooter(): void {
+    const { outlineFoot, outlineTocBtn } = this.d.ui
+    if (!outlineFoot || !outlineTocBtn) return
+    const doc = this.d.getDoc()
+    if (!doc || this.d.isReadOnly?.()) {
+      outlineFoot.hidden = true
+      return
+    }
+    outlineFoot.hidden = false
+    const hasToc = doc.hasToc()
+    const stale = hasToc && doc.tocIsStale()
+    outlineTocBtn.textContent = !hasToc
+      ? 'Insert table of contents…'
+      : stale
+        ? 'Update table of contents •'
+        : 'Update table of contents'
+    outlineTocBtn.classList.toggle('is-stale', stale)
   }
 
   goTo(id: string): void {
@@ -299,7 +377,7 @@ export class OutlineZoomController {
     const geo = this.d.geo
     const probe = scroller.scrollTop - docEl.offsetTop + scroller.clientHeight / 3
     const page = Math.max(0, Math.min(doc.pages.length - 1, geo.pageAt(probe)))
-    const pageText = `Side ${this.d.num.format(page + 1)} af ${this.d.num.format(doc.pages.length)}`
+    const pageText = `Page ${this.d.num.format(page + 1)} of ${this.d.num.format(doc.pages.length)}`
     if (pageText !== this.lastPageText) {
       this.lastPageText = pageText
       stPage.textContent = pageText

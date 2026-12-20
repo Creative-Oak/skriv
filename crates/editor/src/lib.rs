@@ -39,6 +39,7 @@ mod lists;
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub mod longdoc;
+mod master;
 mod notes;
 mod pagesetup;
 mod parafmt;
@@ -76,7 +77,8 @@ pub use lang::{LangChoice, LangValue, proof_code};
 pub use links::{LinkError, LinkInfo, check_href, openable};
 pub use lists::ListKind;
 pub use loro::UndoManager;
-pub use pagesetup::PageSetup;
+pub use master::DocumentMaster;
+pub use pagesetup::{PageNumberSettings, PageSetup};
 pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};
 pub use paste::{PasteBlock, PasteList, PastePic, PasteRun};
 pub use pictures::{MAX_PICTURE_BYTES, Sniffed, TOO_LARGE, UNSUPPORTED, sniff};
@@ -87,6 +89,7 @@ use snapshot::{
     KEPT_STEPS, fresh_peer, legacy_seed_peer, rename_nodes, seed_peer, source_hash, unwrap_snapshot,
 };
 use sync::Top;
+pub use toc::TocSettings;
 
 /// A caret: flat paragraph index and character offset.
 pub type Pos = (usize, usize);
@@ -102,6 +105,7 @@ enum Kind {
     Delete,
     Structure,
     Format,
+    Drag,
 }
 
 struct Group {
@@ -196,7 +200,7 @@ pub struct Editor {
     title: Option<String>,
     engine: Paginator,
     /// Which of the font files ([`skriv_layout::fonts::FILES`]) the engine has.
-    faces: [bool; 8],
+    faces: [bool; skriv_layout::fonts::COUNT],
     /// Fonts were given as a whole set ([`Editor::open`]): nothing is tracked.
     all_faces: bool,
     /// The document has been laid out (see [`Editor::read`]).
@@ -347,8 +351,8 @@ impl Editor {
     pub fn needed_faces(&self) -> Vec<usize> {
         use skriv_layout::fonts::face_index;
         use skriv_layout::input::Content;
-        let mut need = [false; 8];
-        fn para(p: &input::Para, need: &mut [bool; 8]) {
+        let mut need = [false; skriv_layout::fonts::COUNT];
+        fn para(p: &input::Para, need: &mut [bool; skriv_layout::fonts::COUNT]) {
             need[face_index(&p.style.font, false, false)] = true;
             if !p.text.is_empty() {
                 for s in &p.spans {
@@ -367,7 +371,7 @@ impl Editor {
                 }
             }
         }
-        fn blocks(bs: &[Block], need: &mut [bool; 8]) {
+        fn blocks(bs: &[Block], need: &mut [bool; skriv_layout::fonts::COUNT]) {
             for b in bs {
                 for p in b.paras() {
                     para(p, need);
@@ -400,7 +404,7 @@ impl Editor {
     /// Give the engine font file `i`. When the document is laid out and
     /// had asked for this face, it is laid out again; true then.
     pub fn add_face(&mut self, i: usize, data: impl Into<std::sync::Arc<[u8]>>) -> bool {
-        if i >= 8 || self.faces[i] {
+        if i >= skriv_layout::fonts::COUNT || self.faces[i] {
             return false;
         }
         let was_missing = self.laid_out && !self.all_faces && self.needed_faces().contains(&i);
@@ -555,7 +559,7 @@ impl Editor {
             omitted,
             title,
             engine,
-            faces: [lay_out; 8],
+            faces: [lay_out; skriv_layout::fonts::COUNT],
             all_faces: true,
             laid_out: false,
             page_hashes: Vec::new(),
@@ -1527,7 +1531,7 @@ impl Editor {
         if let Some(g) = &self.group
             && (g.kind != kind
                 || matches!(kind, Kind::Structure | Kind::Format)
-                || now - g.last > BURST_MS)
+                || (kind != Kind::Drag && now - g.last > BURST_MS))
         {
             self.end_group();
         }

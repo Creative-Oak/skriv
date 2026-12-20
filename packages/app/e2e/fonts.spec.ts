@@ -13,7 +13,7 @@ import { expect, MOD, test } from './fixtures'
 const REGULAR_ONLY = 'sections-columns.odt'
 const REGULAR = 'LiberationSerif-Regular.ttf'
 const BOLD = 'LiberationSerif-Bold.ttf'
-const ALL = 8
+const ALL = 20
 
 /**
  * Serve every font file except the regular serif only when `release()` is
@@ -41,7 +41,9 @@ const used = (page: import('@playwright/test').Page) =>
 function layoutFaces(page: Page): Promise<number> {
   return page.evaluate(
     () =>
-      [...document.fonts].filter((f) => f.family.replace(/"/g, '').startsWith('Liberation')).length,
+      [...document.fonts].filter((f) =>
+        /^(Liberation|Carlito|Caladea)/.test(f.family.replace(/"/g, '')),
+      ).length,
   )
 }
 

@@ -35,7 +35,7 @@ export function loadDocx(): Promise<Lib> {
     return m
   })().catch((e: unknown) => {
     loading = null
-    throw new Error(`Word-dokumenter kunne ikke indlæses: ${String(e)}`)
+    throw new Error(`Could not load Word document support: ${String(e)}`)
   })
   return loading
 }
@@ -63,7 +63,7 @@ function guard<T>(fn: (m: Lib) => T): T {
     console.error('skriv: the Word module trapped:', why, e)
     lib = null
     loading = null
-    throw new CoreCrashed(`Word-modulen stødte på en fejl (${why}). Prøv igen.`)
+    throw new CoreCrashed(`The Word module encountered an error (${why}). Please try again.`)
   }
 }
 

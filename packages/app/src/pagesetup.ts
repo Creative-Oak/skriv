@@ -29,6 +29,7 @@ export function pageSetupDialog(
   announce: Announce,
   getEditing: () => Editing | null,
   fallback: () => void,
+  onPageNumbers?: () => void,
 ): { open(): void } {
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
   const dlg = $<HTMLDialogElement>('page-dialog')
@@ -84,6 +85,12 @@ export function pageSetupDialog(
   }
   f.paper.addEventListener('change', paperMode)
 
+  const pnBtn = $<HTMLButtonElement>('ps-page-numbers')
+  pnBtn.addEventListener('click', () => {
+    modal.close()
+    onPageNumbers?.()
+  })
+
   const fill = (v: PageSetup) => {
     const [w, h] = v.landscape ? [v.height, v.width] : [v.width, v.height]
     const known = Object.entries(PAPER).find(([, [pw, ph]]) => near(pw, w) && near(ph, h))
@@ -103,10 +110,10 @@ export function pageSetupDialog(
     f.header.checked = v.header
     f.footer.checked = v.footer
     f.first.checked = v.first_different
-    for (const el of [f.header, f.footer]) el.disabled = v.locked
+    for (const el of [f.header, f.footer, pnBtn]) el.disabled = v.locked
     $('ps-scope').textContent = v.whole
-      ? 'Ændringerne gælder hele dokumentet.'
-      : `Ændringerne gælder alle sider med sidetypen “${v.name}”, som denne side bruger.`
+      ? 'Changes apply to the entire document.'
+      : `Changes apply to all pages using the “${v.name}” page style, which this page uses.`
     error.hidden = true
     error.textContent = ''
   }
@@ -115,23 +122,23 @@ export function pageSetupDialog(
     const n = el.valueAsNumber
     const [lo, hi] = [Number(el.min), Number(el.max)]
     if (Number.isFinite(n) && n >= lo && n <= hi) return n
-    throw new Error(`${what}: skriv et tal mellem ${formatCm(lo)} og ${formatCm(hi)} cm.`)
+    throw new Error(`${what}: enter a number between ${formatCm(lo)} and ${formatCm(hi)} cm.`)
   }
 
   const collect = (v: PageSetup): PageSetup | string => {
     try {
-      const w = number(f.width, 'Bredde')
-      const h = number(f.height, 'Højde')
+      const w = number(f.width, 'Width')
+      const h = number(f.height, 'Height')
       const landscape = f.orient.value === 'landscape'
       const top = number(f.top, 'Top')
-      const bottom = number(f.bottom, 'Bund')
-      const left = number(f.left, 'Venstre')
-      const right = number(f.right, 'Højre')
+      const bottom = number(f.bottom, 'Bottom')
+      const left = number(f.left, 'Left')
+      const right = number(f.right, 'Right')
       const [width, height] = landscape ? [h, w] : [w, h]
       if (left + right >= width - 1)
-        throw new Error('Venstre og højre margen er for store til papirets bredde.')
+        throw new Error('Left and right margins are too large for the paper width.')
       if (top + bottom >= height - 1)
-        throw new Error('Top og bund margen er for store til papirets højde.')
+        throw new Error('Top and bottom margins are too large for the paper height.')
       return {
         ...v,
         width,
@@ -158,9 +165,9 @@ export function pageSetupDialog(
     if (typeof next === 'string') return fail(next)
     const same = JSON.stringify(next) === JSON.stringify(start)
     if (same) return modal.close()
-    if (!ed.setPageSetup(next, performance.now())) return fail('Sideopsætningen kunne ikke ændres.')
+    if (!ed.setPageSetup(next, performance.now())) return fail('Page setup could not be changed.')
     modal.close()
-    announce('Sideopsætning ændret')
+    announce('Page setup changed')
   })
 
   return {

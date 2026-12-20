@@ -16,10 +16,10 @@ type Edge = 'top' | 'right' | 'bottom' | 'left'
 const EDGES: Edge[] = ['top', 'right', 'bottom', 'left']
 const INDEX: Record<Edge, number> = { top: 0, right: 1, bottom: 2, left: 3 }
 const LABEL: Record<Edge, string> = {
-  top: 'Beskær foroven',
-  right: 'Beskær til højre',
-  bottom: 'Beskær forneden',
-  left: 'Beskær til venstre',
+  top: 'Crop top',
+  right: 'Crop right',
+  bottom: 'Crop bottom',
+  left: 'Crop left',
 }
 /** The most that can be cut off one axis: something has to stay. */
 const MAX = 0.9
@@ -62,7 +62,7 @@ export class CropMode {
     el.className = 'crop-ui'
     el.hidden = true
     el.setAttribute('role', 'group')
-    el.setAttribute('aria-label', 'Beskær billede')
+    el.setAttribute('aria-label', 'Crop picture')
     this.clipper.className = 'crop-clip'
     this.ghost.className = 'crop-ghost'
     this.ghost.alt = ''
@@ -132,7 +132,7 @@ export class CropMode {
     this.el.hidden = false
     this.layout()
     this.say(
-      'Beskær: Tab vælger en kant, piletasterne flytter den, Enter anvender, Escape fortryder',
+      'Crop: press Tab to select an edge, arrow keys to move it, Enter to apply, Escape to cancel',
     )
     this.handles.get('top')?.focus()
   }
@@ -164,7 +164,7 @@ export class CropMode {
       Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` })
       const v = Math.round((crop[INDEX[edge]] ?? 0) * 100)
       el.setAttribute('aria-valuenow', String(v))
-      el.setAttribute('aria-valuetext', `${v} procent`)
+      el.setAttribute('aria-valuetext', `${v} percent`)
     }
     const hit = 14
     place('top', l, t - hit / 2, r - l, hit)
@@ -246,7 +246,7 @@ export class CropMode {
     const inward = { left: d[0], right: -d[0], top: d[1], bottom: -d[1] }[edge]
     if (inward !== 0) {
       this.set(edge, (s.crop[INDEX[edge]] ?? 0) + inward * step)
-      this.say(`${LABEL[edge]} ${Math.round((s.crop[INDEX[edge]] ?? 0) * 100)} procent`)
+      this.say(`${LABEL[edge]} ${Math.round((s.crop[INDEX[edge]] ?? 0) * 100)} percent`)
     }
     return true
   }
@@ -260,7 +260,7 @@ export class CropMode {
     this.el.hidden = true
     const changed = s.crop.some((v, i) => Math.abs(v - (s.start[i] ?? 0)) > 1e-4)
     if (keep && changed) this.apply(s.im, s.crop)
-    else if (!keep) this.say('Beskæring fortrudt')
+    else if (!keep) this.say('Crop canceled')
     this.done()
   }
 }

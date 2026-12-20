@@ -72,8 +72,8 @@ test.describe('print', () => {
       const words = squash(mine.first).split(' ').slice(0, 3).join(' ')
       expect(squash(pdfText(file, 1))).toContain(words)
       // Nothing of the app is on the paper.
-      expect(pdfText(file, 1)).not.toContain('Fortryd')
-      expect(pdfText(file, 1)).not.toContain('Formatér')
+      expect(pdfText(file, 1)).not.toContain('Undo')
+      expect(pdfText(file, 1)).not.toContain('Format')
 
       // The container is gone again once printing is over (`afterprint`).
       await expect(page.locator('#print-root')).toHaveCount(0)
@@ -151,19 +151,18 @@ test.describe('print', () => {
     await page.locator('#file-btn').click()
     const menu = page.locator('#file-menu')
     await expect(menu).toBeVisible()
-    // The everyday ones; ODT and PDF are in the palette, reached by "Flere kommandoer…".
     await expect(menu.getByRole('menuitem')).toHaveText([
-      /^Nyt dokument/,
-      /^Åbn…/,
-      /^Gem(Ctrl|⌘)/,
-      'Gem som Word-dokument (.docx)',
-      /^Udskriv…/,
-      'Tastaturgenveje',
-      /^Flere kommandoer…/,
+      /^New document/,
+      /^Open…/,
+      /^Save(Ctrl|⌘)/,
+      'Save as Word document (.docx)',
+      'Save as ODT',
+      'Save as PDF…',
+      /^Print…/,
+      'Keyboard shortcuts',
+      /^More commands…/,
     ])
-    await page.keyboard.press('Escape')
-    await app.command('Gem som PDF…')
-    await expect(app.note).toContainText('Gem som PDF')
+    await menu.getByRole('menuitem', { name: /^Print…/ }).click()
     await expect
       .poll(() => page.evaluate(() => (window as never as { printed: number }).printed))
       .toBe(2)
@@ -175,15 +174,15 @@ test.describe('print', () => {
     await page.keyboard.press('Enter')
     const menu = page.locator('#file-menu')
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole('menuitem', { name: 'Nyt dokument' })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: 'New document' })).toBeFocused()
     await page.keyboard.press('ArrowDown')
-    await expect(menu.getByRole('menuitem', { name: 'Åbn…' })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: 'Open…' })).toBeFocused()
     await page.keyboard.press('ArrowDown')
-    await expect(menu.getByRole('menuitem', { name: 'Gem', exact: true })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: 'Save', exact: true })).toBeFocused()
     await page.keyboard.press('End')
-    await expect(menu.getByRole('menuitem', { name: /Flere kommandoer/ })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: /More commands/ })).toBeFocused()
     await page.keyboard.press('ArrowDown')
-    await expect(menu.getByRole('menuitem', { name: 'Nyt dokument' })).toBeFocused()
+    await expect(menu.getByRole('menuitem', { name: 'New document' })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(menu).toBeHidden()
     await expect(page.locator('#file-btn')).toBeFocused()

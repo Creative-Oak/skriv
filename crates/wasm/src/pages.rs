@@ -288,6 +288,26 @@ impl Session {
         }
     }
 
+    /// Read the active page-number settings for page style `style`, or `null`.
+    pub fn page_number_settings(&self, style: &str) -> String {
+        match self.ed.as_ref().and_then(|e| e.page_number_settings(style)) {
+            Some(s) => json(&s),
+            None => "null".into(),
+        }
+    }
+
+    /// Apply page-number settings JSON to page style `style` in one undo step.
+    pub fn set_page_number_settings(&mut self, style: &str, settings: &str, now: f64) -> String {
+        match serde_json::from_str::<skriv_editor::PageNumberSettings>(settings) {
+            Ok(s) => self.edit(|e| e.set_page_number_settings(style, &s, now)),
+            Err(e) => self.edit(|_| skriv_editor::Outcome {
+                ok: false,
+                error: Some(format!("bad page number settings: {e}")),
+                ..Default::default()
+            }),
+        }
+    }
+
     /// A page number (`count` false) or the page count at (flat, offset).
     pub fn insert_page_field(
         &mut self,
@@ -307,5 +327,36 @@ impl Session {
     /// The flat index of the first header or footer paragraph.
     pub fn hf_base(&self) -> usize {
         self.ed.as_ref().map_or(0, |e| e.hf_base())
+    }
+
+    /// Insert a section break after `flat` switching to Portrait/Landscape and
+    /// optionally restarting page numbering (`restart_page <= 0` = continue).
+    pub fn insert_section_break(
+        &mut self,
+        flat: usize,
+        landscape: bool,
+        restart_page: i32,
+        now: f64,
+    ) -> String {
+        let restart = (restart_page > 0).then_some(restart_page as u32);
+        self.edit(|e| e.insert_section_break(flat, landscape, restart, now))
+    }
+
+    /// Apply a company document master (JSON `DocumentMaster` + optional logo
+    /// image bytes) in a single undo step.
+    pub fn apply_document_master(
+        &mut self,
+        master_json: &str,
+        logo: Option<Vec<u8>>,
+        now: f64,
+    ) -> String {
+        match serde_json::from_str::<skriv_editor::DocumentMaster>(master_json) {
+            Ok(m) => self.edit(|e| e.apply_document_master(&m, logo, now)),
+            Err(e) => self.edit(|_| skriv_editor::Outcome {
+                ok: false,
+                error: Some(format!("bad document master: {e}")),
+                ..Default::default()
+            }),
+        }
     }
 }

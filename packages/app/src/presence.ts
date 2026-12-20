@@ -54,7 +54,7 @@ export class Presence {
     this.list = ownerDoc.createElement('div')
     this.list.className = 'collab-people'
     this.list.setAttribute('role', 'group')
-    this.list.setAttribute('aria-label', 'Andre i dokumentet')
+    this.list.setAttribute('aria-label', 'Others in the document')
     ctx.overlay.parentElement?.append(this.list)
   }
 
@@ -104,7 +104,7 @@ export class Presence {
         if (!where || c.length < 5) {
           if (!s.group.hidden) s.group.hidden = true
           s.sig = 'hidden'
-          names.push(`${p.name}: ingen markør`)
+          names.push(`${p.name}: no cursor`)
           continue
         }
         const [page, , x, y, hgt] = c as unknown as number[]
@@ -117,8 +117,8 @@ export class Presence {
           selSig = Array.from(rs).join(',')
         }
         const sig = `${geo.px}|${page}|${x}|${y}|${hgt}|${where[0]}|${selSig}`
-        const para = (where[0] + 1).toLocaleString('da-DK')
-        names.push(`${p.name}: afsnit ${para}${hasSel ? ', har markeret tekst' : ''}`)
+        const para = (where[0] + 1).toLocaleString('en')
+        names.push(`${p.name}: paragraph ${para}${hasSel ? ', has text selected' : ''}`)
         if (s.sig === sig && !s.group.hidden) continue
         s.sig = sig
         s.group.hidden = false
@@ -143,7 +143,7 @@ export class Presence {
             s.rects.push(el)
           }
         }
-        s.caret.setAttribute('aria-label', `${p.name}s markør i afsnit ${para}`)
+        s.caret.setAttribute('aria-label', `${p.name}'s cursor in paragraph ${para}`)
       }
     }
     for (const id of gone) {

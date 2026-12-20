@@ -736,11 +736,19 @@ impl W<'_> {
                     }
                     match f.kind {
                         FieldKind::PageNumber | FieldKind::PageCount => {
-                            let instr = if f.kind == FieldKind::PageNumber {
-                                " PAGE "
+                            let base = if f.kind == FieldKind::PageNumber {
+                                "PAGE"
                             } else {
-                                " NUMPAGES "
+                                "NUMPAGES"
                             };
+                            let fmt_switch = match f.attrs.get("style:num-format") {
+                                Some("i") => " \\* roman",
+                                Some("I") => " \\* ROMAN",
+                                Some("a") => " \\* alphabetic",
+                                Some("A") => " \\* ALPHABETIC",
+                                _ => "",
+                            };
+                            let instr = format!(" {base}{fmt_switch} ");
                             let shown = if disp.trim().is_empty() {
                                 "1".to_owned()
                             } else {

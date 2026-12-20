@@ -14,13 +14,13 @@ import { expect, MOD, test } from './fixtures'
 const LETTER = 'danish-municipal-letter.odt'
 
 const box = (page: Page) => page.locator('#doc .flow .shape-box[role="group"]')
-const chip = (page: Page) => page.locator('#doc .anchor-chip', { hasText: 'Tekstboks' })
+const chip = (page: Page) => page.locator('#doc .anchor-chip', { hasText: 'Text box' })
 
-/** Insert a box from the Indsæt menu with the caret in paragraph 3. */
+/** Insert a box from the Insert menu with the caret in paragraph 3. */
 async function insertBox(app: import('./fixtures').App, page: Page): Promise<void> {
   await app.select([3, 5])
   await page.locator('#insert-btn').click()
-  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Tekstboks' }).click()
+  await page.locator('#insert-menu').getByRole('menuitem', { name: 'Text box' }).click()
   await expect(box(page)).toHaveCount(1)
 }
 
@@ -28,9 +28,9 @@ test.describe('text boxes: insert and edit', () => {
   test('Indsæt › Tekstboks puts a box with a chip, the caret inside it', async ({ app, page }) => {
     await app.open(LETTER)
     await insertBox(app, page)
-    await expect(chip(page)).toHaveText('Tekstboks 1')
+    await expect(chip(page)).toHaveText('Text box 1')
     // A group a screen reader names, and the caret is in its paragraph.
-    await expect(box(page)).toHaveAccessibleName('Tekstboks 1')
+    await expect(box(page)).toHaveAccessibleName('Text box 1')
     const [flat] = await app.head()
     // Its paragraph comes after the body's in the flat index.
     expect(flat).toBeGreaterThanOrEqual(await app.paraCount())
@@ -81,7 +81,7 @@ test.describe('text boxes: insert and edit', () => {
     await page.keyboard.press(`${MOD}+f`)
     await page.locator('#find-q').fill('unikstreng')
     await page.keyboard.press('Enter')
-    await expect(page.locator('#find-count')).toContainText('1 af 1')
+    await expect(page.locator('#find-count')).toContainText('1 of 1')
     const [flat] = await app.head()
     expect(await app.text(flat)).toBe('unikstreng')
   })
@@ -104,7 +104,7 @@ test.describe('text boxes: insert and edit', () => {
     await insertBox(app, page)
     await page.keyboard.type('en gang til')
     await app.select([0, 0])
-    await app.command('tekstboks', 'en gang til')
+    await app.command('Text box', 'en gang til')
     await expect(box(page)).toHaveCount(2)
   })
 })

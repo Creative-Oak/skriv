@@ -705,6 +705,8 @@ struct ImageDto<'a> {
     bx: Option<BoxDto<'a>>,
     #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
     inner: Option<Vec<LineDto<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    st: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -904,5 +906,6 @@ fn image_dto<'a>(
         cl,
         bx,
         inner,
+        st: i.look.style.as_deref(),
     }
 }

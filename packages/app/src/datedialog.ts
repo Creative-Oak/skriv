@@ -78,7 +78,7 @@ export function dateDialog(
         }
         return fs
       }
-      list.replaceChildren(group('date', 'Dato'), group('time', 'Klokkeslæt'))
+      list.replaceChildren(group('date', 'Date'), group('time', 'Time'))
       auto.checked = true
       modal.open(() => list.querySelector<HTMLInputElement>('input:checked'))
     },

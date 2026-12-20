@@ -225,12 +225,14 @@ fn hash_img(img: &Img, h: &mut impl Hasher) {
         ph,
         clip,
         boxed,
+        style,
         inner,
     } = look;
     hash_f32(*rot, h);
     hash_f32(*pw, h);
     hash_f32(*ph, h);
     hash_clip(*clip, h);
+    style.hash(h);
     match boxed {
         None => 0u8.hash(h),
         Some(b) => {
@@ -973,7 +975,11 @@ impl Paginator {
                 YPos::From(v) if im.anchor == ImgAnchor::Para => v,
                 _ => 0.0,
             };
-            let beside = wrap.is_some() && im.wrap.beside();
+            let top_bottom_obs = im.chip
+                && im.wrap == crate::input::Wrap::None
+                && im.reserve
+                && matches!(im.y, YPos::From(v) if v > 0.0);
+            let beside = wrap.is_some() && (im.wrap.beside() || top_bottom_obs);
             if im.anchor == ImgAnchor::Para && im.reserve && !beside {
                 anchored.push((im.clone(), lead + dy + im.margin[0]));
                 lead += dy.max(0.0) + im.margin[0] + im.h + im.margin[2];
@@ -1404,6 +1410,11 @@ impl Paginator {
     ) -> usize {
         let mut memo: SpecMemo = None;
         let mut spec = self.spec_for(doc, &state, &mut memo);
+        if from == 0 {
+            for o in page_obstacles(doc, &spec, state.page) {
+                state.add_obstacle(o);
+            }
+        }
         let starts_flat = doc.block_starts();
         let old_starts = std::mem::take(&mut self.starts);
         let mut starts = old_starts[..from.min(old_starts.len())].to_vec();
@@ -1418,7 +1429,17 @@ impl Paginator {
         let mut b = from;
         while b < doc.blocks.len() {
             state.forget_passed();
-            if stop_after.is_some_and(|e| b > e) && old_starts.get(b) == Some(&state) {
+            let pending_edited_float = stop_after.is_some_and(|e| {
+                state
+                    .defer
+                    .iter()
+                    .flatten()
+                    .any(|d| d.b >= from && d.b <= e)
+            });
+            if !pending_edited_float
+                && stop_after.is_some_and(|e| b > e)
+                && old_starts.get(b) == Some(&state)
+            {
                 starts.extend_from_slice(&old_starts[b..]);
                 self.starts = starts;
                 return b;
@@ -1488,10 +1509,15 @@ impl Paginator {
         let top = st.y + before;
         let width = spec.body_width();
         let own = own_obstacles(p, spec, top, st.page);
-        let has_beside = p
-            .images
-            .iter()
-            .any(|i| i.anchor != ImgAnchor::AsChar && i.float.is_none() && i.wrap.beside());
+        let has_beside = p.images.iter().any(|i| {
+            i.anchor != ImgAnchor::AsChar
+                && i.float.is_none()
+                && (i.wrap.beside()
+                    || (i.chip
+                        && i.wrap == crate::input::Wrap::None
+                        && i.reserve
+                        && matches!(i.y, YPos::From(v) if v > 0.0)))
+        });
         let mut obs: Vec<Obstacle> = st.obs.iter().flatten().copied().collect();
         obs.extend(own);
         if !has_beside && obs.is_empty() {
@@ -1636,9 +1662,9 @@ impl Paginator {
                 } else {
                     0.0
                 };
-                // A line waiting below a picture doesn't wait at the top
-                // of a page.
-                let pre = if state.y <= top_y && used <= 0.0 {
+                // A line waiting below a picture from a previous page doesn't wait at the top
+                // of a new page; a fresh paragraph (`i == 0`) still respects top-of-page obstacles.
+                let pre = if i > 0 && state.y <= top_y && used <= 0.0 {
                     0.0
                 } else {
                     bx.lines[i + fit].pre
@@ -1688,7 +1714,7 @@ impl Paginator {
                 state.y += bx.lead;
             }
             for (k, l) in bx.lines[i..i + fit].iter().enumerate() {
-                if state.y > top_y {
+                if i == 0 || state.y > top_y {
                     state.y += l.pre;
                 }
                 out.lines
@@ -1764,6 +1790,9 @@ impl Paginator {
     /// foot; what does not fit waits for the next page. The text goes on
     /// between them.
     fn start_page(&mut self, doc: &Doc, state: &mut Flow, spec: &PageSpec, out: &mut Placed) {
+        for o in page_obstacles(doc, spec, state.page) {
+            state.add_obstacle(o);
+        }
         if state.defer[0].is_none() {
             return;
         }
@@ -1826,6 +1855,13 @@ impl Paginator {
             *state = Self::switch(state, m);
             *spec = self.spec_for(doc, state, memo);
             self.start_page(doc, state, spec, out);
+        }
+        // Push tables below any full-width obstacle (e.g. a Break-text image
+        // pinned to the top of the page) so they never overlap it.
+        for o in state.obs.into_iter().flatten() {
+            if o.x0 <= 0.0 && o.x1 >= spec.body_width() && o.y0 <= state.y + 1.0 && o.y1 > state.y {
+                state.y = o.y1;
+            }
         }
         let tb = self.table_rows(t);
         let paras: Vec<&Para> = t
@@ -2210,16 +2246,29 @@ impl Paginator {
     }
 
     fn rebuild_pages(&mut self, doc: &Doc, first: usize, last: Option<usize>) {
-        let total_pages = self
+        let body_max = self
             .placed
             .iter()
             .flat_map(|v| v.iter().map(|(p, _)| *p))
-            .chain(self.placed_img.iter().flat_map(|v| {
-                v.iter()
-                    .map(|(p, i)| if i.float.is_some() { *p } else { 0 })
-            }))
             .max()
-            .map_or(1, |p| p + 1);
+            .unwrap_or(0);
+        // Keep pages that still hold a float or page-anchored image even when all
+        // body text on that page has been deleted (bounded against corrupt ODTs).
+        let img_max = self
+            .placed_img
+            .iter()
+            .flat_map(|v| {
+                v.iter().map(|(p, i)| {
+                    if i.float.is_some() || *p <= body_max + 32 {
+                        *p
+                    } else {
+                        0
+                    }
+                })
+            })
+            .max()
+            .unwrap_or(0);
+        let total_pages = body_max.max(img_max) + 1;
         let last = last.unwrap_or(total_pages - 1).min(total_pages - 1);
         self.pages.pages.truncate(total_pages);
         self.page_info.truncate(total_pages);
@@ -2472,7 +2521,7 @@ fn place_anchored(
                 ord: im.ord,
                 at: im.at,
                 float: None,
-                chip: false,
+                chip: im.chip,
                 front: im.front,
                 look: im.look.clone(),
             },
@@ -3720,34 +3769,86 @@ fn cell_box(c: &CellGeo, spec: &PageSpec, y0: f32, h: f32) -> CellBox {
     }
 }
 
+/// Turn a non-inline picture into a wrap obstacle on `page`, if it wraps text.
+fn img_obstacle(im: &Img, spec: &PageSpec, top: f32, page: usize) -> Option<Obstacle> {
+    if im.anchor == ImgAnchor::AsChar || im.float.is_some() {
+        return None;
+    }
+    let full_width = im.chip
+        && im.wrap == crate::input::Wrap::None
+        && (im.anchor == ImgAnchor::Page
+            || (im.anchor == ImgAnchor::Para
+                && im.reserve
+                && matches!(im.y, YPos::From(v) if v > 0.0)));
+    if !im.wrap.beside() && !full_width {
+        return None;
+    }
+    let dy = match im.y {
+        YPos::From(v) if im.anchor == ImgAnchor::Para => v + im.margin[0],
+        _ => 0.0,
+    };
+    let (x, y, pg) = anchor_pos(im, dy, spec, (spec.left, top), spec.body_width(), page);
+    if pg != page {
+        return None;
+    }
+    let [mt, mr, mb, ml] = im.margin;
+    let (x0, x1) = if full_width {
+        (-1.0, spec.body_width() + 1.0)
+    } else {
+        // LibreOffice keeps the margins on both sides of the frame
+        // clear of text (measured: 17 pt for 0.3 cm margins each side).
+        (x - spec.left - ml - mr, x + im.w - spec.left + ml + mr)
+    };
+    let (y0, y1) = if full_width {
+        let rel_y = y - spec.body_top();
+        let top_y = if rel_y <= 2.0 {
+            -1.0
+        } else {
+            rel_y - mt.max(6.0)
+        };
+        (top_y, rel_y + im.h + mb.max(8.0))
+    } else {
+        (y - spec.body_top() - mt, y + im.h - spec.body_top() + mb)
+    };
+    Some(Obstacle {
+        x0,
+        x1,
+        y0,
+        y1,
+        wrap: im.wrap,
+    })
+}
+
+/// Page-anchored wrapping obstacles targeting `page`, active from the top of `page`.
+fn page_obstacles(doc: &Doc, spec: &PageSpec, page: usize) -> Vec<Obstacle> {
+    let mut out = Vec::new();
+    for b in &doc.blocks {
+        let Block::Para(p) = b else { continue };
+        for im in &p.images {
+            if im.anchor == ImgAnchor::Page
+                && im.page == Some(page)
+                && let Some(o) = img_obstacle(im, spec, 0.0, page)
+            {
+                out.push(o);
+            }
+        }
+    }
+    out
+}
+
 /// The pictures a paragraph has text go beside (`style:wrap` left, right,
-/// parallel, dynamic, biggest), as frames from the body's left edge and
-/// top, if the paragraph's text starts at `top` on `page`.
+/// parallel, dynamic, biggest) or break above/below, as frames from the body's
+/// left edge and top, if the paragraph's text starts at `top` on `page`.
 fn own_obstacles(p: &Para, spec: &PageSpec, top: f32, page: usize) -> Vec<Obstacle> {
     let mut out = Vec::new();
-    for im in p
-        .images
-        .iter()
-        .filter(|i| i.anchor != ImgAnchor::AsChar && i.wrap.beside())
-    {
-        let dy = match im.y {
-            YPos::From(v) if im.anchor == ImgAnchor::Para => v + im.margin[0],
-            _ => 0.0,
-        };
-        let (x, y, pg) = anchor_pos(im, dy, spec, (spec.left, top), spec.body_width(), page);
-        if pg != page {
+    for im in &p.images {
+        // Page-anchored pictures with an explicit page are already loaded at page start.
+        if im.anchor == ImgAnchor::Page && im.page == Some(page) {
             continue;
         }
-        let [mt, mr, mb, ml] = im.margin;
-        out.push(Obstacle {
-            // LibreOffice keeps the margins on both sides of the frame
-            // clear of text (measured: 17 pt for 0.3 cm margins each side).
-            x0: x - spec.left - ml - mr,
-            x1: x + im.w - spec.left + ml + mr,
-            y0: y - spec.body_top() - mt,
-            y1: y + im.h - spec.body_top() + mb,
-            wrap: im.wrap,
-        });
+        if let Some(o) = img_obstacle(im, spec, top, page) {
+            out.push(o);
+        }
     }
     out
 }

@@ -13,10 +13,9 @@ import type { Scope } from './scope'
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled)'
 
 const WHY = {
-  empty: 'Skriv en adresse.',
-  space: 'Adressen må ikke indeholde mellemrum eller skjulte tegn.',
-  scheme:
-    'Kun adresser, der begynder med http, https eller mailto, kan bruges, eller et bogmærke (#navn).',
+  empty: 'Enter an address.',
+  space: 'The address cannot contain spaces or hidden characters.',
+  scheme: 'Only addresses starting with http, https, or mailto can be used, or a bookmark (#name).',
 } as const
 
 export function linkDialog(
@@ -71,7 +70,7 @@ export function linkDialog(
     if ('error' in check) return fail(WHY[check.error], href)
     const shown = start.several ? '' : text.value
     if (!shown.trim() && start.a[0] === start.b[0] && start.a[1] === start.b[1])
-      return fail('Skriv den tekst, linket skal vise.', text)
+      return fail('Enter the text to display for the link.', text)
     if (start.link && check.href === start.href && (start.several || shown === start.text))
       return modal.close()
     const target = start
@@ -93,7 +92,7 @@ export function linkDialog(
       const ed = getEditing()
       if (!ed || modal.isOpen) return
       if (!ed.canEditHere()) {
-        announce('Her kan der ikke indsættes et link')
+        announce('Cannot insert a link here')
         return
       }
       start = ed.linkTarget()
@@ -106,7 +105,7 @@ export function linkDialog(
       hint.hidden = !start.several
       href.value = start.href
       remove.hidden = !start.link
-      title.textContent = start.link ? 'Rediger link' : 'Indsæt link'
+      title.textContent = start.link ? 'Edit link' : 'Insert link'
       const first = start.text && !start.several ? href : text.disabled ? href : text
       modal.open(() => first)
       if (scope.document.activeElement === href) href.select()

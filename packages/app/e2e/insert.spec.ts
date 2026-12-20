@@ -35,7 +35,7 @@ test.describe('Link', () => {
     const flat = await plainPara(page)
     const before = await app.text(flat)
     await app.select([flat, 5], [flat, 0])
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     const dlg = page.locator('#link-dialog')
     await expect(dlg).toBeVisible()
     // Tekst is prefilled from the selection; the address field has the focus.
@@ -85,7 +85,7 @@ test.describe('Link', () => {
     await app.open(LETTER)
     const flat = await plainPara(page)
     await app.select([flat, 4], [flat, 0])
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     for (const bad of ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:text/html,x', 'a b']) {
       await page.locator('#link-href').fill(bad)
       await page.locator('#link-ok').click()
@@ -109,7 +109,7 @@ test.describe('Link', () => {
     await app.open(LETTER)
     const flat = await plainPara(page)
     await app.select([flat, 9], [flat, 0])
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     await page.keyboard.type('https://example.org/mål')
     await page.keyboard.press('Enter')
     await expect(page.locator('#link-dialog')).toBeHidden()
@@ -147,14 +147,14 @@ test.describe('Link', () => {
     const flat = await plainPara(page)
     const before = await app.text(flat)
     await app.select([flat, 6], [flat, 0])
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     await page.keyboard.type('https://example.org/a')
     await page.keyboard.press('Enter')
     // The caret is inside it now: Ctrl+K edits that link, text and address.
     await app.select([flat, 3])
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     const dlg = page.locator('#link-dialog')
-    await expect(page.locator('#link-h')).toHaveText('Rediger link')
+    await expect(page.locator('#link-h')).toHaveText('Edit link')
     await expect(page.locator('#link-text')).toHaveValue([...before].slice(0, 6).join(''))
     await expect(page.locator('#link-href')).toHaveValue('https://example.org/a')
     await page.locator('#link-text').fill('Ny tekst')
@@ -166,8 +166,8 @@ test.describe('Link', () => {
     expect(await app.text(flat)).toBe(`Ny tekst${[...before].slice(6).join('')}`)
     // Fjern link.
     await app.select([flat, 3])
-    await page.keyboard.press(`${MOD}+k`)
-    await page.getByRole('button', { name: 'Fjern link' }).click()
+    await page.keyboard.press(`${MOD}+Shift+k`)
+    await page.getByRole('button', { name: 'Remove link' }).click()
     await expect(dlg).toBeHidden()
     expect(await linkAt(page, flat, 3)).toBeNull()
     expect(await app.text(flat)).toBe(`Ny tekst${[...before].slice(6).join('')}`)
@@ -179,7 +179,7 @@ test.describe('Link', () => {
     await app.open(LETTER)
     const flat = await plainPara(page)
     await app.select([flat, 7], [flat, 0])
-    await page.keyboard.press(`${MOD}+k`)
+    await page.keyboard.press(`${MOD}+Shift+k`)
     await page.keyboard.type('https://example.org/kopi')
     await page.keyboard.press('Enter')
     await app.select([flat, 7], [flat, 0])
@@ -210,7 +210,7 @@ test.describe('Link', () => {
     for (const scheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: scheme })
       await app.select([flat, 4], [flat, 0])
-      await page.keyboard.press(`${MOD}+k`)
+      await page.keyboard.press(`${MOD}+Shift+k`)
       await expect(page.locator('#link-dialog')).toBeVisible()
       await app.audit(`link dialog (${scheme})`, { waitTransitions: true })
       await page.keyboard.press('Escape')
@@ -220,7 +220,7 @@ test.describe('Link', () => {
 
 test.describe('Specialtegn', () => {
   const open = async (app: App) => {
-    await app.menu('insert', /^Specialtegn…/)
+    await app.menu('insert', /^Special characters…/)
     await expect(app.page.locator('#char-dialog')).toBeVisible()
     await expect(app.page.locator('#char-search')).toBeFocused()
   }
@@ -238,10 +238,10 @@ test.describe('Specialtegn', () => {
     await page.keyboard.type('paragraf')
     const cell = page.locator('#char-grid button.ch')
     await expect(cell).toHaveCount(1)
-    await expect(cell.first()).toHaveAttribute('aria-label', 'paragraftegn, U+00A7')
+    await expect(cell.first()).toHaveAttribute('aria-label', 'section sign, U+00A7')
     // English name finds the same.
     await page.locator('#char-search').fill('section sign')
-    await expect(cell.first()).toHaveAttribute('aria-label', 'paragraftegn, U+00A7')
+    await expect(cell.first()).toHaveAttribute('aria-label', 'section sign, U+00A7')
     // The arrows move through the grid, Enter inserts.
     await page.locator('#char-search').fill('pil')
     await page.keyboard.press('ArrowDown')
@@ -257,7 +257,7 @@ test.describe('Specialtegn', () => {
     expect(await app.text(flat)).toBe(before)
     // Remembered, and shown first the next time.
     await open(app)
-    await expect(page.locator('#char-grid h3').first()).toHaveText('Senest brugte')
+    await expect(page.locator('#char-grid h3').first()).toHaveText('Recently used')
     await expect(page.locator('#char-grid button.ch').first()).toHaveAttribute(
       'data-char',
       picked ?? '',
@@ -287,7 +287,7 @@ test.describe('Specialtegn', () => {
 
 test.describe('Dato og klokkeslæt', () => {
   const open = async (app: App) => {
-    await app.menu('insert', /^Dato og klokkeslæt…/)
+    await app.menu('insert', /^Date and time…/)
     await expect(app.page.locator('#date-dialog')).toBeVisible()
   }
   const DAYS = ['søndag', 'mandag', 'tirsdag', 'onsdag', 'torsdag', 'fredag', 'lørdag']
@@ -384,18 +384,21 @@ test.describe('Indholdsfortegnelse', () => {
     await app.open(LETTER)
     const flat = await plainPara(page)
     await app.select([flat, 0])
-    const update = await app.paletteHit('Opdater indholdsfortegnelse')
+    const update = await app.paletteHit('Update table of contents')
     await expect(update).toHaveAttribute('aria-disabled', 'true')
-    await expect(update).toContainText('ingen indholdsfortegnelse')
+    await expect(update).toContainText('no table of contents')
     await page.keyboard.press('Escape')
     await openMenu(page)
-    await item(page, 'Indholdsfortegnelse').click()
+    await item(page, 'Table of contents…').click()
+    await expect(page.locator('#toc-dialog')).toBeVisible()
+    await page.locator('#toc-ok').click()
+    await expect(page.locator('#toc-dialog')).toBeHidden()
     const heads = await page.evaluate(() =>
       window.skriv.doc.paras.map((p, i) => (p.h ? window.skriv.doc.text(i) : null)),
     )
     const texts = await app.texts()
     const toc = (await inToc(page)).flatMap((t, i) => (t ? [texts[i]] : []))
-    expect(toc[0]).toBe('Indholdsfortegnelse')
+    expect(toc[0]).toBe('Table of Contents')
     const wanted = heads.filter((h): h is string => !!h && !toc.includes(h))
     for (const h of wanted) expect(toc.some((t) => t?.startsWith(h))).toBe(true)
     // One undo step takes it all away; redo puts it back.
@@ -403,7 +406,7 @@ test.describe('Indholdsfortegnelse', () => {
     expect((await inToc(page)).some(Boolean)).toBe(false)
     await page.keyboard.press(`${MOD}+Shift+z`)
     expect((await inToc(page)).some(Boolean)).toBe(true)
-    const again = await app.paletteHit('Opdater indholdsfortegnelse')
+    const again = await app.paletteHit('Update table of contents')
     await expect(again).not.toHaveAttribute('aria-disabled', 'true')
     await page.keyboard.press('Escape')
   })
@@ -419,7 +422,7 @@ test.describe('Indholdsfortegnelse', () => {
     expect(heading).toBeGreaterThan(-1)
     // Nothing changed: the update is not an edit.
     const same = await app.texts()
-    await app.command('Opdater indholdsfortegnelse')
+    await app.command('Update table of contents')
     expect(await app.texts()).toEqual(same)
     // A new heading text is in the table after the update.
     await app.caretAtEnd(heading)
@@ -428,7 +431,7 @@ test.describe('Indholdsfortegnelse', () => {
     const edited = await app.texts()
     const title = edited[heading] ?? ''
     expect(title).not.toBe('')
-    await app.command('Opdater indholdsfortegnelse')
+    await app.command('Update table of contents')
     const after = await app.texts()
     const flags = await inToc(page)
     expect(after.some((t, i) => flags[i] && t.startsWith(title))).toBe(true)

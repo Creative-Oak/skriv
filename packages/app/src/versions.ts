@@ -26,7 +26,7 @@ export interface VersionsApi {
   online(): boolean
 }
 
-const when = new Intl.DateTimeFormat('da-DK', { dateStyle: 'long', timeStyle: 'short' })
+const when = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' })
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'
 const X_ICON =
   '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>'
@@ -124,15 +124,15 @@ export class Versions {
     const closeBtn = this.el('button', {
       type: 'button',
       className: 'dialog-x',
-      title: 'Luk (Esc)',
+      title: 'Close (Esc)',
     })
-    closeBtn.setAttribute('aria-label', 'Luk')
+    closeBtn.setAttribute('aria-label', 'Close')
     closeBtn.innerHTML = X_ICON
     closeBtn.addEventListener('click', () => this.close())
     const head = this.el(
       'div',
       { className: 'keys-head' },
-      this.el('h2', { id: this.id('versions-title'), textContent: 'Versionshistorik' }),
+      this.el('h2', { id: this.id('versions-title'), textContent: 'Version history' }),
       closeBtn,
     )
     return this.el('div', { className: 'versions-body' }, head, ...body)
@@ -145,7 +145,7 @@ export class Versions {
   private async list(): Promise<void> {
     const seq = ++this.reqSeq
     this.show(
-      this.el('p', { className: 'keys-note', role: 'status', textContent: 'Henter versioner…' }),
+      this.el('p', { className: 'keys-note', role: 'status', textContent: 'Loading versions…' }),
     )
     this.dialog?.querySelector<HTMLElement>('.dialog-x')?.focus()
     let versions: VersionInfo[]
@@ -158,8 +158,8 @@ export class Versions {
           className: 'para-error',
           role: 'status',
           textContent: this.api.online()
-            ? 'Versionerne kunne ikke hentes.'
-            : 'Versionerne kan kun ses, mens du er forbundet.',
+            ? 'Could not load versions.'
+            : 'Versions can only be viewed while connected.',
         }),
       )
       this.dialog?.querySelector<HTMLElement>('.dialog-x')?.focus()
@@ -172,10 +172,10 @@ export class Versions {
       const label = Number.isNaN(t.getTime()) ? v.at : when.format(t)
       const b = this.el('button', {
         type: 'button',
-        textContent: 'Gendan',
+        textContent: 'Restore',
         disabled: !can,
       })
-      b.setAttribute('aria-label', `Gendan versionen fra ${label}`)
+      b.setAttribute('aria-label', `Restore version from ${label}`)
       b.addEventListener('click', () => this.confirm(v, label))
       return this.el(
         'li',
@@ -186,7 +186,7 @@ export class Versions {
           this.el('time', { dateTime: v.at, textContent: label }),
           this.el('span', {
             className: 'who',
-            textContent: v.by.length ? v.by.join(', ') : 'ukendt',
+            textContent: v.by.length ? v.by.join(', ') : 'unknown',
           }),
         ),
         b,
@@ -200,8 +200,8 @@ export class Versions {
           className: 'keys-note',
           role: 'status',
           textContent: this.api.online()
-            ? 'Du kan kun læse dette dokument, så versioner kan ikke gendannes.'
-            : 'Versioner kan kun gendannes, mens du er forbundet.',
+            ? 'You have read-only access to this document, so versions cannot be restored.'
+            : 'Versions can only be restored while connected.',
         })
       : null
     this.show(
@@ -211,14 +211,14 @@ export class Versions {
             this.el('h3', {
               id: listTitleId,
               className: 'versions-heading',
-              textContent: 'Gemte versioner',
+              textContent: 'Saved versions',
             }),
             list,
           ]
         : [
             this.el('p', {
               className: 'keys-note',
-              textContent: 'Der er ikke gemt nogen versioner endnu.',
+              textContent: 'No versions have been saved yet.',
             }),
           ]),
     )
@@ -229,14 +229,14 @@ export class Versions {
 
   private confirm(v: VersionInfo, label: string): void {
     this.reqSeq++
-    const no = this.el('button', { type: 'button', textContent: 'Annuller' })
-    const yes = this.el('button', { type: 'button', className: 'primary', textContent: 'Gendan' })
+    const no = this.el('button', { type: 'button', textContent: 'Cancel' })
+    const yes = this.el('button', { type: 'button', className: 'primary', textContent: 'Restore' })
     no.addEventListener('click', () => void this.list())
     yes.addEventListener('click', () => void this.restore(v, label))
     this.show(
       this.el('p', {
         className: 'keys-note',
-        textContent: `Gendan versionen fra ${label}? Dokumentet sættes tilbage til, som det var dengang, for alle der arbejder i det. Det senere arbejde bliver gemt som en version, så du kan hente det igen.`,
+        textContent: `Restore the version from ${label}? The document will be reverted to how it looked then for everyone working in it. Later work will be saved as a version so you can recover it.`,
       }),
       this.el('div', { className: 'confirm' }, no, yes),
     )
@@ -245,7 +245,7 @@ export class Versions {
 
   private async restore(v: VersionInfo, label: string): Promise<void> {
     const seq = ++this.reqSeq
-    this.show(this.el('p', { className: 'keys-note', role: 'status', textContent: 'Gendanner…' }))
+    this.show(this.el('p', { className: 'keys-note', role: 'status', textContent: 'Restoring…' }))
     try {
       await this.api.restore(v.id)
     } catch {
@@ -254,14 +254,14 @@ export class Versions {
         this.el('p', {
           className: 'para-error',
           role: 'status',
-          textContent: 'Versionen kunne ikke gendannes.',
+          textContent: 'Could not restore version.',
         }),
       )
       this.dialog?.querySelector<HTMLElement>('.dialog-x')?.focus()
       return
     }
     if (seq !== this.reqSeq || !this.dialog?.open) return
-    this.ctx.announce?.(`Versionen fra ${label} er gendannet`)
+    this.ctx.announce?.(`Version from ${label} restored`)
     this.close()
   }
 }

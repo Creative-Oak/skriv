@@ -121,9 +121,11 @@ export class PictureFrame {
     const dy = ((e.clientY - d.y) / px) * south
     const min = 8
     if (e.shiftKey) return [Math.max(min, d.w + dx), Math.max(min, d.h + dy)]
-    const sx = (d.w + dx) / d.w
-    const sy = (d.h + dy) / d.h
-    const s = Math.max(min / Math.min(d.w, d.h), Math.abs(sx - 1) >= Math.abs(sy - 1) ? sx : sy)
+    // Project pointer drag onto the corner's outward aspect diagonal so scaling
+    // up or down follows the handle smoothly without flipping direction.
+    const diag2 = d.w * d.w + d.h * d.h
+    const proj = diag2 > 0 ? 1 + (dx * d.w + dy * d.h) / diag2 : 1
+    const s = Math.max(min / Math.min(d.w, d.h), proj)
     return [d.w * s, d.h * s]
   }
 
@@ -131,6 +133,7 @@ export class PictureFrame {
     const d = this.drag
     const cur = this.current
     if (!d || !cur || e.pointerId !== d.pointer) return
+    e.stopPropagation()
     const [w, h] = this.sizeAt(e)
     d.size = [w, h]
     // The corner opposite the one dragged stays where it is.
@@ -145,6 +148,7 @@ export class PictureFrame {
     const d = this.drag
     const cur = this.current
     if (!d || !cur || e.pointerId !== d.pointer) return
+    e.stopPropagation()
     this.drag = null
     delete this.el.dataset.size
     const [w, h] = d.size
@@ -155,6 +159,7 @@ export class PictureFrame {
   private cancel(e: PointerEvent): void {
     const d = this.drag
     if (!d || e.pointerId !== d.pointer) return
+    e.stopPropagation()
     this.drag = null
     delete this.el.dataset.size
     this.show(this.current)

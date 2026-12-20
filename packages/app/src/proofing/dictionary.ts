@@ -58,19 +58,19 @@ export class DictionaryDialog {
     head.className = 'keys-head'
     const h = doc.createElement('h2')
     h.id = this.scope.id('dict-h')
-    h.textContent = 'Personlig ordbog'
+    h.textContent = 'Personal dictionary'
     const close = doc.createElement('button')
     close.type = 'button'
     close.className = 'dialog-x'
-    close.setAttribute('aria-label', 'Luk')
-    close.title = 'Luk (Esc)'
+    close.setAttribute('aria-label', 'Close')
+    close.title = 'Close (Esc)'
     close.innerHTML = X_ICON
     head.append(h, close)
 
     const note = doc.createElement('p')
     note.className = 'keys-note'
     note.textContent =
-      'Ord her bliver ikke markeret som stavefejl. Ordene gemmes i denne browser og gælder alle dokumenter.'
+      'Words here will not be marked as spelling errors. Words are saved in this browser and apply to all documents.'
 
     const form = doc.createElement('form')
     form.className = 'dict-add'
@@ -83,10 +83,10 @@ export class DictionaryDialog {
     this.input.maxLength = 64
     const label = doc.createElement('label')
     label.htmlFor = this.scope.id('dict-word')
-    label.textContent = 'Nyt ord'
+    label.textContent = 'New word'
     const add = doc.createElement('button')
     add.type = 'submit'
-    add.textContent = 'Tilføj'
+    add.textContent = 'Add'
     form.append(label, this.input, add)
     form.addEventListener('submit', (e) => {
       e.preventDefault()
@@ -96,9 +96,9 @@ export class DictionaryDialog {
     this.status.className = 'dict-status'
     this.status.setAttribute('role', 'status')
     this.empty.className = 'keys-note'
-    this.empty.textContent = 'Ordbogen er tom.'
+    this.empty.textContent = 'The dictionary is empty.'
     this.list.className = 'dict-list'
-    this.list.setAttribute('aria-label', 'Ord i ordbogen')
+    this.list.setAttribute('aria-label', 'Words in dictionary')
     el.append(head, note, form, this.status, this.empty, this.list)
     this.scope.root.append(el)
 
@@ -148,11 +148,11 @@ export class DictionaryDialog {
         span.textContent = w
         const b = doc.createElement('button')
         b.type = 'button'
-        b.textContent = 'Fjern'
-        b.setAttribute('aria-label', `Fjern ${w}`)
+        b.textContent = 'Remove'
+        b.setAttribute('aria-label', `Remove ${w}`)
         b.addEventListener('click', () => {
           void this.host.remove(w).then(() => {
-            this.status.textContent = `${w} er fjernet.`
+            this.status.textContent = `${w} removed.`
             this.render()
             this.input.focus()
           })
@@ -167,15 +167,15 @@ export class DictionaryDialog {
     const w = cleanWord(this.input.value)
     if (!w) {
       this.status.textContent = this.input.value.trim()
-        ? 'Skriv ét ord uden mellemrum.'
-        : 'Skriv det ord, der skal tilføjes.'
+        ? 'Enter a single word without spaces.'
+        : 'Enter the word to add.'
       return
     }
     if (this.host.list().some((x) => x.toLowerCase() === w.toLowerCase())) {
-      this.status.textContent = `${w} er allerede i ordbogen.`
+      this.status.textContent = `${w} is already in the dictionary.`
     } else {
       await this.host.add(w)
-      this.status.textContent = `${w} er tilføjet.`
+      this.status.textContent = `${w} added.`
     }
     this.input.value = ''
     this.render()

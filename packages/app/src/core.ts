@@ -17,6 +17,7 @@ import type {
   ClipPicture,
   Crop,
   DateFormat,
+  DocumentMasterSpec,
   Furniture,
   FurnitureText,
   Heading,
@@ -28,6 +29,7 @@ import type {
   NotePara,
   Outcome,
   PageImage,
+  PageNumberSettings,
   PageSetup,
   PageSpec,
   ParaChange,
@@ -42,6 +44,8 @@ import type {
   ReplaceOutcome,
   StyleInfo,
   Summary,
+  TableInfo,
+  TocSettings,
   XrefFormat,
   XrefTarget,
 } from './core-types'
@@ -645,6 +649,10 @@ export class Doc {
     return JSON.parse(this.s.page_setup(style))
   }
 
+  pageNumberSettings(style: string): PageNumberSettings | null {
+    return JSON.parse(this.s.page_number_settings(style))
+  }
+
   /**
    * A read-only document refuses every edit here, whatever asked for it: the
    * session is never reached. (The interface hides what edits; this is the
@@ -673,6 +681,11 @@ export class Doc {
     return this.mutate(() => this.s.set_page_setup(style, JSON.stringify(setup), now))
   }
 
+  /** Apply page-number settings to a page style: one undo step. */
+  setPageNumberSettings(style: string, settings: PageNumberSettings, now: number): Outcome {
+    return this.mutate(() => this.s.set_page_number_settings(style, JSON.stringify(settings), now))
+  }
+
   /** The date and time formats, as the clock has them now. */
   dateFormats(): DateFormat[] {
     setClock()
@@ -689,10 +702,38 @@ export class Doc {
     return this.s.toc_at(flat)
   }
 
+  /** Settings of the first table of contents, or null. */
+  tocSettings(): TocSettings | null {
+    return JSON.parse(this.s.toc_settings())
+  }
+
+  /** Whether any table of contents is out of sync with the headings/pages. */
+  tocIsStale(): boolean {
+    return this.s.toc_is_stale()
+  }
+
   /** A table of contents (headings 1 to 3 with their pages) at `at`. One undo step. */
   insertToc(at: Pos, now: number): Outcome {
     setClock()
     return this.mutate(() => this.s.insert_toc(at[0], at[1], now))
+  }
+
+  /** A table of contents with custom settings at `at`. One undo step. */
+  insertTocWith(at: Pos, settings: TocSettings, now: number): Outcome {
+    setClock()
+    return this.mutate(() => this.s.insert_toc_with(at[0], at[1], JSON.stringify(settings), now))
+  }
+
+  /** Reconfigure and refresh the table of contents. One undo step. */
+  configureToc(settings: TocSettings, now: number): Outcome {
+    setClock()
+    return this.mutate(() => this.s.configure_toc(JSON.stringify(settings), now))
+  }
+
+  /** Remove the document's table of contents. One undo step. */
+  removeToc(now: number): Outcome {
+    setClock()
+    return this.mutate(() => this.s.remove_toc(now))
   }
 
   /** Make the entries of every table of contents again. One undo step; nothing changes if they are right. */
@@ -833,6 +874,21 @@ export class Doc {
     return this.mutate(() => this.s.insert_tab(at[0], at[1], now))
   }
 
+  /** A soft line break (`<text:line-break/>`, Shift+Enter) at the caret. */
+  insertLineBreak(at: Pos, now: number): Outcome {
+    return this.mutate(() => this.s.insert_line_break(at[0], at[1], now))
+  }
+
+  /** Clear direct character and paragraph formatting on `a..=b`. */
+  clearFormatting(a: Pos, b: Pos, now: number): Outcome {
+    return this.mutate(() => this.s.clear_formatting(a[0], a[1], b[0], b[1], now))
+  }
+
+  /** Update the named style of paragraph `at[0]` to match formatting at `at`. */
+  updateStyleFromSelection(at: Pos, now: number): Outcome {
+    return this.mutate(() => this.s.update_style_from_selection(at[0], at[1], now))
+  }
+
   /** Give a range a language; at a caret, the whole paragraph. One undo step. */
   setLanguage(a: Pos, b: Pos, lang: LangChoice, now: number): Outcome {
     return this.mutate(() => this.s.set_language(a[0], a[1], b[0], b[1], lang, now))
@@ -902,6 +958,61 @@ export class Doc {
   /** Whether paragraph `flat` is in a table cell. */
   inTable(flat: number): boolean {
     return this.s.in_table(flat)
+  }
+
+  tableInfo(flat: number): TableInfo | null {
+    return JSON.parse(this.s.table_info(flat)) as TableInfo | null
+  }
+
+  deleteTable(flat: number, now: number): Outcome {
+    return this.mutate(() => this.s.delete_table(flat, now))
+  }
+
+  setColumnWidths(flat: number, widths: number[], now: number): Outcome {
+    return this.mutate(() => this.s.set_column_widths(flat, new Float32Array(widths), now))
+  }
+
+  toggleHeaderRow(flat: number, now: number): Outcome {
+    return this.mutate(() => this.s.toggle_header_row(flat, now))
+  }
+
+  setCellStyle(
+    flat: number,
+    bg: string | null,
+    border: string | null,
+    scope: 'cell' | 'row' | 'table',
+    now: number,
+  ): Outcome {
+    return this.mutate(() =>
+      this.s.set_cell_style(flat, bg ?? undefined, border ?? undefined, scope, now),
+    )
+  }
+
+  mergeCells(flat: number, dir: 'right' | 'down', now: number): Outcome {
+    return this.mutate(() => this.s.merge_cells(flat, dir, now))
+  }
+
+  splitCell(flat: number, now: number): Outcome {
+    return this.mutate(() => this.s.split_cell(flat, now))
+  }
+
+  insertSectionBreak(
+    flat: number,
+    landscape: boolean,
+    restartPage: number | null,
+    now: number,
+  ): Outcome {
+    return this.mutate(() => this.s.insert_section_break(flat, landscape, restartPage ?? 0, now))
+  }
+
+  applyDocumentMaster(spec: DocumentMasterSpec, logo: Uint8Array | null, now: number): Outcome {
+    return this.mutate(() =>
+      this.s.apply_document_master(JSON.stringify(spec), logo ?? undefined, now),
+    )
+  }
+
+  moveSection(headingFlat: number, beforeFlat: number | null, now: number): Outcome {
+    return this.mutate(() => this.s.move_section(headingFlat, beforeFlat ?? -1, now))
   }
 
   /** A table of `rows` by `cols` after the block holding paragraph `flat`. */
@@ -1028,6 +1139,34 @@ export class Doc {
   /** Nudge a wrapped picture by points (one undo step). */
   nudgePicture(flat: number, ord: number, dx: number, dy: number, now: number): Outcome {
     return this.mutate(() => this.s.nudge_picture(flat, ord, dx, dy, now))
+  }
+
+  /** Snap a picture immediately to the top or bottom of its current page. */
+  snapPicturePage(flat: number, ord: number, edge: 'top' | 'bottom', now: number): Outcome {
+    return this.mutate(() => this.s.snap_picture_page(flat, ord, edge, now))
+  }
+
+  /** Set or clear a picture's visual frame style preset (`"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`). */
+  setPictureStyle(flat: number, ord: number, style: string | null, now: number): Outcome {
+    return this.mutate(() => this.s.set_picture_style(flat, ord, style ?? undefined, now))
+  }
+
+  /** Live-drag a picture to page coordinates (coalesced into one undo step until `endPictureDrag`). */
+  dragPicture(
+    flat: number,
+    ord: number,
+    targetFlat: number,
+    pageX: number,
+    pageY: number,
+    page: number,
+    now: number,
+  ): Outcome {
+    return this.mutate(() => this.s.drag_picture(flat, ord, targetFlat, pageX, pageY, page, now))
+  }
+
+  /** Close an active live picture drag so the entire drag is one undo step. */
+  endPictureDrag(): void {
+    if (!this.readOnly) this.s.end_picture_drag()
   }
 
   /** The picture a `%fig{label}` stands for, if this document has it. */

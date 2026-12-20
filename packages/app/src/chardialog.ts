@@ -14,6 +14,19 @@ import type { Scope } from './scope'
 
 const COLS = 10
 
+const GROUP_LABELS: Record<string, string> = {
+  'Citationstegn og tankestreger': 'Quotation marks and dashes',
+  Mellemrum: 'Spaces',
+  'Tegn og symboler': 'Signs and symbols',
+  Valuta: 'Currency',
+  Matematik: 'Mathematics',
+  Brøker: 'Fractions',
+  Pile: 'Arrows',
+  'Græske bogstaver': 'Greek letters',
+  'Nordiske og accentuerede bogstaver': 'Nordic and accented letters',
+  'Tegnsætning og andet': 'Punctuation and other',
+}
+
 export function charDialog(
   scope: Scope,
   announce: Announce,
@@ -41,7 +54,7 @@ export function charDialog(
     },
   })
 
-  const label = (ch: Char) => `${ch.da}, ${codePoint(ch.c)}`
+  const label = (ch: Char) => `${ch.en}, ${codePoint(ch.c)}`
 
   const cell = (ch: Char): HTMLButtonElement => {
     const b = scope.document.createElement('button')
@@ -50,7 +63,7 @@ export function charDialog(
     b.tabIndex = -1
     b.dataset.char = ch.c
     b.setAttribute('aria-label', label(ch))
-    b.title = `${ch.da} (${ch.en})`
+    b.title = ch.en
     b.textContent = glyph(ch.c)
     return b
   }
@@ -80,18 +93,21 @@ export function charDialog(
       const first = recent.filter((r) => found.includes(r))
       const rest = found.filter((c) => !first.includes(c))
       const all = [...first, ...rest]
-      if (all.length) parts.push(section(`Søgeresultat (${all.length})`, all))
-      const msg = all.length === 0 ? 'Ingen tegn passer til søgningen' : `${all.length} tegn fundet`
+      if (all.length) parts.push(section(`Search results (${all.length})`, all))
+      const msg =
+        all.length === 0
+          ? 'No characters match your search'
+          : `${all.length} ${all.length === 1 ? 'character' : 'characters'} found`
       status.textContent = msg
       announce(msg)
     } else {
       status.textContent = ''
-      if (recent.length) parts.push(section('Senest brugte', recent))
+      if (recent.length) parts.push(section('Recently used', recent))
       const groups = [...new Set(CHARS.map((c) => c.group))]
       for (const g of groups)
         parts.push(
           section(
-            g,
+            GROUP_LABELS[g] ?? g,
             CHARS.filter((c) => c.group === g),
           ),
         )
@@ -113,7 +129,7 @@ export function charDialog(
 
   const showName = (b: HTMLElement | null) => {
     const ch = b?.dataset.char ? CHARS.find((x) => x.c === b.dataset.char) : undefined
-    name.textContent = ch ? `${ch.da} · ${ch.en} · ${codePoint(ch.c)}` : ''
+    name.textContent = ch ? `${ch.en} · ${codePoint(ch.c)}` : ''
   }
 
   const pick = (c: string) => {
@@ -122,7 +138,7 @@ export function charDialog(
     modal.close()
     if (!ed) return
     ed.typeText(c, performance.now())
-    announce(`${CHARS.find((x) => x.c === c)?.da ?? 'Tegn'} indsat`)
+    announce(`${CHARS.find((x) => x.c === c)?.en ?? 'Character'} inserted`)
   }
 
   query.addEventListener('input', render)
@@ -195,7 +211,7 @@ export function charDialog(
       const ed = getEditing()
       if (!ed || modal.isOpen) return
       if (!ed.canEditHere()) {
-        announce('Her kan der ikke indsættes tegn')
+        announce('Cannot insert characters here')
         return
       }
       query.value = ''

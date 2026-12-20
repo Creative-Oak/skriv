@@ -96,7 +96,7 @@ for (const scheme of ['light', 'dark'] as const)
 
     test('the keyboard shortcuts dialog', async ({ app, page }) => {
       await app.open(LETTER)
-      await app.menu('file', /Tastaturgenveje/)
+      await app.menu('file', /Keyboard shortcuts/)
       await expect(page.locator('#keys-dialog')).toBeVisible()
       await app.audit('the shortcuts dialog')
     })
@@ -105,7 +105,7 @@ for (const scheme of ['light', 'dark'] as const)
       await app.open(LETTER)
       await page.keyboard.press(`${MOD}+f`)
       await page.locator('#find-q').fill('kommune')
-      await expect(page.locator('#find-count')).toHaveText(/^1 af \d+$/)
+      await expect(page.locator('#find-count')).toHaveText(/^1 of \d+$/)
       await app.audit('the find bar')
       await page.keyboard.press(`${MOD}+h`)
       await expect(page.locator('#find-replace-row')).toBeVisible()
@@ -113,7 +113,7 @@ for (const scheme of ['light', 'dark'] as const)
       await app.audit('the find bar with the replace row')
       // Nothing found says so in the bar as well.
       await page.locator('#find-q').fill('zzzqqq')
-      await expect(page.locator('#find-count')).toHaveText('Ingen resultater')
+      await expect(page.locator('#find-count')).toHaveText('No results')
       await app.audit('the find bar with no results')
       // Regular expressions: an invalid pattern and an invalid replacement, marked and described.
       await page.locator('#find-regex').check()
@@ -218,23 +218,21 @@ test.describe('keyboard', () => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.press(`${MOD}+f`)
-    const bar = page.getByRole('search', { name: 'Søg og erstat' })
+    const bar = page.getByRole('search', { name: 'Find and replace' })
     await expect(bar).toBeVisible()
-    await expect(bar.getByRole('textbox', { name: 'Søg' })).toBeFocused()
+    await expect(bar.getByRole('textbox', { name: 'Find' })).toBeFocused()
     // Options are real checkboxes, the toggle says whether the replace row is open.
-    await expect(
-      bar.getByRole('checkbox', { name: 'Forskel på store og små bogstaver' }),
-    ).toBeVisible()
-    await expect(bar.getByRole('checkbox', { name: 'Hele ord' })).toBeVisible()
-    const toggle = bar.getByRole('button', { name: 'Vis erstat' })
+    await expect(bar.getByRole('checkbox', { name: 'Match case' })).toBeVisible()
+    await expect(bar.getByRole('checkbox', { name: 'Whole words' })).toBeVisible()
+    const toggle = bar.getByRole('button', { name: 'Show replace' })
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await toggle.click()
-    await expect(bar.getByRole('button', { name: 'Skjul erstat' })).toHaveAttribute(
+    await expect(bar.getByRole('button', { name: 'Hide replace' })).toHaveAttribute(
       'aria-expanded',
       'true',
     )
-    await expect(bar.getByRole('textbox', { name: 'Erstat med' })).toBeVisible()
-    for (const name of ['Forrige', 'Næste', 'Luk søgning', 'Erstat', 'Erstat alle'])
+    await expect(bar.getByRole('textbox', { name: 'Replace with' })).toBeVisible()
+    for (const name of ['Previous', 'Next', 'Close search', 'Replace', 'Replace all'])
       await expect(bar.getByRole('button', { name, exact: true })).toBeVisible()
     // F6: from the document on to the status row, round to the toolbar and the
     // outline, then the find bar, then the document.
@@ -247,21 +245,21 @@ test.describe('keyboard', () => {
     expect(seen).toEqual(['status', 'toolbar', 'outline', 'find', 'document'])
     // The count is said politely, through the one live region.
     await page.locator('#find-q').fill('kommune')
-    await expect(page.locator('#announce')).toHaveText(/^1 af \d+$/)
+    await expect(page.locator('#announce')).toHaveText(/^1 of \d+$/)
     await expect(page.locator('#find-count')).not.toHaveAttribute('aria-live', /.+/)
   })
 
   test('the shortcuts dialog lists find and replace', async ({ app, page }) => {
     await app.open(LETTER)
-    await app.command('Tastaturgenveje')
+    await app.command('Keyboard shortcuts')
     const dlg = page.locator('#keys-dialog')
-    await expect(dlg.getByRole('rowheader', { name: 'Søg og erstat' })).toBeVisible()
+    await expect(dlg.getByRole('rowheader', { name: 'Find and replace' })).toBeVisible()
     const text = (await dlg.textContent()) ?? ''
     for (const want of [
-      'Søg i dokumentet',
-      'Søg og erstat',
-      'Næste resultat',
-      'Forrige resultat',
+      'Find in document',
+      'Find and replace',
+      'Next match',
+      'Previous match',
       'F3',
     ])
       expect(text).toContain(want)
@@ -298,7 +296,7 @@ test.describe('keyboard', () => {
     )
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
-    await app.command('Tastaturgenveje')
+    await app.command('Keyboard shortcuts')
     const dlg = page.locator('#keys-dialog')
     await expect(dlg).toBeVisible()
     await expect(dlg).toHaveAttribute('aria-labelledby', 'keys-h')
@@ -315,9 +313,9 @@ test.describe('keyboard', () => {
     expect(await region(page)).toBe('document')
   })
 
-  test('the Filer menu has "Tastaturgenveje", which opens the dialog', async ({ app, page }) => {
+  test('the File menu has "Keyboard shortcuts", which opens the dialog', async ({ app, page }) => {
     await app.open(LETTER)
-    await app.menu('file', /Tastaturgenveje/)
+    await app.menu('file', /Keyboard shortcuts/)
     await expect(page.locator('#keys-dialog')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.locator('#keys-dialog')).toBeHidden()
@@ -404,15 +402,15 @@ test.describe('announcements', () => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.press(`${MOD}+b`)
-    await expect(live(page)).toHaveText('Fed til')
+    await expect(live(page)).toHaveText('Bold on')
     await page.keyboard.press(`${MOD}+b`)
-    await expect(live(page)).toHaveText('Fed fra')
+    await expect(live(page)).toHaveText('Bold off')
     await page.keyboard.press(`${MOD}+Alt+2`)
-    await expect(live(page)).toHaveText('Overskrift 2')
+    await expect(live(page)).toHaveText('Heading 2')
     await page.keyboard.press(`${MOD}+z`)
-    await expect(live(page)).toHaveText(/^Fortrudt: /)
+    await expect(live(page)).toHaveText(/^Undone: /)
     await page.keyboard.press(`${MOD}+Shift+z`)
-    await expect(live(page)).toHaveText(/^Gentaget: /)
+    await expect(live(page)).toHaveText(/^Redone: /)
   })
 
   test('typing is not announced', async ({ app, page }) => {
@@ -436,7 +434,7 @@ test.describe('announcements', () => {
     await page.evaluate(() => new Promise(requestAnimationFrame))
     const heard = await page.evaluate(() => (window as unknown as { heard: string[] }).heard)
     // The autosave may be said (once); the typing, the page and the words are not.
-    expect(heard.filter((t) => t !== 'Kopi i browseren')).toEqual([])
+    expect(heard.filter((t) => t !== 'Saved in browser')).toEqual([])
     expect(heard.length).toBeLessThanOrEqual(1)
   })
 
@@ -444,7 +442,7 @@ test.describe('announcements', () => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('a')
-    await expect(live(page)).toHaveText('Kopi i browseren', { timeout: 10_000 })
+    await expect(live(page)).toHaveText('Saved in browser', { timeout: 10_000 })
   })
 
   test('saving the file is announced', async ({ app, page }, testInfo) => {
@@ -452,14 +450,14 @@ test.describe('announcements', () => {
     await app.caretAtEnd(SIGN)
     await page.keyboard.type('a')
     await app.saveDownload(testInfo, 'announced.odt', () => page.keyboard.press(`${MOD}+s`))
-    await expect(live(page)).toHaveText(/^Gemt/)
+    await expect(live(page)).toHaveText(/^Saved/)
   })
 
   test('a list is announced', async ({ app, page }) => {
     await app.open(LETTER)
     await app.caretAtEnd(SIGN)
     await page.locator('#bullets').click()
-    await expect(live(page)).toHaveText('Punktliste')
+    await expect(live(page)).toHaveText('Bulleted list')
   })
 
   test('a change of page is announced', async ({ app, page }) => {
@@ -467,7 +465,7 @@ test.describe('announcements', () => {
     const n = await page.evaluate(() => window.skriv.doc.pages.length)
     test.skip(n < 2, 'a one-page sample')
     await app.caretAtEnd((await app.paraCount()) - 1)
-    await expect(live(page)).toHaveText(`Side ${n} af ${n}`)
+    await expect(live(page)).toHaveText(`Page ${n} of ${n}`)
   })
 
   test('a misspelled word is announced when the caret enters it', async ({ app, page }) => {
@@ -479,11 +477,11 @@ test.describe('announcements', () => {
     // Wait for the browser-copy announcement and the 1.5 s post-edit quiet window,
     // then move into the misspelled word.
     await app.kept()
-    await expect(live(page)).toHaveText('Kopi i browseren')
+    await expect(live(page)).toHaveText('Saved in browser')
     await expect(async () => {
       await app.select([SIGN, 0])
       await app.select([SIGN, 'Byggesagsafdelingen '.length + 3])
-      await expect(live(page)).toHaveText('Stavefejl', { timeout: 250 })
+      await expect(live(page)).toHaveText('Spelling error', { timeout: 250 })
     }).toPass({ timeout: 5000 })
   })
 })
@@ -500,7 +498,7 @@ test.describe('what the document exposes', () => {
       const host = page.locator('#doc .flow')
       await expect(host).toHaveAttribute('role', 'textbox')
       await expect(host).toHaveAttribute('aria-multiline', 'true')
-      await expect(host).toHaveAttribute('aria-label', 'Dokumenttekst')
+      await expect(host).toHaveAttribute('aria-label', 'Document text')
       // What the browser exposes: a text box with its headings inside.
       const snap = await host.ariaSnapshot()
       expect(snap).toContain('textbox')
@@ -508,7 +506,7 @@ test.describe('what the document exposes', () => {
     } else {
       // A textarea is multi-line and editable by nature; it holds the caret's paragraph.
       const ta = page.locator('#doc textarea.input')
-      await expect(ta).toHaveAttribute('aria-label', /Dokumenttekst/)
+      await expect(ta).toHaveAttribute('aria-label', /Document text/)
       expect(await ta.inputValue()).toBe(await app.text(SIGN))
       await app.caretAtEnd(SIGN - 1)
       expect(await ta.inputValue()).toBe(await app.text(SIGN - 1))

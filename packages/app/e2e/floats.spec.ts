@@ -30,7 +30,12 @@ async function hit(page: Page, button: 'left' | 'right' = 'left'): Promise<void>
 
 async function choose(page: Page, label: string): Promise<void> {
   await page.locator('.pic-bar .pic-place').click()
-  await page.locator('.pic-menu').getByRole('menuitemradio', { name: label, exact: true }).click()
+  await page
+    .locator('.pic-menu')
+    .getByRole('menuitemradio', {
+      name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+    })
+    .click()
 }
 
 test.describe('placement', () => {
@@ -39,25 +44,26 @@ test.describe('placement', () => {
     expect(await hook(page)).toBeGreaterThan(0)
     expect(await placement(page)).toEqual({ mode: 'ht', anchor: '' })
     await expect(chips(page)).toHaveCount(1)
-    await expect(chips(page)).toHaveText('Figur 1')
+    await expect(chips(page)).toHaveText('Figure 1')
   })
 
   const entries: [string, { mode: string; anchor: string }][] = [
-    ['Flydende: her, ellers nederst', { mode: 'hb', anchor: '' }],
-    ['I tekst', { mode: 'inline', anchor: '' }],
-    ['Firkant', { mode: 'square', anchor: 'char' }],
-    ['Over og under', { mode: 'topbottom', anchor: 'char' }],
-    ['Bag tekst', { mode: 'behind', anchor: 'char' }],
-    ['Foran tekst', { mode: 'front', anchor: 'char' }],
-    ['Fast på siden', { mode: 'square', anchor: 'page' }],
-    ['Flydende: her, ellers øverst', { mode: 'ht', anchor: '' }],
+    ['Auto-flow: bottom of next page', { mode: 'hb', anchor: '' }],
+    ['Inline with text', { mode: 'inline', anchor: '' }],
+    ['Wrap text', { mode: 'square', anchor: 'char' }],
+    ['Break text', { mode: 'topbottom', anchor: 'char' }],
+    ['Behind text', { mode: 'behind', anchor: 'char' }],
+    ['In front of text', { mode: 'front', anchor: 'char' }],
+    ['Fix position on page', { mode: 'square', anchor: 'page' }],
+    ['Auto-flow: top of next page', { mode: 'ht', anchor: '' }],
   ]
   for (const [label, want] of entries) {
     test(`"${label}" is one undo step`, async ({ app, page }) => {
       await withPicture(app)
       const before = await placement(page)
       // Start from a different rule so the choice always changes something.
-      if (label === 'Flydende: her, ellers øverst') await choose(page, 'I tekst')
+      if (label === 'Auto-flow: top of next page') await choose(page, 'Inline with text')
+      if (label === 'Fix position on page') await choose(page, 'Wrap text')
       const from = await placement(page)
       await choose(page, label)
       expect(await placement(page)).toMatchObject({ ...want })
@@ -69,11 +75,11 @@ test.describe('placement', () => {
     })
   }
 
-  test('the context menu offers the same eight choices', async ({ app, page }) => {
+  test('the context menu offers the placement choices', async ({ app, page }) => {
     await withPicture(app)
     await hit(page, 'right')
     await expect(page.locator('.pic-menu')).toBeVisible()
-    await expect(page.locator('.pic-menu [role="menuitemradio"]')).toHaveCount(8)
+    await expect(page.locator('.pic-menu [role="menuitemradio"]')).toHaveCount(11)
     await page.keyboard.press('Escape')
     await expect(page.locator('.pic-menu')).toBeHidden()
   })
@@ -83,7 +89,7 @@ test.describe('placement', () => {
     page,
   }) => {
     await withPicture(app)
-    await choose(page, 'Firkant')
+    await choose(page, 'Wrap text')
     const x0 = (await pics(page).first().boundingBox())?.x ?? 0
     await hit(page)
     await page.keyboard.press('ArrowRight')
@@ -98,7 +104,7 @@ test.describe('placement', () => {
 
   test('dragging a wrapped picture moves it, in one undo step', async ({ app, page }) => {
     await withPicture(app)
-    await choose(page, 'Firkant')
+    await choose(page, 'Wrap text')
     const b = await pics(page).first().boundingBox()
     if (!b) throw new Error('not drawn')
     await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
@@ -115,18 +121,22 @@ test.describe('placement', () => {
 })
 
 test.describe('the chip', () => {
-  test('"Vis ankre" hides and shows it; it is never in print', async ({ app, page }) => {
+  test('"Show or hide anchors" hides and shows it; it is never in print', async ({ app, page }) => {
     await withPicture(app)
     // Off until asked for: the chips are noise to most people.
-    const btn = page.locator('#toggle-anchors')
-    await expect(btn).toBeVisible()
-    await expect(btn).toHaveAttribute('aria-pressed', 'false')
+    const toggle = async () => {
+      await page.locator('#view-btn').click()
+      await page
+        .locator('#view-menu')
+        .getByRole('menuitemcheckbox', { name: 'Show or hide anchors' })
+        .click()
+    }
     await expect(chips(page)).toBeHidden()
-    await btn.click()
+    await toggle()
     await expect(chips(page)).toBeVisible()
-    await btn.click()
+    await toggle()
     await expect(chips(page)).toBeHidden()
-    await btn.click()
+    await toggle()
     await expect(chips(page)).toBeVisible()
     // The print drawing is made from the pages, not the view: no chips in it.
     await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')))
@@ -166,7 +176,7 @@ test.describe('clipboard', () => {
     page,
   }) => {
     await withPicture(app)
-    await choose(page, 'Flydende: her, ellers nederst')
+    await choose(page, 'Auto-flow: bottom of next page')
     const pages0 = await page.evaluate(() => window.skriv.doc.sizes.length)
     await app.select([BODY, 10], [BODY, 11])
     const c = await app.copy(true)
