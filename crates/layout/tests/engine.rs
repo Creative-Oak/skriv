@@ -922,6 +922,60 @@ mod images {
         assert!(pages_of(&e).is_empty());
         let _ = removed;
     }
+
+    #[test]
+    fn page_with_only_an_image_is_kept_when_text_is_deleted() {
+        let mut doc = small(4, false);
+        let mut im = img(ImgAnchor::Page, 0, 120.0, 100.0);
+        im.page = Some(1);
+        para_mut(&mut doc, 0).images.push(im);
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        let pages = e.layout(&doc, &EditHint::Full);
+        assert_eq!(pages.pages.len(), 2, "page 2 holding an image must not be deleted");
+        assert!(pages.pages[1].lines.is_empty());
+        assert_eq!(pages.pages[1].images.len(), 1);
+        assert_eq!(layout_hash(pages), fresh(&doc));
+    }
+
+    #[test]
+    fn resizing_a_deferred_float_updates_its_size_on_the_next_page() {
+        // Fill most of page 1 so a float anchored in block 1 defers to page 2.
+        let mut doc = small(35, false);
+        let mut fl = img(ImgAnchor::Para, 0, 140.0, 260.0);
+        fl.float = Some(skriv_layout::input::Float::Ht);
+        para_mut(&mut doc, 8).images.push(fl);
+        let mut e = Paginator::new(test_fonts());
+        e.breaker = Breaker::Greedy;
+        e.layout(&doc, &EditHint::Full);
+        let before = e
+            .pages()
+            .pages
+            .iter()
+            .enumerate()
+            .find_map(|(pi, p)| p.images.first().map(|im| (pi, im.w, im.h)))
+            .expect("float placed");
+        assert!(before.0 >= 1, "expected float deferred to page 2+, got page {}", before.0);
+
+        // Scale the float up via an incremental Para edit on block 8.
+        let flat8 = doc.block_starts()[8];
+        {
+            let p = para_mut(&mut doc, 8);
+            p.images[0].w = 240.0;
+            p.images[0].h = 340.0;
+        }
+        e.layout(&doc, &EditHint::Para(flat8));
+        let after = e
+            .pages()
+            .pages
+            .iter()
+            .flat_map(|p| &p.images)
+            .next()
+            .expect("resized float placed");
+        assert!((after.w - 240.0).abs() < 0.01, "expected w=240, got {}", after.w);
+        assert!((after.h - 340.0).abs() < 0.01, "expected h=340, got {}", after.h);
+        assert_eq!(layout_hash(e.pages()), fresh(&doc));
+    }
 }
 
 /// Cell boxes: bordered tables with padding, a row span and a background

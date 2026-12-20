@@ -1058,6 +1058,11 @@ button:disabled {
   pointer-events: auto;
   touch-action: none;
 }
+.overlay .pic-handle::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
+}
 .overlay .pic-handle.nw {
   left: -7px;
   top: -7px;

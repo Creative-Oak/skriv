@@ -1429,7 +1429,17 @@ impl Paginator {
         let mut b = from;
         while b < doc.blocks.len() {
             state.forget_passed();
-            if stop_after.is_some_and(|e| b > e) && old_starts.get(b) == Some(&state) {
+            let pending_edited_float = stop_after.is_some_and(|e| {
+                state
+                    .defer
+                    .iter()
+                    .flatten()
+                    .any(|d| d.b >= from && d.b <= e)
+            });
+            if !pending_edited_float
+                && stop_after.is_some_and(|e| b > e)
+                && old_starts.get(b) == Some(&state)
+            {
                 starts.extend_from_slice(&old_starts[b..]);
                 self.starts = starts;
                 return b;
@@ -2236,16 +2246,29 @@ impl Paginator {
     }
 
     fn rebuild_pages(&mut self, doc: &Doc, first: usize, last: Option<usize>) {
-        let total_pages = self
+        let body_max = self
             .placed
             .iter()
             .flat_map(|v| v.iter().map(|(p, _)| *p))
-            .chain(self.placed_img.iter().flat_map(|v| {
-                v.iter()
-                    .map(|(p, i)| if i.float.is_some() { *p } else { 0 })
-            }))
             .max()
-            .map_or(1, |p| p + 1);
+            .unwrap_or(0);
+        // Keep pages that still hold a float or page-anchored image even when all
+        // body text on that page has been deleted (bounded against corrupt ODTs).
+        let img_max = self
+            .placed_img
+            .iter()
+            .flat_map(|v| {
+                v.iter().map(|(p, i)| {
+                    if i.float.is_some() || *p <= body_max + 32 {
+                        *p
+                    } else {
+                        0
+                    }
+                })
+            })
+            .max()
+            .unwrap_or(0);
+        let total_pages = body_max.max(img_max) + 1;
         let last = last.unwrap_or(total_pages - 1).min(total_pages - 1);
         self.pages.pages.truncate(total_pages);
         self.page_info.truncate(total_pages);

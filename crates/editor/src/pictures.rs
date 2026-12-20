@@ -733,10 +733,12 @@ impl Editor {
             return self.refuse("no such picture");
         };
         let was_page = frame.attrs.get("text:anchor-type") == Some("page");
+        let was_float = frame.attrs.get("skriv:float").is_some();
         if !change(&mut frame) {
             return self.refuse("nothing changed");
         }
         let is_page = frame.attrs.get("text:anchor-type") == Some("page");
+        let is_float = frame.attrs.get("skriv:float").is_some();
         frame.meta.dirty = true;
         let json = codec::object_json(&Inline::Frame(frame));
         let at = self.caret;
@@ -748,7 +750,7 @@ impl Editor {
         } else {
             self.rederive(flat);
         }
-        let hint = if in_hf || was_page || is_page {
+        let hint = if in_hf || was_page || is_page || was_float || is_float {
             EditHint::Full
         } else {
             EditHint::Para(flat)
