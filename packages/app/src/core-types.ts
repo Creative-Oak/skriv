@@ -461,3 +461,31 @@ export interface ReplaceOutcome extends Outcome {
   replaced: number
   skipped: number
 }
+
+/** Rust wire format for applying a company document master. */
+export interface DocumentMasterSpec {
+  font: string
+  heading_color: string
+  logo_place: 'footer' | 'header' | 'none'
+  footer_text: string
+  page_numbers: 'none' | 'plain' | 'page' | 'of' | 'slash'
+  different_first_page: boolean
+  toc_preset: 'modern' | 'classic' | 'compact' | 'minimal'
+  toc_color: string
+}
+
+/** Host-provided Company Document Master configuration. */
+export interface DocumentMasterConfig {
+  name?: string
+  font?: 'Carlito' | 'Liberation Sans' | 'Caladea' | 'Liberation Serif' | string
+  headingColor?: string
+  logoPlace?: 'footer' | 'header' | 'none'
+  logoUrl?: string | null
+  logoBytes?: Uint8Array | null
+  footerText?: string
+  pageNumbers?: 'none' | 'plain' | 'page' | 'of' | 'slash'
+  differentFirstPage?: boolean
+  tocPreset?: 'modern' | 'classic' | 'compact' | 'minimal'
+  tocColor?: string
+  autoApply?: boolean
+}

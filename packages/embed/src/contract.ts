@@ -77,6 +77,21 @@ export interface SkrivMountOptions {
   }
   /** EXTENSION: workspace brand colors shown at the top of Skriv's color pickers. */
   brandColors?: readonly { name: string; hex: string }[]
+  /** EXTENSION: company document master applied automatically to new blank docs or via Format › Apply company master. */
+  documentMaster?: {
+    name?: string
+    font?: 'Carlito' | 'Liberation Sans' | 'Caladea' | 'Liberation Serif' | string
+    headingColor?: string
+    logoPlace?: 'footer' | 'header' | 'none'
+    logoUrl?: string | null
+    logoBytes?: Uint8Array | null
+    footerText?: string
+    pageNumbers?: 'none' | 'plain' | 'page' | 'of' | 'slash'
+    differentFirstPage?: boolean
+    tocPreset?: 'modern' | 'classic' | 'compact' | 'minimal'
+    tocColor?: string
+    autoApply?: boolean
+  }
 }
 
 export interface SkrivHandle {

@@ -15,6 +15,7 @@ import type { CollabConfig, CollabHandle, EditorContext, StartCollab } from './c
 import { MENUS } from './command-set'
 import { type Actions, type Command, type Ctx, nameOf, registry } from './commands'
 import { type Core, type Doc, type Outcome, type Pos, start } from './core'
+import type { DocumentMasterConfig, DocumentMasterSpec } from './core-types'
 import { isOurTrap } from './crash'
 import { dateDialog } from './datedialog'
 import { Editing } from './editing'
@@ -74,6 +75,7 @@ export interface EmbedConfig {
   }
   collab?: CollabConfig
   brandColors?: readonly { name: string; hex: string }[]
+  documentMaster?: DocumentMasterConfig
 }
 
 export interface EditorOptions {
@@ -531,6 +533,79 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     })
     cleanups.push(() => io.dispose())
 
+    // ------------------------------------------------------------- company master
+
+    const STANDALONE_MASTER_LOGO = new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="84" height="22" viewBox="0 0 84 22"><rect width="84" height="22" rx="4" fill="#255e86"/><text x="42" y="15" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#ffffff" letter-spacing="0.4">Frank&amp;</text></svg>`,
+    )
+
+    const STANDALONE_MASTER: DocumentMasterConfig = {
+      name: 'Frank& Company Master',
+      font: 'Carlito',
+      headingColor: '#255e86',
+      logoPlace: 'footer',
+      logoBytes: STANDALONE_MASTER_LOGO,
+      footerText: 'Frank& · Company Document',
+      pageNumbers: 'of',
+      differentFirstPage: false,
+      tocPreset: 'modern',
+      tocColor: '#255e86',
+      autoApply: false,
+    }
+
+    let cachedMasterLogo: { url: string; bytes: Uint8Array | null } | null = null
+
+    function resolveMaster(): DocumentMasterConfig | null {
+      if (embed?.documentMaster) return embed.documentMaster
+      return standalone ? STANDALONE_MASTER : null
+    }
+
+    async function resolveMasterLogo(master: DocumentMasterConfig): Promise<Uint8Array | null> {
+      if (master.logoPlace === 'none') return null
+      if (master.logoBytes && master.logoBytes.byteLength > 0) return master.logoBytes
+      const url = master.logoUrl?.trim()
+      if (!url) return null
+      if (cachedMasterLogo && cachedMasterLogo.url === url) return cachedMasterLogo.bytes
+      try {
+        const res = await fetch(url, { credentials: 'same-origin' })
+        if (!res.ok) {
+          cachedMasterLogo = { url, bytes: null }
+          return null
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer())
+        cachedMasterLogo = { url, bytes: bytes.byteLength > 0 ? bytes : null }
+        return cachedMasterLogo.bytes
+      } catch {
+        return null
+      }
+    }
+
+    async function applyCompanyMaster(silent = false): Promise<void> {
+      const master = resolveMaster()
+      if (!master || !editing || !current || readOnly || destroyed || core.guard.dead) return
+      const targetDoc = current
+      const logo = await resolveMasterLogo(master)
+      if (destroyed || current !== targetDoc || !editing) return
+      const spec: DocumentMasterSpec = {
+        font: master.font ?? 'Carlito',
+        heading_color: master.headingColor ?? '#255e86',
+        logo_place: master.logoPlace ?? 'footer',
+        footer_text: master.footerText ?? '',
+        page_numbers: master.pageNumbers ?? 'of',
+        different_first_page: master.differentFirstPage === true,
+        toc_preset: master.tocPreset ?? 'modern',
+        toc_color: master.tocColor ?? master.headingColor ?? '#255e86',
+      }
+      if (editing.applyDocumentMaster(spec, logo, performance.now())) {
+        syncContextBars()
+        if (!silent) {
+          const msg = master.name ? `Applied ${master.name}` : 'Company master applied'
+          status.note(msg)
+          announce(msg)
+        }
+      }
+    }
+
     // ------------------------------------------------------------- open completion
 
     function finishOpen(
@@ -610,6 +685,23 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       syncButtons()
       delete root.dataset.loading
       core.fonts.startBackground()
+      // Auto-apply Company Document Master to brand-new blank documents when enabled.
+      if (
+        embed?.documentMaster?.autoApply &&
+        !readOnly &&
+        !restored &&
+        doc.summary.words === 0 &&
+        doc.pages.length === 1
+      ) {
+        const imgs = doc.images[0] ?? []
+        const furn = doc.furniture[0]
+        if (
+          imgs.length === 0 &&
+          (!furn || (furn.lines.length === 0 && (furn.images?.length ?? 0) === 0))
+        ) {
+          void applyCompanyMaster(true)
+        }
+      }
     }
 
     // ------------------------------------------------------------- Editing host
@@ -732,6 +824,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       paragraph: () => para.open(),
       pageSetup: () => pageSetup.open(),
       pageNumbers: () => pageNumbers.open(),
+      applyMaster: () => void applyCompanyMaster(false),
       headerFooter: (kind) => {
         editing?.openHeaderFooter(kind)
         syncContextBars()
@@ -776,6 +869,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       },
       get hasAnchors() {
         return outlineZoom.hasAnchors
+      },
+      get hasMaster() {
+        return resolveMaster() !== null
       },
       get proofingOn() {
         return proofing.on
@@ -1068,7 +1164,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const pageSetup = pageSetupDialog(scope, announce, getEd, fallbackFocus, () =>
       pageNumbers.open(),
     )
-    const tocDlg = tocDialog(scope, announce, getEd, fallbackFocus)
+    const tocDlg = tocDialog(scope, announce, getEd, fallbackFocus, () => resolveMaster())
     const links = linkDialog(scope, announce, getEd, fallbackFocus)
 
     let tableBarAsText = false

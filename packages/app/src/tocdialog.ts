@@ -7,7 +7,7 @@
 // colors, bold top-level headings, spacing, presets, and a live styled preview.
 
 import type { Announce } from './a11y'
-import type { TocSettings } from './core-types'
+import type { DocumentMasterConfig, TocSettings } from './core-types'
 import { bindModal } from './dialog'
 import type { Editing } from './editing'
 import type { Scope } from './scope'
@@ -70,7 +70,9 @@ const PRESETS: Record<string, PresetStyle> = {
 }
 
 function previewFontFamily(font: string): string {
+  if (font === 'Carlito') return 'Carlito, Calibri, system-ui, sans-serif'
   if (font === 'Liberation Sans') return 'Liberation Sans, system-ui, sans-serif'
+  if (font === 'Caladea') return 'Caladea, Cambria, Georgia, serif'
   return 'Liberation Serif, Georgia, serif'
 }
 
@@ -79,6 +81,7 @@ export function tocDialog(
   announce: Announce,
   getEditing: () => Editing | null,
   fallback: () => void,
+  getMaster?: () => DocumentMasterConfig | null,
 ): { open(configure?: boolean): void } {
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => scope.$<T>(id)
   const dlg = $<HTMLDialogElement>('toc-dialog')
@@ -323,18 +326,20 @@ export function tocDialog(
       if (!ed || modal.isOpen) return
       const existing = ed.doc.tocSettings()
       editingExisting = configure && existing !== null
+      const master = getMaster?.() ?? null
+      const masterPreset = master?.tocPreset ? PRESETS[master.tocPreset] : undefined
       const cfg: TocSettings = existing ?? {
         title: 'Table of Contents',
         levels: 3,
         show_pages: true,
-        leader: 'dotted',
-        font: '',
-        title_size: null,
-        entry_size: null,
-        color: '',
-        title_color: '',
-        bold_top_level: false,
-        spacing: 'normal',
+        leader: masterPreset?.leader ?? 'dotted',
+        font: master?.font || masterPreset?.font || '',
+        title_size: masterPreset?.title_size ?? null,
+        entry_size: masterPreset?.entry_size ?? null,
+        color: masterPreset?.color ?? '',
+        title_color: master?.tocColor || master?.headingColor || masterPreset?.title_color || '',
+        bold_top_level: masterPreset?.bold_top_level ?? false,
+        spacing: masterPreset?.spacing ?? 'normal',
       }
       heading.textContent = editingExisting ? 'Table of Contents' : 'Insert Table of Contents'
       okBtn.textContent = editingExisting ? 'Apply' : 'Insert'

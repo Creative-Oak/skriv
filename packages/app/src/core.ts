@@ -17,6 +17,7 @@ import type {
   ClipPicture,
   Crop,
   DateFormat,
+  DocumentMasterSpec,
   Furniture,
   FurnitureText,
   Heading,
@@ -1002,6 +1003,12 @@ export class Doc {
     now: number,
   ): Outcome {
     return this.mutate(() => this.s.insert_section_break(flat, landscape, restartPage ?? 0, now))
+  }
+
+  applyDocumentMaster(spec: DocumentMasterSpec, logo: Uint8Array | null, now: number): Outcome {
+    return this.mutate(() =>
+      this.s.apply_document_master(JSON.stringify(spec), logo ?? undefined, now),
+    )
   }
 
   moveSection(headingFlat: number, beforeFlat: number | null, now: number): Outcome {

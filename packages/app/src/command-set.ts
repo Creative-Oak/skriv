@@ -868,6 +868,26 @@ const COMMANDS: CommandDef[] = [
     ],
     edits: true,
   }),
+  appCmd(
+    'apply-master',
+    'Anvend virksomhedsmaster',
+    'Apply company master',
+    'format',
+    (a) => a.applyMaster(),
+    {
+      synonyms: [
+        'master',
+        'company master',
+        'brand',
+        'logo',
+        'template',
+        'virksomhedsmaster',
+        'skabelon',
+      ],
+      edits: true,
+      enabled: (ctx) => (ctx.app.hasMaster ? true : 'No company master configured'),
+    },
+  ),
   appCmd('insert-header', 'Sidehoved', 'Header', 'insert', (a) => a.headerFooter('header'), {
     synonyms: ['sidehoved', 'header', 'top', 'edit header', 'rediger sidehoved'],
     edits: true,
@@ -1624,7 +1644,7 @@ export const MENUS: Record<MenuId, MenuSpec> = {
         items: ['align-start', 'align-center', 'align-end', 'align-justify'],
       },
       { heading: 'Paragraph', id: 'fmt-para', items: ['paragraph'] },
-      { heading: 'Page', id: 'fmt-page', items: ['page-setup'] },
+      { heading: 'Page', id: 'fmt-page', items: ['page-setup', 'apply-master'] },
     ],
   },
   table: {

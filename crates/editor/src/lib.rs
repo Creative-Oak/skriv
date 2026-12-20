@@ -36,6 +36,7 @@ mod format;
 mod lang;
 mod links;
 mod lists;
+mod master;
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub mod longdoc;
@@ -76,6 +77,7 @@ pub use lang::{LangChoice, LangValue, proof_code};
 pub use links::{LinkError, LinkInfo, check_href, openable};
 pub use lists::ListKind;
 pub use loro::UndoManager;
+pub use master::DocumentMaster;
 pub use pagesetup::{PageNumberSettings, PageSetup};
 pub use parafmt::{LineSpec, ParaChange, ParaValues, TabInfo, TabSpec};
 pub use paste::{PasteBlock, PasteList, PastePic, PasteRun};

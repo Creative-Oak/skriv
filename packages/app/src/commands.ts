@@ -70,6 +70,7 @@ export interface Actions {
   paragraph(): void
   pageSetup(): void
   pageNumbers(): void
+  applyMaster(): void
   headerFooter(kind: 'header' | 'footer'): void
   tocDialog(configure?: boolean): void
   link(): void
@@ -92,6 +93,7 @@ export interface Actions {
   readonly rulerShown: boolean
   /** The document has anything anchored (the "Vis ankre" button is there). */
   readonly hasAnchors: boolean
+  readonly hasMaster: boolean
   readonly proofingOn: boolean
 }
 

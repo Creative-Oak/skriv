@@ -115,7 +115,7 @@ struct PnInspect {
     italic: bool,
 }
 
-fn valid_hex_color(s: &str) -> Option<&str> {
+pub(crate) fn valid_hex_color(s: &str) -> Option<&str> {
     let s = s.trim();
     if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
         Some(s)
@@ -128,7 +128,7 @@ fn parse_pt(s: &str) -> Option<f32> {
     s.trim().strip_suffix("pt")?.trim().parse::<f32>().ok()
 }
 
-fn page_field_json(count: bool, format: &str, start: i32, total: usize) -> String {
+pub(crate) fn page_field_json(count: bool, format: &str, start: i32, total: usize) -> String {
     let shown = if count {
         skriv_layout::input::number_text(total.max(1), format)
     } else {
@@ -159,7 +159,7 @@ fn page_field_json(count: bool, format: &str, start: i32, total: usize) -> Strin
     }))
 }
 
-fn para_has_page_number(p: &Para) -> bool {
+pub(crate) fn para_has_page_number(p: &Para) -> bool {
     p.runs.iter().any(|r| {
         r.marks
             .get("obj")
@@ -302,7 +302,9 @@ impl Editor {
     /// Derive the master pages from what the file had and the CRDT holds
     /// now: the page layouts' edited properties, and the headers and
     /// footers' paragraphs.
-    pub(crate) fn refresh_masters(&mut self) {
+    /// Rebuild master page layouts (`pmaster:` and `playout:` edits) without
+    /// exporting header/footer paragraphs yet.
+    pub(crate) fn refresh_masters_layouts(&mut self) {
         let mut masters = self.masters_src.clone();
         // Custom section master pages created by `insert_section_break`.
         for (mname, json) in self.crdt.styles_with("pmaster:") {
@@ -369,6 +371,12 @@ impl Editor {
                 }
             }
         }
+        self.masters = masters;
+    }
+
+    /// Export CRDT header/footer slots into `self.masters`.
+    pub(crate) fn refresh_masters_hf(&mut self) {
+        let mut masters = std::mem::take(&mut self.masters);
         for (_, props, kids) in self.crdt.hf_containers() {
             let (Some(name), Some(slot)) = (props.get("@master"), props.get("@slot")) else {
                 continue;
@@ -397,6 +405,11 @@ impl Editor {
             });
         }
         self.masters = masters;
+    }
+
+    pub(crate) fn refresh_masters(&mut self) {
+        self.refresh_masters_layouts();
+        self.refresh_masters_hf();
     }
 
     /// The page formats (and with them every header and footer paragraph)
@@ -706,7 +719,7 @@ impl Editor {
 
     /// The paragraph style new headers and footers use, if the document has
     /// one ("Header", "Footer": LibreOffice's names).
-    fn hf_style(&self, footer: bool) -> Option<String> {
+    pub(crate) fn hf_style(&self, footer: bool) -> Option<String> {
         let names: &[&str] = if footer {
             &["Footer", "Sidefod"]
         } else {

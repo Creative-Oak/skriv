@@ -20,6 +20,7 @@ import type {
   Align,
   CharValues,
   Doc,
+  DocumentMasterSpec,
   LangChoice,
   LangValue,
   LineSpec,
@@ -1407,6 +1408,11 @@ export class Editing {
     if (this.edit(() => this.doc.insertSectionBreak(this.head[0], landscape, restartPage, now))) {
       this.host.announce(landscape ? 'Landscape section inserted' : 'Section break inserted')
     }
+  }
+
+  applyDocumentMaster(spec: DocumentMasterSpec, logo: Uint8Array | null, now: number): boolean {
+    this.named('Apply company master')
+    return this.edit(() => this.doc.applyDocumentMaster(spec, logo, now))
   }
 
   moveSection(headingFlat: number, beforeFlat: number | null, now: number): void {

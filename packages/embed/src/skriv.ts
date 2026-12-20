@@ -93,6 +93,7 @@ export async function mount(
         ...(options.dictionary ? { dictionary: options.dictionary } : {}),
         ...(options.collab ? { collab: options.collab } : {}),
         ...(options.brandColors ? { brandColors: options.brandColors } : {}),
+        ...(options.documentMaster ? { documentMaster: options.documentMaster } : {}),
       },
     })
     let gone = false

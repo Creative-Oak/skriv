@@ -341,4 +341,22 @@ impl Session {
         let restart = (restart_page > 0).then_some(restart_page as u32);
         self.edit(|e| e.insert_section_break(flat, landscape, restart, now))
     }
+
+    /// Apply a company document master (JSON `DocumentMaster` + optional logo
+    /// image bytes) in a single undo step.
+    pub fn apply_document_master(
+        &mut self,
+        master_json: &str,
+        logo: Option<Vec<u8>>,
+        now: f64,
+    ) -> String {
+        match serde_json::from_str::<skriv_editor::DocumentMaster>(master_json) {
+            Ok(m) => self.edit(|e| e.apply_document_master(&m, logo, now)),
+            Err(e) => self.edit(|_| skriv_editor::Outcome {
+                ok: false,
+                error: Some(format!("bad document master: {e}")),
+                ..Default::default()
+            }),
+        }
+    }
 }

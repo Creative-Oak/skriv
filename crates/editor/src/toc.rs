@@ -792,7 +792,61 @@ impl Editor {
     /// again. The caret goes where `keep` says (a paragraph and offset) if it
     /// is still there. Any dirty pages produced by intermediate relayouts are
     /// merged into the returned outcome so views always redraw them.
-    fn settle_tocs(
+    /// Apply `cfg` to the document's existing TOC(s) inside an open CRDT transaction.
+    /// Returns true if a TOC was updated (caller should run `settle_tocs` after `sync()`).
+    pub(crate) fn apply_toc_in_tx(&mut self, cfg: &TocSettings) -> bool {
+        let tocs = self.tocs();
+        let Some(first_toc) = tocs.first() else {
+            return false;
+        };
+        let levels = cfg.levels.clamp(1, 6);
+        let title_str = if cfg.title.trim().is_empty() {
+            TITLE
+        } else {
+            cfg.title.trim()
+        };
+        let toc_style = TocStyle::from_settings(cfg);
+        let new_source = skriv_model::toc_source_with(levels, title_str, cfg.show_pages);
+        self.ensure_toc_styles(levels);
+        self.crdt
+            .set_container_prop(&first_toc.id, TOC_SOURCE, Some(&new_source));
+        if let Ok(json) = serde_json::to_string(&toc_style) {
+            self.crdt
+                .set_container_prop(&first_toc.id, TOC_STYLE, Some(&json));
+        }
+        if (first_toc.title_text != title_str || first_toc.style != toc_style)
+            && let Some(old_title_id) = first_toc.title.first()
+        {
+            let new_title = title_para(title_str, &toc_style);
+            self.crdt.insert_para_after(old_title_id, &new_title);
+            for tid in &first_toc.title {
+                self.crdt.delete_block(tid);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn settle_toc_passes(&mut self) -> Vec<usize> {
+        let mut prior_dirty = Vec::new();
+        for pass in 0..2 {
+            let tocs = self.tocs();
+            let skip = Self::toc_ids(&tocs);
+            let mut any = false;
+            for t in &tocs {
+                any |= self.write_entries(t, &skip);
+            }
+            if !any {
+                break;
+            }
+            let hint = self.sync();
+            if pass == 0 {
+                prior_dirty.extend(self.relayout(&hint));
+            }
+        }
+        prior_dirty
+    }
+
+    pub(crate) fn settle_tocs(
         &mut self,
         keep: Option<(String, usize)>,
         first: Option<usize>,

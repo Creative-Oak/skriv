@@ -352,14 +352,11 @@ impl Editor {
         let head = self.crdt.read_head();
         self.styles = codec::styles_of(&head, &self.base);
         self.exporter = ParaExporter::new(&self.styles);
-        self.refresh_masters();
-        let (shell, omitted) = from_model::shell(&self.styles, &self.masters);
+        self.refresh_masters_layouts();
+        let (shell, _) = from_model::shell(&self.styles, &self.masters);
         self.input = shell;
-        self.shell_omitted = omitted;
-        self.lock_hf();
         self.places = Places::default();
         self.locked.clear();
-        self.lock_hf();
         self.tops.clear();
         let mut blocks = Vec::new();
         let notes_root = self.crdt.notes_root();
@@ -374,6 +371,11 @@ impl Editor {
                 blocks.append(&mut b);
             }
         }
+        self.refresh_masters_hf();
+        let (shell, omitted) = from_model::shell(&self.styles, &self.masters);
+        self.input = shell;
+        self.shell_omitted = omitted;
+        self.lock_hf();
         self.input.blocks = blocks;
         self.note_sigs = self.crdt.note_sigs();
         self.notes_shifted = false;
