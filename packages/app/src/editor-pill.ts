@@ -175,6 +175,30 @@ export class PillController {
       note.className = 'menu-note'
       note.textContent = `${st?.display || 'Paragraph'} with direct formatting: ${direct.join(', ')}.`
       items.push(note)
+      const actions = ownerDoc.createElement('div')
+      actions.className = 'style-menu-actions'
+      const upd = ownerDoc.createElement('button')
+      upd.type = 'button'
+      upd.className = 'style-menu-act'
+      upd.setAttribute('role', 'menuitem')
+      upd.textContent = `Update "${st?.display || 'Normal'}" to match`
+      upd.addEventListener('click', () => {
+        this.closeMenu(false)
+        this.d.runById('update-style')
+        this.d.getEditing()?.focus()
+      })
+      const clr = ownerDoc.createElement('button')
+      clr.type = 'button'
+      clr.className = 'style-menu-act'
+      clr.setAttribute('role', 'menuitem')
+      clr.textContent = 'Clear direct formatting'
+      clr.addEventListener('click', () => {
+        this.closeMenu(false)
+        this.d.runById('clear-formatting')
+        this.d.getEditing()?.focus()
+      })
+      actions.append(upd, clr)
+      items.push(actions)
     }
     let more: HTMLElement | null = null
     for (const s of styleChoices(this.d.cmdCtx())) {

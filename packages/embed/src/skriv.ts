@@ -92,6 +92,7 @@ export async function mount(
         ...(options.prefsNamespace ? { prefsNamespace: options.prefsNamespace } : {}),
         ...(options.dictionary ? { dictionary: options.dictionary } : {}),
         ...(options.collab ? { collab: options.collab } : {}),
+        ...(options.brandColors ? { brandColors: options.brandColors } : {}),
       },
     })
     let gone = false

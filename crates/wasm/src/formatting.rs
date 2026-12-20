@@ -153,4 +153,26 @@ impl Session {
     pub fn set_style(&mut self, a: usize, b: usize, name: &str, now: f64) -> String {
         self.edit(|e| e.set_style(a, b, name, now))
     }
+
+    /// Clear direct character and paragraph formatting on `(af, ao)..(bf, bo)`.
+    pub fn clear_formatting(
+        &mut self,
+        af: usize,
+        ao: usize,
+        bf: usize,
+        bo: usize,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.clear_formatting((af, ao), (bf, bo), now))
+    }
+
+    /// Update the named paragraph style of paragraph `flat` to match selection at `(flat, offset)`.
+    pub fn update_style_from_selection(
+        &mut self,
+        flat: usize,
+        offset: usize,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.update_style_from_selection(flat, offset, now))
+    }
 }

@@ -11,6 +11,14 @@
 import type { Session } from '@skriv/core'
 
 /** The layout fonts: the files the engine lays out with, drawn by the browser too. */
+export const FONT_FAMILIES: { name: string; label: string; kind: string }[] = [
+  { name: 'Liberation Serif', label: 'Liberation Serif', kind: 'Serif (Times)' },
+  { name: 'Liberation Sans', label: 'Liberation Sans', kind: 'Sans (Arial)' },
+  { name: 'Carlito', label: 'Carlito', kind: 'Sans (Calibri)' },
+  { name: 'Caladea', label: 'Caladea', kind: 'Serif (Cambria)' },
+  { name: 'Liberation Mono', label: 'Liberation Mono', kind: 'Monospace' },
+]
+
 const FONTS: [file: string, family: string, weight: string, style: string][] = [
   ['LiberationSerif-Regular.ttf', 'Liberation Serif', 'normal', 'normal'],
   ['LiberationSerif-Bold.ttf', 'Liberation Serif', 'bold', 'normal'],
@@ -20,6 +28,18 @@ const FONTS: [file: string, family: string, weight: string, style: string][] = [
   ['LiberationSans-Bold.ttf', 'Liberation Sans', 'bold', 'normal'],
   ['LiberationSans-Italic.ttf', 'Liberation Sans', 'normal', 'italic'],
   ['LiberationSans-BoldItalic.ttf', 'Liberation Sans', 'bold', 'italic'],
+  ['LiberationMono-Regular.ttf', 'Liberation Mono', 'normal', 'normal'],
+  ['LiberationMono-Bold.ttf', 'Liberation Mono', 'bold', 'normal'],
+  ['LiberationMono-Italic.ttf', 'Liberation Mono', 'normal', 'italic'],
+  ['LiberationMono-BoldItalic.ttf', 'Liberation Mono', 'bold', 'italic'],
+  ['Carlito-Regular.ttf', 'Carlito', 'normal', 'normal'],
+  ['Carlito-Bold.ttf', 'Carlito', 'bold', 'normal'],
+  ['Carlito-Italic.ttf', 'Carlito', 'normal', 'italic'],
+  ['Carlito-BoldItalic.ttf', 'Carlito', 'bold', 'italic'],
+  ['Caladea-Regular.ttf', 'Caladea', 'normal', 'normal'],
+  ['Caladea-Bold.ttf', 'Caladea', 'bold', 'normal'],
+  ['Caladea-Italic.ttf', 'Caladea', 'normal', 'italic'],
+  ['Caladea-BoldItalic.ttf', 'Caladea', 'bold', 'italic'],
 ]
 
 /**

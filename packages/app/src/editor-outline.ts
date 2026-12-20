@@ -261,13 +261,52 @@ export class OutlineZoomController {
       this.d.ui.outlineList.replaceChildren(li)
       return
     }
+    let dragFlat: number | null = null
+    const canDrag = !this.d.isReadOnly?.()
     this.d.ui.outlineList.replaceChildren(
       ...doc.outline.map((h) => {
         const li = ownerDoc.createElement('li')
         const a = ownerDoc.createElement('a')
         a.href = '#'
         a.dataset.id = h.id
+        a.dataset.flat = `${h.flat}`
         a.style.paddingLeft = `${12 + (Math.min(h.level, 6) - 1) * 14}px`
+        if (canDrag) {
+          a.draggable = true
+          a.addEventListener('dragstart', (e) => {
+            dragFlat = h.flat
+            li.classList.add('is-dragging')
+            e.dataTransfer?.setData('text/plain', String(h.flat))
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+          })
+          a.addEventListener('dragend', () => {
+            dragFlat = null
+            li.classList.remove('is-dragging')
+            for (const el of this.d.ui.outlineList.querySelectorAll('.drop-before'))
+              el.classList.remove('drop-before')
+          })
+          li.addEventListener('dragover', (e) => {
+            if (dragFlat === null || dragFlat === h.flat) return
+            e.preventDefault()
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+            for (const el of this.d.ui.outlineList.querySelectorAll('.drop-before'))
+              if (el !== li) el.classList.remove('drop-before')
+            li.classList.add('drop-before')
+          })
+          li.addEventListener('dragleave', () => li.classList.remove('drop-before'))
+          li.addEventListener('drop', (e) => {
+            e.preventDefault()
+            li.classList.remove('drop-before')
+            const from = dragFlat
+            dragFlat = null
+            if (from === null || from === h.flat) return
+            const ed = this.d.getEditing()
+            if (ed?.moveSection(from, h.flat, performance.now())) {
+              this.buildOutline()
+              ed.focus()
+            }
+          })
+        }
         const n = ownerDoc.createElement('span')
         n.className = 'num'
         n.textContent = h.label ?? ''

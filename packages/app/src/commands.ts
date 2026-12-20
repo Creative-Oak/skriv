@@ -51,6 +51,8 @@ export interface Ctx {
   readonly app: Actions
   /** Editor scope for per-instance preferences. */
   readonly scope?: PrefScope
+  /** Brand palette colors passed by the host (e.g. Frank& brand kit). */
+  readonly brandColors?: readonly { name: string; hex: string }[]
   /** Something to say to the person: the status row and the screen reader. */
   say(msg: string): void
 }
@@ -62,6 +64,7 @@ export interface Actions {
   save(): void
   saveAs(format: 'docx' | 'odt'): void
   print(pdf: boolean): void
+  exportPdf(): void
   keys(): void
   versions(): void
   paragraph(): void
@@ -78,11 +81,15 @@ export interface Actions {
   altEditor(size: boolean): void
   toggleOutline(): void
   toggleAnchors(): void
+  toggleInvisibles(): void
+  toggleRuler(): void
   zoom(z: 'in' | 'out' | 'fit' | number): void
   find(replace: boolean): void
   toggleProofing(): void
   readonly outlineShown: boolean
   readonly anchorsShown: boolean
+  readonly invisiblesShown: boolean
+  readonly rulerShown: boolean
   /** The document has anything anchored (the "Vis ankre" button is there). */
   readonly hasAnchors: boolean
   readonly proofingOn: boolean
@@ -135,6 +142,8 @@ export interface CommandDef {
   group: GroupId
   /** The keyword after `%` that runs it from the text. */
   percent?: string
+  /** Additional `%` keywords (e.g. English aliases for Danish keywords, or vice versa). */
+  percentAliases?: readonly string[]
   shortcut?: ShortcutId
   param?: Param
   /** It changes the document: off in a read-only one. */
@@ -217,10 +226,12 @@ export class Registry {
     return this.all(ctx).filter((c) => c.percent)
   }
 
-  /** The command with this `%` keyword (exactly), if any. */
+  /** The command with this `%` keyword (exactly, including aliases), if any. */
   byPercent(keyword: string): Command | undefined {
     const k = keyword.toLowerCase()
-    return [...this.map.values()].find((c) => c.percent === k)
+    return [...this.map.values()].find(
+      (c) => c.percent === k || (c.percentAliases?.includes(k) ?? false),
+    )
   }
 
   /**
@@ -250,6 +261,7 @@ function fields(c: Command, ctx?: Ctx): Field[] {
   const now = ctx ? c.label?.(ctx) : undefined
   if (now && now !== c.en && now !== c.da) out.push({ text: now, weight: 1 })
   if (c.percent) out.push({ text: c.percent, weight: 0.9 })
+  for (const a of c.percentAliases ?? []) out.push({ text: a, weight: 0.88 })
   return out
 }
 

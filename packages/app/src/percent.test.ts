@@ -156,4 +156,13 @@ describe('candidates', () => {
     expect(all).toEqual(expect.arrayContaining(['bullets', 'numbers', 'page-break', 'ref']))
     expect(new Set(all).size).toBe(all.length)
   })
+
+  it('matches bilingual English aliases as well as Danish keywords', () => {
+    expect(ids('table')[0]).toBe('table-insert')
+    expect(ids('pagebreak')[0]).toBe('page-break')
+    expect(ids('landscape')[0]).toBe('section-landscape')
+    expect(ids('date', true)).toEqual(['date'])
+    expect(ids('style', true)).toEqual(['style'])
+    expect(ids('color', true)).toEqual(['color'])
+  })
 })

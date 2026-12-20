@@ -27,6 +27,7 @@ import { Find } from './find'
 import { Flow } from './flow'
 import { type Format, formatLabel, nativeFormat, stem } from './formats'
 import { Geometry } from './geometry'
+import { InvisiblesOverlay } from './invisibles'
 import { linkDialog } from './linkdialog'
 import { Local } from './local'
 import { mountMarkup } from './markup'
@@ -37,14 +38,16 @@ import { pageSetupDialog } from './pagesetup'
 import { type Palette, palette, rememberCommand } from './palette'
 import { paragraphDialog } from './paragraph'
 import { percentMenu } from './percent'
-import { prefsPrefix } from './prefs'
+import { pref, prefsPrefix, setPref } from './prefs'
 import { Proofing } from './proofing'
 import { fromHost } from './proofing/personal'
 import { refDialog } from './refdialog'
 import { rotationDialog } from './rotdialog'
+import { HorizontalRuler } from './ruler'
 import { Scope } from './scope'
 import { fillShortcuts, matches } from './shortcuts'
 import { type Stored, sha256 } from './store'
+import { TableHandles } from './table-handles'
 import { startTabs, type Tabs } from './tabs'
 import { tocDialog } from './tocdialog'
 import { tooltips } from './tooltip'
@@ -70,6 +73,7 @@ export interface EmbedConfig {
     remove(w: string): Promise<void>
   }
   collab?: CollabConfig
+  brandColors?: readonly { name: string; hex: string }[]
 }
 
 export interface EditorOptions {
@@ -203,11 +207,30 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       file: $<HTMLInputElement>('file'),
       zoomFit: $<HTMLButtonElement>('zoom-fit'),
       toggleOutline: $<HTMLButtonElement>('toggle-outline'),
+      toggleRuler: $<HTMLButtonElement>('toggle-ruler'),
+      toggleInvisibles: $<HTMLButtonElement>('toggle-invisibles'),
       toggleAnchors: $<HTMLButtonElement>('toggle-anchors'),
+      ruler: $('ruler'),
       outline: $('outline'),
       outlineList: $('outline-list'),
       outlineFoot: $('outline-foot'),
       outlineTocBtn: $<HTMLButtonElement>('outline-toc'),
+      pillToTable: $<HTMLButtonElement>('pill-to-table'),
+      tableBar: $('table-bar'),
+      tblBarText: $<HTMLButtonElement>('tbl-bar-text'),
+      tblBarRow: $<HTMLButtonElement>('tbl-bar-row'),
+      tblBarCol: $<HTMLButtonElement>('tbl-bar-col'),
+      tblBarHeader: $<HTMLButtonElement>('tbl-bar-header'),
+      tblBarMerge: $<HTMLButtonElement>('tbl-bar-merge'),
+      tblBarSplit: $<HTMLButtonElement>('tbl-bar-split'),
+      tblBarBg: $<HTMLButtonElement>('tbl-bar-bg'),
+      tblBarBorder: $<HTMLButtonElement>('tbl-bar-border'),
+      tblBarDelete: $<HTMLButtonElement>('tbl-bar-delete'),
+      ctxMenu: $('ctx-menu'),
+      pasteChip: $('paste-chip'),
+      pasteKeep: $<HTMLButtonElement>('paste-keep'),
+      pastePlain: $<HTMLButtonElement>('paste-plain'),
+      pasteClose: $<HTMLButtonElement>('paste-close'),
       tocBar: $('toc-bar'),
       tocBarLabel: $('toc-bar-label'),
       tocBarUpdate: $<HTMLButtonElement>('toc-bar-update'),
@@ -396,6 +419,33 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     }
     cleanups.push(clearDocTimers)
 
+    const invisibles = new InvisiblesOverlay({
+      scope,
+      overlay,
+      scroller: ui.scroller,
+      docEl: ui.doc,
+      getDoc: () => current,
+    })
+    cleanups.push(() => invisibles.dispose())
+
+    const rulerPref = pref('ruler', scope)
+    let rulerEnabled = rulerPref !== '0'
+    const ruler = new HorizontalRuler(
+      scope,
+      ui.ruler,
+      () => current,
+      () => editing,
+      () => ui.doc,
+    )
+    ruler.setVisible(false)
+
+    const tableHandles = new TableHandles(
+      scope,
+      overlay,
+      () => current,
+      () => editing,
+    )
+
     const outlineZoom = new OutlineZoomController({
       scope,
       geo,
@@ -414,6 +464,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       onZoomed: () => {
         proofing.refresh()
         find.refresh()
+        invisibles.schedule()
+        ruler.sync()
+        tableHandles.sync()
       },
       syncButtons: () => syncButtons(),
       ui,
@@ -549,7 +602,11 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       syncUndoButtons()
       outlineZoom.onScroll()
       outlineZoom.openOutline(doc)
+      ruler.setVisible(rulerEnabled && !readOnly)
+      invisibles.schedule()
+      tableHandles.sync()
       syncContextBars()
+      syncButtons()
       delete root.dataset.loading
       core.fonts.startBackground()
     }
@@ -591,6 +648,10 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           if (!doc) return
           proofing.onEdit(touched, out.caret)
           find.onEdit()
+          invisibles.schedule()
+          ruler.sync()
+          tableHandles.sync()
+          hidePasteChip()
           const p = doc.paras[out.caret[0]]
           if (out.structural) {
             cancelOutline?.()
@@ -626,6 +687,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         selection: () => {
           pill.schedule()
           syncContextBars()
+          ruler.sync()
+          tableHandles.sync()
           for (const f of [...selectionSubs]) f()
           const wasEdited = percentEdited
           percentEdited = false
@@ -639,6 +702,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         picSize: () => alt.open(true),
         caption: (d: { label: string; above: boolean }) => captions.open(d),
         reference: () => refs.open(),
+        contextMenu: (x: number, y: number, inTable: boolean) => openContextMenu(x, y, inTable),
+        onRichPaste: (plainText: string) => showPasteChip(plainText),
       }
     }
 
@@ -653,6 +718,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       save: () => void io.save(),
       saveAs: (f) => void io.saveAs(f),
       print: (pdf) => void io.printDocument(pdf),
+      exportPdf: () => void io.exportPdf(),
       keys: () => keys.open(),
       versions: () => collab?.openVersions?.(),
       paragraph: () => para.open(),
@@ -672,6 +738,16 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       altEditor: (size) => alt.open(size),
       toggleOutline: () => outlineZoom.toggleOutline(),
       toggleAnchors: () => outlineZoom.toggleAnchors(),
+      toggleInvisibles: () => {
+        invisibles.toggle()
+        syncButtons()
+      },
+      toggleRuler: () => {
+        rulerEnabled = !rulerEnabled
+        setPref('ruler', rulerEnabled ? '1' : '0', scope)
+        ruler.setVisible(rulerEnabled && !!current && !readOnly)
+        syncButtons()
+      },
       zoom: (z) =>
         z === 'in' || z === 'out'
           ? outlineZoom.zoomBy(z)
@@ -683,6 +759,12 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       },
       get anchorsShown() {
         return outlineZoom.anchorsShown
+      },
+      get invisiblesShown() {
+        return invisibles.on
+      },
+      get rulerShown() {
+        return rulerEnabled && ruler.isVisible()
       },
       get hasAnchors() {
         return outlineZoom.hasAnchors
@@ -701,6 +783,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         versions: !!collab?.openVersions,
         app: actions,
         scope,
+        ...(embed?.brandColors ? { brandColors: embed.brandColors } : {}),
         say: (m) => status.note(m),
       }
     }
@@ -871,6 +954,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
 
     scope.on(scope.window, 'pointerdown', (e) => {
       if (!ui.pill.contains(e.target as Node)) pill.closeMenu(false)
+      if (!ui.ctxMenu.contains(e.target as Node)) closeContextMenu()
       for (const m of Object.values(nav))
         if (!m.btn.parentElement?.contains(e.target as Node)) closeNav(false, m)
     })
@@ -928,6 +1012,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       proofing.disabledChanged()
       ui.stProofing.hidden = readOnly || !current
       showProofing()
+      ruler.setVisible(rulerEnabled && !!current && !readOnly)
+      tableHandles.sync()
       outlineZoom.syncOutlineFooter()
       syncContextBars()
       if (!dead) syncButtons()
@@ -975,6 +1061,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     const tocDlg = tocDialog(scope, announce, getEd, fallbackFocus)
     const links = linkDialog(scope, announce, getEd, fallbackFocus)
 
+    let tableBarAsText = false
+    let wasInTable = false
+
     function syncContextBars(): void {
       const doc = current
       const ed = editing
@@ -984,21 +1073,38 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         ui.pillPic.hidden = true
         ui.tocBar.hidden = true
         ui.hfBar.hidden = true
+        ui.tableBar.hidden = true
+        ui.pillToTable.hidden = true
         ui.hfGuide.hidden = true
         delete ui.doc.dataset.hf
+        delete ui.doc.dataset.painter
         return
       }
+      if (ed.isFormatPainting()) ui.doc.dataset.painter = 'on'
+      else delete ui.doc.dataset.painter
       const hasPic = !!ed.selectedPicture() && !ed.isCropping()
       const hfKind = ed.currentHfKind()
       const inHf = hfKind !== null
       const inToc = !inHf && !hasPic && ed.inToc()
-      const mode = hasPic ? 'picture' : inHf ? 'hf' : inToc ? 'toc' : 'text'
+      const inTable = !inHf && !hasPic && !inToc && doc.inTable(ed.head[0])
+      if (!inTable) tableBarAsText = false
+      else if (!wasInTable) tableBarAsText = false
+      wasInTable = inTable
+      const showTable = inTable && !tableBarAsText
+      const mode = hasPic ? 'picture' : inHf ? 'hf' : inToc ? 'toc' : showTable ? 'table' : 'text'
       ui.pill.dataset.mode = mode
       ui.pillText.hidden = mode !== 'text'
       ui.pillPic.hidden = mode !== 'picture'
       ui.hfBar.hidden = mode !== 'hf'
       ui.tocBar.hidden = mode !== 'toc'
+      ui.tableBar.hidden = mode !== 'table'
+      ui.pillToTable.hidden = !(inTable && mode === 'text')
       if (mode !== 'text') pill.closeMenu(false)
+      if (inTable) {
+        const tinfo = doc.tableInfo(ed.head[0])
+        ui.tblBarHeader.setAttribute('aria-pressed', `${(tinfo?.header_rows ?? 0) > 0}`)
+        ui.tblBarSplit.disabled = !tinfo || (tinfo.colspan <= 1 && tinfo.rowspan <= 1)
+      }
       ui.hfGuide.hidden = !inHf
       if (inHf) {
         const isFooter = hfKind === 'footer'
@@ -1064,9 +1170,215 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       ui.hfBarSwitch,
       ui.hfBarRemove,
       ui.hfBarClose,
+      ui.pillToTable,
+      ui.tblBarText,
+      ui.tblBarRow,
+      ui.tblBarCol,
+      ui.tblBarHeader,
+      ui.tblBarMerge,
+      ui.tblBarSplit,
+      ui.tblBarBg,
+      ui.tblBarBorder,
+      ui.tblBarDelete,
+      ui.pasteKeep,
+      ui.pastePlain,
+      ui.pasteClose,
     ]) {
       b.addEventListener('mousedown', (e) => e.preventDefault())
     }
+    ui.pillToTable.addEventListener('click', () => {
+      tableBarAsText = false
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.tblBarText.addEventListener('click', () => {
+      tableBarAsText = true
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.tblBarRow.addEventListener('click', () => {
+      runById('row-below')
+      editing?.focus()
+    })
+    ui.tblBarCol.addEventListener('click', () => {
+      runById('col-right')
+      editing?.focus()
+    })
+    ui.tblBarHeader.addEventListener('click', () => {
+      runById('table-header-row')
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.tblBarMerge.addEventListener('click', () => {
+      runById('table-merge-right')
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.tblBarSplit.addEventListener('click', () => {
+      runById('table-split')
+      syncContextBars()
+      editing?.focus()
+    })
+    ui.tblBarBg.addEventListener('click', () => {
+      const cmd = registry.get('table-bg')
+      if (cmd) pal.open(undefined, cmd)
+    })
+    ui.tblBarBorder.addEventListener('click', () => {
+      const cmd = registry.get('table-border')
+      if (cmd) pal.open(undefined, cmd)
+    })
+    ui.tblBarDelete.addEventListener('click', () => {
+      runById('delete-table')
+      syncContextBars()
+      editing?.focus()
+    })
+
+    // ------------------------------------------------------------- right-click context menu
+    function closeContextMenu(): void {
+      if (ui.ctxMenu.hidden) return
+      ui.ctxMenu.hidden = true
+      ui.ctxMenu.replaceChildren()
+    }
+
+    function openContextMenu(x: number, y: number, inTable: boolean): void {
+      const ed = editing
+      if (!ed || !current) return
+      pill.closeMenu(false)
+      closeNav()
+      pct.close()
+      const d = scope.document
+      const items: HTMLElement[] = []
+      const addItem = (
+        label: string,
+        onClick: () => void,
+        opts?: { disabled?: boolean; danger?: boolean; shortcut?: string },
+      ) => {
+        const b = d.createElement('button')
+        b.type = 'button'
+        b.className = opts?.danger ? 'ctx-item is-danger' : 'ctx-item'
+        b.setAttribute('role', 'menuitem')
+        b.disabled = !!opts?.disabled
+        b.append(label)
+        if (opts?.shortcut) {
+          const s = d.createElement('span')
+          s.className = 'shortcut'
+          s.textContent = opts.shortcut
+          b.append(s)
+        }
+        b.addEventListener('mousedown', (e) => e.preventDefault())
+        b.addEventListener('click', () => {
+          closeContextMenu()
+          onClick()
+          ed.focus()
+        })
+        items.push(b)
+      }
+      const addSep = () => {
+        const hr = d.createElement('div')
+        hr.className = 'ctx-sep'
+        hr.setAttribute('role', 'separator')
+        items.push(hr)
+      }
+
+      const hasSel = !ed.collapsed()
+      addItem('Cut', () => d.execCommand('cut'), { disabled: readOnly || !hasSel, shortcut: '⌘X' })
+      addItem('Copy', () => d.execCommand('copy'), { disabled: !hasSel, shortcut: '⌘C' })
+      if (!readOnly) {
+        addSep()
+        addItem('Format painter', () => runById('format-painter'))
+        addItem('Clear formatting', () => runById('clear-formatting'))
+        addItem('Update style to match', () => runById('update-style'))
+        addSep()
+        addItem('Paragraph…', () => para.open())
+        addItem('Insert link…', () => links.open())
+        addItem('Insert footnote', () => runById('footnote'))
+        if (inTable) {
+          addSep()
+          addItem('Insert row below', () => runById('row-below'))
+          addItem('Insert column right', () => runById('col-right'))
+          addItem('Repeat header row', () => runById('table-header-row'))
+          addItem('Merge cell right', () => runById('table-merge-right'))
+          addItem('Split cell', () => runById('table-split'))
+          addItem('Cell shading…', () => {
+            const cmd = registry.get('table-bg')
+            if (cmd) pal.open(undefined, cmd)
+          })
+          addItem('Table borders…', () => {
+            const cmd = registry.get('table-border')
+            if (cmd) pal.open(undefined, cmd)
+          })
+          addItem('Delete row', () => runById('delete-row'))
+          addItem('Delete column', () => runById('delete-col'))
+          addItem('Delete table', () => runById('delete-table'), { danger: true })
+        }
+      }
+
+      ui.ctxMenu.replaceChildren(...items)
+      ui.ctxMenu.hidden = false
+      const rect = ui.ctxMenu.getBoundingClientRect()
+      const left = Math.max(8, Math.min(x, scope.window.innerWidth - rect.width - 8))
+      const top = Math.max(8, Math.min(y, scope.window.innerHeight - rect.height - 8))
+      ui.ctxMenu.style.left = `${Math.round(left)}px`
+      ui.ctxMenu.style.top = `${Math.round(top)}px`
+    }
+    ui.ctxMenu.addEventListener(
+      'keydown',
+      menuKeys(
+        ui.ctxMenu,
+        scope,
+        (byEscape) => {
+          closeContextMenu()
+          if (byEscape) editing?.focus()
+        },
+        { horizontal: false },
+      ),
+    )
+
+    // ------------------------------------------------------------- post-paste chip
+    let lastPastePlain: string | null = null
+    let cancelPasteChip: (() => void) | null = null
+
+    function hidePasteChip(): void {
+      cancelPasteChip?.()
+      cancelPasteChip = null
+      lastPastePlain = null
+      ui.pasteChip.hidden = true
+    }
+
+    function showPasteChip(plainText: string): void {
+      const ed = editing
+      if (!ed || !plainText || readOnly) return
+      lastPastePlain = plainText
+      ui.pasteChip.hidden = false
+      const r = ed.caretRect
+      const w = ui.pasteChip.offsetWidth || 240
+      const left = r
+        ? Math.max(8, Math.min(r.left, scope.window.innerWidth - w - 12))
+        : Math.max(8, scope.window.innerWidth / 2 - w / 2)
+      const top = r ? Math.min(scope.window.innerHeight - 80, r.bottom + 8) : 96
+      ui.pasteChip.style.left = `${Math.round(left)}px`
+      ui.pasteChip.style.top = `${Math.round(top)}px`
+      cancelPasteChip?.()
+      cancelPasteChip = scope.timeout(() => hidePasteChip(), 8000)
+    }
+
+    ui.pasteKeep.addEventListener('click', () => {
+      hidePasteChip()
+      editing?.focus()
+    })
+    ui.pastePlain.addEventListener('click', () => {
+      const text = lastPastePlain
+      hidePasteChip()
+      const ed = editing
+      if (!ed || !text) return
+      ed.undo()
+      ed.typeText(text, performance.now())
+      ed.focus()
+    })
+    ui.pasteClose.addEventListener('click', () => {
+      hidePasteChip()
+      editing?.focus()
+    })
     ui.tocBarUpdate.addEventListener('click', () => {
       editing?.updateToc(performance.now())
       outlineZoom.syncOutlineFooter()

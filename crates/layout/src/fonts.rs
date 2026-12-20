@@ -12,7 +12,8 @@
 //! `crates/layout/fonts`; `fonts.sha256` pins the exact files, because
 //! layout (and so every layout hash) depends on the font bytes.
 
-/// The font files, in the order they are registered.
+/// The font files, in the order they are registered (groups of 4: Regular,
+/// Bold, Italic, BoldItalic).
 pub const FILES: &[&str] = &[
     "LiberationSerif-Regular.ttf",
     "LiberationSerif-Bold.ttf",
@@ -22,12 +23,33 @@ pub const FILES: &[&str] = &[
     "LiberationSans-Bold.ttf",
     "LiberationSans-Italic.ttf",
     "LiberationSans-BoldItalic.ttf",
+    "LiberationMono-Regular.ttf",
+    "LiberationMono-Bold.ttf",
+    "LiberationMono-Italic.ttf",
+    "LiberationMono-BoldItalic.ttf",
+    "Carlito-Regular.ttf",
+    "Carlito-Bold.ttf",
+    "Carlito-Italic.ttf",
+    "Carlito-BoldItalic.ttf",
+    "Caladea-Regular.ttf",
+    "Caladea-Bold.ttf",
+    "Caladea-Italic.ttf",
+    "Caladea-BoldItalic.ttf",
 ];
+
+/// Total number of registered font face files.
+pub const COUNT: usize = FILES.len();
 
 /// The index in [`FILES`] of the face for a layout family name (as
 /// [`family_for`] gives it), weight and slant.
 pub fn face_index(family: &str, bold: bool, italic: bool) -> usize {
-    let base = if family == "Liberation Sans" { 4 } else { 0 };
+    let base = match family {
+        "Liberation Sans" => 4,
+        "Liberation Mono" => 8,
+        "Carlito" => 12,
+        "Caladea" => 16,
+        _ => 0,
+    };
     base + usize::from(bold) + 2 * usize::from(italic)
 }
 
@@ -36,12 +58,19 @@ pub fn face_of_file(name: &str) -> Option<usize> {
     FILES.iter().position(|f| *f == name)
 }
 
-/// Map an ODF font name to one of our families. Anything sans-serif-looking
-/// (Arial, Helvetica, Calibri, Liberation Sans) gets Liberation Sans; the
-/// rest gets Liberation Serif.
+/// Map an ODF/DOCX font name to one of our bundled metric-compatible families.
 pub fn family_for(odf_name: &str) -> &'static str {
     let n = odf_name.to_ascii_lowercase();
-    if ["sans", "arial", "helvetica", "calibri", "verdana", "segoe"]
+    if ["mono", "courier", "consolas", "menlo", "fira code", "jetbrains", "inconsolata", "source code"]
+        .iter()
+        .any(|k| n.contains(k))
+    {
+        "Liberation Mono"
+    } else if ["carlito", "calibri"].iter().any(|k| n.contains(k)) {
+        "Carlito"
+    } else if ["caladea", "cambria"].iter().any(|k| n.contains(k)) {
+        "Caladea"
+    } else if ["sans", "arial", "helvetica", "verdana", "segoe", "inter", "roboto", "aptos"]
         .iter()
         .any(|k| n.contains(k))
     {

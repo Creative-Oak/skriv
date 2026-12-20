@@ -87,6 +87,11 @@ impl Session {
         self.edit(|e| e.insert_tab((flat, offset), now))
     }
 
+    /// A soft line break (`<text:line-break/>`, Shift+Enter) at (flat, offset).
+    pub fn insert_line_break(&mut self, flat: usize, offset: usize, now: f64) -> String {
+        self.edit(|e| e.insert_line_break((flat, offset), now))
+    }
+
     /// Give the text from (fa, oa) to (fb, ob) a language (`"da"`, `"en"`,
     /// `"zxx"` for no proofing, `"auto"` to take the direct language off);
     /// with a caret, the whole paragraph. One undo step.
@@ -219,6 +224,57 @@ impl Session {
     /// Whether paragraph `flat` is in a table cell.
     pub fn in_table(&self, flat: usize) -> bool {
         self.ed.as_ref().is_some_and(|e| e.in_table(flat))
+    }
+
+    /// Inspect the table and cell holding `flat` (JSON or `null`).
+    pub fn table_info(&self, flat: usize) -> String {
+        match self.ed.as_ref().and_then(|e| e.table_info(flat)) {
+            Some(info) => json(&info),
+            None => "null".into(),
+        }
+    }
+
+    /// Delete the entire table holding `flat`.
+    pub fn delete_table(&mut self, flat: usize, now: f64) -> String {
+        self.edit(|e| e.delete_table(flat, now))
+    }
+
+    /// Set the column widths (points) of the table holding `flat`.
+    pub fn set_column_widths(&mut self, flat: usize, widths: &[f32], now: f64) -> String {
+        self.edit(|e| e.set_column_widths(flat, widths, now))
+    }
+
+    /// Toggle whether row 0 of the table repeats as a header across page breaks.
+    pub fn toggle_header_row(&mut self, flat: usize, now: f64) -> String {
+        self.edit(|e| e.toggle_header_row(flat, now))
+    }
+
+    /// Set cell shading (`bg`, empty = clear, null = unchanged) and/or border preset on `scope` (`"cell"`, `"row"`, `"table"`).
+    pub fn set_cell_style(
+        &mut self,
+        flat: usize,
+        bg: Option<String>,
+        border: Option<String>,
+        scope: &str,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.set_cell_style(flat, bg.as_deref(), border.as_deref(), scope, now))
+    }
+
+    /// Merge the cell at `flat` with its neighbor (`"right"` or `"down"`).
+    pub fn merge_cells(&mut self, flat: usize, dir: &str, now: f64) -> String {
+        self.edit(|e| e.merge_cells(flat, dir, now))
+    }
+
+    /// Split a merged cell at `flat` back into individual cells.
+    pub fn split_cell(&mut self, flat: usize, now: f64) -> String {
+        self.edit(|e| e.split_cell(flat, now))
+    }
+
+    /// Move a heading section subtree to sit before `before_flat` (`< 0` = end of document).
+    pub fn move_section(&mut self, heading_flat: usize, before_flat: i32, now: f64) -> String {
+        let target = (before_flat >= 0).then_some(before_flat as usize);
+        self.edit(|e| e.move_section(heading_flat, target, now))
     }
 
     /// The list paragraph `flat` is an item of: 0 none, 1 bulleted, 2 numbered.

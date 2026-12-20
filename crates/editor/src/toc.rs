@@ -997,4 +997,85 @@ impl Editor {
         self.begin(Kind::Structure, caret, now);
         self.settle_tocs(keep, first, Vec::new())
     }
+
+    /// Move the heading at `heading_flat` and its entire section subtree (all
+    /// following blocks up to the next heading of equal or higher level) to
+    /// sit immediately before `before_flat` (or at the end of the body if
+    /// `None`). One undo step.
+    pub fn move_section(
+        &mut self,
+        heading_flat: usize,
+        before_flat: Option<usize>,
+        now: f64,
+    ) -> Outcome {
+        let Some(level) = self
+            .input
+            .paras()
+            .get(heading_flat)
+            .and_then(|p| p.style.heading)
+        else {
+            return self.refuse("not a heading");
+        };
+        let Some(start_top) = self.top_at(heading_flat) else {
+            return self.refuse(super::LOCKED);
+        };
+        let mut flat_cursor: usize = self.tops[..start_top].iter().map(|t| t.paras).sum();
+        let mut end_top = start_top + 1;
+        flat_cursor += self.tops[start_top].paras;
+        while end_top < self.tops.len() {
+            let next_paras = self.tops[end_top].paras;
+            let hit_heading = (flat_cursor..flat_cursor + next_paras).any(|f| {
+                self.input
+                    .paras()
+                    .get(f)
+                    .and_then(|p| p.style.heading)
+                    .is_some_and(|l| l <= level)
+            });
+            if hit_heading {
+                break;
+            }
+            flat_cursor += next_paras;
+            end_top += 1;
+        }
+        let target_top = match before_flat {
+            Some(bf) => self.top_at(bf).unwrap_or(self.tops.len()),
+            None => self.tops.len(),
+        };
+        if target_top >= start_top && target_top <= end_top {
+            return self.refuse("nothing changed");
+        }
+        let move_ids: Vec<String> = self.tops[start_top..end_top]
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        let anchor_after: Option<String> = if target_top == 0 {
+            None
+        } else {
+            self.tops.get(target_top - 1).map(|t| t.id.clone())
+        };
+        let head_id = move_ids[0].clone();
+
+        self.begin(Kind::Structure, (heading_flat, 0), now);
+        let mut prev = anchor_after;
+        for id in &move_ids {
+            match &prev {
+                None => {
+                    self.crdt.move_first(None, id);
+                }
+                Some(after) => {
+                    self.crdt.move_block_after(id, after);
+                }
+            }
+            prev = Some(id.clone());
+        }
+        self.crdt.commit();
+        let hint = self.sync();
+        let new_flat = self
+            .input
+            .paras()
+            .iter()
+            .position(|p| p.id == head_id)
+            .unwrap_or(0);
+        self.finish(hint, true, (new_flat, 0))
+    }
 }

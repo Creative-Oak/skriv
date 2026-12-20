@@ -90,6 +90,10 @@ export interface Host {
   fonts: { readonly complete: boolean; rest(): Promise<void> }
   /** Something to say to a screen reader: a formatting change, an undo (polite, not every keystroke). */
   announce(msg: string): void
+  /** Right-click context menu on text or a table cell. */
+  contextMenu?(x: number, y: number, inTable: boolean): void
+  /** Called after rich HTML paste so the UI can offer Keep / Match style / Plain text. */
+  onRichPaste?(plainText: string): void
   /** A key before the editor's own handling (the `%` menu's arrows, Enter and Escape): true when it took it. */
   preKey?(e: KeyboardEvent): boolean
 }
@@ -188,6 +192,8 @@ const SHORTCUT_HANDLERS: readonly [ShortcutId, (ed: Editing, now: number) => voi
   ['alignCenter', (ed, now) => ed.align('center', now)],
   ['alignRight', (ed, now) => ed.align('end', now)],
   ['justify', (ed, now) => ed.align('justify', now)],
+  ['clearFormatting', (ed, now) => ed.clearFormatting(now)],
+  ['formatPainter', (ed) => ed.toggleFormatPainter(false)],
 ]
 
 export class Editing {
@@ -199,6 +205,8 @@ export class Editing {
   composing: Pos | null = null
   /** Formatting chosen at the caret, for what is typed next. */
   pending: Pending = {}
+  /** Format Painter: captured character formatting waiting to be brushed onto a selection. */
+  private painter: { values: CharValues; locked: boolean } | null = null
   /** The core's Outcome of the latest edit (a command returns it: see `commands.ts`). */
   lastOutcome: Outcome | null = null
   /** Set while the text being applied is what the person typed (not an undo, a paste or a command). */
@@ -1266,6 +1274,139 @@ export class Editing {
     this.host.announce(this.doc.paraStyle(this.head[0])?.display || name)
   }
 
+  /** Clear direct character and paragraph formatting back to the named style. */
+  clearFormatting(now: number): void {
+    const [a, b] = this.ordered()
+    this.pending = {}
+    this.named('Clear formatting')
+    if (this.keep(() => this.doc.clearFormatting(a, b, now), this.anchor, this.head))
+      this.host.announce('Formatting cleared')
+  }
+
+  /** Update the current paragraph's named style to match direct formatting here. */
+  updateStyleFromSelection(now: number): void {
+    this.named('Update style')
+    if (
+      this.keep(() => this.doc.updateStyleFromSelection(this.head, now), this.anchor, this.head)
+    ) {
+      const display = this.doc.paraStyle(this.head[0])?.display || 'Style'
+      this.host.announce(`Updated ${display} to match selection`)
+    }
+  }
+
+  /** Insert a soft line break (`Shift+Enter`, `<text:line-break/>`). */
+  insertLineBreak(now: number): void {
+    if (!this.collapsed()) this.deleteSelection(now)
+    this.named('Line break')
+    this.edit(() => this.doc.insertLineBreak(this.head, now))
+  }
+
+  /** Toggle Format Painter: captures current character formatting; next selection applies it. */
+  toggleFormatPainter(locked = false): void {
+    if (this.painter && !locked) {
+      this.clearFormatPainter()
+      return
+    }
+    this.painter = { values: this.state(), locked }
+    this.host.docEl.dataset.painter = 'on'
+    this.host.selection()
+    this.host.announce('Format painter on — select text to apply formatting, or press Escape')
+  }
+
+  clearFormatPainter(): void {
+    if (!this.painter) return
+    this.painter = null
+    delete this.host.docEl.dataset.painter
+    this.host.selection()
+  }
+
+  isFormatPainting(): boolean {
+    return this.painter !== null
+  }
+
+  private applyFormatPainter(now: number): void {
+    const p = this.painter
+    if (!p || this.readOnly) return
+    const at = this.collapsed() ? this.wordAtCaret() : this.ordered()
+    if (!at) {
+      if (!p.locked) this.clearFormatPainter()
+      return
+    }
+    const [a, b] = at
+    const v = p.values
+    this.named('Apply formatting')
+    this.doc.format(a, b, 0, !!v.bold, now)
+    this.doc.format(a, b, 1, !!v.italic, now)
+    this.doc.format(a, b, 2, !!v.underline, now)
+    this.doc.format(a, b, 3, !!v.strike, now)
+    if (v.superscript) this.doc.format(a, b, 4, true, now)
+    else if (v.subscript) this.doc.format(a, b, 5, true, now)
+    if (v.font) this.doc.formatValue(a, b, 3, v.font, now)
+    if (v.size) this.doc.formatValue(a, b, 0, v.size, now)
+    this.doc.formatValue(a, b, 1, v.color ?? null, now)
+    this.keep(() => this.doc.formatValue(a, b, 2, v.background ?? null, now), a, b)
+    this.host.announce('Formatting applied')
+    if (!p.locked) this.clearFormatPainter()
+  }
+
+  deleteTable(now: number): void {
+    this.named('Delete table')
+    if (this.edit(() => this.doc.deleteTable(this.head[0], now)))
+      this.host.announce('Table deleted')
+  }
+
+  setColumnWidths(widths: number[], now: number): void {
+    this.named('Resize columns')
+    this.keep(() => this.doc.setColumnWidths(this.head[0], widths, now), this.anchor, this.head)
+  }
+
+  toggleHeaderRow(now: number): void {
+    this.named('Header row')
+    if (this.keep(() => this.doc.toggleHeaderRow(this.head[0], now), this.anchor, this.head))
+      this.host.announce('Table header row updated')
+  }
+
+  setCellStyle(
+    bg: string | null,
+    border: string | null,
+    scope: 'cell' | 'row' | 'table',
+    now: number,
+  ): void {
+    this.named('Table formatting')
+    if (
+      this.keep(
+        () => this.doc.setCellStyle(this.head[0], bg, border, scope, now),
+        this.anchor,
+        this.head,
+      )
+    )
+      this.host.announce('Table style updated')
+  }
+
+  mergeCells(dir: 'right' | 'down', now: number): void {
+    this.named('Merge cells')
+    if (this.edit(() => this.doc.mergeCells(this.head[0], dir, now)))
+      this.host.announce('Cells merged')
+  }
+
+  splitCell(now: number): void {
+    this.named('Split cell')
+    if (this.edit(() => this.doc.splitCell(this.head[0], now))) this.host.announce('Cell split')
+  }
+
+  insertSectionBreak(landscape: boolean, restartPage: number | null, now: number): void {
+    this.named('Section break')
+    if (this.edit(() => this.doc.insertSectionBreak(this.head[0], landscape, restartPage, now))) {
+      this.host.announce(landscape ? 'Landscape section inserted' : 'Section break inserted')
+    }
+  }
+
+  moveSection(headingFlat: number, beforeFlat: number | null, now: number): void {
+    this.named('Move section')
+    if (this.edit(() => this.doc.moveSection(headingFlat, beforeFlat, now)))
+      this.host.announce('Section moved')
+  }
+
   heading(level: number, now: number): void {
     const s = this.doc.styles().find((x) => x.level === level)
     this.setStyle(s?.name ?? `Heading_20_${level}`, now)
@@ -1577,6 +1718,7 @@ export class Editing {
       }
       e.preventDefault()
       if (matches(e, 'pageBreak')) this.pageBreak(now)
+      else if (e.shiftKey && !mod) this.insertLineBreak(now)
       else this.enter(now)
       return true
     }
@@ -1675,6 +1817,11 @@ export class Editing {
     const pic = this.selectedPicture()
     if (pic && this.onPictureKey(e, pic, mod, now)) return
     if (e.key === 'Escape' && !mod && !e.altKey && !pic) {
+      if (this.isFormatPainting()) {
+        e.preventDefault()
+        this.clearFormatPainter()
+        return
+      }
       if (this.leaveBox()) {
         e.preventDefault()
         return
@@ -1921,14 +2068,32 @@ export class Editing {
     el.addEventListener('pointercancel', () => this.pics.endDrag())
     el.addEventListener('contextmenu', (e) => {
       const pic = this.pics.under(e)
-      if (!pic || this.readOnly) return
+      if (pic && !this.readOnly) {
+        e.preventDefault()
+        this.selectPicture(pic)
+        this.openPictureMenu(e.clientX, e.clientY)
+        return
+      }
+      if (this.readOnly || !this.host.contextMenu) return
+      const at = this.posAt(e)
+      if (!at) return
       e.preventDefault()
-      this.selectPicture(pic)
-      this.openPictureMenu(e.clientX, e.clientY)
+      // Keep an existing selection if right-clicking inside it; otherwise move caret there.
+      if (this.collapsed()) this.select(at, at, false, false)
+      else {
+        const [a, b] = this.ordered()
+        if (cmp(at, a) < 0 || cmp(at, b) > 0) this.select(at, at, false, false)
+      }
+      this.host.contextMenu(e.clientX, e.clientY, this.doc.inTable(this.head[0]))
     })
     el.addEventListener('pointerup', (e) => {
       if (this.pics.drag) return this.pics.dropDrag(e)
+      const wasDragging = dragging
       dragging = false
+      if (wasDragging && this.painter) {
+        this.applyFormatPainter(e.timeStamp)
+        return
+      }
       if (downAt?.type === 'touch' && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10) {
         const p = this.posAt(e)
         if (p) {
@@ -1998,6 +2163,7 @@ export class Editing {
       const blocks = blocksFromClipboard(dt)
       if (blocks && !isPlainText(blocks)) {
         this.pasteBlocks(blocks, e.timeStamp, text)
+        if (text.trim()) this.host.onRichPaste?.(text)
         return
       }
       if (blocks && !text) {

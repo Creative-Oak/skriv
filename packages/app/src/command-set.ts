@@ -47,9 +47,33 @@ const BACKGROUNDS: [string, string][] = [
 ]
 /** The families skriv can draw; other fonts in a file show as the nearest of these. */
 const FONTS: [string, string][] = [
-  ['Liberation Serif', 'Serif'],
-  ['Liberation Sans', 'Sans-serif'],
+  ['Liberation Serif', 'Serif · Times-metric'],
+  ['Liberation Sans', 'Sans-serif · Arial-metric'],
+  ['Carlito', 'Sans-serif · Calibri-metric'],
+  ['Caladea', 'Serif · Cambria-metric'],
+  ['Liberation Mono', 'Monospace · Courier-metric'],
 ]
+const TABLE_SHADING: [string, string][] = [
+  ['None', ''],
+  ['Soft Grey', '#f3f4f6'],
+  ['Warm Sand', '#f7f5f0'],
+  ['Ice Blue', '#eef4fb'],
+  ['Sage', '#ecf6ef'],
+  ['Amber Tint', '#fef6e4'],
+  ['Rose Tint', '#fdf0f2'],
+  ['Navy Header', '#1f4f7a'],
+]
+const TABLE_BORDERS: [string, string][] = [
+  ['All borders', 'all'],
+  ['Horizontal lines only', 'horizontal'],
+  ['Outer frame only', 'outer'],
+  ['Minimal (header rule)', 'minimal'],
+  ['No borders', 'none'],
+]
+const parseHexColor = (t: string): string | null => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(t.trim())
+  return m ? `#${(m[1] as string).toLowerCase()}` : null
+}
 const LINE_SPACINGS: [string, number][] = [
   ['Single', 100],
   ['1.15', 115],
@@ -337,8 +361,8 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['printer', 'papir'],
     shortcut: 'print',
   }),
-  appCmd('pdf', 'Gem som PDF…', 'Save as PDF…', 'file', (a) => a.print(true), {
-    synonyms: ['pdf', 'eksportér', 'export'],
+  appCmd('pdf', 'Gem som PDF…', 'Save as PDF…', 'file', (a) => a.exportPdf(), {
+    synonyms: ['pdf', 'eksportér', 'export', 'download pdf'],
   }),
   appCmd('keys', 'Tastaturgenveje', 'Keyboard shortcuts', 'file', (a) => a.keys(), {
     synonyms: ['genveje', 'shortcuts', 'hotkeys', 'taster', 'hjælp', 'help'],
@@ -464,6 +488,28 @@ const COMMANDS: CommandDef[] = [
       check: { kind: 'check', on: (ctx) => ctx.app.proofingOn },
     },
   ),
+  appCmd(
+    'toggle-invisibles',
+    'Vis formateringstegn (¶)',
+    'Show formatting marks (¶)',
+    'view',
+    (a) => a.toggleInvisibles(),
+    {
+      synonyms: ['pilcrow', 'invisibles', 'whitespace', 'marks', 'formateringstegn', 'usynlige'],
+      check: { kind: 'check', on: (ctx) => ctx.app.invisiblesShown },
+    },
+  ),
+  appCmd(
+    'toggle-ruler',
+    'Vis eller skjul lineal',
+    'Show or hide ruler',
+    'view',
+    (a) => a.toggleRuler(),
+    {
+      synonyms: ['lineal', 'ruler', 'margins', 'indents', 'tabulatorer', 'tabs'],
+      check: { kind: 'check', on: (ctx) => ctx.app.rulerShown },
+    },
+  ),
 
   // ----------------------------------------------------------------- Formatér
   toggle('bold', 'Fed', 'Bold', ['fed skrift', 'strong'], 'bold'),
@@ -472,6 +518,39 @@ const COMMANDS: CommandDef[] = [
   toggle('strike', 'Gennemstreget', 'Strikethrough', ['gennemstreg', 'strike through']),
   toggle('superscript', 'Hævet skrift', 'Superscript', ['hævet', 'exponent'], 'superscript'),
   toggle('subscript', 'Sænket skrift', 'Subscript', ['sænket', 'indeks'], 'subscript'),
+  {
+    id: 'clear-formatting',
+    da: 'Ryd formatering',
+    en: 'Clear formatting',
+    synonyms: ['ryd', 'nulstil', 'clear', 'reset formatting', 'plain', 'remove formatting'],
+    group: 'format',
+    shortcut: 'clearFormatting',
+    edits: true,
+    run: (ctx) => edit(ctx, (ed) => ed.clearFormatting(now())),
+  },
+  {
+    id: 'update-style',
+    da: 'Opdater typografi til markering',
+    en: 'Update style to match selection',
+    synonyms: ['opdater typografi', 'redefine style', 'match selection', 'update heading'],
+    group: 'format',
+    edits: true,
+    run: (ctx) => edit(ctx, (ed) => ed.updateStyleFromSelection(now())),
+  },
+  {
+    id: 'format-painter',
+    da: 'Formatpensel',
+    en: 'Format painter',
+    synonyms: ['pensel', 'kopier format', 'copy format', 'paint format', 'painter'],
+    group: 'format',
+    shortcut: 'formatPainter',
+    edits: true,
+    check: { kind: 'check', on: (ctx) => !!ctx.ed?.isFormatPainting() },
+    run: (ctx) => {
+      ctx.ed?.toggleFormatPainter()
+      return null
+    },
+  },
   {
     id: 'font',
     da: 'Skrifttype',
@@ -551,14 +630,24 @@ const COMMANDS: CommandDef[] = [
       'green',
     ],
     group: 'format',
+    percent: 'color',
+    percentAliases: ['colour'],
     edits: true,
     param: {
       kind: 'choice',
-      prompt: 'Choose color',
+      prompt: 'Choose color, or enter a hex value (#1f4f7a)',
       choices: (ctx) => {
         const s = state(ctx)
+        const brand = (ctx.brandColors ?? []).map((b) => ({
+          value: b.hex,
+          label: b.name,
+          hint: 'Brand',
+          swatch: b.hex,
+          on: !!s && s.direct_color && !s.mixed_color && s.color === b.hex,
+        }))
         return [
           { value: 'auto', label: 'Automatic', on: !!s && !s.direct_color },
+          ...brand,
           ...COLOURS.map(([name, c]) => ({
             value: c,
             label: name,
@@ -566,6 +655,10 @@ const COMMANDS: CommandDef[] = [
             on: !!s && s.direct_color && !s.mixed_color && s.color === c,
           })),
         ]
+      },
+      custom: {
+        label: (t) => `Custom color (${t.trim()})`,
+        parse: parseHexColor,
       },
     },
     run: (ctx, arg) =>
@@ -589,7 +682,7 @@ const COMMANDS: CommandDef[] = [
     edits: true,
     param: {
       kind: 'choice',
-      prompt: 'Choose highlight',
+      prompt: 'Choose highlight, or enter a hex value (#fff176)',
       choices: (ctx) => {
         const s = state(ctx)
         return [
@@ -601,6 +694,10 @@ const COMMANDS: CommandDef[] = [
             on: !!s && !s.mixed_background && s.background === c,
           })),
         ]
+      },
+      custom: {
+        label: (t) => `Custom highlight (${t.trim()})`,
+        parse: parseHexColor,
       },
     },
     run: (ctx, arg) =>
@@ -618,6 +715,8 @@ const COMMANDS: CommandDef[] = [
     en: 'Paragraph style',
     synonyms: ['afsnitstypografi', 'style', 'styles', 'typografier'],
     group: 'format',
+    percent: 'style',
+    percentAliases: ['typografi'],
     edits: true,
     param: {
       kind: 'choice',
@@ -639,6 +738,7 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['normal', 'almindelig tekst', 'afsnit', 'paragraph', 'text body'],
     group: 'format',
     percent: 'brødtekst',
+    percentAliases: ['body', 'normal'],
     edits: true,
     check: {
       kind: 'radio',
@@ -656,6 +756,7 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['liste', 'bullets', 'list', 'punkter'],
     group: 'format',
     percent: 'liste',
+    percentAliases: ['bullets', 'list'],
     shortcut: 'bullets',
     edits: true,
     check: {
@@ -671,6 +772,7 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['liste', 'numbers', 'numbered', 'list', 'nummerering'],
     group: 'format',
     percent: 'nummer',
+    percentAliases: ['numbers', 'ol'],
     shortcut: 'numbers',
     edits: true,
     check: {
@@ -787,6 +889,7 @@ const COMMANDS: CommandDef[] = [
       'romertal',
     ],
     percent: 'sidetal',
+    percentAliases: ['pagenum', 'pages'],
     edits: true,
   }),
   {
@@ -830,6 +933,7 @@ const COMMANDS: CommandDef[] = [
       'gitter',
     ]),
     percent: 'tabel',
+    percentAliases: ['table'],
     enabled: canEdit,
     param: {
       kind: 'text',
@@ -853,6 +957,101 @@ const COMMANDS: CommandDef[] = [
   tableOp('col-left', 'col-left', 'Indsæt kolonne til venstre', 'Insert column left'),
   tableOp('col-right', 'col-right', 'Indsæt kolonne til højre', 'Insert column right'),
   tableOp('delete-col', 'delete-col', 'Slet kolonne', 'Delete column'),
+  {
+    id: 'table-header-row',
+    da: 'Gentag overskriftsrække',
+    en: 'Repeat header row',
+    synonyms: ['overskriftsrække', 'header row', 'repeat header', 'tabelhoved'],
+    group: 'table',
+    edits: true,
+    enabled: (ctx) => (inTable(ctx) ? true : NOT_IN_TABLE),
+    check: {
+      kind: 'check',
+      on: (ctx) => !!ctx.ed && (ctx.doc?.tableInfo(ctx.ed.head[0])?.header_rows ?? 0) > 0,
+    },
+    run: (ctx) => edit(ctx, (ed) => ed.toggleHeaderRow(now())),
+  },
+  {
+    id: 'table-merge-right',
+    da: 'Flet med celle til højre',
+    en: 'Merge cell right',
+    synonyms: ['flet', 'merge', 'colspan', 'sammensæt'],
+    group: 'table',
+    edits: true,
+    enabled: (ctx) => (inTable(ctx) ? true : NOT_IN_TABLE),
+    run: (ctx) => edit(ctx, (ed) => ed.mergeCells('right', now())),
+  },
+  {
+    id: 'table-merge-down',
+    da: 'Flet med celle under',
+    en: 'Merge cell down',
+    synonyms: ['flet ned', 'merge down', 'rowspan'],
+    group: 'table',
+    edits: true,
+    enabled: (ctx) => (inTable(ctx) ? true : NOT_IN_TABLE),
+    run: (ctx) => edit(ctx, (ed) => ed.mergeCells('down', now())),
+  },
+  {
+    id: 'table-split',
+    da: 'Opdel celle',
+    en: 'Split cell',
+    synonyms: ['split', 'del celle', 'unmerge'],
+    group: 'table',
+    edits: true,
+    enabled: (ctx) => (inTable(ctx) ? true : NOT_IN_TABLE),
+    run: (ctx) => edit(ctx, (ed) => ed.splitCell(now())),
+  },
+  {
+    id: 'table-bg',
+    da: 'Celleskygge',
+    en: 'Cell shading',
+    synonyms: ['baggrund', 'shading', 'fill', 'cellefarve', 'table background'],
+    group: 'table',
+    edits: true,
+    enabled: (ctx) => (inTable(ctx) ? true : NOT_IN_TABLE),
+    param: {
+      kind: 'choice',
+      prompt: 'Choose cell shading color',
+      choices: () =>
+        TABLE_SHADING.map(([label, value]) => ({
+          value,
+          label,
+          ...(value ? { swatch: value } : {}),
+        })),
+      custom: {
+        label: (t) => `Custom shading (${t.trim()})`,
+        parse: parseHexColor,
+      },
+    },
+    run: (ctx, arg) =>
+      arg === undefined ? null : edit(ctx, (ed) => ed.setCellStyle(arg, null, 'cell', now())),
+  },
+  {
+    id: 'table-border',
+    da: 'Tabelrammer',
+    en: 'Table borders',
+    synonyms: ['rammer', 'kanter', 'borders', 'gridlines'],
+    group: 'table',
+    edits: true,
+    enabled: (ctx) => (inTable(ctx) ? true : NOT_IN_TABLE),
+    param: {
+      kind: 'choice',
+      prompt: 'Choose border style',
+      choices: () => TABLE_BORDERS.map(([label, value]) => ({ value, label })),
+    },
+    run: (ctx, arg) =>
+      arg === undefined ? null : edit(ctx, (ed) => ed.setCellStyle(null, arg, 'table', now())),
+  },
+  {
+    id: 'delete-table',
+    da: 'Slet tabel',
+    en: 'Delete table',
+    synonyms: ['fjern tabel', 'remove table'],
+    group: 'table',
+    edits: true,
+    enabled: (ctx) => (inTable(ctx) ? true : NOT_IN_TABLE),
+    run: (ctx) => edit(ctx, (ed) => ed.deleteTable(now())),
+  },
 
   // ----------------------------------------------------------------- Insert
   {
@@ -862,6 +1061,7 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['boks', 'tekstfelt', 'ramme', 'text frame', 'textbox'],
     group: 'insert',
     percent: 'tekstboks',
+    percentAliases: ['textbox', 'box'],
     edits: true,
     param: {
       kind: 'text',
@@ -888,6 +1088,7 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['figur', 'foto', 'image', 'figure', 'photo', 'indsæt billede', 'insert picture'],
     group: 'insert',
     percent: 'fig',
+    percentAliases: ['img', 'image', 'pic'],
     edits: true,
     param: {
       kind: 'text',
@@ -935,7 +1136,17 @@ const COMMANDS: CommandDef[] = [
       return ed.lastOutcome
     },
   },
-  noteCmd('footnote', 'Fodnote', 'Footnote', false, ['note', 'fodnoter', 'footnotes'], 'fodnote'),
+  {
+    ...noteCmd(
+      'footnote',
+      'Fodnote',
+      'Footnote',
+      false,
+      ['note', 'fodnoter', 'footnotes'],
+      'fodnote',
+    ),
+    percentAliases: ['footnote'],
+  },
   noteCmd('endnote', 'Slutnote', 'Endnote', true, ['noter', 'endnotes', 'note']),
   {
     id: 'go-note',
@@ -961,6 +1172,7 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['ny side', 'new page', 'break'],
     group: 'insert',
     percent: 'sideskift',
+    percentAliases: ['pagebreak', 'pb'],
     shortcut: 'pageBreak',
     edits: true,
     enabled: (ctx) =>
@@ -968,6 +1180,62 @@ const COMMANDS: CommandDef[] = [
         ? 'A page break can only be inserted between body paragraphs'
         : true,
     run: (ctx) => edit(ctx, (ed) => ed.pageBreak(now())),
+  },
+  {
+    id: 'line-break',
+    da: 'Blødt linjeskift',
+    en: 'Soft line break',
+    synonyms: ['linjeskift', 'shift enter', 'newline', 'br'],
+    group: 'insert',
+    percent: 'br',
+    edits: true,
+    enabled: canEdit,
+    run: (ctx) => edit(ctx, (ed) => ed.insertLineBreak(now())),
+  },
+  {
+    id: 'section-landscape',
+    da: 'Sektionsskift (liggende)',
+    en: 'Landscape section break',
+    synonyms: ['liggende side', 'landscape', 'wide page', 'section break'],
+    group: 'insert',
+    percent: 'landscape',
+    percentAliases: ['liggende'],
+    edits: true,
+    enabled: (ctx) =>
+      inNote(ctx) || inHf(ctx) || inTable(ctx)
+        ? 'A section break can only be inserted in body text'
+        : true,
+    run: (ctx) => edit(ctx, (ed) => ed.insertSectionBreak(true, null, now())),
+  },
+  {
+    id: 'section-portrait',
+    da: 'Sektionsskift (stående)',
+    en: 'Portrait section break',
+    synonyms: ['stående side', 'portrait', 'section break'],
+    group: 'insert',
+    percent: 'portrait',
+    percentAliases: ['stående'],
+    edits: true,
+    enabled: (ctx) =>
+      inNote(ctx) || inHf(ctx) || inTable(ctx)
+        ? 'A section break can only be inserted in body text'
+        : true,
+    run: (ctx) => edit(ctx, (ed) => ed.insertSectionBreak(false, null, now())),
+  },
+  {
+    id: 'section-restart',
+    da: 'Sektionsskift (start sidetal ved 1)',
+    en: 'Section break (restart page numbers)',
+    synonyms: ['sektion', 'restart page numbers', 'section break'],
+    group: 'insert',
+    percent: 'section',
+    percentAliases: ['sektion'],
+    edits: true,
+    enabled: (ctx) =>
+      inNote(ctx) || inHf(ctx) || inTable(ctx)
+        ? 'A section break can only be inserted in body text'
+        : true,
+    run: (ctx) => edit(ctx, (ed) => ed.insertSectionBreak(false, 1, now())),
   },
   hfFieldCmd('page-number', 'Sidetal', 'Page number', false, ['sidenummer', 'page numbers']),
   hfFieldCmd('page-count', 'Antal sider', 'Page count', true, [
@@ -1026,8 +1294,18 @@ const COMMANDS: CommandDef[] = [
     edits: true,
     enabled: canEdit,
   }),
-  dateCommand('date', 'Indsæt dato', 'Insert date', 'dato', 'date', ['i dag', 'today']),
-  dateCommand('time', 'Indsæt klokkeslæt', 'Insert time', 'tid', 'time', ['klokken', 'now', 'nu']),
+  {
+    ...dateCommand('date', 'Indsæt dato', 'Insert date', 'dato', 'date', ['i dag', 'today']),
+    percentAliases: ['date'],
+  },
+  {
+    ...dateCommand('time', 'Indsæt klokkeslæt', 'Insert time', 'tid', 'time', [
+      'klokken',
+      'now',
+      'nu',
+    ]),
+    percentAliases: ['time'],
+  },
   {
     id: 'chars',
     da: 'Specialtegn…',
@@ -1035,6 +1313,7 @@ const COMMANDS: CommandDef[] = [
     synonyms: ['symbol', 'tegn', 'symbols', 'characters', 'unicode', 'emoji', 'æøå'],
     group: 'insert',
     percent: 'tegn',
+    percentAliases: ['char', 'sym'],
     edits: true,
     enabled: canEdit,
     param: {
@@ -1178,6 +1457,7 @@ const COMMANDS: CommandDef[] = [
     ],
     group: 'insert',
     percent: 'billedtekst',
+    percentAliases: ['caption', 'cap'],
     edits: true,
     enabled: (ctx) => ctx.ed?.captionState() ?? NEEDS_PICTURE,
     run: (ctx) => edit(ctx, (ed) => ed.openCaption()),
@@ -1274,7 +1554,7 @@ export interface MenuSpec {
 export const MENUS: Record<MenuId, MenuSpec> = {
   file: {
     group: 'file',
-    entries: ['new', 'open', 'save', 'save-docx', 'versions', 'print', 'keys'],
+    entries: ['new', 'open', 'save', 'save-docx', 'save-odt', 'pdf', 'versions', 'print', 'keys'],
   },
   format: {
     group: 'format',
@@ -1282,7 +1562,19 @@ export const MENUS: Record<MenuId, MenuSpec> = {
       {
         heading: 'Font',
         id: 'fmt-style',
-        items: ['bold', 'italic', 'underline', 'strike', 'font', 'size', 'color', 'background'],
+        items: [
+          'bold',
+          'italic',
+          'underline',
+          'strike',
+          'font',
+          'size',
+          'color',
+          'background',
+          'format-painter',
+          'clear-formatting',
+          'update-style',
+        ],
       },
       {
         heading: 'Lists',
@@ -1308,6 +1600,13 @@ export const MENUS: Record<MenuId, MenuSpec> = {
       'col-left',
       'col-right',
       'delete-col',
+      'table-header-row',
+      'table-merge-right',
+      'table-merge-down',
+      'table-split',
+      'table-bg',
+      'table-border',
+      'delete-table',
     ],
   },
   insert: {
@@ -1319,6 +1618,8 @@ export const MENUS: Record<MenuId, MenuSpec> = {
       { command: 'table-insert', label: 'Table' },
       'footnote',
       'page-break',
+      'section-landscape',
+      'section-portrait',
       'insert-header',
       'insert-footer',
       'page-numbers',

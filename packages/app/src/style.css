@@ -608,11 +608,13 @@ button:disabled {
   color: var(--sk-ink-2);
 }
 /* A toggle that is on: Fjord tint, as Birk's pressed IconButton. */
-.tray .labelled[aria-pressed="true"] {
+.tray .labelled[aria-pressed="true"],
+.tray .icon[aria-pressed="true"] {
   background: var(--sk-accent-tint);
   color: var(--sk-accent-ink);
 }
-.labelled[aria-pressed="true"] svg {
+.labelled[aria-pressed="true"] svg,
+.icon[aria-pressed="true"] svg {
   color: inherit;
 }
 .tray .sep {
@@ -3326,4 +3328,339 @@ button:disabled {
 }
 fieldset[data-disabled="true"] {
   opacity: 0.55;
+}
+
+/* ------------------------------------------------------------- Phase A & B */
+
+/* Horizontal ruler docked above the scroller. */
+.ruler {
+  flex: none;
+  height: 26px;
+  border-bottom: 1px solid var(--sk-line);
+  background: var(--sk-canvas);
+  overflow: hidden;
+  user-select: none;
+}
+.ruler[hidden] {
+  display: none;
+}
+.viewport:has(.ruler:not([hidden])) .outline {
+  top: 40px;
+}
+.ruler-track {
+  position: relative;
+  height: 100%;
+  border-inline: 1px solid var(--sk-line);
+  cursor: crosshair;
+}
+.ruler-ticks,
+.ruler-tabs {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ruler-tick {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--sk-ink-2);
+}
+.ruler-tick::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  width: 1px;
+  height: 8px;
+  background: var(--sk-line-strong);
+}
+.ruler-handle {
+  position: absolute;
+  width: 11px;
+  height: 10px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  z-index: 2;
+}
+.ruler-first {
+  top: 1px;
+  background: var(--sk-accent);
+  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+}
+.ruler-left {
+  bottom: 1px;
+  background: var(--sk-accent);
+  clip-path: polygon(50% 0, 100% 45%, 100% 100%, 0 100%, 0 45%);
+}
+.ruler-right {
+  bottom: 1px;
+  background: var(--sk-ink-2);
+  clip-path: polygon(50% 0, 100% 45%, 100% 100%, 0 100%, 0 45%);
+}
+.ruler-tab {
+  position: absolute;
+  bottom: 1px;
+  transform: translateX(-50%);
+  font-size: 11px;
+  line-height: 12px;
+  font-weight: 700;
+  color: var(--sk-ink);
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+
+/* Draggable table column resize handles & vertical guide. */
+.table-handles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.table-col-handle {
+  position: absolute;
+  width: 10px;
+  pointer-events: auto;
+  cursor: col-resize;
+  touch-action: none;
+}
+.table-col-handle:hover::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--sk-accent);
+  opacity: 0.65;
+}
+.table-resize-guide {
+  position: absolute;
+  width: 2px;
+  background: var(--sk-accent);
+  pointer-events: none;
+  z-index: 6;
+}
+
+/* Non-printing formatting marks (¶, ↵, →, ·). */
+.invisibles-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  overflow: hidden;
+}
+.inv-mark {
+  position: absolute;
+  font-family: var(--sk-font);
+  line-height: 1;
+  color: #2563eb;
+  opacity: 0.55;
+  user-select: none;
+  pointer-events: none;
+}
+.inv-sp {
+  opacity: 0.4;
+}
+
+/* Style menu actions ("Update style to match" / "Clear direct formatting"). */
+.style-menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--sk-line);
+}
+.style-menu-act {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--sk-radius-control);
+  background: var(--sk-accent-tint);
+  color: var(--sk-accent-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.style-menu-act:hover,
+.style-menu-act:focus-visible {
+  background: var(--sk-accent);
+  color: #ffffff;
+}
+
+/* Format painter active cursor on the page. */
+.doc[data-painter="on"] {
+  cursor: copy;
+}
+
+/* Contextual table pill buttons. */
+.pill-btn[aria-pressed="true"] {
+  background: var(--sk-inverse-ink);
+  color: var(--sk-inverse-surface);
+}
+.pill-btn.danger-chip:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.28);
+  color: #fecaca;
+}
+
+/* Palette custom color picker bar. */
+.pal-color-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-top: 4px;
+  border-top: 1px solid var(--sk-line-subtle);
+}
+.pal-color-lbl {
+  font-size: 12.5px;
+  color: var(--sk-ink-2);
+}
+.pal-color-input {
+  width: 30px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--sk-line-strong);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.pal-color-apply {
+  margin-left: auto;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--sk-line-strong);
+  border-radius: var(--sk-radius-control);
+  background: var(--sk-ink);
+  color: var(--sk-surface);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* Right-click context menu. */
+.ctx-menu {
+  position: fixed;
+  z-index: 45;
+  min-width: 210px;
+  padding: 5px;
+  border: 1px solid var(--sk-line);
+  border-radius: var(--sk-radius-overlay);
+  background: var(--sk-surface);
+  color: var(--sk-ink);
+  box-shadow: var(--sk-shadow-overlay);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ctx-menu[hidden] {
+  display: none;
+}
+.ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--sk-radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-item:hover:not(:disabled),
+.ctx-item:focus-visible {
+  background: var(--sk-sunken);
+  outline: none;
+}
+.ctx-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ctx-item.is-danger {
+  color: #c9211e;
+}
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--sk-line-subtle);
+}
+
+/* Floating post-paste chip ("Keep formatting" / "Plain text"). */
+.paste-chip {
+  position: fixed;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--sk-line-strong);
+  border-radius: 999px;
+  background: var(--sk-surface);
+  color: var(--sk-ink);
+  box-shadow: var(--sk-shadow-overlay);
+  font-size: 12px;
+}
+.paste-chip[hidden] {
+  display: none;
+}
+.paste-chip-lbl {
+  color: var(--sk-ink-2);
+  font-weight: 500;
+  margin-right: 2px;
+}
+.paste-chip-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--sk-line);
+  border-radius: 999px;
+  background: var(--sk-surface);
+  color: var(--sk-ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.paste-chip-btn:hover {
+  background: var(--sk-sunken);
+}
+.paste-chip-btn[aria-pressed="true"] {
+  background: var(--sk-ink);
+  color: var(--sk-surface);
+  border-color: var(--sk-ink);
+}
+.paste-chip-x {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--sk-ink-2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.paste-chip-x:hover {
+  background: var(--sk-sunken);
+  color: var(--sk-ink);
+}
+
+/* Outline section drag-to-reorder visual indicator. */
+.outline li.is-dragging {
+  opacity: 0.45;
+}
+.outline li.drop-before {
+  box-shadow: inset 0 2px 0 var(--sk-accent);
 }

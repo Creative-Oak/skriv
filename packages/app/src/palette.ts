@@ -216,6 +216,29 @@ export function palette(h: PaletteHost): Palette {
       }
       list.append(box)
     }
+    if (
+      asking &&
+      (asking.id === 'color' || asking.id === 'background' || asking.id === 'table-bg')
+    ) {
+      const cmd = asking
+      const bar = scope.document.createElement('div')
+      bar.className = 'pal-color-bar'
+      const lbl = scope.document.createElement('label')
+      lbl.className = 'pal-color-lbl'
+      lbl.textContent = 'Custom color:'
+      const picker = scope.document.createElement('input')
+      picker.type = 'color'
+      picker.className = 'pal-color-input'
+      picker.value = cmd.id === 'background' ? '#fff176' : '#1f4f7a'
+      picker.setAttribute('aria-label', 'Pick custom color')
+      const apply = scope.document.createElement('button')
+      apply.type = 'button'
+      apply.className = 'pal-color-apply'
+      apply.textContent = 'Apply'
+      apply.addEventListener('click', () => finish(cmd, picker.value))
+      bar.append(lbl, picker, apply)
+      list.append(bar)
+    }
     const n = options.length
     const same = previous ? options.findIndex((o) => sameRow(o.row, previous)) : -1
     const first = options.findIndex((o) => o.row.kind === 'choice' && o.row.on)

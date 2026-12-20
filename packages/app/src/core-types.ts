@@ -146,6 +146,23 @@ export interface CellBox {
   background: string | null
 }
 
+/** Summary of the table and active cell at the caret. */
+export interface TableInfo {
+  row: number
+  col: number
+  rows: number
+  cols: number
+  header_rows: number
+  col_widths: number[]
+  cell_bg: string | null
+  cell_border: 'none' | 'thin' | 'medium' | 'bottom'
+  colspan: number
+  rowspan: number
+  can_merge_right: boolean
+  can_merge_down: boolean
+  can_split: boolean
+}
+
 /**
  * A page's header and footer, placed (page furniture, not body text): lines
  * as for the body, with `p` of -1, pictures and table cells in page points.

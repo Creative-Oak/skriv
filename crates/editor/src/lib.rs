@@ -198,7 +198,7 @@ pub struct Editor {
     title: Option<String>,
     engine: Paginator,
     /// Which of the font files ([`skriv_layout::fonts::FILES`]) the engine has.
-    faces: [bool; 8],
+    faces: [bool; skriv_layout::fonts::COUNT],
     /// Fonts were given as a whole set ([`Editor::open`]): nothing is tracked.
     all_faces: bool,
     /// The document has been laid out (see [`Editor::read`]).
@@ -349,8 +349,8 @@ impl Editor {
     pub fn needed_faces(&self) -> Vec<usize> {
         use skriv_layout::fonts::face_index;
         use skriv_layout::input::Content;
-        let mut need = [false; 8];
-        fn para(p: &input::Para, need: &mut [bool; 8]) {
+        let mut need = [false; skriv_layout::fonts::COUNT];
+        fn para(p: &input::Para, need: &mut [bool; skriv_layout::fonts::COUNT]) {
             need[face_index(&p.style.font, false, false)] = true;
             if !p.text.is_empty() {
                 for s in &p.spans {
@@ -369,7 +369,7 @@ impl Editor {
                 }
             }
         }
-        fn blocks(bs: &[Block], need: &mut [bool; 8]) {
+        fn blocks(bs: &[Block], need: &mut [bool; skriv_layout::fonts::COUNT]) {
             for b in bs {
                 for p in b.paras() {
                     para(p, need);
@@ -557,7 +557,7 @@ impl Editor {
             omitted,
             title,
             engine,
-            faces: [lay_out; 8],
+            faces: [lay_out; skriv_layout::fonts::COUNT],
             all_faces: true,
             laid_out: false,
             page_hashes: Vec::new(),

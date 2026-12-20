@@ -13,6 +13,7 @@
 //! Merged cells are not split or grown: an edit that would cut across one
 //! is refused, with a message, before anything changes.
 
+use serde::Serialize;
 use skriv_crdt::codec;
 use skriv_crdt::logical::{LCell, LDoc, LNode, LTable, Para, Props};
 use skriv_layout::from_model::length;
@@ -21,6 +22,24 @@ use skriv_model::{Attrs, NodeId, NodeMeta, PropertySet, Style, StyleChild, Style
 
 use crate::places::CellRef;
 use crate::{Editor, Kind, LOCKED, Outcome};
+
+/// Summary of the table and cell at the caret, for the contextual table toolbar and column resize handles.
+#[derive(Clone, Debug, Serialize)]
+pub struct TableInfo {
+    pub row: usize,
+    pub col: usize,
+    pub rows: usize,
+    pub cols: usize,
+    pub header_rows: usize,
+    pub col_widths: Vec<f32>,
+    pub cell_bg: Option<String>,
+    pub cell_border: String,
+    pub colspan: usize,
+    pub rowspan: usize,
+    pub can_merge_right: bool,
+    pub can_merge_down: bool,
+    pub can_split: bool,
+}
 
 const MERGED: &str = "the table has merged cells here";
 const NOT_IN_TABLE: &str = "not in a table";
@@ -485,5 +504,383 @@ impl Editor {
             cells: grid,
         };
         (table, entries)
+    }
+
+    /// Inspect the table and cell holding paragraph `flat`, or `None` if not in a table.
+    pub fn table_info(&self, flat: usize) -> Option<TableInfo> {
+        let (at, t) = self.table_target(flat).ok()?;
+        let cell = t.cells.get(at.row)?.get(at.col)?;
+        let colspan = span(cell, "table:number-columns-spanned");
+        let rowspan = span(cell, "table:number-rows-spanned");
+        let header_rows = t
+            .rows
+            .iter()
+            .take_while(|(_, p)| p.get("@group").map(String::as_str) == Some("table:table-header-rows"))
+            .count();
+        let body = self.input.page.body_width();
+        let fallback_w = body / t.cols.len().max(1) as f32;
+        let col_widths: Vec<f32> = t
+            .cols
+            .iter()
+            .map(|(_, p)| {
+                p.get("@width")
+                    .and_then(|w| length(w))
+                    .unwrap_or(fallback_w)
+            })
+            .collect();
+        let style_name = cell.props.get("table:style-name").map(String::as_str);
+        let cell_props = style_name.and_then(|n| {
+            self.styles.find("table-cell", n).and_then(|(s, _)| {
+                s.children.iter().find_map(|c| match c {
+                    StyleChild::Props(p) if p.name == "style:table-cell-properties" => {
+                        Some(&p.attrs)
+                    }
+                    _ => None,
+                })
+            })
+        });
+        let cell_bg = cell_props
+            .and_then(|a| a.get("fo:background-color"))
+            .filter(|v| *v != "transparent" && *v != "none")
+            .map(str::to_owned);
+        let border_val = cell_props
+            .and_then(|a| a.get("fo:border").or_else(|| a.get("fo:border-bottom")))
+            .unwrap_or(BORDER);
+        let cell_border = if border_val == "none" {
+            "none".to_owned()
+        } else if cell_props.and_then(|a| a.get("fo:border")).is_none()
+            && cell_props.and_then(|a| a.get("fo:border-bottom")).is_some()
+        {
+            "bottom".to_owned()
+        } else if border_val.starts_with("1.5pt") || border_val.starts_with("2pt") {
+            "medium".to_owned()
+        } else {
+            "thin".to_owned()
+        };
+
+        let can_merge_right = at.col + colspan < t.cols.len() && {
+            let next_col = at.col + colspan;
+            (at.row..at.row + rowspan).all(|r| {
+                t.cells
+                    .get(r)
+                    .and_then(|row| row.get(next_col))
+                    .is_some_and(|c| !c.props.contains_key("@covered") && span(c, "table:number-rows-spanned") == 1)
+            })
+        };
+        let can_merge_down = at.row + rowspan < t.rows.len() && {
+            let next_row = at.row + rowspan;
+            (at.col..at.col + colspan).all(|c| {
+                t.cells
+                    .get(next_row)
+                    .and_then(|row| row.get(c))
+                    .is_some_and(|cell| !cell.props.contains_key("@covered") && span(cell, "table:number-columns-spanned") == 1)
+            })
+        };
+        let can_split = colspan > 1 || rowspan > 1;
+        Some(TableInfo {
+            row: at.row,
+            col: at.col,
+            rows: t.rows.len(),
+            cols: t.cols.len(),
+            header_rows,
+            col_widths,
+            cell_bg,
+            cell_border,
+            colspan,
+            rowspan,
+            can_merge_right,
+            can_merge_down,
+            can_split,
+        })
+    }
+
+    /// Delete the entire table holding paragraph `flat`. One undo step.
+    pub fn delete_table(&mut self, flat: usize, now: f64) -> Outcome {
+        let (_, t) = match self.table_target(flat) {
+            Ok(x) => x,
+            Err(out) => return out,
+        };
+        let tid = t.id.clone();
+        let l = self.crdt.read();
+        let only_block = l.body.len() <= 1;
+        self.begin(Kind::Structure, (flat, 0), now);
+        if only_block {
+            self.crdt.insert_para_after(
+                &tid,
+                &Para {
+                    id: NodeId::mint().0,
+                    props: Props::new(),
+                    runs: Vec::new(),
+                },
+            );
+        }
+        if !self.crdt.delete_block(&tid) {
+            self.end_group();
+            return self.refuse(LOCKED);
+        }
+        let hint = self.sync();
+        let max_flat = self.input.paras().len().saturating_sub(1);
+        let caret_flat = flat.min(max_flat);
+        self.finish(hint, true, (caret_flat, 0))
+    }
+
+    /// Resize the columns of the table holding paragraph `flat` to `widths_pt` (in points).
+    pub fn set_column_widths(&mut self, flat: usize, widths_pt: &[f32], now: f64) -> Outcome {
+        let (at, t) = match self.table_target(flat) {
+            Ok(x) => x,
+            Err(out) => return out,
+        };
+        if widths_pt.len() != t.cols.len() || widths_pt.iter().any(|w| !w.is_finite() || *w < 18.0) {
+            return self.refuse("invalid column widths");
+        }
+        let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
+        self.begin(Kind::Format, (flat, 0), now);
+        for ((cid, _), w) in t.cols.iter().zip(widths_pt) {
+            self.crdt.set_line_prop(&t.id, cid, false, "@width", Some(&cm(*w)));
+        }
+        self.crdt.commit();
+        self.table_done(&t.id, (at.row, at.col), flat)
+    }
+
+    /// Toggle whether row 0 of the table repeats as a header row across page breaks.
+    pub fn toggle_header_row(&mut self, flat: usize, now: f64) -> Outcome {
+        let (at, t) = match self.table_target(flat) {
+            Ok(x) => x,
+            Err(out) => return out,
+        };
+        let Some((row0_id, row0_props)) = t.rows.first() else {
+            return self.refuse(NOT_IN_TABLE);
+        };
+        let is_header = row0_props.get("@group").map(String::as_str) == Some("table:table-header-rows");
+        self.begin(Kind::Format, (flat, 0), now);
+        self.crdt.set_line_prop(
+            &t.id,
+            row0_id,
+            true,
+            "@group",
+            if is_header { None } else { Some("table:table-header-rows") },
+        );
+        self.crdt.commit();
+        self.table_done(&t.id, (at.row, at.col), flat)
+    }
+
+    /// Set cell background color and/or border preset on `"cell"`, `"row"`, or `"table"`.
+    pub fn set_cell_style(
+        &mut self,
+        flat: usize,
+        bg: Option<&str>,
+        border: Option<&str>,
+        scope: &str,
+        now: f64,
+    ) -> Outcome {
+        let (at, t) = match self.table_target(flat) {
+            Ok(x) => x,
+            Err(out) => return out,
+        };
+        let targets: Vec<(usize, usize)> = match scope {
+            "row" => (0..t.cols.len()).map(|c| (at.row, c)).collect(),
+            "table" => (0..t.rows.len())
+                .flat_map(|r| (0..t.cols.len()).map(move |c| (r, c)))
+                .collect(),
+            _ => vec![(at.row, at.col)],
+        };
+        self.begin(Kind::Format, (flat, 0), now);
+        for (r, c) in targets {
+            let Some(cell) = t.cells.get(r).and_then(|row| row.get(c)) else {
+                continue;
+            };
+            if cell.props.contains_key("@covered") {
+                continue;
+            }
+            let cur_style = cell.props.get("table:style-name").map(String::as_str);
+            let mut attrs = cur_style
+                .and_then(|n| self.styles.find("table-cell", n))
+                .and_then(|(s, _)| {
+                    s.children.iter().find_map(|ch| match ch {
+                        StyleChild::Props(p) if p.name == "style:table-cell-properties" => {
+                            Some(p.attrs.clone())
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or_else(|| {
+                    let mut a = Attrs::default();
+                    a.set("fo:padding", PADDING);
+                    a.set("fo:border", BORDER);
+                    a
+                });
+            if attrs.get("fo:padding").is_none() {
+                attrs.set("fo:padding", PADDING);
+            }
+            if let Some(color) = bg {
+                if color.is_empty() || color == "transparent" || color == "none" {
+                    attrs.remove("fo:background-color");
+                } else {
+                    attrs.set("fo:background-color", color);
+                }
+            }
+            if let Some(b) = border {
+                for side in ["fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left"] {
+                    attrs.remove(side);
+                }
+                match b {
+                    "none" => {
+                        attrs.set("fo:border", "none");
+                    }
+                    "bottom" => {
+                        attrs.set("fo:border-top", "none");
+                        attrs.set("fo:border-left", "none");
+                        attrs.set("fo:border-right", "none");
+                        attrs.set("fo:border-bottom", "0.75pt solid #cbd5e1");
+                    }
+                    "medium" => {
+                        attrs.set("fo:border", "1.5pt solid #1a1d21");
+                    }
+                    _ => {
+                        attrs.set("fo:border", BORDER);
+                    }
+                }
+            }
+            let style_name = format!("skrCell{}", NodeId::mint().0.chars().take(8).collect::<String>());
+            let mut sa = Attrs::default();
+            sa.set("style:name", &style_name);
+            sa.set("style:family", "table-cell");
+            let entry = StyleEntry::Style(Style {
+                meta: NodeMeta::new(),
+                default: false,
+                attrs: sa,
+                children: vec![StyleChild::Props(PropertySet {
+                    meta: NodeMeta::new(),
+                    name: "style:table-cell-properties".into(),
+                    attrs,
+                    children: Vec::new(),
+                })],
+            });
+            let key = format!("auto:{:05}", 90_000 + self.styles.content_automatic.len());
+            self.crdt.put_style(&key, &codec::style_json(&entry));
+            self.styles.content_automatic.push(entry);
+            self.styles_added = true;
+            self.crdt.set_cell_prop(&t.id, &t.rows[r].0, &t.cols[c].0, "table:style-name", Some(&style_name));
+        }
+        self.crdt.commit();
+        self.table_done(&t.id, (at.row, at.col), flat)
+    }
+
+    /// Merge the cell at `flat` with its neighbor (`"right"` or `"down"`).
+    /// Non-empty text from absorbed cells is appended into the merged cell.
+    pub fn merge_cells(&mut self, flat: usize, dir: &str, now: f64) -> Outcome {
+        let (at, t) = match self.table_target(flat) {
+            Ok(x) => x,
+            Err(out) => return out,
+        };
+        let cell = &t.cells[at.row][at.col];
+        let cs = span(cell, "table:number-columns-spanned");
+        let rs = span(cell, "table:number-rows-spanned");
+        let (new_cs, new_rs, absorb): (usize, usize, Vec<(usize, usize)>) = if dir == "down" {
+            if at.row + rs >= t.rows.len() {
+                return self.refuse("no cell below to merge");
+            }
+            let nr = at.row + rs;
+            let list: Vec<(usize, usize)> = (at.col..at.col + cs).map(|c| (nr, c)).collect();
+            if list.iter().any(|&(r, c)| {
+                let x = &t.cells[r][c];
+                x.props.contains_key("@covered") || span(x, "table:number-columns-spanned") > 1
+            }) {
+                return self.refuse(MERGED);
+            }
+            let extra = span(&t.cells[nr][at.col], "table:number-rows-spanned");
+            (cs, rs + extra, list)
+        } else {
+            if at.col + cs >= t.cols.len() {
+                return self.refuse("no cell to the right to merge");
+            }
+            let nc = at.col + cs;
+            let list: Vec<(usize, usize)> = (at.row..at.row + rs).map(|r| (r, nc)).collect();
+            if list.iter().any(|&(r, c)| {
+                let x = &t.cells[r][c];
+                x.props.contains_key("@covered") || span(x, "table:number-rows-spanned") > 1
+            }) {
+                return self.refuse(MERGED);
+            }
+            let extra = span(&t.cells[at.row][nc], "table:number-columns-spanned");
+            (cs + extra, rs, list)
+        };
+
+        let host_pid = first_para(cell).map(str::to_owned);
+        let mut extra_text = String::new();
+        for &(r, c) in &absorb {
+            for b in &t.cells[r][c].blocks {
+                if let LNode::Para(p) = b {
+                    let txt = p.text();
+                    if !txt.trim().is_empty() {
+                        if !extra_text.is_empty() {
+                            extra_text.push(' ');
+                        }
+                        extra_text.push_str(txt.trim());
+                    }
+                }
+            }
+        }
+
+        self.begin(Kind::Structure, (flat, 0), now);
+        if !extra_text.is_empty()
+            && let Some(hpid) = host_pid
+        {
+            let hlen = self.crdt.para_len(&hpid).unwrap_or(0);
+            let prefix = if hlen > 0 { " " } else { "" };
+            self.crdt.insert_text(&hpid, hlen, &format!("{prefix}{extra_text}"));
+        }
+        let rid = &t.rows[at.row].0;
+        let cid = &t.cols[at.col].0;
+        if new_cs > 1 {
+            self.crdt.set_cell_prop(&t.id, rid, cid, "table:number-columns-spanned", Some(&new_cs.to_string()));
+        }
+        if new_rs > 1 {
+            self.crdt.set_cell_prop(&t.id, rid, cid, "table:number-rows-spanned", Some(&new_rs.to_string()));
+        }
+        for &(r, c) in &absorb {
+            let arid = &t.rows[r].0;
+            let acid = &t.cols[c].0;
+            for b in &t.cells[r][c].blocks {
+                if let LNode::Para(p) = b {
+                    let plen = self.crdt.para_len(&p.id).unwrap_or(0);
+                    if plen > 0 {
+                        self.crdt.delete_text(&p.id, 0, plen);
+                    }
+                }
+            }
+            self.crdt.set_cell_prop(&t.id, arid, acid, "table:number-columns-spanned", None);
+            self.crdt.set_cell_prop(&t.id, arid, acid, "table:number-rows-spanned", None);
+            self.crdt.set_cell_prop(&t.id, arid, acid, "@covered", Some("1"));
+        }
+        self.crdt.commit();
+        self.table_done(&t.id, (at.row, at.col), flat)
+    }
+
+    /// Split a merged cell at `flat` back into individual cells.
+    pub fn split_cell(&mut self, flat: usize, now: f64) -> Outcome {
+        let (at, t) = match self.table_target(flat) {
+            Ok(x) => x,
+            Err(out) => return out,
+        };
+        let cell = &t.cells[at.row][at.col];
+        let cs = span(cell, "table:number-columns-spanned");
+        let rs = span(cell, "table:number-rows-spanned");
+        if cs <= 1 && rs <= 1 {
+            return self.refuse("cell is not merged");
+        }
+        self.begin(Kind::Structure, (flat, 0), now);
+        self.crdt.set_cell_prop(&t.id, &t.rows[at.row].0, &t.cols[at.col].0, "table:number-columns-spanned", None);
+        self.crdt.set_cell_prop(&t.id, &t.rows[at.row].0, &t.cols[at.col].0, "table:number-rows-spanned", None);
+        for r in at.row..(at.row + rs).min(t.rows.len()) {
+            for c in at.col..(at.col + cs).min(t.cols.len()) {
+                if r == at.row && c == at.col {
+                    continue;
+                }
+                self.crdt.set_cell_prop(&t.id, &t.rows[r].0, &t.cols[c].0, "@covered", None);
+            }
+        }
+        self.crdt.commit();
+        self.table_done(&t.id, (at.row, at.col), flat)
     }
 }

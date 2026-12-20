@@ -43,6 +43,7 @@ import type {
   ReplaceOutcome,
   StyleInfo,
   Summary,
+  TableInfo,
   TocSettings,
   XrefFormat,
   XrefTarget,
@@ -872,6 +873,21 @@ export class Doc {
     return this.mutate(() => this.s.insert_tab(at[0], at[1], now))
   }
 
+  /** A soft line break (`<text:line-break/>`, Shift+Enter) at the caret. */
+  insertLineBreak(at: Pos, now: number): Outcome {
+    return this.mutate(() => this.s.insert_line_break(at[0], at[1], now))
+  }
+
+  /** Clear direct character and paragraph formatting on `a..=b`. */
+  clearFormatting(a: Pos, b: Pos, now: number): Outcome {
+    return this.mutate(() => this.s.clear_formatting(a[0], a[1], b[0], b[1], now))
+  }
+
+  /** Update the named style of paragraph `at[0]` to match formatting at `at`. */
+  updateStyleFromSelection(at: Pos, now: number): Outcome {
+    return this.mutate(() => this.s.update_style_from_selection(at[0], at[1], now))
+  }
+
   /** Give a range a language; at a caret, the whole paragraph. One undo step. */
   setLanguage(a: Pos, b: Pos, lang: LangChoice, now: number): Outcome {
     return this.mutate(() => this.s.set_language(a[0], a[1], b[0], b[1], lang, now))
@@ -941,6 +957,55 @@ export class Doc {
   /** Whether paragraph `flat` is in a table cell. */
   inTable(flat: number): boolean {
     return this.s.in_table(flat)
+  }
+
+  tableInfo(flat: number): TableInfo | null {
+    return JSON.parse(this.s.table_info(flat)) as TableInfo | null
+  }
+
+  deleteTable(flat: number, now: number): Outcome {
+    return this.mutate(() => this.s.delete_table(flat, now))
+  }
+
+  setColumnWidths(flat: number, widths: number[], now: number): Outcome {
+    return this.mutate(() => this.s.set_column_widths(flat, new Float32Array(widths), now))
+  }
+
+  toggleHeaderRow(flat: number, now: number): Outcome {
+    return this.mutate(() => this.s.toggle_header_row(flat, now))
+  }
+
+  setCellStyle(
+    flat: number,
+    bg: string | null,
+    border: string | null,
+    scope: 'cell' | 'row' | 'table',
+    now: number,
+  ): Outcome {
+    return this.mutate(() =>
+      this.s.set_cell_style(flat, bg ?? undefined, border ?? undefined, scope, now),
+    )
+  }
+
+  mergeCells(flat: number, dir: 'right' | 'down', now: number): Outcome {
+    return this.mutate(() => this.s.merge_cells(flat, dir, now))
+  }
+
+  splitCell(flat: number, now: number): Outcome {
+    return this.mutate(() => this.s.split_cell(flat, now))
+  }
+
+  insertSectionBreak(
+    flat: number,
+    landscape: boolean,
+    restartPage: number | null,
+    now: number,
+  ): Outcome {
+    return this.mutate(() => this.s.insert_section_break(flat, landscape, restartPage ?? 0, now))
+  }
+
+  moveSection(headingFlat: number, beforeFlat: number | null, now: number): Outcome {
+    return this.mutate(() => this.s.move_section(headingFlat, beforeFlat ?? -1, now))
   }
 
   /** A table of `rows` by `cols` after the block holding paragraph `flat`. */

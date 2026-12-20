@@ -75,6 +75,8 @@ export interface SkrivMountOptions {
     add(w: string): Promise<void>
     remove(w: string): Promise<void>
   }
+  /** EXTENSION: workspace brand colors shown at the top of Skriv's color pickers. */
+  brandColors?: readonly { name: string; hex: string }[]
 }
 
 export interface SkrivHandle {

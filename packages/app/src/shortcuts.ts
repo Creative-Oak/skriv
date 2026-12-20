@@ -85,6 +85,8 @@ export const SHORTCUTS = {
   bullets: { key: '8', mod: true, shift: true, code: 'Digit8' },
   numbers: { key: '7', mod: true, shift: true, code: 'Digit7' },
   pageBreak: { key: 'enter', mod: true, text: 'Enter' },
+  clearFormatting: { key: '\\', mod: true, code: 'Backslash' },
+  formatPainter: { key: 'c', mod: true, alt: true, code: 'KeyC' },
   heading1: { key: '1', mod: true, alt: true },
   heading2: { key: '2', mod: true, alt: true },
   heading3: { key: '3', mod: true, alt: true },

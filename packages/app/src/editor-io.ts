@@ -26,6 +26,7 @@ import {
 } from './formats'
 import type { Geometry } from './geometry'
 import type { Local } from './local'
+import { downloadPdf } from './pdf-export'
 import { isPictureFile, PICTURE_TYPES } from './pictures'
 import * as print from './print'
 import { renderRecent, renderResume, resumeCandidate } from './recent'
@@ -759,6 +760,20 @@ export class EditorIO {
     const p = print.prepare(this.d.scope, doc)
     Object.assign(this.printStats, { pages: p.pages, sizes: p.sizes, ms: p.ms })
     return p
+  }
+
+  async exportPdf(): Promise<void> {
+    const doc = this.d.getDoc()
+    if (!doc || this.d.isDestroyed() || this.d.core.guard.dead) return
+    try {
+      doc.refreshFields()
+      const name = this.fileName.replace(/\.(odt|docx)$/i, '') || 'document'
+      await downloadPdf(doc, name)
+      this.d.note(`Exported ${name}.pdf`)
+    } catch (e) {
+      if (!this.d.isDestroyed())
+        this.d.note(`Could not export PDF: ${e instanceof Error ? e.message : String(e)}`)
+    }
   }
 
   async printDocument(pdf: boolean): Promise<void> {

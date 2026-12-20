@@ -19,7 +19,7 @@
 // highlighted row, the count is announced.
 
 import type { Announce } from './a11y'
-import { type Command, type Ctx, nameOf, type Registry, resolveArg } from './commands'
+import { type Choice, type Command, type Ctx, nameOf, type Registry, resolveArg } from './commands'
 import type { Editing } from './editing'
 import { fold, fuzzy } from './fuzzy'
 import type { Scope } from './scope'
@@ -91,11 +91,14 @@ const startsWith = (q: string, t: string): boolean =>
  * ones, then all. With braces only a command with that very keyword and a
  * parameter.
  */
+const allKeywords = (c: Command): string[] =>
+  [c.percent, ...(c.percentAliases ?? [])].filter((x): x is string => !!x)
+
 export function candidates(registry: Registry, ctx: Ctx, name: string, braces: boolean): Command[] {
   const all = registry.percent(ctx)
   if (braces) {
     const k = name.toLowerCase()
-    return all.filter((c) => c.percent === k && c.param)
+    return all.filter((c) => allKeywords(c).includes(k) && c.param)
   }
   if (name === '') {
     const rank = (c: Command) => {
@@ -108,7 +111,7 @@ export function candidates(registry: Registry, ctx: Ctx, name: string, braces: b
       .map(([c]) => c)
   }
   const kw = (c: Command) => c.percent as string
-  const byKey = all.filter((c) => startsWith(name, kw(c)))
+  const byKey = all.filter((c) => allKeywords(c).some((k) => startsWith(name, k)))
   const byWord = all.filter(
     (c) =>
       !byKey.includes(c) &&
@@ -122,12 +125,19 @@ export function candidates(registry: Registry, ctx: Ctx, name: string, braces: b
   )
   if (byKey.length + byWord.length > 0) {
     // Exact keyword first, then the shorter ones; the registry's order otherwise.
-    const exact = (c: Command) => (MODES.some((m) => fold(kw(c), m) === fold(name, m)) ? 0 : 1)
+    const exact = (c: Command) =>
+      allKeywords(c).some((k) => MODES.some((m) => fold(k, m) === fold(name, m))) ? 0 : 1
     byKey.sort((a, b) => exact(a) - exact(b) || kw(a).length - kw(b).length)
     return [...byKey, ...byWord]
   }
   return all
-    .map((c) => [c, fuzzy(name, kw(c))] as const)
+    .map((c) => {
+      const best = allKeywords(c).reduce<number | null>((acc, k) => {
+        const s = fuzzy(name, k)
+        return s !== null && (acc === null || s > acc) ? s : acc
+      }, null)
+      return [c, best] as const
+    })
     .filter((e): e is readonly [Command, number] => e[1] !== null)
     .sort((a, b) => b[1] - a[1])
     .map(([c]) => c)
@@ -178,7 +188,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
 
   let token: Token | null = null
   let flat = -1
-  let list: { cmd: Command; el: HTMLElement; reason: true | string }[] = []
+  let list: { cmd: Command; el: HTMLElement; reason: true | string; choice?: Choice }[] = []
   let active = 0
   /** An arrow key chose a row: only then does Enter or Tab run a command from a bare `%`. */
   let chosen = false
@@ -252,10 +262,63 @@ export function percentMenu(h: PercentHost): PercentMenu {
     o.el.scrollIntoView({ block: 'nearest' })
   }
 
-  function draw(ed: Editing, cmds: Command[], keep: string | undefined): void {
+  function draw(ed: Editing, cmds: Command[], keep: string | undefined, t: Token): void {
     const c = h.ctx()
     rowsEl.replaceChildren()
     const base = scope.id(`pct-${++serial}`)
+    // Live `{...}` argument choice autocomplete when the command has a choice param!
+    const single = cmds.length === 1 ? cmds[0] : undefined
+    if (t.args !== null && single && single.param?.kind === 'choice') {
+      const q = t.args.trim()
+      const all = single.param.choices(c)
+      const filtered = q
+        ? all.filter(
+            (ch) =>
+              startsWith(q, ch.label) ||
+              startsWith(q, ch.value) ||
+              (ch.hint ? startsWith(q, ch.hint) : false) ||
+              fuzzy(q, ch.label) !== null ||
+              fuzzy(q, ch.value) !== null,
+          )
+        : all
+      const reason = single.enabled(c)
+      list = filtered.slice(0, 14).map((choice, i) => {
+        const el = scope.document.createElement('div')
+        el.id = `${base}-${i}`
+        el.className = 'pct-row'
+        el.setAttribute('role', 'option')
+        el.setAttribute('aria-selected', 'false')
+        if (choice.swatch) {
+          const sw = scope.document.createElement('span')
+          sw.className = 'swatch'
+          sw.style.setProperty('--c', choice.swatch)
+          el.append(sw)
+        }
+        const name = scope.document.createElement('span')
+        name.className = 'pal-name'
+        name.textContent = choice.label
+        el.append(name)
+        if (choice.hint) {
+          const hint = scope.document.createElement('span')
+          hint.className = 'pal-why'
+          hint.textContent = choice.hint
+          el.append(hint)
+        }
+        el.addEventListener('mousedown', (e) => e.preventDefault())
+        el.addEventListener('click', () => {
+          active = i
+          run()
+          ed.focus()
+        })
+        rowsEl.append(el)
+        return { cmd: single, el, reason, choice }
+      })
+      if (list.length > 0) {
+        setActive(0)
+        place(ed)
+        return
+      }
+    }
     list = cmds.map((cmd, i) => {
       const reason = cmd.enabled(c)
       const el = scope.document.createElement('div')
@@ -339,7 +402,7 @@ export function percentMenu(h: PercentHost): PercentMenu {
     token = t
     flat = ed.head[0]
     open(ed)
-    draw(ed, cmds, keep)
+    draw(ed, cmds, keep, t)
     const say = `${cmds.length === 1 ? '1 command' : `${cmds.length} commands`}: ${nameOf(
       (list[active] as { cmd: Command }).cmd,
       h.ctx(),
@@ -361,7 +424,9 @@ export function percentMenu(h: PercentHost): PercentMenu {
       return
     }
     let arg: string | undefined
-    if (t.args !== null && t.args.trim() !== '') {
+    if (o.choice) {
+      arg = o.choice.value
+    } else if (t.args !== null && t.args.trim() !== '') {
       const v = resolveArg(cmd, h.ctx(), t.args)
       if (v === null) {
         h.announce(`“${t.args}” cannot be used with ${nameOf(cmd, h.ctx())}`)

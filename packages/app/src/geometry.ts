@@ -20,6 +20,9 @@ export const PX_100 = 4 / 3
 const BASELINE: Record<string, number> = {
   'Liberation Serif': (1 + 0.89111328125 - 0.21630859375) / 2,
   'Liberation Sans': (1 + 0.9052734375 - 0.2119140625) / 2,
+  'Liberation Mono': (1 + 0.83251953125 - 0.30029296875) / 2,
+  Carlito: 0.82,
+  Caladea: 0.83,
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/

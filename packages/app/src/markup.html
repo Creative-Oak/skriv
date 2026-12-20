@@ -48,6 +48,12 @@
         <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path></svg>
         Outline
       </button>
+      <button type="button" class="icon" data-ov="4" data-ov-group="view" data-ov-label="Ruler" id="toggle-ruler" data-command="toggle-ruler" disabled aria-pressed="false" aria-label="Show or hide ruler" data-tip="Show ruler">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="1.5"></rect><path d="M7 7v4M11 7v3M15 7v4M19 7v3"></path></svg>
+      </button>
+      <button type="button" class="icon" data-ov="4" data-ov-group="view" data-ov-label="Formatting marks (¶)" id="toggle-invisibles" data-command="toggle-invisibles" disabled aria-pressed="false" aria-label="Show formatting marks" data-tip="Formatting marks (¶)">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 4v16M17 4v16M19 4H10a4 4 0 0 0 0 8h3"></path></svg>
+      </button>
       <button type="button" class="labelled" data-ov="2" data-ov-group="view" id="toggle-anchors" data-command="toggle-anchors" disabled hidden aria-pressed="false" title="Show or hide anchors for floating pictures">
         <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"></circle><path d="M12 7v13M6 14a6 6 0 0 0 12 0M8 11h8"></path></svg>
         Show anchors
@@ -129,6 +135,7 @@
         <button type="button" class="outline-toc-btn" id="outline-toc">Insert table of contents…</button>
       </div>
     </nav>
+    <div class="ruler" id="ruler" aria-hidden="true" hidden></div>
     <main class="scroller" id="scroller" aria-label="Document" data-region="document">
       <section class="welcome" id="welcome" aria-labelledby="welcome-h">
         <div class="resume" id="resume" hidden>
@@ -187,7 +194,29 @@
         <button type="button" class="pill-icon" id="numbers" data-command="numbers" aria-pressed="false" aria-label="Numbered list" data-tip="Numbered list" data-tip-key="numbers">
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h10M10 12h10M10 18h10M4 5h1.5v4M4 13.5c.5-1 2.5-1 2.5.3 0 1-2.5 1.7-2.5 3.2h2.6"></path></svg>
         </button>
+        <span class="pill-sep" aria-hidden="true"></span>
+        <button type="button" class="pill-icon" id="format-painter" data-command="format-painter" aria-pressed="false" aria-label="Format painter" data-tip="Format painter" data-tip-key="formatPainter">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="14" height="6" rx="1.5"></rect><path d="M17 6h2a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-7v3"></path><rect x="10" y="14" width="4" height="7" rx="1"></rect></svg>
+        </button>
+        <button type="button" class="pill-icon" id="clear-fmt" data-command="clear-formatting" aria-label="Clear formatting" data-tip="Clear formatting" data-tip-key="clearFormatting">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3M12 4l-3 16M5 20h7M15 15l5 5M20 15l-5 5"></path></svg>
+        </button>
+        <button type="button" class="pill-btn" id="pill-to-table" hidden>Table</button>
         <div class="style-menu" id="style-menu" role="menu" aria-label="Styles" hidden></div>
+      </div>
+      <div class="pill-group pill-table" id="table-bar" hidden>
+        <button type="button" class="pill-btn" id="tbl-bar-text" title="Text formatting">Aa</button>
+        <span class="pill-sep" aria-hidden="true"></span>
+        <button type="button" class="pill-btn" id="tbl-bar-row">+ Row</button>
+        <button type="button" class="pill-btn" id="tbl-bar-col">+ Col</button>
+        <button type="button" class="pill-btn" id="tbl-bar-header" aria-pressed="false" title="Repeat first row on every page">Header</button>
+        <span class="pill-sep" aria-hidden="true"></span>
+        <button type="button" class="pill-btn" id="tbl-bar-merge" title="Merge with cell right">Merge →</button>
+        <button type="button" class="pill-btn" id="tbl-bar-split" title="Split merged cell">Split</button>
+        <button type="button" class="pill-btn" id="tbl-bar-bg">Shading</button>
+        <button type="button" class="pill-btn" id="tbl-bar-border">Borders</button>
+        <span class="pill-sep" aria-hidden="true"></span>
+        <button type="button" class="pill-btn danger-chip" id="tbl-bar-delete" title="Delete table">Delete</button>
       </div>
       <div class="pill-group pill-pic" id="pill-pic" hidden></div>
       <div class="pill-group pill-toc" id="toc-bar" hidden>
@@ -227,6 +256,13 @@
     <span class="mode-ro" id="st-mode" hidden>Read-only</span>
     <span id="st-format"></span>
   </section>
+  <div class="ctx-menu" id="ctx-menu" role="menu" aria-label="Context menu" hidden></div>
+  <div class="paste-chip" id="paste-chip" role="toolbar" aria-label="Paste options" hidden>
+    <span class="paste-chip-lbl">Pasted</span>
+    <button type="button" class="paste-chip-btn" id="paste-keep" aria-pressed="true">Keep formatting</button>
+    <button type="button" class="paste-chip-btn" id="paste-plain">Plain text</button>
+    <button type="button" class="paste-chip-x" id="paste-close" aria-label="Dismiss">×</button>
+  </div>
   <section class="omitted-panel" id="omitted-panel" aria-label="Not shown" hidden></section>
   <section class="note-editor" id="alt-editor" role="dialog" aria-labelledby="alt-title" hidden>
     <label id="alt-title" for="alt-text">Alternative text</label>
@@ -315,7 +351,8 @@
           <tr><td><kbd data-keys="mod+L">Ctrl+L</kbd> / <kbd>E</kbd> / <kbd>R</kbd> / <kbd>J</kbd></td><td>Align left, center, right, justify</td></tr>
           <tr><td><kbd data-keys="mod+shift+=">Ctrl+Shift+=</kbd> / <kbd data-keys="mod+=">Ctrl+=</kbd></td><td>Superscript, subscript</td></tr>
           <tr><td><kbd data-shortcut="bullets">Ctrl+Shift+8</kbd> / <kbd data-shortcut="numbers">Ctrl+Shift+7</kbd></td><td>Bulleted list, numbered list (typing "- " or "1. " at the start of a line also starts a list)</td></tr>
-          <tr><td><kbd data-keys="mod+enter">Ctrl+Enter</kbd></td><td>Page break</td></tr>
+          <tr><td><kbd data-keys="mod+enter">Ctrl+Enter</kbd> / <kbd data-keys="shift+enter">Shift+Enter</kbd></td><td>Page break / Soft line break</td></tr>
+          <tr><td><kbd data-shortcut="clearFormatting">Ctrl+\</kbd> / <kbd data-shortcut="formatPainter">Ctrl+Alt+C</kbd></td><td>Clear formatting / Format painter</td></tr>
           <tr><td><kbd data-shortcut="link">Ctrl+K</kbd></td><td>Insert or edit link</td></tr>
           <tr><td><kbd data-keys="mod">Ctrl</kbd>+click a link</td><td>Open the link in a new tab</td></tr>
           <tr><th scope="row" colspan="2" class="keys-group">Find and replace</th></tr>
@@ -506,6 +543,9 @@
           <option value="">Document default</option>
           <option value="Liberation Serif">Liberation Serif</option>
           <option value="Liberation Sans">Liberation Sans</option>
+          <option value="Carlito">Carlito (Calibri-metric)</option>
+          <option value="Caladea">Caladea (Cambria-metric)</option>
+          <option value="Liberation Mono">Liberation Mono</option>
         </select>
         <label for="pn-size">Size</label>
         <select id="pn-size">
@@ -586,6 +626,9 @@
           <option value="">Document default</option>
           <option value="Liberation Serif">Liberation Serif</option>
           <option value="Liberation Sans">Liberation Sans</option>
+          <option value="Carlito">Carlito (Calibri-metric)</option>
+          <option value="Caladea">Caladea (Cambria-metric)</option>
+          <option value="Liberation Mono">Liberation Mono</option>
         </select>
         <label for="toc-spacing">Spacing</label>
         <select id="toc-spacing">

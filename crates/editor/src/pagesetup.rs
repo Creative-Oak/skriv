@@ -304,6 +304,52 @@ impl Editor {
     /// footers' paragraphs.
     pub(crate) fn refresh_masters(&mut self) {
         let mut masters = self.masters_src.clone();
+        // Custom section master pages created by `insert_section_break`.
+        for (mname, json) in self.crdt.styles_with("pmaster:") {
+            if masters.iter().any(|m| m.name == mname) {
+                continue;
+            }
+            #[derive(Deserialize)]
+            struct CustomMaster {
+                layout_name: String,
+                width: String,
+                height: String,
+                orientation: String,
+                top: String,
+                bottom: String,
+                left: String,
+                right: String,
+            }
+            if let Ok(cm) = serde_json::from_str::<CustomMaster>(&json) {
+                let mut attrs = skriv_model::Attrs::default();
+                attrs.set("fo:page-width", cm.width);
+                attrs.set("fo:page-height", cm.height);
+                attrs.set("style:print-orientation", cm.orientation);
+                attrs.set("fo:margin-top", cm.top);
+                attrs.set("fo:margin-bottom", cm.bottom);
+                attrs.set("fo:margin-left", cm.left);
+                attrs.set("fo:margin-right", cm.right);
+                masters.push(skriv_model::MasterPage {
+                    name: mname.clone(),
+                    display_name: Some(mname),
+                    layout_name: Some(cm.layout_name.clone()),
+                    next: None,
+                    layout: Some(skriv_model::PageLayout {
+                        name: cm.layout_name,
+                        usage: Some("all".into()),
+                        attrs,
+                        header: None,
+                        footer: None,
+                    }),
+                    header: None,
+                    header_left: None,
+                    header_first: None,
+                    footer: None,
+                    footer_left: None,
+                    footer_first: None,
+                });
+            }
+        }
         for (name, json) in self.crdt.styles_with(codec::LAYOUT_KEY) {
             let Ok(edits) = serde_json::from_str::<BTreeMap<String, Option<String>>>(&json) else {
                 continue;
@@ -1073,5 +1119,110 @@ impl Editor {
         self.crdt.commit();
         let hint = self.sync();
         self.finish(hint, true, caret)
+    }
+
+    /// Insert a section break after paragraph `flat` switching to Portrait or
+    /// Landscape orientation (and optionally restarting page numbering at
+    /// `restart_page`). One undo step.
+    pub fn insert_section_break(
+        &mut self,
+        flat: usize,
+        landscape: bool,
+        restart_page: Option<u32>,
+        now: f64,
+    ) -> Outcome {
+        let Some((pid, _)) = self.body_at(flat) else {
+            return self.refuse(super::LOCKED);
+        };
+        let cur_page = skriv_layout::locate(self.pages(), flat, 0).map_or(0, |c| c.page);
+        let cur_style = self
+            .page_style(cur_page)
+            .unwrap_or_else(|| "Standard".to_owned());
+        let base_setup = self.page_setup(&cur_style);
+        let (base_w, base_h, top, bottom, left, right) = base_setup
+            .as_ref()
+            .map(|s| (s.width, s.height, s.top, s.bottom, s.left, s.right))
+            .unwrap_or((21.0, 29.7, 2.0, 2.0, 2.0, 2.0));
+        let short_side = base_w.min(base_h);
+        let long_side = base_w.max(base_h);
+        let (target_w, target_h) = if landscape {
+            (long_side, short_side)
+        } else {
+            (short_side, long_side)
+        };
+        let target_master = if landscape {
+            "Landscape".to_owned()
+        } else if !self.masters.is_empty() && base_setup.as_ref().is_some_and(|s| !s.landscape) {
+            cur_style.clone()
+        } else {
+            "Portrait".to_owned()
+        };
+
+        self.begin(Kind::Structure, (flat, 0), now);
+        if !self.masters.iter().any(|m| m.name == target_master) {
+            #[derive(Serialize)]
+            struct CustomMaster {
+                layout_name: String,
+                width: String,
+                height: String,
+                orientation: String,
+                top: String,
+                bottom: String,
+                left: String,
+                right: String,
+            }
+            let cm_str = |v: f64| format!("{v:.3}cm");
+            let spec = CustomMaster {
+                layout_name: format!("skrMpm{target_master}"),
+                width: cm_str(target_w),
+                height: cm_str(target_h),
+                orientation: if landscape { "landscape" } else { "portrait" }.into(),
+                top: cm_str(top),
+                bottom: cm_str(bottom),
+                left: cm_str(left),
+                right: cm_str(right),
+            };
+            if let Ok(j) = serde_json::to_string(&spec) {
+                self.crdt
+                    .put_style(&format!("pmaster:{target_master}"), &j);
+            }
+        }
+        let new_id = NodeId::mint().0;
+        let mut props = Props::new();
+        if let Some(st) = self
+            .styles
+            .find("paragraph", "Text_20_body")
+            .map(|_| "Text_20_body")
+            .or_else(|| self.styles.find("paragraph", "Standard").map(|_| "Standard"))
+        {
+            props.insert("@style".into(), st.into());
+        }
+        props.insert("Δ@style:master-page-name".into(), target_master);
+        if let Some(n) = restart_page.filter(|&n| n >= 1) {
+            props.insert(
+                "Δstyle:paragraph-properties|style:page-number".into(),
+                n.to_string(),
+            );
+        }
+        let para = Para {
+            id: new_id.clone(),
+            props,
+            runs: Vec::new(),
+        };
+        let l = self.crdt.read();
+        let anchor = crate::tables::top_level_of(&l, &pid).unwrap_or(pid);
+        if !self.crdt.insert_para_after(&anchor, &para) {
+            self.end_group();
+            return self.refuse(super::LOCKED);
+        }
+        self.crdt.commit();
+        self.rebuild();
+        let new_flat = self
+            .input
+            .paras()
+            .iter()
+            .position(|p| p.id == new_id)
+            .unwrap_or(flat);
+        self.finish(skriv_layout::EditHint::Full, true, (new_flat, 0))
     }
 }

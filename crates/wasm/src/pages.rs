@@ -328,4 +328,17 @@ impl Session {
     pub fn hf_base(&self) -> usize {
         self.ed.as_ref().map_or(0, |e| e.hf_base())
     }
+
+    /// Insert a section break after `flat` switching to Portrait/Landscape and
+    /// optionally restarting page numbering (`restart_page <= 0` = continue).
+    pub fn insert_section_break(
+        &mut self,
+        flat: usize,
+        landscape: bool,
+        restart_page: i32,
+        now: f64,
+    ) -> String {
+        let restart = (restart_page > 0).then_some(restart_page as u32);
+        self.edit(|e| e.insert_section_break(flat, landscape, restart, now))
+    }
 }
