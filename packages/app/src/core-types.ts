@@ -88,6 +88,8 @@ export interface PageImage {
   }
   /** The lines of a text box's text, from its top left corner. */
   in?: Line[]
+  /** Visual frame style preset (`"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`). */
+  st?: string
 }
 
 /** A target of a cross-reference, as the picker lists it. */

@@ -31,22 +31,20 @@ export interface Shortcut {
 }
 
 export const SHORTCUTS = {
-  /** Indsæt › Link… */
-  link: { key: 'k', mod: true },
+  /** Insert › Link… */
+  link: { key: 'k', mod: true, shift: true, code: 'KeyK' },
   /**
-   * The command palette: Ctrl/Cmd+. on every layout (the one shown), plus
-   * Ctrl/Cmd+/ where "/" is typed without Shift (US, UK) and Ctrl/Cmd+Shift+P.
-   * Why a third key: on a Danish keyboard "/" is Shift+7, and Ctrl/Cmd+Shift+7
-   * is the numbered list (`numbers`), so Ctrl+/ does not open the palette there
-   * (Shift is not allowed on the slash key); and Firefox and Edge keep
-   * Ctrl+Shift+P for a private window, so the page never sees it. "." is
-   * unshifted on the Period key of the Danish, US, UK and German layouts, and
-   * Ctrl/Cmd+. is not text input, so it collides with nothing typed. On macOS
-   * Cmd+. traditionally means "cancel" in some apps, but browsers do not keep
-   * it for the page; Ctrl+. is not reserved by Chrome, Edge, Firefox or Safari.
-   * (From knowledge, not verified in each browser.)
+   * Command palette: Ctrl/Cmd+K primary, with Ctrl/Cmd+., Ctrl/Cmd+/ and
+   * Ctrl/Cmd+Shift+P as fallbacks across keyboard layouts.
    */
   palette: {
+    key: 'k',
+    mod: true,
+    shift: false,
+    code: 'KeyK',
+    also: 'paletteDot',
+  },
+  paletteDot: {
     key: '.',
     mod: true,
     shift: false,
@@ -54,9 +52,9 @@ export const SHORTCUTS = {
     codeIfNotChar: true,
     also: 'paletteSlash',
   },
-  /** The palette's second key; only ever read through `palette`. */
+  /** The palette's third key; only ever read through `palette`. */
   paletteSlash: { key: '/', mod: true, shift: false, code: 'Slash', also: 'paletteP' },
-  /** The palette's third key, in every layout; only ever read through `palette`. */
+  /** The palette's fourth key, in every layout; only ever read through `palette`. */
   paletteP: { key: 'p', mod: true, shift: true, code: 'KeyP' },
   save: { key: 's', mod: true },
   print: { key: 'p', mod: true },

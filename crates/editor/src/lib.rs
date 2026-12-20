@@ -402,7 +402,7 @@ impl Editor {
     /// Give the engine font file `i`. When the document is laid out and
     /// had asked for this face, it is laid out again; true then.
     pub fn add_face(&mut self, i: usize, data: impl Into<std::sync::Arc<[u8]>>) -> bool {
-        if i >= 8 || self.faces[i] {
+        if i >= skriv_layout::fonts::COUNT || self.faces[i] {
             return false;
         }
         let was_missing = self.laid_out && !self.all_faces && self.needed_faces().contains(&i);

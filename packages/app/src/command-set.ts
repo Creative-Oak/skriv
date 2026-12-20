@@ -18,7 +18,7 @@ import {
   register,
 } from './commands'
 import type { Align, LangChoice } from './core-types'
-import { choiceOf, type PictureAction, PLACEMENTS } from './picbar'
+import { choiceOf, PICTURE_STYLES, type PictureAction, PLACEMENTS } from './picbar'
 import { pref } from './prefs'
 import { LANGUAGE_CHOICES, ticked } from './proofing/language'
 import type { ShortcutId } from './shortcuts'
@@ -1443,6 +1443,30 @@ const COMMANDS: CommandDef[] = [
     },
   },
   {
+    id: 'picture-style',
+    da: 'Billedstil',
+    en: 'Picture style',
+    synonyms: ['skygge', 'shadow', 'rounded', 'border', 'frame', 'ramme', 'afrundet', 'style'],
+    group: 'insert',
+    edits: true,
+    enabled: hasPicture,
+    param: {
+      kind: 'choice',
+      prompt: 'Choose picture style',
+      choices: (ctx) => {
+        const cur = ctx.ed?.selectedPicture()?.im.st ?? ''
+        return PICTURE_STYLES.map((s) => ({
+          value: s.id,
+          label: s.label,
+          hint: s.desc,
+          on: cur === s.id,
+        }))
+      },
+    },
+    run: (ctx, arg) =>
+      arg === undefined ? null : edit(ctx, (ed) => ed.setPictureStyle(arg || null, now())),
+  },
+  {
     id: 'caption',
     da: 'Billedtekst…',
     en: 'Caption…',
@@ -1544,7 +1568,7 @@ export type MenuEntry =
   | { command: string; label: string }
   | { heading: string; id: string; items: string[] }
 
-export type MenuId = 'file' | 'format' | 'table' | 'insert'
+export type MenuId = 'file' | 'view' | 'format' | 'table' | 'insert'
 
 export interface MenuSpec {
   group: GroupId
@@ -1555,6 +1579,19 @@ export const MENUS: Record<MenuId, MenuSpec> = {
   file: {
     group: 'file',
     entries: ['new', 'open', 'save', 'save-docx', 'save-odt', 'pdf', 'versions', 'print', 'keys'],
+  },
+  view: {
+    group: 'view',
+    entries: [
+      'toggle-outline',
+      'toggle-ruler',
+      'toggle-invisibles',
+      'toggle-anchors',
+      'toggle-proofing',
+      'zoom-fit',
+      'zoom-in',
+      'zoom-out',
+    ],
   },
   format: {
     group: 'format',

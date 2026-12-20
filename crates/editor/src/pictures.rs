@@ -591,6 +591,26 @@ impl Editor {
         self.insert_picture_as(at, bytes, Placement::Ht, now)
     }
 
+    /// Like `body_at`, but also permits header and footer paragraphs so logos
+    /// and images can be inserted, resized, styled, and deleted in headers/footers.
+    fn pic_para_at(&self, flat: usize) -> Option<(String, super::ParaMap)> {
+        self.body_at(flat).or_else(|| {
+            if self.input.hf_at(flat).is_some() {
+                self.para_at(flat)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn page_spec(&self, page: usize) -> skriv_layout::input::PageSpec {
+        self.engine
+            .page_format_of(page)
+            .and_then(|fi| self.input.formats.get(fi))
+            .map(|f| f.spec.clone())
+            .unwrap_or_else(|| self.input.page.clone())
+    }
+
     /// Like [`Editor::insert_picture`], placed as `placement`. A float
     /// (`Ht`, `Hb`) is only for paragraphs of the body (not in a table or
     /// a list item): elsewhere the picture goes in the line.
@@ -607,19 +627,24 @@ impl Editor {
         let Some(s) = sniff(&bytes) else {
             return self.refuse(UNSUPPORTED);
         };
-        let Some((pid, map)) = self.body_at(at.0) else {
+        let in_hf = self.input.hf_at(at.0).is_some();
+        let Some((pid, map)) = self.pic_para_at(at.0) else {
             return self.refuse(super::LOCKED);
         };
         let (mut w, mut h) = s.points();
         let (mw, mh) = self.picture_room(at.0);
-        // Keep tall portrait photos comfortably inside the page body (leaving room for headers/footers/text).
-        let max_h = (mh * 0.65).max(120.0);
-        let k = (mw / w).min(max_h / h).min(1.0);
+        // Header/footer logos fit cleanly in the margin band; body photos stay comfortable inside the page.
+        let (max_w, max_h) = if in_hf {
+            ((mw * 0.45).max(80.0), 38.0)
+        } else {
+            (mw, (mh * 0.65).max(120.0))
+        };
+        let k = (max_w / w).min(max_h / h).min(1.0);
         (w, h) = (w * k, h * k);
         let count: usize = self.input.paras().iter().map(|p| p.images.len()).sum();
         let href = self.add_picture(bytes, &s);
         let mut frame = Frame::picture(&format!("Image{}", count + 1), &href, w, h);
-        let placement = if self.floats_allowed(at.0) {
+        let placement = if !in_hf && self.floats_allowed(at.0) {
             placement
         } else {
             Placement::Inline
@@ -649,9 +674,18 @@ impl Editor {
         }
         self.crdt.mark(&pid, pos, pos + 1, "obj", Some(&json));
         self.crdt.commit();
-        self.rederive(at.0);
+        if in_hf {
+            self.refresh_hf();
+        } else {
+            self.rederive(at.0);
+        }
         let caret = (at.0, self.map(at.0).to_offset(pos + 1));
-        self.finish(EditHint::Para(at.0), false, caret)
+        let hint = if in_hf {
+            EditHint::Full
+        } else {
+            EditHint::Para(at.0)
+        };
+        self.finish(hint, false, caret)
     }
 
     /// Where the picture `ord` of paragraph `pid` sits among its CRDT
@@ -691,7 +725,8 @@ impl Editor {
         now: f64,
         change: impl FnOnce(&mut Frame) -> bool,
     ) -> Outcome {
-        let Some((pid, _)) = self.body_at(flat) else {
+        let in_hf = self.input.hf_at(flat).is_some();
+        let Some((pid, _)) = self.pic_para_at(flat) else {
             return self.refuse(super::LOCKED);
         };
         let Some((pos, mut frame)) = self.picture_object(&pid, ord) else {
@@ -708,8 +743,12 @@ impl Editor {
         self.begin(Kind::Structure, at, now);
         self.crdt.mark(&pid, pos, pos + 1, "obj", Some(&json));
         self.crdt.commit();
-        self.rederive(flat);
-        let hint = if was_page || is_page {
+        if in_hf {
+            self.refresh_hf();
+        } else {
+            self.rederive(flat);
+        }
+        let hint = if in_hf || was_page || is_page {
             EditHint::Full
         } else {
             EditHint::Para(flat)
@@ -985,6 +1024,7 @@ impl Editor {
         for n in [
             "skriv:float",
             "skriv:wrap",
+            "skriv:pin",
             "svg:x",
             "svg:y",
             "draw:style-name",
@@ -1218,8 +1258,34 @@ impl Editor {
             } else {
                 raw_y
             };
+            f.attrs.remove("skriv:pin");
             f.attrs.set("svg:x", cm(x));
             f.attrs.set("svg:y", cm(y));
+            true
+        })
+    }
+
+    /// Set or clear the visual frame style preset on picture `ord` of paragraph
+    /// `flat` (`"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`, or `None`).
+    pub fn set_picture_style(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        style: Option<&str>,
+        now: f64,
+    ) -> Outcome {
+        let clean = style.map(str::trim).filter(|s| !s.is_empty());
+        self.rewrite_picture(flat, ord, now, |f| {
+            let cur = f.attrs.get("skriv:style");
+            if cur == clean {
+                return false;
+            }
+            match clean {
+                Some(v) => f.attrs.set("skriv:style", v),
+                None => {
+                    f.attrs.remove("skriv:style");
+                }
+            }
             true
         })
     }
@@ -1247,48 +1313,23 @@ impl Editor {
         }) else {
             return self.refuse("no such picture");
         };
-        let spec = self.input.page.clone();
+        let spec = self.page_spec(pg);
         let body_w = spec.body_width();
         let body_h = spec.body_height();
-        let header_bot = self.pages().pages.get(pg).and_then(|p| {
-            p.furniture
-                .lines
-                .iter()
-                .filter(|l| l.y < spec.height / 2.0)
-                .map(|l| l.y + l.height)
-                .reduce(f32::max)
-        });
-        let top = header_bot.map_or(spec.body_top(), |hb| (hb + 8.0).max(spec.body_top()));
-        let notes_top = self.pages().pages.get(pg).and_then(|p| {
-            let mut m: Option<f32> = p.notes.rule.as_ref().map(|r| r.y);
-            for l in &p.notes.lines {
-                m = Some(m.map_or(l.y, |v| v.min(l.y)));
-            }
-            m
-        });
-        let footer_top = self.pages().pages.get(pg).and_then(|p| {
-            p.furniture
-                .lines
-                .iter()
-                .filter(|l| l.y >= spec.height / 2.0)
-                .map(|l| l.y)
-                .reduce(f32::min)
-        });
-        let bottom_limit = [Some(spec.body_top() + body_h), notes_top.map(|y| y - 8.0), footer_top.map(|y| y - 8.0)]
-            .into_iter()
-            .flatten()
-            .reduce(f32::min)
-            .unwrap_or(spec.body_top() + body_h);
+        let top = spec.body_top();
+        let bottom_limit = spec.body_top() + body_h;
         let x = spec.left + ((body_w - cur_w) / 2.0).max(0.0);
         let y = if edge == "bottom" {
             (bottom_limit - cur_h).max(top)
         } else {
             top
         };
+        let pin = if edge == "bottom" { "bottom" } else { "top" };
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
         self.rewrite_picture_ref(flat, ord, now, |ed, f| {
             ed.place_frame(f, Placement::TopBottom(Anchor::Page), (body_w, cur_w));
             f.attrs.set("text:anchor-page-number", (pg + 1).to_string());
+            f.attrs.set("skriv:pin", pin);
             f.attrs.set("svg:x", cm(x));
             f.attrs.set("svg:y", cm(y));
             true
@@ -1325,10 +1366,11 @@ impl Editor {
         if pl == Placement::Inline {
             return self.refuse("nothing changed");
         }
-        let spec = self.input.page.clone();
+        let spec = self.page_spec(page);
         let body_w = spec.body_width();
         let body_h = spec.body_height();
         let body_top = spec.body_top();
+        frame.attrs.remove("skriv:pin");
         let cm = |pt: f32| format!("{:.3}cm", f64::from(pt) / 72.0 * 2.54);
         let read_cm = |a: Option<&str>| {
             a.and_then(|v| v.strip_suffix("cm"))
@@ -1589,11 +1631,11 @@ impl Editor {
     }
 
     fn pid_of(&self, flat: usize) -> Option<String> {
-        self.body_at(flat).map(|(pid, _)| pid)
+        self.pic_para_at(flat).map(|(pid, _)| pid)
     }
 
     fn clone_frame(&self, flat: usize, ord: usize) -> Option<Frame> {
-        let (pid, _) = self.body_at(flat)?;
+        let (pid, _) = self.pic_para_at(flat)?;
         self.picture_object(&pid, ord).map(|(_, f)| f)
     }
 
@@ -1605,7 +1647,7 @@ impl Editor {
         now: f64,
         change: impl FnOnce(&Self, &mut Frame) -> bool,
     ) -> Outcome {
-        let Some((pid, _)) = self.body_at(flat) else {
+        let Some((pid, _)) = self.pic_para_at(flat) else {
             return self.refuse(super::LOCKED);
         };
         let Some((_, mut frame)) = self.picture_object(&pid, ord) else {

@@ -1139,6 +1139,11 @@ export class Doc {
     return this.mutate(() => this.s.snap_picture_page(flat, ord, edge, now))
   }
 
+  /** Set or clear a picture's visual frame style preset (`"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`). */
+  setPictureStyle(flat: number, ord: number, style: string | null, now: number): Outcome {
+    return this.mutate(() => this.s.set_picture_style(flat, ord, style ?? undefined, now))
+  }
+
   /** Live-drag a picture to page coordinates (coalesced into one undo step until `endPictureDrag`). */
   dragPicture(
     flat: number,

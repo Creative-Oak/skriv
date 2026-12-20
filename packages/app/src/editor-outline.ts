@@ -40,7 +40,7 @@ export interface OutlineZoomDeps {
     doc: HTMLElement
     zoomFit: HTMLButtonElement
     toggleOutline: HTMLButtonElement
-    toggleAnchors: HTMLButtonElement
+    toggleAnchors?: HTMLButtonElement
     outline: HTMLElement
     outlineList: HTMLElement
     outlineFoot?: HTMLElement
@@ -53,6 +53,8 @@ export class OutlineZoomController {
   /** Zoom as a factor of 100 %; null fits the page to the scroller's width. */
   private zoom: number | null = null
   private outlineChoice: boolean | null
+  private anchorsOn = false
+  private anchorCount = 0
   private cancelScrollFrame: (() => void) | null = null
   private cancelResizeFrame: (() => void) | null = null
   private lastScrollerWidth = -1
@@ -189,15 +191,16 @@ export class OutlineZoomController {
   // ------------------------------------------------------------- anchors
 
   get anchorsShown(): boolean {
-    return this.d.ui.toggleAnchors.getAttribute('aria-pressed') === 'true'
+    return this.anchorsOn
   }
 
   get hasAnchors(): boolean {
-    return !this.d.ui.toggleAnchors.hidden
+    return this.anchorCount > 0
   }
 
   private setAnchors(on: boolean): void {
-    this.d.ui.toggleAnchors.setAttribute('aria-pressed', `${on}`)
+    this.anchorsOn = on
+    this.d.ui.toggleAnchors?.setAttribute('aria-pressed', `${on}`)
     if (on) delete this.d.ui.doc.dataset.anchors
     else this.d.ui.doc.dataset.anchors = 'off'
   }
@@ -209,7 +212,8 @@ export class OutlineZoomController {
   }
 
   showAnchorsButton(n: number): void {
-    this.d.ui.toggleAnchors.hidden = n === 0
+    this.anchorCount = n
+    if (this.d.ui.toggleAnchors) this.d.ui.toggleAnchors.hidden = n === 0
     this.d.syncButtons()
   }
 

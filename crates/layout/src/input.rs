@@ -622,6 +622,9 @@ pub struct Look {
     /// A text box or a drawn shape instead of a picture (`href` is empty).
     #[serde(default)]
     pub boxed: Option<Box<Boxed>>,
+    /// Visual frame style preset (`"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`).
+    #[serde(default)]
+    pub style: Option<String>,
     /// Its text, laid out (filled in by the layout once the box is on a page).
     #[serde(default)]
     pub inner: Option<Box<Inner>>,

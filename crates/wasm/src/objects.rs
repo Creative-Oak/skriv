@@ -607,6 +607,17 @@ impl Session {
         self.edit(|e| e.snap_picture_page(flat, ord, edge, now))
     }
 
+    /// Set or clear a picture's visual frame style preset (`"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`).
+    pub fn set_picture_style(
+        &mut self,
+        flat: usize,
+        ord: usize,
+        style: Option<String>,
+        now: f64,
+    ) -> String {
+        self.edit(|e| e.set_picture_style(flat, ord, style.as_deref(), now))
+    }
+
     /// Live-drag a picture to page coordinates `(page_x, page_y)` on `page`.
     #[allow(clippy::too_many_arguments)]
     pub fn drag_picture(

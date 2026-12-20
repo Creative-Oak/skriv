@@ -146,6 +146,7 @@ export class Flow {
     el.alt = im.alt || (im.p >= 0 ? NO_ALT : '')
     el.draggable = false
     if (im.f) el.classList.add('front')
+    if (im.st) el.dataset.picStyle = im.st
     el.style.cssText = imageStyle(im, geo.px, 0, geo.pageTop(page))
     return el
   }
@@ -255,6 +256,7 @@ export class Flow {
       el.src = src
       el.alt = ''
       el.draggable = false
+      if (im.st) el.dataset.picStyle = im.st
       el.style.cssText = imageStyle(im, geo.px)
       host.append(el)
     }

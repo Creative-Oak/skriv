@@ -94,6 +94,8 @@ export interface Host {
   contextMenu?(x: number, y: number, inTable: boolean): void
   /** Called after rich HTML paste so the UI can offer Keep / Match style / Plain text. */
   onRichPaste?(plainText: string): void
+  /** Called after live layout reflow (e.g. during picture drag) so overlays redraw at new coordinates. */
+  onReflow?(): void
   /** A key before the editor's own handling (the `%` menu's arrows, Enter and Escape): true when it took it. */
   preKey?(e: KeyboardEvent): boolean
 }
@@ -495,6 +497,10 @@ export class Editing {
     this.pics.place(c, now)
   }
 
+  setPictureStyle(style: string | null, now: number): void {
+    this.pics.setStyle(style, now)
+  }
+
   pictureLookState(): { cropped: boolean; turned: boolean } | null {
     return this.pics.lookState()
   }
@@ -553,6 +559,7 @@ export class Editing {
     const touched = this.doc.absorb(out)
     if (out.structural || this.doc.notesChanged) this.view.reconcile()
     this.view.update(touched, before !== out.pages)
+    this.host.onReflow?.()
     this.anchor = out.caret
     this.head = out.caret
     this.goalX = null
@@ -592,6 +599,7 @@ export class Editing {
     const touched = this.doc.absorb(out)
     if (out.structural || this.doc.notesChanged) this.view.reconcile()
     this.view.update(touched, before !== out.pages)
+    this.host.onReflow?.()
     this.anchor = out.caret
     this.head = out.caret
     this.goalX = null

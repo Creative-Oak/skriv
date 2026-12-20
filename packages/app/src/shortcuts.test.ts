@@ -104,6 +104,16 @@ describe('the palette and the numbered list across layouts', () => {
       expect(matches(key(init), 'palette')).toBe(true)
     expect(matches(key({ key: 'p', code: 'KeyP', ctrlKey: true }), 'palette')).toBe(false)
   })
+  it('reads Ctrl/Cmd+K as the palette and Ctrl/Cmd+Shift+K as link', () => {
+    expect(matches(key({ key: 'k', code: 'KeyK', metaKey: true }), 'palette')).toBe(true)
+    expect(matches(key({ key: 'k', code: 'KeyK', ctrlKey: true }), 'palette')).toBe(true)
+    expect(matches(key({ key: 'K', code: 'KeyK', metaKey: true, shiftKey: true }), 'palette')).toBe(
+      false,
+    )
+    expect(matches(key({ key: 'K', code: 'KeyK', metaKey: true, shiftKey: true }), 'link')).toBe(
+      true,
+    )
+  })
   it('reads Ctrl/Cmd+. as the palette on every layout, but not with Shift or Alt', () => {
     for (const init of [
       { key: '.', code: 'Period', ctrlKey: true },
@@ -124,11 +134,12 @@ describe('the palette and the numbered list across layouts', () => {
     expect(matches(dvorak, 'palette')).toBe(false)
     expect(matches(dvorak, 'alignCenter')).toBe(true)
   })
-  it('shows Ctrl+. (the Mac symbol) as the palette label, and lists all three for aria', () => {
-    expect(label('palette')).toBe(formatKeys({ mod: true, key: '.' }))
-    expect(label('palette')).toMatch(/^(Ctrl\+|⌘)\.$/)
+  it('shows Ctrl+K (the Mac symbol) as the palette label, and lists all fallbacks for aria', () => {
+    expect(label('palette')).toBe(formatKeys({ mod: true, key: 'k' }))
+    expect(label('palette')).toMatch(/^(Ctrl\+|⌘)K$/)
     expect(ariaLabel('palette')).toBe(
       [
+        ariaKeys({ mod: true, key: 'k' }),
         ariaKeys({ mod: true, key: '.' }),
         ariaKeys({ mod: true, key: '/' }),
         ariaKeys({ mod: true, shift: true, key: 'p' }),

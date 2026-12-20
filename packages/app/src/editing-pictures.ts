@@ -74,6 +74,7 @@ export class PictureController {
       () => ed.focus(),
       (a) => this.action(a),
       (a) => this.align(a, performance.now()),
+      (style) => this.setStyle(style, performance.now()),
     )
     this.crop = new CropMode(
       host.scope,
@@ -527,6 +528,7 @@ export class PictureController {
       cropped: look.crop.some((v) => v > 0.0001),
       turned: look.rotation !== 0,
       captioned: !this.doc.captionDefaults(pic.im.p, pic.im.o),
+      style: pic.im.st ?? '',
     }
   }
 
@@ -582,6 +584,16 @@ export class PictureController {
     keep('Rotation', `Picture rotated 90° ${by < 0 ? 'left' : 'right'}`, () =>
       this.doc.rotatePictureBy(im.p, im.o, by, performance.now()),
     )
+  }
+
+  setStyle(style: string | null, now: number): void {
+    const pic = this.selected()
+    if (!pic || this.ed.readOnly) return
+    const { im } = pic
+    if (
+      this.ed.keepPicture('Picture style', () => this.doc.setPictureStyle(im.p, im.o, style, now))
+    )
+      this.ed.host.announce(style ? `Picture style: ${style}` : 'Picture style cleared')
   }
 
   rotateTo(deg: number): void {

@@ -264,7 +264,16 @@ function drawImages(
     const emb = imgMap.get(im.href)
     if (!emb) continue
     const y = pageH - im.y - im.h
+    if (im.st === 'shadow' || im.st === 'elevated' || im.st === 'card') {
+      const off = im.st === 'elevated' ? 4.5 : 2.5
+      ops.push(
+        `q ${im.st === 'elevated' ? '0.82 0.84 0.87' : '0.88 0.89 0.91'} rg ${n2(im.x + off)} ${n2(y - off)} ${n2(im.w)} ${n2(im.h)} re f Q`,
+      )
+    }
     ops.push(`q ${n2(im.w)} 0 0 ${n2(im.h)} ${n2(im.x)} ${n2(y)} cm /${emb.name} Do Q`)
+    if (im.st === 'frame') {
+      ops.push(`q 0.75 w 0.80 0.82 0.86 RG ${n2(im.x)} ${n2(y)} ${n2(im.w)} ${n2(im.h)} re S Q`)
+    }
   }
 }
 

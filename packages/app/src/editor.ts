@@ -207,9 +207,8 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       file: $<HTMLInputElement>('file'),
       zoomFit: $<HTMLButtonElement>('zoom-fit'),
       toggleOutline: $<HTMLButtonElement>('toggle-outline'),
-      toggleRuler: $<HTMLButtonElement>('toggle-ruler'),
-      toggleInvisibles: $<HTMLButtonElement>('toggle-invisibles'),
-      toggleAnchors: $<HTMLButtonElement>('toggle-anchors'),
+      viewBtn: $<HTMLButtonElement>('view-btn'),
+      viewMenu: $('view-menu'),
       ruler: $('ruler'),
       outline: $('outline'),
       outlineList: $('outline-list'),
@@ -238,6 +237,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       tocBarRemove: $<HTMLButtonElement>('toc-bar-remove'),
       hfBar: $('hf-bar'),
       hfBarLabel: $('hf-bar-label'),
+      hfBarInsertImg: $<HTMLButtonElement>('hf-bar-insert-img'),
       hfBarInsertPn: $<HTMLButtonElement>('hf-bar-insert-pn'),
       hfBarPn: $<HTMLButtonElement>('hf-bar-pn'),
       hfBarSwitch: $<HTMLButtonElement>('hf-bar-switch'),
@@ -549,6 +549,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       ui.doc.hidden = false
       ui.save.hidden = false
       ui.pill.hidden = false
+      ui.viewBtn.disabled = false
       ui.formatBtn.disabled = false
       pill.closeMenu(false)
       closeNav()
@@ -647,7 +648,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
           const doc = current
           if (!doc) return
           proofing.onEdit(touched, out.caret)
+          if (out.structural || out.dirty.length > 0) proofing.refresh()
           find.onEdit()
+          if (out.structural || out.dirty.length > 0) find.refresh()
           invisibles.schedule()
           ruler.sync()
           tableHandles.sync()
@@ -704,12 +707,17 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         reference: () => refs.open(),
         contextMenu: (x: number, y: number, inTable: boolean) => openContextMenu(x, y, inTable),
         onRichPaste: (plainText: string) => showPasteChip(plainText),
+        onReflow: () => {
+          proofing.refresh()
+          find.refresh()
+          invisibles.schedule()
+        },
       }
     }
 
     // ------------------------------------------------------------- commands & menus
 
-    for (const b of [ui.styleBtn, ui.formatBtn, ui.tableBtn, ui.insertBtn, ui.fileBtn])
+    for (const b of [ui.styleBtn, ui.viewBtn, ui.formatBtn, ui.tableBtn, ui.insertBtn, ui.fileBtn])
       b.addEventListener('mousedown', (e) => e.preventDefault())
 
     const actions: Actions = {
@@ -861,6 +869,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
         if (!matches(e, 'palette') || !scope.owns(e)) return
         e.preventDefault()
         e.stopPropagation()
+        e.stopImmediatePropagation()
         if (pal.isOpen) pal.close()
         else if (!scope.root.querySelector('dialog[open]')) {
           pill.closeMenu(false)
@@ -888,6 +897,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
     }
     const nav: Record<NavId | 'more', Nav> = {
       file: { btn: ui.fileBtn, el: ui.fileMenu },
+      view: { btn: ui.viewBtn, el: ui.viewMenu },
       format: { btn: ui.formatBtn, el: ui.formatMenu },
       table: { btn: ui.tableBtn, el: ui.tableMenu },
       insert: { btn: ui.insertBtn, el: ui.insertMenu },
@@ -1165,6 +1175,7 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       ui.tocBarUpdate,
       ui.tocBarConfig,
       ui.tocBarRemove,
+      ui.hfBarInsertImg,
       ui.hfBarInsertPn,
       ui.hfBarPn,
       ui.hfBarSwitch,
@@ -1391,6 +1402,9 @@ export async function createEditor(opts: EditorOptions): Promise<Editor> {
       outlineZoom.syncOutlineFooter()
       syncContextBars()
       editing?.focus()
+    })
+    ui.hfBarInsertImg.addEventListener('click', () => {
+      ui.pictureInput.click()
     })
     ui.hfBarInsertPn.addEventListener('click', () => {
       editing?.pageField(false, performance.now())

@@ -22,6 +22,21 @@ export interface PictureChoice {
 
 export type PictureAlign = 'left' | 'center' | 'right'
 
+export interface PictureStylePreset {
+  id: string
+  label: string
+  desc: string
+}
+
+export const PICTURE_STYLES: readonly PictureStylePreset[] = [
+  { id: '', label: 'None', desc: 'Original image with no shadow or border' },
+  { id: 'shadow', label: 'Soft shadow', desc: 'Subtle drop shadow for clean lift' },
+  { id: 'elevated', label: 'Elevated shadow', desc: 'Deeper floating card shadow' },
+  { id: 'rounded', label: 'Rounded corners', desc: 'Smooth rounded corners' },
+  { id: 'card', label: 'Rounded + shadow', desc: 'Modern rounded card with soft shadow' },
+  { id: 'frame', label: 'Thin frame', desc: 'Crisp subtle border around the image' },
+]
+
 /** What else the menu does with a picture: trim it, turn it, or snap it to a page edge. */
 export type PictureAction =
   | 'crop'
@@ -59,6 +74,8 @@ export interface PictureState {
   box?: boolean
   /** It has a caption ("Caption…" has nothing to do). */
   captioned?: boolean
+  /** Current visual frame style preset (`""`, `"shadow"`, `"elevated"`, `"rounded"`, `"card"`, `"frame"`). */
+  style?: string
 }
 
 /** What the menu offers, in order. */
@@ -270,6 +287,7 @@ export class PictureBar {
   private readonly menu: HTMLDivElement
   private readonly wrapButtons: Map<PictureMode, HTMLButtonElement> = new Map()
   private readonly alignButtons: Map<PictureAlign, HTMLButtonElement> = new Map()
+  private readonly styleButton: HTMLButtonElement
   private readonly cropButton: HTMLButtonElement
   private readonly rotateButton: HTMLButtonElement
   private readonly captionButton: HTMLButtonElement
@@ -285,12 +303,14 @@ export class PictureBar {
     private readonly closed: () => void,
     private readonly act: (a: PictureAction) => void = () => undefined,
     private readonly onAlign: (a: PictureAlign) => void = () => undefined,
+    private readonly onStyle: (style: string | null) => void = () => undefined,
   ) {
     const doc = scope.document
     this.docked = container.classList.contains('pill-pic')
     this.el = doc.createElement('div')
     this.button = doc.createElement('button')
     this.menu = doc.createElement('div')
+    this.styleButton = doc.createElement('button')
     this.cropButton = doc.createElement('button')
     this.rotateButton = doc.createElement('button')
     this.captionButton = doc.createElement('button')
@@ -360,6 +380,20 @@ export class PictureBar {
       else this.closeMenu(true)
     })
 
+    this.styleButton.type = 'button'
+    this.styleButton.className = 'pic-act'
+    this.styleButton.setAttribute('aria-haspopup', 'menu')
+    this.styleButton.setAttribute('aria-expanded', 'false')
+    this.styleButton.textContent = this.docked ? 'Style ▴' : 'Style ▾'
+    this.styleButton.title = 'Add shadow, rounded corners, or frame border'
+    this.styleButton.addEventListener('pointerdown', (e) => e.stopPropagation())
+    this.styleButton.addEventListener('click', () => {
+      const r = this.styleButton.getBoundingClientRect()
+      if (this.menu.hidden || this.menu.dataset.kind !== 'style')
+        this.openStyleMenu(r.left, r.bottom, this.current, r.top)
+      else this.closeMenu(true)
+    })
+
     const wire = (btn: HTMLButtonElement, cls: string, label: string, action: PictureAction) => {
       btn.type = 'button'
       btn.className = cls
@@ -377,6 +411,7 @@ export class PictureBar {
     el.append(
       this.button,
       sep(),
+      this.styleButton,
       this.cropButton,
       this.rotateButton,
       this.captionButton,
@@ -429,6 +464,8 @@ export class PictureBar {
         : (meta?.title ?? '')
     }
     this.button.textContent = `${shortLabelFor(current.placement)} ${this.docked ? '▴' : '▾'}`
+    this.styleButton.hidden = isBox
+    this.styleButton.setAttribute('aria-pressed', String(!!current.style))
     this.cropButton.disabled = turned
     this.cropButton.hidden = isBox
     this.cropButton.title = turned ? 'Set rotation to 0° to crop' : ''
@@ -634,9 +671,63 @@ export class PictureBar {
       ...autoItems,
       ...(actions.length ? [rule(), ...actions] : []),
     )
+    this.menu.dataset.kind = 'place'
     this.onClose = this.closed
     this.menu.hidden = false
     this.button.setAttribute('aria-expanded', 'true')
+    this.styleButton.setAttribute('aria-expanded', 'false')
+    const { innerWidth: w, innerHeight: h } = this.scope.window
+    const r = this.menu.getBoundingClientRect()
+    this.menu.style.left = `${Math.max(8, Math.min(x, w - r.width - 8))}px`
+    const top =
+      anchorTop !== undefined && y + 4 + r.height > h - 8
+        ? Math.max(8, anchorTop - r.height - 10)
+        : Math.max(8, Math.min(y + 4, h - r.height - 8))
+    this.menu.style.top = `${top}px`
+    ;(
+      this.buttons().find((b) => b.getAttribute('aria-checked') === 'true') ?? this.buttons()[0]
+    )?.focus()
+  }
+
+  /** Open the picture style presets popover (shadows, rounded corners, frame border). */
+  openStyleMenu(x: number, y: number, current: PictureState, anchorTop?: number): void {
+    const doc = this.scope.document
+    this.current = current
+    const cur = current.style ?? ''
+    const head = doc.createElement('div')
+    head.className = 'pic-menu-head'
+    head.textContent = 'Image style'
+    const items = PICTURE_STYLES.map((preset) => {
+      const b = doc.createElement('button')
+      b.type = 'button'
+      b.className = 'pic-menu-opt'
+      b.setAttribute('role', 'menuitemradio')
+      b.setAttribute('aria-checked', String(cur === preset.id))
+      const swatch = doc.createElement('span')
+      swatch.className = 'pic-style-swatch'
+      if (preset.id) swatch.dataset.picStyle = preset.id
+      const txt = doc.createElement('span')
+      txt.className = 'pic-menu-txt'
+      const t = doc.createElement('span')
+      t.className = 'pic-menu-title'
+      t.textContent = preset.label
+      const d = doc.createElement('span')
+      d.className = 'pic-menu-desc'
+      d.textContent = preset.desc
+      txt.append(t, d)
+      b.append(swatch, txt)
+      b.addEventListener('click', () => {
+        this.closeMenu(true)
+        this.onStyle(preset.id || null)
+      })
+      return b
+    })
+    this.menu.replaceChildren(head, ...items)
+    this.menu.dataset.kind = 'style'
+    this.onClose = this.closed
+    this.menu.hidden = false
+    this.button.setAttribute('aria-expanded', 'false')
+    this.styleButton.setAttribute('aria-expanded', 'true')
     const { innerWidth: w, innerHeight: h } = this.scope.window
     const r = this.menu.getBoundingClientRect()
     this.menu.style.left = `${Math.max(8, Math.min(x, w - r.width - 8))}px`
@@ -654,7 +745,9 @@ export class PictureBar {
   closeMenu(refocus: boolean): void {
     if (this.menu.hidden) return
     this.menu.hidden = true
+    delete this.menu.dataset.kind
     this.button.setAttribute('aria-expanded', 'false')
+    this.styleButton.setAttribute('aria-expanded', 'false')
     const f = this.onClose
     this.onClose = null
     if (refocus) f?.()

@@ -225,12 +225,14 @@ fn hash_img(img: &Img, h: &mut impl Hasher) {
         ph,
         clip,
         boxed,
+        style,
         inner,
     } = look;
     hash_f32(*rot, h);
     hash_f32(*pw, h);
     hash_f32(*ph, h);
     hash_clip(*clip, h);
+    style.hash(h);
     match boxed {
         None => 0u8.hash(h),
         Some(b) => {
@@ -1650,9 +1652,9 @@ impl Paginator {
                 } else {
                     0.0
                 };
-                // A line waiting below a picture doesn't wait at the top
-                // of a page.
-                let pre = if state.y <= top_y && used <= 0.0 {
+                // A line waiting below a picture from a previous page doesn't wait at the top
+                // of a new page; a fresh paragraph (`i == 0`) still respects top-of-page obstacles.
+                let pre = if i > 0 && state.y <= top_y && used <= 0.0 {
                     0.0
                 } else {
                     bx.lines[i + fit].pre
@@ -1702,7 +1704,7 @@ impl Paginator {
                 state.y += bx.lead;
             }
             for (k, l) in bx.lines[i..i + fit].iter().enumerate() {
-                if state.y > top_y {
+                if i == 0 || state.y > top_y {
                     state.y += l.pre;
                 }
                 out.lines
@@ -3772,11 +3774,22 @@ fn img_obstacle(im: &Img, spec: &PageSpec, top: f32, page: usize) -> Option<Obst
         // clear of text (measured: 17 pt for 0.3 cm margins each side).
         (x - spec.left - ml - mr, x + im.w - spec.left + ml + mr)
     };
+    let (y0, y1) = if full_width {
+        let rel_y = y - spec.body_top();
+        let top_y = if rel_y <= 2.0 {
+            -1.0
+        } else {
+            rel_y - mt.max(6.0)
+        };
+        (top_y, rel_y + im.h + mb.max(8.0))
+    } else {
+        (y - spec.body_top() - mt, y + im.h - spec.body_top() + mb)
+    };
     Some(Obstacle {
         x0,
         x1,
-        y0: y - spec.body_top() - mt,
-        y1: y + im.h - spec.body_top() + mb,
+        y0,
+        y1,
         wrap: im.wrap,
     })
 }

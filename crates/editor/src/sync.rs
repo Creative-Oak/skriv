@@ -1138,7 +1138,17 @@ fn page_hash<'a>(
         }
     }
     for i in &p.images {
-        (&i.id, &i.href, &i.alt, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        (
+            &i.id,
+            &i.href,
+            &i.alt,
+            &i.look.style,
+            q(i.x),
+            q(i.y),
+            q(i.w),
+            q(i.h),
+        )
+            .hash(&mut h);
         // A text box's lines are drawn with it: what is typed in it changes the page.
         if let Some(inner) = &i.look.inner {
             inner.texts.hash(&mut h);
@@ -1166,7 +1176,7 @@ fn page_hash<'a>(
         }
     }
     for i in &p.furniture.images {
-        (&i.href, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
+        (&i.href, &i.look.style, q(i.x), q(i.y), q(i.w), q(i.h)).hash(&mut h);
     }
     p.furniture.cells.len().hash(&mut h);
     for l in &p.repeated.lines {
